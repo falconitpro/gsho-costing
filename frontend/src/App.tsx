@@ -40,7 +40,7 @@ import ContactsMigrationPage from "./pages/ContactsMigrationPage";
 import AssignmentsPage from "./pages/AssignmentsPage";
 import DirectionPage from "./pages/DirectionPage";
 import SideNav, { useSection } from "./components/SideNav";
-import { useNewUi, useSideCollapsed } from "./uiMode";
+import { legacyUntilShort, setLegacyPolicy, setNewUi, useNewUi, useSideCollapsed } from "./uiMode";
 import { PartsRequestView } from "./components/PartsRequests";
 import LoginPage from "./pages/LoginPage";
 
@@ -79,6 +79,8 @@ export default function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [checked, setChecked] = useState(false);          // сессия проверена: до этого ничего не показываем, чтобы рабочее место не мелькало
   const newUi = useNewUi();                                 // D-159: переключатель «Новый вид»
+  // D-219: какой вид у сотрудника — ЗГД видит в Настройках → «Прежний вид», кого предупредить перед отключением
+  useEffect(() => { if (me) api.post("/api/ui-mode/report", { mode: newUi ? "new" : "legacy" }).catch(() => undefined); }, [me?.id, newUi]);
   const [sideCollapsed, setSideCollapsed] = useSideCollapsed();
   const [drawer, setDrawer] = useState(false);              // «Новый вид» на планшете и телефоне: панель разделов выезжает
   const [aiOpen, setAiOpen] = useState(false);            // помощник CRM: открыт ли (черновик сохраняется, пока вкладка открыта)
@@ -87,6 +89,7 @@ export default function App() {
   async function load() {
     try {
       const m = await api.get<Me>("/api/auth/me");
+      setLegacyPolicy(m.ui?.legacy_allowed ?? true, m.ui?.legacy_until || "");   // D-219
       setMe(m);
       MeContext.current = m;
       api.get<typeof devUsers>("/api/auth/dev-users").then(setDevUsers).catch(() => setDevUsers([]));   // тестовый стенд: переключатель учётных записей в шапке
@@ -238,6 +241,11 @@ export default function App() {
 
   return (
     <BrowserRouter>
+      {me && legacyUntilShort() && (   // D-219: прежний вид отключается — предупреждение с датой и переход в один щелчок
+        <div className="alert warn legacy-banner" role="status">
+          Прежний вид интерфейса отключается {legacyUntilShort()}. После этого у всех будет только новый вид.{" "}
+          <button type="button" className="btn" onClick={() => setNewUi(true)}>Перейти в новый вид</button>
+        </div>)}
       <header className="top">
         <div className="top-row">
           <NavLink to="/" className="brand">

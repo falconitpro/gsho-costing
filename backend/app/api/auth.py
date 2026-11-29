@@ -449,6 +449,7 @@ def me(user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_
     return {"id": user.id, "email": user.email, "display_name": user.display_name,
             "roles": [{"code": r.value, "title": ROLE_TITLES[r]} for r in sorted(user.roles, key=lambda r: r.value)],
             "perms": user.perms,
+            "ui": _ui_policy(db),   # D-219: прежний вид — до какой даты доступен
             # D-112: за кого сотрудник сейчас визирует как заместитель (роли ФД / ЗГД замещаемых)
             "acting_roles": sorted({r for u in (db.get(User, i) for i in user.acting_for) if u is not None and u.is_active
                                     for r in (u.roles or []) if r in ("fd", "gd")}),
@@ -539,3 +540,9 @@ def link_set(body: LinkSetIn, request: Request, db: Session = Depends(get_db), s
     db.commit()
     pl.notify_changed(s, u)
     return {"ok": True, "login": u.email}
+
+
+def _ui_policy(db: Session) -> dict:
+    from ..services import ui_mode
+    return ui_mode.policy(db)
+

@@ -15,11 +15,27 @@ try {
   if (localStorage.getItem(RESET) !== RESET_V) { localStorage.removeItem(KEY); localStorage.setItem(RESET, RESET_V); }
 } catch { /* приватный режим — и так новый вид по умолчанию */ }
 
+/* D-219: с даты отключения (5.12.2026, решение владельца) прежнего вида нет — у всех новый, переключатель скрыт.
+   Разрешение приходит с сервера в /api/auth/me (ui.legacy_allowed); App передаёт его сюда. */
+let legacyOk = true;
+let legacyUntil = "";
+export function setLegacyPolicy(allowed: boolean, until = ""): void {
+  const changed = allowed !== legacyOk;
+  legacyOk = allowed;
+  legacyUntil = until;
+  if (changed) window.dispatchEvent(new Event(EVT));
+}
+export const legacyAllowed = () => legacyOk;
+/** Дата отключения прежнего вида в виде ДД.ММ (пусто — не назначена). */
+export const legacyUntilShort = () => (legacyUntil ? `${legacyUntil.slice(8, 10)}.${legacyUntil.slice(5, 7)}` : "");
+
 export function isNewUi(): boolean {
+  if (!legacyOk) return true;
   try { return localStorage.getItem(KEY) !== "0"; } catch { return true; }
 }
 
 export function setNewUi(on: boolean): void {
+  if (!on && !legacyOk) return;
   try { localStorage.setItem(KEY, on ? "1" : "0"); } catch { /* приватный режим — только на эту вкладку */ }
   window.dispatchEvent(new Event(EVT));
 }
