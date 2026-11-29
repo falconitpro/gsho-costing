@@ -116,7 +116,7 @@ class Ctx:
             p = c.new_page()
             p.on("pageerror", lambda e, u=user: self.console.append(f"{u}: {e}"))
             p.goto(BASE + "/")
-            p.evaluate(f"localStorage.setItem('gsho.gdView','pult'); localStorage.setItem('gsho.newUi','{'1' if UI == 'new' else '0'}')")
+            p.evaluate(f"localStorage.setItem('gsho.gdView','pult'); localStorage.setItem('gsho.uiReset','2');localStorage.setItem('gsho.newUi','{'1' if UI == 'new' else '0'}')")
             self.pages[key] = p
         return self.pages[key]
 

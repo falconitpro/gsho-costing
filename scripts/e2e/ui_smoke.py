@@ -69,7 +69,7 @@ MIN_SCREENS = int(os.environ.get("UI_SMOKE_MIN", str(120 * len(VIEWS))))   # 23.
 async def check_role(browser, user, title, mode, did):
     global visited
     ctx = await browser.new_context(viewport={"width": 1440, "height": 900}, extra_http_headers={"X-Dev-User": user})
-    await ctx.add_init_script(f"try{{localStorage.setItem('gsho.newUi','{'1' if mode == 'new' else '0'}')}}catch(e){{}}")
+    await ctx.add_init_script(f"try{{localStorage.setItem('gsho.uiReset','2');localStorage.setItem('gsho.newUi','{'1' if mode == 'new' else '0'}')}}catch(e){{}}")
     pg = await ctx.new_page()
     errs: list[str] = []
     pg.on("pageerror", lambda e: errs.append("ошибка страницы: " + str(e)[:160]))

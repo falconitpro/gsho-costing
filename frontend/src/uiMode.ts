@@ -6,6 +6,15 @@ import { useEffect, useState } from "react";
 const KEY = "gsho.newUi";
 const EVT = "gsho:ui-mode";
 
+/* D-218 (решение владельца 29.11): новый вид — у всех по умолчанию, прежний — только переключателем.
+   Выбор «прежний вид», сделанный до этого выпуска, сбрасывается один раз: после обновления все открывают CRM в новом виде,
+   а кто снова выберет прежний — у того он сохранится. */
+const RESET = "gsho.uiReset";
+const RESET_V = "2";
+try {
+  if (localStorage.getItem(RESET) !== RESET_V) { localStorage.removeItem(KEY); localStorage.setItem(RESET, RESET_V); }
+} catch { /* приватный режим — и так новый вид по умолчанию */ }
+
 export function isNewUi(): boolean {
   try { return localStorage.getItem(KEY) !== "0"; } catch { return true; }
 }

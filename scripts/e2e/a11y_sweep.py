@@ -102,7 +102,7 @@ def main() -> int:
         for user, routes in ROUTES.items():
             for w, h in WIDTHS:
                 ctx = b.new_context(viewport={"width": w, "height": h}, extra_http_headers={"X-Dev-User": user}, timezone_id="Europe/Moscow", locale="ru-RU")
-                ctx.add_init_script("localStorage.setItem('gsho.newUi', '1')")
+                ctx.add_init_script("localStorage.setItem('gsho.uiReset','2');localStorage.setItem('gsho.newUi', '1')")
                 pg = ctx.new_page()
                 errs: list[str] = []
                 pg.on("pageerror", lambda e: errs.append(str(e)[:200]))
