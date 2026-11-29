@@ -37,10 +37,15 @@ jobs:
             [ -n "$num" ] && gh issue close "$num" -R "$GITHUB_REPOSITORY" -c "Снова доступна: $now."
             exit 0
           fi
+          hint=""
+          case "${{ steps.probe.outputs.detail }}" in
+            "API 200, страница 5"*) hint="Сервер и программа работают, не поднят контейнер интерфейса: \`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d frontend\` в /opt/gsho-costing (D-213)." ;;
+          esac
           if [ -z "$num" ]; then
             gh issue create -R "$GITHUB_REPOSITORY" -t "$TITLE" -b "Проверка $now: $URL не отвечает (${{ steps.probe.outputs.detail }}, 3 попытки за минуту).
 
-          Что проверить: сервер 217.198.9.112 включён; \`docker compose ps\` в /opt/gsho-costing; журнал \`docker compose logs --tail 100 backend caddy\`.
+          $hint
+Что проверить: сервер 217.198.9.112 включён; \`docker compose ps\` в /opt/gsho-costing; журнал \`docker compose logs --tail 100 backend caddy\`.
           Задача закроется сама, когда система снова ответит."
           fi
           exit 1
