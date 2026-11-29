@@ -72,8 +72,9 @@ export default function ContractsBlock({ dealId, compact }: { dealId?: string; c
     api.get<Registry>(`/api/legal/contracts?${p}`).then(setReg).catch((e) => setMsg((e as Error).message));
   };
   useEffect(() => { load(); }, [f.q, f.status, f.direction, f.kind, f.flag, dealId]);
-  useEffect(() => { api.get<Catalog>("/api/legal/contracts/catalog").then(setCat).catch(() => undefined); }, []);
-  if (!reg || !cat) return <Loading card muted={false} msg={msg} />;
+  const loadCat = () => api.get<Catalog>("/api/legal/contracts/catalog").then(setCat).catch((e) => setMsg((e as Error).message));   // D-220: не молча
+  useEffect(() => { loadCat(); }, []);
+  if (!reg || !cat) return msg ? <ErrorState title="Не удалось загрузить договоры" hint={msg} onRetry={() => { setMsg(""); load(); loadCat(); }} /> : <Loading card />;
   const s = reg.summary;
   return (
     <div className="card">
