@@ -1,3 +1,4 @@
+import MachineArt from "../components/MachineArt";
 import AssembliesBlock from "../components/AssembliesBlock";
 import ApplicabilityQueue from "../components/ApplicabilityQueue";
 import { Crumbs, EntryGrid } from "../components/Levels";
@@ -83,7 +84,7 @@ export default function CatalogHub({ me }: { me: Me }) {
             <div className="card" style={{ position: "absolute", right: 0, top: "100%", zIndex: 20, width: 420, maxWidth: "calc(100vw - 20px)", maxHeight: 420, overflow: "auto", marginTop: 4, padding: 10, fontSize: 13 }}>
               {nothing && <div className="muted">Ничего не найдено</div>}
               {found.models.length > 0 && <><div className="muted" style={{ fontSize: 11, margin: "2px 0" }}>Оборудование ГШО</div>
-                {found.models.map((m) => <div key={m.id}><a href="#" onClick={(e) => { e.preventDefault(); pick("equipment", `&model=${m.id}`); }}><b>{m.title}</b></a> <span className="muted">{m.machine_type}</span>
+                {found.models.map((m) => <div key={m.id} className="cat-hit"><MachineArt type={m.machine_type} width={56} /><a href="#" onClick={(e) => { e.preventDefault(); pick("equipment", `&model=${m.id}`); }}><b>{m.title}</b></a> <span className="muted">{m.machine_type}</span>
                   {nv && m.match && m.match !== "модель" && <div className="cat-match">{m.match}</div>}</div>)}</>}
               {found.parts.length > 0 && partsReader && <><div className="muted" style={{ fontSize: 11, margin: "8px 0 2px" }}>Запасные части</div>
                 {found.parts.map((p) => <div key={p.id}><a href="#" onClick={(e) => { e.preventDefault(); pick("parts", `&part=${p.id}`); }}><b>{p.article}</b></a> {p.name_ru}{p.manufacturer && <span className="muted"> · {p.manufacturer}</span>}
