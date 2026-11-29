@@ -45,7 +45,7 @@ jobs:
             gh issue create -R "$GITHUB_REPOSITORY" -t "$TITLE" -b "Проверка $now: $URL не отвечает (${{ steps.probe.outputs.detail }}, 3 попытки за минуту).
 
           $hint
-Что проверить: сервер 217.198.9.112 включён; \`docker compose ps\` в /opt/gsho-costing; журнал \`docker compose logs --tail 100 backend caddy\`.
+          Что проверить: сервер 217.198.9.112 включён; \`docker compose ps\` в /opt/gsho-costing; журнал \`docker compose logs --tail 100 backend caddy\`.
           Задача закроется сама, когда система снова ответит."
           fi
           exit 1
