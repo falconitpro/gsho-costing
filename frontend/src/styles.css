@@ -1279,6 +1279,38 @@ a.lv-stat:hover { background: var(--accent-soft); }
 .ui-new .app-topbar .top-row { min-height: var(--nv-topbar-h); gap: 12px; }
 .app-topbar-title { flex: 1 1 auto; min-width: 0; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .app-topbar .account { flex: none; }
+/* D-217: уведомления в новом виде — уровни и сводка */
+.nc { position: relative; }
+.nc-trigger { position: relative; font-size: 16px; line-height: 1; }
+.nc-badge { position: absolute; top: -4px; right: -2px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--muted);
+  color: var(--nv-surface); font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
+.nc-trigger.urgent .nc-badge { background: var(--accent); }
+.nc-panel { position: absolute; right: 0; top: 110%; width: 400px; max-width: 92vw; max-height: 75vh; display: flex; flex-direction: column;
+  background: var(--nv-surface); border: 1px solid var(--line); border-radius: var(--nv-radius); box-shadow: 0 12px 32px rgba(0, 0, 0, .14); z-index: 30; }
+.nc-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.nc-readall { margin-left: auto; font-size: 12px; }
+.linkbtn { border: 0; background: none; padding: 0; color: var(--info); cursor: pointer; font: inherit; text-decoration: underline; }
+.nc-head, .nc-tabs, .nc-digest { flex: none; }
+.nc-tabs { margin: 8px 14px; display: flex; }
+.nc-tabs button { flex: 1; }
+.nc-list { min-height: 0; }
+.nc-list { overflow-y: auto; flex: 1 1 auto; }
+.nc-empty { padding: 14px; color: var(--muted); font-size: 13px; }
+.nc-item { padding: 9px 14px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; background: var(--accent-soft); }
+.nc-item.read { background: var(--nv-surface); }
+.nc-item.link { cursor: pointer; }
+.nc-item.link:hover, .nc-item.link:focus-visible { background: var(--nv-row-hover); outline: none; }
+.nc-item.lv-urgent:not(.read) { border-left-color: var(--bad); background: var(--bad-bg); }
+.nc-meta { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+.nc-text { font-size: 13px; font-weight: 600; margin-top: 2px; }
+.nc-item.read .nc-text { font-weight: 400; }
+.nc-pill { display: inline-block; padding: 0 6px; border-radius: 9px; font-size: 11px; font-weight: 700; line-height: 18px; }
+.nc-pill.urgent { background: var(--bad); color: var(--nv-surface); }
+.nc-digest { display: flex; gap: 8px; align-items: flex-start; padding: 10px 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); cursor: pointer; }
+.nc-digest input { margin-top: 2px; }
+@media (max-width: 760px) {
+  .nc-panel { position: fixed; left: 8px; right: 8px; top: 60px; width: auto; max-width: none; }
+}
 /* D-214: общий поиск (Ctrl+K) */
 .gs-open { flex: none; display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px;
   background: var(--nv-surface); color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; min-width: 200px; }

@@ -1,0 +1,103 @@
+import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { api, fmtDate } from "../api";
+import { confirmLeave } from "../unsaved";
+
+/** D-217: уведомления в новом виде. Значок считает то, что требует действия (D-101); если среди них есть срочные — значок красный
+ *  и срочные идут первыми с меткой «Срочно». «К сведению» — отдельная вкладка. Внизу — дневная сводка на почту (включает сам сотрудник). */
+type Level = "urgent" | "action" | "info";
+type Item = { id: string; at: string | null; event_title: string; text: string; deal_id: string | null; deal_number: string; url?: string | null; read: boolean; level?: Level };
+type Kind = "action" | "info";
+type Counts = { unread: number; info?: number; urgent?: number };
+
+export default function NotificationCenter() {
+  const [c, setC] = useState<Counts>({ unread: 0 });
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<Item[] | null>(null);
+  const [kind, setKind] = useState<Kind>("action");
+  const [err, setErr] = useState("");
+  const [digest, setDigest] = useState<{ digest: boolean; digest_hour: number; email: string } | null>(null);
+  const nav = useNavigate();
+  const box = useRef<HTMLDivElement>(null);
+  const poll = () => api.bg<Counts>("/api/notifications/unread-count").then(setC).catch(() => undefined);
+  useEffect(() => { poll(); const t = setInterval(poll, 60000); return () => clearInterval(t); }, []);
+  const load = () => {
+    setErr("");
+    api.get<{ unread: number; info_unread?: number; urgent_unread?: number; items: Item[] }>(`/api/notifications?kind=${kind}&limit=100`)
+      .then((r) => { setItems(r.items); setC({ unread: r.unread, info: r.info_unread, urgent: r.urgent_unread }); })
+      .catch((x) => setErr((x as Error).message));
+  };
+  useEffect(() => {
+    if (!open) return;
+    setItems(null);
+    load();
+    const close = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", esc); };
+  }, [open, kind]);
+  useEffect(() => { if (open && !digest) api.get<NonNullable<typeof digest>>("/api/notifications/settings").then(setDigest).catch(() => undefined); }, [open]);
+
+  const read = (ids?: string[]) => {
+    const list = ids || (items || []).filter((x) => !x.read).map((x) => x.id);
+    if (!list.length) return;
+    api.post<Counts>("/api/notifications/read", { ids: list }).then((r) => {
+      setC(r); setItems((items || []).map((x) => (list.includes(x.id) ? { ...x, read: true } : x))); }).catch(() => undefined);
+  };
+  const go = async (x: Item) => {
+    if (!x.read) read([x.id]);
+    const to = x.deal_id ? `/deals/${x.deal_id}` : x.url;
+    if (!to) return;
+    setOpen(false);
+    if (await confirmLeave()) nav(to);
+  };
+  const toggleDigest = (on: boolean) => api.put<NonNullable<typeof digest>>("/api/notifications/settings", { digest: on }).then(setDigest).catch(() => undefined);
+  const when = (iso: string | null) => (iso ? `${fmtDate(iso)} ${iso.slice(11, 16)}` : "");
+  const urgent = c.urgent || 0;
+  return (
+    <div ref={box} className="nc">
+      <button type="button" className={`hm-trigger nc-trigger${urgent ? " urgent" : ""}`} onClick={() => setOpen(!open)} aria-expanded={open}
+        title="Уведомления" aria-label={`Уведомления: ждут действия ${c.unread}${urgent ? `, срочных ${urgent}` : ""}`}>
+        <span aria-hidden="true">🔔</span>
+        {c.unread > 0 && <span className="nc-badge">{c.unread > 99 ? "99+" : c.unread}</span>}
+      </button>
+      {open && (
+        <div className="nc-panel" role="dialog" aria-label="Уведомления">
+          <div className="nc-head">
+            <b>Уведомления</b>
+            {urgent > 0 && <span className="nc-pill urgent">срочных: {urgent}</span>}
+            {(items || []).some((x) => !x.read) && <button type="button" className="linkbtn nc-readall" onClick={() => read()}>прочитать все</button>}
+          </div>
+          <div className="seg nc-tabs" role="tablist" aria-label="Вид уведомлений">
+            <button type="button" role="tab" aria-selected={kind === "action"} className={kind === "action" ? "on" : ""} onClick={() => setKind("action")}>Требуют действия{c.unread ? ` · ${c.unread}` : ""}</button>
+            <button type="button" role="tab" aria-selected={kind === "info"} className={kind === "info" ? "on" : ""} onClick={() => setKind("info")}>К сведению{c.info ? ` · ${c.info}` : ""}</button>
+          </div>
+          <div className="nc-list">
+            {err && <div className="nc-empty" role="alert">Не удалось загрузить уведомления. <button type="button" className="linkbtn" onClick={load}>Повторить</button></div>}
+            {!err && items === null && <div className="nc-empty st-loading" role="status" aria-busy="true">Загрузка…</div>}
+            {!err && items?.length === 0 && <div className="nc-empty">{kind === "action" ? "Ничего не ждёт вашего действия. Задачи — в «Мои задачи»." : "За 30 дней сведений нет."}</div>}
+            {items?.map((x) => {
+              const lv = x.level || (kind === "info" ? "info" : "action");
+              const clickable = !!(x.deal_id || x.url);
+              return (
+                <div key={x.id} className={`nc-item lv-${lv}${x.read ? " read" : ""}${clickable ? " link" : ""}`} role={clickable ? "button" : undefined} tabIndex={clickable ? 0 : undefined}
+                  onClick={() => go(x)} onKeyDown={(e) => { if (e.key === "Enter") go(x); }}>
+                  <div className="nc-meta">
+                    {lv === "urgent" && !x.read && <span className="nc-pill urgent">Срочно</span>}
+                    <span>{when(x.at)} · {x.event_title}{x.deal_number && ` · ${x.deal_number}`}</span>
+                  </div>
+                  <div className="nc-text">{x.text}</div>
+                </div>);
+            })}
+          </div>
+          {digest && (
+            <label className="nc-digest">
+              <input type="checkbox" checked={digest.digest} onChange={(e) => toggleDigest(e.target.checked)} />
+              <span>Сводка на почту каждый день в {digest.digest_hour}:00 МСК — что ждёт действия, срочное первым{digest.email ? ` (${digest.email})` : ""}</span>
+            </label>
+          )}
+        </div>)}
+    </div>
+  );
+}
