@@ -6,6 +6,7 @@ import { askConfirm, askPrompt } from "../components/Dialogs";
 import { Empty, ErrorState, Loading } from "../components/States";
 import { can, type Me } from "../types";
 import { setNewUi, useNewUiFlag } from "../uiMode";
+import { useUnsaved } from "../unsaved";
 
 /** D-192 (I-1): рабочее место сервиса — наряды, обращения, справочники. Только новый вид.
  *  Наряд меняется только событиями (D-191): каждое действие уходит с номером события и версией наряда,
@@ -435,6 +436,7 @@ function RequestForm({ refs, form, setForm, onDone }: { refs: Refs; form: typeof
     } catch (e) { setErr((e as Error).message); }
   };
   const dirty = form.description.trim() || form.client_id;
+  useUnsaved(dirty, "обращение");
   return (
     <div className="card sv-form">
       <h3>Новое обращение</h3>

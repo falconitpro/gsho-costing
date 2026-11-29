@@ -5,6 +5,7 @@ import LegalSaleWizard from "./LegalSaleWizard";
 import ContractsBlock from "./ContractsBlock";
 import { askConfirm, askPrompt } from "./Dialogs";
 import { Loading } from "./States";
+import { useUnsaved } from "../unsaved";
 
 // Юридический блок, этап 3: вкладка «Юридические документы» в сделке — пакеты (реестр), мастер закупочного пакета,
 // экран подтверждения договорного комплекта ЗИП, предпросмотр источников и проверки перед формированием.
@@ -39,6 +40,7 @@ function ZipSetEditor({ dealId, factoryId, onChanged }: { dealId: string; factor
   const [lines, setLines] = useState<ZipLine[]>([]);
   const [mode, setMode] = useState("included");
   const [dirty, setDirty] = useState(false);
+  useUnsaved(dirty, "набор ЗИП");
   const [msg, setMsg] = useState("");
   const load = () => api.get<ZipSet>(base).then((r) => { setZs(r); setLines(r.lines); setMode(r.pricing_mode); setDirty(false); }).catch((e) => setMsg((e as Error).message));
   useEffect(() => { load(); }, [factoryId]);

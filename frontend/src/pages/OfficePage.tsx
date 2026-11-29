@@ -8,6 +8,7 @@ import OfficeAi from "../components/OfficeAi";
 import OfficeGuide from "../components/OfficeGuide";
 import { Loading } from "../components/States";
 import MobileFilters from "../components/MobileFilters";
+import { confirmLeave, useFormGuard, useUnsaved } from "../unsaved";
 
 /** Канцелярия (D-128): журналы входящих и исходящих писем, приказов, распоряжений, служебных записок и внутренних документов.
  *  Регистрирует делопроизводитель (офис-менеджер) или ЗГД; исполнитель видит свои документы; подписантов ведёт ЗГД. */
@@ -91,9 +92,9 @@ export default function OfficePage({ me }: { me: Me }) {
       </div>
       {journal ? (
         <div className="tabs">
-          {TABS.map((t) => <button key={t.key} className={tab === t.key ? "active" : ""} onClick={() => { setTab(t.key); setDocId(""); setCreating(null); }}>{t.label}</button>)}
-          <button className={tab === "control" ? "active" : ""} onClick={() => { setTab("control"); setDocId(""); setCreating(null); }}>На контроле{counts.overdue ? ` · ${counts.overdue}` : ""}</button>
-          <button className={tab === "guide" ? "active" : ""} onClick={() => { setTab("guide"); setDocId(""); setCreating(null); }}>Как работать</button>
+          {TABS.map((t) => <button key={t.key} className={tab === t.key ? "active" : ""} onClick={async () => { if (!(await confirmLeave())) return; setTab(t.key); setDocId(""); setCreating(null); }}>{t.label}</button>)}
+          <button className={tab === "control" ? "active" : ""} onClick={async () => { if (!(await confirmLeave())) return; setTab("control"); setDocId(""); setCreating(null); }}>На контроле{counts.overdue ? ` · ${counts.overdue}` : ""}</button>
+          <button className={tab === "guide" ? "active" : ""} onClick={async () => { if (!(await confirmLeave())) return; setTab("guide"); setDocId(""); setCreating(null); }}>Как работать</button>
           {meta.can_signers && <button className={tab === "signers" ? "active" : ""} onClick={() => { setTab("signers"); setDocId(""); }}>Подписанты и схемы согласования</button>}
         </div>
       ) : <div className="muted">Документы, где вы исполнитель или автор. Журналы ведёт делопроизводитель. <a href="#" onClick={(e) => { e.preventDefault(); setTab(tab === "guide" ? "in" : "guide"); }}>{tab === "guide" ? "К документам" : "Как работать"}</a></div>}
@@ -147,6 +148,7 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
     letter_type: kind === "in" ? "request" : "", channel: "", tracking: "", subject: "", summary: "", body: "", counterparty: "", contact: "", address: "",
     sender_number: "", sender_date: "", received_on: new Date().toISOString().slice(0, 10), due_on: "", executor_id: "", reviewer_id: gd?.id || "",
     route: kind === "in" ? "review" : "", deal: "", deal_section: "sale", pages: "", attachments_count: "", note: "" });
+  useFormGuard(f, "новый документ");
   const [flags, setFlags] = useState({ urgent: false, confidential: kind === "order" && f.category === "hr", needs_reply: true });
   const [scan, setScan] = useState<File | null>(null);
   const [extra, setExtra] = useState<File[]>([]);
@@ -386,6 +388,7 @@ function ResolutionForm({ d, meta, onDone }: { d: Doc; meta: Meta; onDone: (d: D
   const [co, setCo] = useState<string[]>([]);
   const [due, setDue] = useState(d.due_on || "");
   const [text, setText] = useState("");
+  useUnsaved(text.trim(), "резолюция");
   return (
     <div className="office-form office-box">
       <b>{d.is_reviewer ? "Ваша резолюция" : "Резолюция"}</b>
@@ -492,6 +495,7 @@ function Comments({ d, onDone }: { d: Doc; onDone: (d: Doc) => void }) {
 function NewReply({ parent, meta, onDone, onCancel }: { parent: Doc; meta: Meta; onDone: (d: Doc) => void; onCancel: () => void }) {
   const [subject, setSubject] = useState(`Ответ на ${parent.sender_number ? `исх. № ${parent.sender_number}` : parent.number}${parent.subject ? ` — ${parent.subject}` : ""}`);
   const [body, setBody] = useState("");
+  useUnsaved(body.trim(), "ответ");
   return (
     <div className="office-form">
       <label>Тема<input value={subject} onChange={(e) => setSubject(e.target.value)} /></label>

@@ -3,6 +3,7 @@ import { api } from "../api";
 import { UndoButton, useUndoHistory } from "../undo";
 import { addBlock, blockOf, blockRange, insertAfter, moveBlock, moveRow, removeBlock, renameBlock, renumber } from "../rowOps";
 import { askConfirm, askPrompt } from "./Dialogs";
+import { useUnsaved } from "../unsaved";
 
 export type TplRow = { id?: string; no: number; code: string; name_ru: string; name_zh: string; unit: string; required: boolean; section: string; _k?: string };
 type Parsed = { rows: TplRow[]; blocks: number; warnings: string[]; sheet: string };
@@ -38,10 +39,7 @@ export default function TemplateEditor({ editor, types, onTypesChanged }: { edit
   }).catch((e) => setMsg({ ok: false, text: e.message }));
   useEffect(() => { load(typeId); }, [typeId]);
   useEffect(() => { if (focusKey) { inputs.current[focusKey]?.focus(); setFocusKey(null); } }, [focusKey, rows]);
-  useEffect(() => {   // уход со страницы с несохранёнными правками
-    const h = (e: BeforeUnloadEvent) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } };
-    window.addEventListener("beforeunload", h); return () => window.removeEventListener("beforeunload", h);
-  }, [dirty]);
+  useUnsaved(dirty, "шаблон");   // уход со страницы с несохранёнными правками (D-215)
 
   const pickType = async (id: string) => { if (dirty && !(await askConfirm("Есть несохранённые правки шаблона. Перейти без сохранения?"))) return; setTypeId(id); };
   const upd = (i: number, patch: Partial<TplRow>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));

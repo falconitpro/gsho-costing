@@ -1,5 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import "./unsaved";   // D-215: до App — слушатель «Назад» должен стоять раньше маршрутизатора
 import App from "./App";
 import PublicQuotePage from "./pages/PublicQuotePage";
 import "./styles.css";

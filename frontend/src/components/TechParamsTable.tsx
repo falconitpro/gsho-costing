@@ -7,6 +7,7 @@ import { UndoButton, useUndoHistory } from "../undo";
 import type { Position, TechParamRow } from "../types";
 import { addBlock, insertAfter, moveRow, renumber } from "../rowOps";
 import { askPrompt } from "./Dialogs";
+import { useUnsaved } from "../unsaved";
 
 type Preview = { sheets: { name: string; rows: unknown[][]; total_rows: number; mapping: { header_row: number; first_row: number; columns: Record<string, number>; source?: string } }[];
   columns: { key: string; title: string }[] };
@@ -34,6 +35,7 @@ export default function TechParamsTable({ dealId, position, canEdit, canDelete =
   const [rows, setRows] = useState<TechParamRow[]>([]);
   const [missing, setMissing] = useState<string[]>([]);
   const [dirty, setDirty] = useState(false);
+  useUnsaved(dirty, "технические параметры");
   const [err, setErr] = useState("");
   const [msg, setMsg] = useState("");
   const [wizard, setWizard] = useState<"requirements" | "factory_answer" | null>(null);

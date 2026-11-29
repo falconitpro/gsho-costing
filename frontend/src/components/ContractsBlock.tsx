@@ -9,6 +9,7 @@ import { Loading } from "./States";
 import MobileFilters from "./MobileFilters";
 import { useTableLabels } from "./useTableLabels";
 import { useNewUiFlag } from "../uiMode";
+import { useUnsaved } from "../unsaved";
 
 // Реестр договоров (юридический блок, этап 1): договоры с клиентами, поставщиками, подрядчиками и прочие.
 // По каждому договору обязательны условия оплаты «сколько — через сколько дней — после какого события»; неустойки — для потока и претензий.
@@ -177,6 +178,7 @@ function ContractCard({ id, cat, onClose, onOpen }: { id: string; cat: Catalog; 
   const load = () => api.get<Full>(`/api/legal/contracts/${id}`).then((x) => { setC(x); setDraft({}); }).catch((e) => setErr([(e as Error).message]));
   useEffect(() => { load(); setTab("main"); }, [id]);
   const v = useMemo(() => (c ? { ...c, ...draft } as Full : null), [c, draft]);
+  useUnsaved(Object.keys(draft).length > 0, "договор");
   if (!c || !v) return <Modal title="Договор" onClose={onClose}><div className="poa-body">{err.join("; ") || "Загрузка…"}</div></Modal>;
   const ro = (!c.can_edit || c.locked) && !fix;
   const set = (p: Partial<Full>) => setDraft({ ...draft, ...p });

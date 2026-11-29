@@ -5,6 +5,7 @@ import { EVENT_TITLES, type PaymentLine, type Variant } from "../types";
 import CompetitorsTab from "./CompetitorsTab";
 import { STATUS_TITLES } from "../types";
 import KpRevisions from "./KpRevisions";
+import { useUnsaved } from "../unsaved";
 
 // Торги (D-074): шаги снижения цены и изменения условий после КП, данные для решения, КП на каждом шаге, конкуренты, аналитика.
 // Видят и меняют только КД и ЗГД.
@@ -77,6 +78,7 @@ export default function NegotiationTab({ dealId, variants, onChanged }: { dealId
     reason, comment, show_discount: showDisc,
   }), [inp, terms, termsOn, reason, comment, showDisc]);
   const dirty = Object.keys(body.prices).length > 0 || termsOn;
+  useUnsaved(dirty, "переговоры");
   // живой пересчёт: через полсекунды после ввода
   useEffect(() => {
     window.clearTimeout(timer.current);
