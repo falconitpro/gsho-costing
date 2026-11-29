@@ -10,6 +10,7 @@ import { useEffect, useState } from "react";
 import BrandLogo, { BrandImg } from "./components/BrandLogo";
 import FloatingScrollbar from "./components/FloatingScrollbar";
 import NotificationBell from "./components/NotificationBell";
+import GlobalSearch from "./components/GlobalSearch";
 import InfoBar from "./components/InfoBar";
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import { api, setDevUser } from "./api";
@@ -222,6 +223,7 @@ export default function App() {
                 <button type="button" className="app-burger" aria-label="Меню разделов" aria-expanded={drawer} onClick={() => setDrawer(true)}>☰</button>
                 <BrandLogo variant="full-light" placement="topbar" />
                 <SectionTitle me={me} />
+                {me && <GlobalSearch />}
                 {accountBlock}
               </div>
             </header>
