@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { api, ApiError } from "../api";
 import OffboardDialog from "../components/OffboardDialog";
 import SecurityModal from "../components/SecurityModal";
+import { ErrorState, Loading } from "../components/States";
 
 /** «Настройки → Пересмотр прав» (docs/operations/10, 04 §6, 13 §10): ежеквартальная проверка прав каждого сотрудника.
  *  Решения: оставить / изменено (права уже изменены — разница фиксируется) / отключить (единая операция) / пропуск по решению владельца. */
@@ -134,7 +135,7 @@ function CampaignView({ id, onBack }: { id: string; onBack: () => void }) {
   const [note, setNote] = useState("");
   const load = useCallback(async () => { try { setC(await api.get<Detail>(`/api/security/access-reviews/${id}`)); setErr(""); } catch (x) { setErr(errText(x)); } }, [id]);
   useEffect(() => { load(); }, [load]);
-  if (!c) return <div className="card">{err ? <div className="alert error">{err}</div> : <span className="muted">Загрузка…</span>}</div>;
+  if (!c) return err ? <ErrorState hint={err} onRetry={load} /> : <Loading card />;
   const p = c.progress;
   const items = c.items.filter((i) => !onlyPending || i.decision === "pending");
   async function close() {

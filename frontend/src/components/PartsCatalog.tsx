@@ -134,7 +134,7 @@ function PartHistory({ id }: { id: string }) {
   useEffect(() => { setItems(null); setOpen(false); }, [id]);
   useEffect(() => { if (open) api.get<{ items: HistItem[] }>(`/api/parts/catalog/${id}/history`).then((r) => setItems(r.items)).catch(() => setItems([])); }, [open, id]);
   if (!open) return <button className="btn ghost" onClick={() => setOpen(true)}>Показать историю изменений</button>;
-  if (!items) return <p className="muted">Загрузка…</p>;
+  if (!items) return <Loading p />;
   if (!items.length) return <p className="muted">Изменений пока нет.</p>;
   return (
     <ul className="pc-hist">{items.map((h) => (

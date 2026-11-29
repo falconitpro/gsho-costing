@@ -2,6 +2,7 @@ import { Fragment, useEffect, useState } from "react";
 import { api, fmtDate, fmtRub } from "../api";
 import type { Variant } from "../types";
 import { askConfirm } from "./Dialogs";
+import { ErrorState, Loading } from "./States";
 
 type Offer = {
   id: string; variant_id: string | null; competitor_id: string | null; competitor: string; on: string; equipment: string; qty: number;
@@ -33,7 +34,7 @@ export default function CompetitorsTab({ dealId, variants }: { dealId: string; v
 
   const load = () => api.get<Data>(`/api/deals/${dealId}/competitors`).then((d) => { setData(d); setErr(""); }).catch((e) => setErr(e.message));
   useEffect(() => { load(); }, [dealId]);
-  if (!data) return <div className="card">{err ? <div className="alert error">{err}</div> : "Загрузка…"}</div>;
+  if (!data) return err ? <ErrorState hint={err} onRetry={load} /> : <Loading card />;
 
   const vat = Number(form.vat_pct || data.vat_pct);
   const amt = Number(String(form.amount).replace(",", "."));

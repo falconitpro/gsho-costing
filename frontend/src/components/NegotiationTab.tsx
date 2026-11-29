@@ -6,6 +6,7 @@ import CompetitorsTab from "./CompetitorsTab";
 import { STATUS_TITLES } from "../types";
 import KpRevisions from "./KpRevisions";
 import { useUnsaved } from "../unsaved";
+import { ErrorState, Loading } from "./States";
 
 // Торги (D-074): шаги снижения цены и изменения условий после КП, данные для решения, КП на каждом шаге, конкуренты, аналитика.
 // Видят и меняют только КД и ЗГД.
@@ -89,7 +90,7 @@ export default function NegotiationTab({ dealId, variants, onChanged }: { dealId
     return () => window.clearTimeout(timer.current);
   }, [JSON.stringify(body.prices), JSON.stringify(body.terms)]);
 
-  if (!d) return <div className="card">{err ? <div className="alert error">{err}</div> : "Загрузка…"}</div>;
+  if (!d) return err ? <ErrorState hint={err} onRetry={load} /> : <Loading card />;
   if (!d.ready) return <div className="card"><p className="muted" style={{ margin: 0 }}>{d.message}</p></div>;
 
   async function fix(force = false) {

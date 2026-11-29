@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, fmtDate } from "../api";
 import { askConfirm } from "./Dialogs";
+import { Loading } from "./States";
 
 type Row = { id: string; source: string; kind: string; message: string; where: string; trace: string; count: number; users: string[]; request_id: string;
   release: string; first_seen: string | null; last_seen: string | null; resolved_at: string | null; resolved_by: string };
@@ -57,7 +58,7 @@ export default function AppErrorsPage() {
         <span className="muted" style={{ fontSize: 12 }}>Ошибки сервера и страниц у сотрудников. Без содержимого запросов и файлов. Новая ошибка — уведомление администратору и ЗГД.</span>
       </div>
       {err && <div className="alert error">{err}</div>}
-      {!rows ? <div className="muted" style={{ marginTop: 10 }}>Загрузка…</div>
+      {!rows ? (err ? null : <Loading />)
         : rows.length === 0 ? <div className="muted" style={{ marginTop: 10 }}>{status === "open" ? "Открытых ошибок нет." : "Исправленных ошибок пока нет."}</div>
         : <table style={{ marginTop: 10 }}>
             <thead><tr><th>Последний раз</th><th>Где</th><th>Ошибка</th><th className="num">Раз</th><th>У кого</th><th /></tr></thead>

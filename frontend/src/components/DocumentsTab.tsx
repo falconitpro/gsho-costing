@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, fmtDate } from "../api";
 import type { Deal, Me } from "../types";
 import { askConfirm } from "./Dialogs";
+import { ErrorState, Loading } from "./States";
 
 type Doc = { id: string; category: string; category_title: string; legal: boolean; file_name: string; comment: string; size?: number; url: string;
   uploaded_by: string; uploaded_at: string | null; uploaded_by_id: string };
@@ -29,7 +30,7 @@ export default function DocumentsTab({ deal, me, onChanged }: { deal: Deal; me: 
     setCategory((c) => c || Object.keys(r.can_upload_client ? r.client_categories : r.legal_categories)[0] || "");
   }).catch((e) => setErr(e.message));
   useEffect(() => { load(); }, [deal.id, me.id]);
-  if (!d) return <div className="card">{err ? <div className="alert error">{err}</div> : "Загрузка…"}</div>;
+  if (!d) return err ? <ErrorState hint={err} onRetry={load} /> : <Loading card />;
 
   const cats: Record<string, string> = { ...(d.can_upload_client ? d.client_categories : {}), ...(d.can_upload_legal ? d.legal_categories : {}) };
   const isAdminLike = me.roles.some((r) => ["cd", "gd"].includes(r.code));

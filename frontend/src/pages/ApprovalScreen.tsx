@@ -6,6 +6,7 @@ import CashflowChart from "../components/CashflowChart";
 import PaymentTermsEditor from "../components/PaymentTermsEditor";
 import ProductionTermBlock from "../components/ProductionTermBlock";
 import { useNavigate } from "react-router-dom";
+import { ErrorState, Loading } from "../components/States";
 
 const SCEN = [["pessimistic", "Пессимистичный"], ["base", "Базовый"], ["optimistic", "Оптимистичный"]] as const;
 
@@ -83,7 +84,7 @@ export default function ApprovalScreen({ deal, me, reload }: { deal: Deal; me: M
   }
 
   if (err && !calc) return <div className="alert warn">{err}</div>;
-  if (!calc || !scen) return <div className="muted">Загрузка расчёта…</div>;
+  if (!calc || !scen) return err ? <ErrorState title="Не удалось загрузить расчёт" hint={err} onRetry={load} /> : <Loading text="Загрузка расчёта…" />;
 
   const variant = (deal.variants || []).find((v) => v.id === vid);
   if (!variant) return <div className="muted">Нет предложений</div>;

@@ -4,6 +4,7 @@ import { DELIVERY_START, PRODUCTION_START, TERM_UNITS, type Position } from "../
 import { collectFields, cmpCode, type RfqFieldData } from "../components/Questionnaire";
 import { UndoButton, useUndoHistory } from "../undo";
 import { askPrompt } from "../components/Dialogs";
+import { ErrorState, Loading } from "../components/States";
 
 type Factory = { id: string; name: string; trademarks?: string[] };
 type Tree = { factory_id: string; factory: string; trademarks?: string[]; types: { machine_type: string; models: { id: string; model: string; trademark?: string; executions: { id: string; name: string; params: number }[] }[] }[] }[];
@@ -35,6 +36,8 @@ const CURRENCIES = ["CNY", "USD", "EUR", "RUB"];
 /** Ручной ввод позиции по всем полям опросника RFQ (не все обязательные) или правка импортированной. */
 export default function PositionForm({ dealId, position, initial, onDone, onCancel }: { dealId: string; position?: Position; initial?: { type: string; qty: string }; onDone: () => void; onCancel?: () => void }) {
   const [schema, setSchema] = useState<Schema | null>(null);
+  const [schemaErr, setSchemaErr] = useState("");
+  const loadSchema = () => { setSchemaErr(""); api.get<Schema>("/api/deals/rfq/template").then(setSchema).catch((e) => setSchemaErr((e as Error).message)); };
   const [factories, setFactories] = useState<Factory[]>([]);
   const [factoryId, setFactoryId] = useState(position?.factory_id || "");
   const [trademark, setTrademark] = useState(position?.trademark || "");
@@ -71,7 +74,7 @@ export default function PositionForm({ dealId, position, initial, onDone, onCanc
   const [factoryOpen, setFactoryOpen] = useState(!!(position && (position.factory_id || position.unit_price || position.model)));
 
   useEffect(() => {
-    api.get<Schema>("/api/deals/rfq/template").then(setSchema);
+    loadSchema();
     api.get<Factory[]>("/api/refs/factories").then(setFactories);
     api.get<Tree>("/api/catalog/tree").then(setTree).catch(() => setTree([]));
     api.get<string[]>("/api/refs/countries").then(setCountries).catch(() => setCountries([]));
@@ -285,7 +288,7 @@ export default function PositionForm({ dealId, position, initial, onDone, onCanc
     } finally { setBusy(false); }
   }
 
-  if (!schema) return <div className="card muted">Загрузка полей опросника…</div>;
+  if (!schema) return schemaErr ? <ErrorState title="Не удалось загрузить поля опросника" hint={schemaErr} onRetry={loadSchema} /> : <Loading card text="Загрузка полей опросника…" />;
 
   const mark = (k: string) => rq.create.includes(k) ? <span className="pf-req" title="обязательно при сохранении"> *</span>
     : rq.calc.includes(k) ? <span className="pf-calc" title="нужно перед отправкой на расчёт">для расчёта</span> : null;
@@ -431,7 +434,7 @@ export default function PositionForm({ dealId, position, initial, onDone, onCanc
         {!typeName ? <p className="muted pf-hint">Выберите тип техники в шапке — здесь откроется таблица характеристик по шаблону этого типа из каталога.</p> : (<>
           <p className="muted pf-hint">{tpl?.inherited ? "У этого типа пока нет своего шаблона — таблица по типовому. " : "Шаблон типа из каталога. "}
             Требования клиента — в колонку «Требование клиента», значения завода — из ответа завода (можно позже или импортом файла). Стрелки ↑ ↓ меняют порядок, «+» — своя строка ниже.</p>
-          {tpl === null ? <p className="muted">Загрузка шаблона…</p> : table(tBlocks, true)}
+          {tpl === null ? <Loading p text="Загрузка шаблона…" /> : table(tBlocks, true)}
         </>)}
       </section>
 
