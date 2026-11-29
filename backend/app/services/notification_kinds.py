@@ -29,6 +29,18 @@ def is_action(ev: str) -> bool:
     return ev not in INFO_EVENTS
 
 
+# D-217: «срочно» — просрочка, сбой, угроза доступу или данным; показывается первым и выделяется. Остальные «требуют действия» — «важно».
+URGENT_EVENTS = frozenset({"task_overdue", "office_due", "parts_sla", "security_alert", "backup", "app_error",
+                           "hr_offboard", "hr_permit_expired", "support_unassigned_offboard"})
+
+
+def level(ev: str, text: str = "") -> str:
+    """urgent — срочно, action — важно (требует действия), info — к сведению. Поручение срочное, когда в тексте просрочка."""
+    if ev in URGENT_EVENTS or (ev == "assignment" and "просроч" in (text or "").lower()):
+        return "urgent"
+    return "action" if is_action(ev) else "info"
+
+
 def close_stage_notices(db: Session, deal_id: str) -> None:
     """Сделка перешла на другой этап (ушла в архив, удалена): уведомления прежнего этапа больше не ждут действия."""
     db.execute(update(NotificationLog).where(NotificationLog.deal_id == deal_id, NotificationLog.channel == "app", NotificationLog.read_at.is_(None),

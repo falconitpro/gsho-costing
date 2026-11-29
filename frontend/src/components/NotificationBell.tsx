@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, fmtDate } from "../api";
+import { useNewUiFlag } from "../uiMode";
+import NotificationCenter from "./NotificationCenter";
 
 // Уведомления «в системе»: значок с числом непрочитанных в шапке, список за 30 дней, отметка «прочитано».
 // D-101: значок считает только то, что требует действия; «Для сведения» — отдельная вкладка без счётчика на значке.
@@ -9,7 +11,13 @@ import { api, fmtDate } from "../api";
 type Item = { id: string; at: string | null; event_title: string; text: string; deal_id: string | null; deal_number: string; url?: string | null; read: boolean; action?: boolean };
 type Kind = "action" | "info";
 
+/** D-217: в новом виде — центр уведомлений с уровнями и сводкой на почту; прежний вид — без изменений. */
 export default function NotificationBell() {
+  const nv = useNewUiFlag();
+  return nv ? <NotificationCenter /> : <LegacyBell />;
+}
+
+function LegacyBell() {
   const [unread, setUnread] = useState(0);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<Item[]>([]);
