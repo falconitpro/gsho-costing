@@ -216,9 +216,10 @@ export default function LegalProfileBlock({ ownerKind, ownerId, title = "Юри�
   const load = () => api.get<Resp>(`/api/legal/profiles?owner_kind=${ownerKind}&owner_id=${ownerId}`).then((r) => { setData(r); if (open === null && r.items.length === 1) setOpen(r.items[0].id); })
     .catch((e) => { if ((e as { status?: number }).status === 403) setDenied(true); else setMsg((e as Error).message); });
   useEffect(() => { setOpen(null); load(); }, [ownerKind, ownerId]);
-  useEffect(() => { api.get<Dicts>("/api/legal/dictionaries").then(setDicts).catch(() => undefined); }, []);
+  const loadDicts = () => api.get<Dicts>("/api/legal/dictionaries").then(setDicts).catch((e) => setMsg((e as Error).message));   // D-220: не молча
+  useEffect(() => { loadDicts(); }, []);
   if (denied) return null;
-  if (!data || !dicts) return msg ? <ErrorState title="Не удалось загрузить юридический профиль" hint={msg} onRetry={() => { setMsg(""); load(); }} /> : <Loading card text="Загрузка юридического профиля…" />;
+  if (!data || !dicts) return msg ? <ErrorState title="Не удалось загрузить юридический профиль" hint={msg} onRetry={() => { setMsg(""); load(); loadDicts(); }} /> : <Loading card text="Загрузка юридического профиля…" />;
   return (
     <div className="card">
       <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>

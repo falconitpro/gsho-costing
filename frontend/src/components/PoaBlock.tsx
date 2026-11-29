@@ -4,7 +4,7 @@ import { useTableLabels } from "./useTableLabels";
 import { useNewUiFlag } from "../uiMode";
 import { api } from "../api";
 import { askConfirm } from "./Dialogs";
-import { Loading } from "./States";
+import { ErrorState, Loading } from "./States";
 
 // Доверенности компаний группы: реестр (статусы, сроки, истекающие), конструктор (представитель → вид и срок → полномочия → ограничения),
 // печать DOCX/PDF, копии и сканы, отзыв с уведомлением. Оформляют и отзывают юрист, ЗГД и ФД; остальным — реестр без паспортных данных.
@@ -42,12 +42,15 @@ export default function PoaBlock({ entityId, compact }: { entityId?: string; com
   const [creating, setCreating] = useState(false);
   const load = () => api.get<Registry>(`/api/legal/poa?entity_id=${entityId || ""}&status=${status}&q=${encodeURIComponent(q)}`).then(setReg).catch((e) => setMsg((e as Error).message));
   useEffect(() => { load(); }, [entityId, status, q]);
-  useEffect(() => { api.get<Catalog>("/api/legal/poa/catalog").then(setCat).catch(() => undefined); }, []);
+  const [catErr, setCatErr] = useState("");
+  const loadCat = () => { setCatErr(""); api.get<Catalog>("/api/legal/poa/catalog").then(setCat).catch((e) => setCatErr((e as Error).message)); };   // D-220
+  useEffect(() => { loadCat(); }, []);
   const reload = (p?: Poa) => { load(); if (p) setOpen(p); };
-  if (!reg) return <Loading card muted={false} msg={msg} />;
+  if (!reg) return msg ? <ErrorState title="Не удалось загрузить доверенности" hint={msg} onRetry={() => { setMsg(""); load(); }} /> : <Loading card />;
   const s = reg.summary;
   return (
     <div className="card">
+      {catErr && <ErrorState title="Не загрузился справочник доверенностей — создание и карточка недоступны" hint={catErr} onRetry={loadCat} />}
       <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
         <div>
           <b>Доверенности{entityId ? "" : " компаний группы"}</b>

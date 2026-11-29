@@ -27,9 +27,16 @@ const size = (b: number) => (b < 1024 ? `${b} Б` : b < 1048576 ? `${Math.round(
 const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
 
 function useMeta() {
+  return useMetaState()[0];
+}
+
+/** D-220: справочник поддержки с ошибкой и повтором — без него карточка обращения не открывается. */
+function useMetaState(): [Meta | null, string, () => void] {
   const [m, setM] = useState<Meta | null>(null);
-  useEffect(() => { api.get<Meta>("/api/support/meta").then(setM).catch(() => undefined); }, []);
-  return m;
+  const [err, setErr] = useState("");
+  const load = () => { setErr(""); api.get<Meta>("/api/support/meta").then(setM).catch((e) => setErr(errText(e))); };
+  useEffect(load, []);
+  return [m, err, load];
 }
 
 function clientInfo() {
@@ -218,7 +225,7 @@ function Composer({ t, meta, onSent }: { t: Full; meta: Meta; onSent: (x: Full) 
 const ACTION_TITLES: Record<string, string> = { start: "Взять в работу", wait: "Запросить данные у автора", resolve: "Отметить решённым", reopen: "Проблема осталась", close: "Закрыть обращение" };
 
 export function TicketView({ id, admin = false, onBack }: { id: string; admin?: boolean; onBack: () => void }) {
-  const meta = useMeta();
+  const [meta, metaErr, reloadMeta] = useMetaState();
   const loc = useLocation();
   const created = new URLSearchParams(loc.search).get("created");
   const [t, setT] = useState<Full | null>(null);
@@ -230,7 +237,7 @@ export function TicketView({ id, admin = false, onBack }: { id: string; admin?: 
     setT(x); setErr(""); window.dispatchEvent(new CustomEvent("gsho:support-read"));   // открыто — отметка на кнопке «Поддержка» обновится сразу
   }).catch((x) => setErr(errText(x))), [id]);
   useEffect(() => { load(); }, [load]);
-  if (!t || !meta) return err ? <><ErrorState hint={err} onRetry={() => { setErr(""); load(); }} /><button className="btn ghost" onClick={onBack}>← Назад</button></> : <Loading card />;
+  if (!t || !meta) return err || metaErr ? <><ErrorState hint={err || metaErr} onRetry={() => { setErr(""); load(); reloadMeta(); }} /><button className="btn ghost" onClick={onBack}>← Назад</button></> : <Loading card />;
   async function doAct(action: string, body = "") {
     setErr("");
     try { const x = await api.post<Full>(`/api/support/tickets/${id}/transition`, { action, body }); setT(x); setAct(null); setActBody(""); } catch (x) { setErr(errText(x)); }
