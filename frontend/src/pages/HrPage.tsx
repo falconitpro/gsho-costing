@@ -8,6 +8,7 @@ import OffboardDialog from "../components/OffboardDialog";
 import PeoplePick from "../components/PeoplePick";
 import { can, type Me } from "../types";
 import { setNewUi, useNewUiFlag } from "../uiMode";
+import { useFormGuard, useUnsaved } from "../unsaved";
 
 /** D-205 (L1): блок «Персонал» — сотрудники, оргструктура, должности, штатное расписание. Только новый вид.
  *  Кадровые изменения — события с датой действия: история не переписывается, ошибочное событие отменяется с причиной.
@@ -167,6 +168,7 @@ const hireOk = (f: Hire) => !!f.employer_id && !!f.start_date && (!!f.staff_slot
 function HireForm({ employers, onDone, employeeId }: { employers: Employer[]; onDone: (id?: string) => void; employeeId?: string }) {
   const [p, setP] = useState({ last_name: "", first_name: "", middle_name: "" });
   const [f, setF] = useState<Hire>({ employer_id: employers.length ? mainEmployer(employers) : "", kind: "main", start_date: today(), staff_slot_id: "", department_id: "", position_id: "", rate: "1", external_id: "", comment: "" });
+  useFormGuard(f, "приём");
   const [msg, setMsg] = useState("");
   const save = async () => {
     try {
@@ -295,6 +297,7 @@ function UserLink({ e, onSaved }: { e: Employee; onSaved: (e: Employee) => void 
 function EventForm({ m, kind, onDone }: { m: Employment; kind: string; onDone: (e?: Employee) => void }) {
   const { depts, pos, slots } = useRefs(m.employer_id);
   const [f, setF] = useState({ effective_from: today(), effective_to: "", staff_slot_id: "", department_id: "", position_id: "", rate: String(m.assignment.rate ?? 1), reason: "", comment: "" });
+  useFormGuard(f, "кадровое событие");
   const [msg, setMsg] = useState("");
   const dn = (id: string) => depts.find((d) => d.id === id)?.name || "";
   const pn = (id: string) => pos.find((p) => p.id === id)?.name || "";
@@ -412,6 +415,7 @@ function Slots({ me, employers }: { me: Me; employers: Employer[] }) {
   const { depts, pos } = useRefs(emp);
   const [rows, setRows] = useState<Slot[] | null>(null);
   const [f, setF] = useState<{ department_id: string; position_id: string; fte: string; work_location: string; valid_from: string } | null>(null);
+  useFormGuard(f, "штатная единица");
   const [chg, setChg] = useState<{ s: Slot; valid_from: string; fte: string; work_location: string } | null>(null);
   const [msg, setMsg] = useState("");
   const edit = can(me, "hr_core", 2);
@@ -550,6 +554,7 @@ const P_GROUPS: [string, [string, string, string?][]][] = [
 function PersonalTab({ e, me }: { e: Employee; me: Me }) {
   const [d, setD] = useState<{ data: Personal; filled: string[]; updated_by: string; updated_at: string | null; warnings: string[] } | null>(null);
   const [f, setF] = useState<Personal | null>(null);
+  useUnsaved(f !== null, "личные данные");
   const [msg, setMsg] = useState("");
   const edit = can(me, "hr_personal", 2);
   useEffect(() => { api.get<NonNullable<typeof d>>(`/api/hr/employees/${e.id}/personal`).then((r) => { setD(r); }).catch((x) => setMsg((x as Error).message)); }, [e.id]);
@@ -665,6 +670,7 @@ function PayTab({ e, me }: { e: Employee; me: Me }) {
 function PayForm({ m, kind, onDone }: { m: Employment; kind: string; onDone: (r?: { current: Record<string, PayCur>; records: PayRec[] }) => void }) {
   const [f, setF] = useState({ effective_from: today() < m.start_date ? m.start_date : today(), effective_to: "", amount: "", currency: "RUB", period: "month", name: "", percent: "",
     bank_name: "", bik: "", account: "", card: "", comment: "" });
+  useFormGuard(f, "оплата труда");
   const [msg, setMsg] = useState("");
   const save = async () => {
     const b: Record<string, unknown> = { kind, effective_from: f.effective_from, effective_to: f.effective_to || null, comment: f.comment };
@@ -717,6 +723,7 @@ function DocsTab({ e }: { e: Employee }) {
   const [d, setD] = useState<{ items: HDoc[]; hidden: number } | null>(null);
   const [all, setAll] = useState(false);
   const [f, setF] = useState({ kind: "", number: "", issued_on: "", valid_until: "", comment: "" });
+  useFormGuard(f, "документ сотрудника");
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
@@ -795,6 +802,7 @@ function AdmTab({ e, me }: { e: Employee; me: Me }) {
   const { kinds } = useAdmKinds();
   const [d, setD] = useState<{ items: Adm[]; has_login: boolean } | null>(null);
   const [f, setF] = useState<{ permit_code: string; number: string; issued_on: string; valid_until: string; result: string; comment: string } | null>(null);
+  useFormGuard(f, "допуск");
   const [msg, setMsg] = useState("");
   const edit = can(me, "hr_core", 2);
   const load = () => api.get<NonNullable<typeof d>>(`/api/hr/employees/${e.id}/admissions`).then(setD).catch((x) => setMsg((x as Error).message));
@@ -967,6 +975,7 @@ type OrderTpl = { kind: string; prefill: Record<string, string>; signers: { id: 
 function OrderForm({ ev, onDone }: { ev: Ev; onDone: (o?: HrOrder) => void }) {
   const [tpl, setTpl] = useState<OrderTpl | null>(null);
   const [f, setF] = useState<Record<string, string>>({});
+  useFormGuard(tpl ? f : null, "приказ");   // до загрузки шаблона форма ещё не открыта
   const [viewers, setViewers] = useState<string[]>([]);
   const [approvers, setApprovers] = useState<string[]>([]);
   const [acks, setAcks] = useState<string[]>([]);

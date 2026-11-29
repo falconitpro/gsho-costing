@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
+import { confirmLeave } from "../unsaved";
 
 /** D-214: общий поиск (Ctrl+K / ⌘K или кнопка в шапке нового вида). Права проверяет сервер — здесь только показ и переход. */
 type Item = { id: string; title: string; sub: string; url: string };
@@ -54,7 +55,7 @@ export default function GlobalSearch() {
 
   const flat = groups.flatMap((g) => g.items);
   const close = () => { setOpen(false); setQ(""); setGroups([]); };
-  const go = (it: Item) => { close(); nav(it.url); };
+  const go = async (it: Item) => { close(); if (await confirmLeave()) nav(it.url); };   // D-215: несохранённые правки
 
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") { e.preventDefault(); close(); }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { useUnsaved } from "../unsaved";
 
 // Наборы реквизитов клиента для договоров: юрлицо/филиал, банк, адреса, подписант. Один — по умолчанию.
 // Подтягиваются в блок «Реквизиты контракта» сделки автоматически (набор по умолчанию) или выбором вручную.
@@ -31,6 +32,7 @@ export default function ClientRequisites({ clientId, canEdit }: { clientId: stri
   const [fromCard, setFromCard] = useState<ReqSet | null>(null);
   const [edit, setEdit] = useState<number | null>(null);
   const [dirty, setDirty] = useState(false);
+  useUnsaved(dirty, "реквизиты");
   const [msg, setMsg] = useState("");
   const load = () => api.get<{ items: ReqSet[]; from_card: ReqSet }>(url).then((r) => { setItems(r.items); setFromCard(r.from_card); setDirty(false); setEdit(null); }).catch((e) => setMsg((e as Error).message));
   useEffect(() => { load(); }, [clientId]);

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, fmtDate } from "../api";
 import { askConfirm } from "./Dialogs";
+import { useUnsaved } from "../unsaved";
 
 // ЗИП позиции сделки и документы модели (руководства, чертежи, схемы, каталог запчастей) — в сделке и в каталоге.
 
@@ -13,6 +14,7 @@ export function ZipBlock({ dealId, positionId, canEdit }: { dealId: string; posi
   const base = `/api/deals/${dealId}/positions/${positionId}/zip`;
   const [rows, setRows] = useState<Zip[]>([]);
   const [dirty, setDirty] = useState(false);
+  useUnsaved(dirty, "ЗИП");
   const [msg, setMsg] = useState("");
   const load = () => api.get<{ items: Zip[] }>(base).then((r) => { setRows(r.items); setDirty(false); }).catch((e) => setMsg((e as Error).message));
   useEffect(() => { load(); }, [positionId]);

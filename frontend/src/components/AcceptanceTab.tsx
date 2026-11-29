@@ -2,6 +2,7 @@ import { useEffect, useState, type ChangeEvent } from "react";
 import { api, fmtDate } from "../api";
 import { askConfirm, askPrompt } from "./Dialogs";
 import { Loading } from "./States";
+import { useUnsaved } from "../unsaved";
 
 // Приёмка машин на заводе: по каждой машине — номера, чек-лист, испытания, фото и видео, замечания, решение и акт.
 
@@ -74,6 +75,7 @@ export default function AcceptanceTab({ dealId }: { dealId: string }) {
 function UnitCard({ base, u, data, onSaved }: { base: string; u: Unit; data: Data; onSaved: (m: string) => void }) {
   const [f, setF] = useState(u);
   const [dirty, setDirty] = useState(false);
+  useUnsaved(dirty, "приёмка");
   const [err, setErr] = useState("");
   const [dec, setDec] = useState({ decision: u.decision || "accepted", comment: u.comment || "" });
   const [act, setAct] = useState({ number: u.act?.number || "", on: u.act?.date || "", signed_factory_on: u.act?.signed_factory_on || "", signed_ours_on: u.act?.signed_ours_on || "" });

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, fmtDate } from "../api";
 import { askConfirm } from "./Dialogs";
+import { useUnsaved } from "../unsaved";
 
 // Юридический блок, этап 1: юридические профили контрагента (клиент / поставщик / компания группы) и банковские профили.
 // Один владелец — несколько профилей (головная организация, филиал); один по умолчанию. Правки — с историей; банк — статус и подтверждение.
@@ -77,6 +78,7 @@ function BankCard({ b, canEdit, canVerify, onSaved, onMsg }: { b: Bank; canEdit:
 function ProfileCard({ p, dicts, canEdit, canCheck, canVerify, canDelete, onSaved, onMsg, open, onToggle }: { p: Profile; dicts: Dicts; canEdit: boolean; canCheck: boolean; canVerify: boolean; canDelete: boolean; onSaved: () => void; onMsg: (m: string) => void; open: boolean; onToggle: () => void }) {
   const [f, setF] = useState<Profile>(p);
   const [dirty, setDirty] = useState(false);
+  useUnsaved(dirty, "юридический профиль");
   const [newBank, setNewBank] = useState<Partial<Bank> | null>(null);
   const [branches, setBranches] = useState<{ kpp: string; name: string; address: string }[]>([]);
   const fillByInn = (kpp = "") => api.post<{ profile: Profile; registry_status: string; branches: { kpp: string; name: string; address: string }[] }>(`/api/legal/profiles/${p.id}/fill-by-inn`, { inn: f.tax_number, kpp })
