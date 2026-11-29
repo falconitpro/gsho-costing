@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import { api } from "../api";
 import type { Me } from "../types";
-import { setNewUi } from "../uiMode";
+import { legacyAllowed, legacyUntilShort, setNewUi } from "../uiMode";
 import { isActive, navItems, type NavItem } from "./RoleNav";
 
 /** D-159 «Новый вид»: боковая панель — ВСЕ разделы роли (те же права, что у верхнего меню, источник один — navItems),
@@ -82,8 +82,8 @@ export default function SideNav({ me, collapsed, onCollapse, onNavigate }: { me:
       <div className="app-side-foot">
         <button type="button" className="app-side-btn app-collapse" onClick={() => onCollapse(!collapsed)} aria-pressed={collapsed} title={collapsed ? "Развернуть панель" : "Свернуть панель"}>
           <Icon k={collapsed ? "expand" : "collapse"} /><span className="app-nav-label">Свернуть панель</span></button>
-        <button type="button" className="app-side-btn" onClick={() => setNewUi(false)} title="Вернуть прежний вид">
-          <Icon k="back" /><span className="app-nav-label">Прежний вид (временно)</span></button>
+        {legacyAllowed() && <button type="button" className="app-side-btn" onClick={() => setNewUi(false)} title="Вернуть прежний вид">
+          <Icon k="back" /><span className="app-nav-label">Прежний вид{legacyUntilShort() ? ` (до ${legacyUntilShort()})` : " (временно)"}</span></button>}
       </div>
     </>);
 }

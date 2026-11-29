@@ -8,6 +8,7 @@ import AccessPage from "./AccessPage";
 import AdminPage from "./AdminPage";
 import BackupStatusBlock from "../components/BackupStatusBlock";
 import AppErrorsPage from "../components/AppErrorsPage";
+import LegacyUiSettings from "../components/LegacyUiSettings";
 import SecuritySettingsPage from "./SecuritySettingsPage";
 import SecurityAdminPage from "./SecurityAdminPage";
 import AccessReviewPage from "./AccessReviewPage";
@@ -21,7 +22,7 @@ import { useAutoTableCards } from "../components/useTableLabels";
 // «Настройки» одним разделом: ставки и нормативы, сотрудники, уровни доступа, администрирование.
 // Доступ к каждому блоку — как и раньше (уровни доступа и администрирование — ЗГД / админ / ФД); блок виден только тем, кому он доступен.
 
-type Sec = "workplace" | "security" | "rates" | "team" | "access" | "admin" | "security_admin" | "access_review" | "security_audit" | "backup" | "app_errors";
+type Sec = "workplace" | "security" | "rates" | "team" | "access" | "admin" | "security_admin" | "access_review" | "security_audit" | "backup" | "app_errors" | "ui";
 
 const SEC_HINT: Record<Sec, string> = {
   workplace: "блоки главной страницы: порядок, видимость, обязательные по ролям",
@@ -35,13 +36,14 @@ const SEC_HINT: Record<Sec, string> = {
   security_audit: "журнал безопасности и предупреждения",
   backup: "состояние резервных копий",
   app_errors: "сбои сервера и страниц у сотрудников",
+  ui: "дата отключения прежнего вида и кто ещё в нём работает",
 };
 
 // Новый вид (G-01): секции сгруппированы по смыслу; состав и видимость секций — те же, что выше
 const GROUPS: [string, Sec[]][] = [
   ["Личное", ["workplace", "security"]],
   ["Команда и доступ", ["team", "access", "access_review", "security_admin"]],
-  ["Компания", ["rates", "admin"]],
+  ["Компания", ["rates", "admin", "ui"]],
   ["Контроль и надёжность", ["security_audit", "backup", "app_errors"]],
 ];
 
@@ -71,6 +73,7 @@ export default function SettingsHub({ me }: { me: Me }) {
     ["security_audit", "Журнал и предупреждения", perm("security_audit", 1)],
     ["backup", "Резервные копии", perm("backup_status", 1)],
     ["app_errors", "Ошибки системы", perm("security_audit", 1)],
+    ["ui", "Прежний вид", has("gd", "admin")],
   ];
   const visible = sections.filter(([, , ok]) => ok);
   const want = new URLSearchParams(loc.search).get("s") as Sec | null;
@@ -97,6 +100,7 @@ export default function SettingsHub({ me }: { me: Me }) {
       {cur === "access" && <AccessPage me={me} embedded />}
       {cur === "admin" && <AdminPage me={me} embedded />}
       {cur === "backup" && <BackupStatusBlock />}
+      {cur === "ui" && <LegacyUiSettings />}
       {cur === "app_errors" && <AppErrorsPage />}
       {cur === "security" && <SecuritySettingsPage me={me} onChanged={() => window.dispatchEvent(new CustomEvent("gsho:security-gate"))} />}
       {cur === "security_admin" && <SecurityAdminPage meId={me.id} />}

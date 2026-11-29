@@ -125,6 +125,9 @@ async def check_role(browser, user, title, mode, did):
 
 async def main():
     did = make_deal()
+    global VIEWS
+    if not api(MGR, "GET", "/api/auth/me").get("ui", {}).get("legacy_allowed", True):   # D-219: прежний вид отключён — проверять нечего
+        VIEWS = [v for v in VIEWS if v != "classic"] or ["new"]
     async with async_playwright() as p:
         browser = await p.chromium.launch(executable_path=CHROME, args=["--no-sandbox"]) if CHROME else await p.chromium.launch()
         for user, title in ROLES:

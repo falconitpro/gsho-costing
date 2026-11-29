@@ -1279,6 +1279,9 @@ a.lv-stat:hover { background: var(--accent-soft); }
 .ui-new .app-topbar .top-row { min-height: var(--nv-topbar-h); gap: 12px; }
 .app-topbar-title { flex: 1 1 auto; min-width: 0; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .app-topbar .account { flex: none; }
+/* D-219: прежний вид отключается */
+.legacy-banner { margin: 0; border-radius: 0; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.legacy-ctl { align-items: flex-end; gap: 8px; flex-wrap: wrap; }
 /* D-217: уведомления в новом виде — уровни и сводка */
 .nc { position: relative; }
 .nc-trigger { position: relative; font-size: 16px; line-height: 1; }
