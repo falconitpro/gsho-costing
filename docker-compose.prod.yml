@@ -8,6 +8,9 @@ services:
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com/}
     ports: !reset []     # наружу смотрит только Caddy
     expose: ["80"]
+    # D-213: без этого после перезагрузки сервера или Docker интерфейс не поднимался сам (28.11: API 200, страница 502),
+    # а nginx, стартовавший раньше backend («host not found in upstream»), так и оставался остановленным
+    restart: unless-stopped
   backend:
     build:
       context: ./backend
