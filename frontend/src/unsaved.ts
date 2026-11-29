@@ -7,7 +7,7 @@ import { isNewUi } from "./uiMode";
  *  - закрытие вкладки, обновление страницы, переход на другой сайт — вопрос браузера «Покинуть сайт?»;
  *  - переход по ссылке внутри CRM (меню, хлебные крошки, ссылки в карточках) — окно CRM «Уйти без сохранения?»;
  *  - переход из кода (общий поиск и т. п.) — через confirmLeave().
- *  Кнопки «Назад» браузера внутри CRM это не касается: BrowserRouter не умеет её останавливать.
+ *  - кнопки «Назад» / «Вперёд» браузера — то же окно CRM: адрес сразу возвращается, после «Уйти» переход повторяется.
  *  Сохранение формы и её закрытие снимают отметку сами (форма размонтируется или dirty становится false). */
 
 const dirty = new Map<string, string>();
@@ -49,13 +49,47 @@ function onClick(e: MouseEvent) {
   });
 }
 
+/* «Назад» / «Вперёд». BrowserRouter не умеет отменять переход, поэтому: слушаем popstate раньше маршрутизатора
+   (capture на window срабатывает до его обработчика), останавливаем событие, возвращаем адрес на место
+   (history.go(-delta), этот возврат маршрутизатору тоже не показываем) и спрашиваем. «Уйти» — history.go(delta) уже без проверки.
+   delta считаем по номеру записи истории (state.idx, его ставит React Router при каждом переходе). */
+const idxOf = (st: unknown) => (st && typeof st === "object" && typeof (st as { idx?: unknown }).idx === "number" ? (st as { idx: number }).idx : null);
+let lastIdx: number | null = null;
+let restoring = false;
+
+function onPopState(e: PopStateEvent) {
+  const idx = idxOf(e.state);
+  if (restoring) { restoring = false; e.stopImmediatePropagation(); return; }
+  if (bypass || !dirty.size || !isNewUi() || idx === null || lastIdx === null || idx === lastIdx) { lastIdx = idx; return; }
+  const delta = idx - lastIdx;
+  e.stopImmediatePropagation();
+  restoring = true;
+  window.history.go(-delta);
+  void confirmLeave().then((ok) => {
+    if (!ok) return;
+    bypass = true;
+    const done = () => { bypass = false; window.removeEventListener("popstate", done); };
+    window.addEventListener("popstate", done);
+    window.history.go(delta);
+  });
+}
+
 let installed = false;
 function install() {
   if (installed) return;
   installed = true;
   window.addEventListener("beforeunload", onBeforeUnload);
   document.addEventListener("click", onClick, true);   // фаза перехвата — раньше обработчика ссылок React Router
+  lastIdx = idxOf(window.history.state);
+  for (const m of ["pushState", "replaceState"] as const) {   // номер текущей записи — после каждого перехода маршрутизатора
+    const orig = window.history[m].bind(window.history);
+    window.history[m] = (data: unknown, unused: string, url?: string | URL | null) => { orig(data, unused, url); lastIdx = idxOf(data); };
+  }
+  window.addEventListener("popstate", onPopState, true);
 }
+// Слушатель popstate должен стоять раньше, чем у маршрутизатора: иначе тот успевает перерисовать экран
+// (и закрыть форму) до проверки. Поэтому — при загрузке модуля; main.tsx импортирует его до App.
+install();
 
 /** Форма с правками: пока on = true, уход со страницы требует подтверждения. label — что теряется («реквизиты», «приказ»). */
 export function useUnsaved(on: unknown, label = "") {
