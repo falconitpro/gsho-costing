@@ -4,6 +4,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, getLastError } from "../api";
 import SecurityModal from "../components/SecurityModal";
 import { useNewUiFlag } from "../uiMode";
+import { ErrorState, Loading } from "../components/States";
 
 /** Поддержка внутри CRM (docs/operations/05, 10 §5): «Мои обращения», карточка с перепиской, очередь специалиста.
  *  Только «в системе» — никакой почты. Тексты выводятся как текст (React экранирует), HTML не вставляется. */
@@ -229,7 +230,7 @@ export function TicketView({ id, admin = false, onBack }: { id: string; admin?: 
     setT(x); setErr(""); window.dispatchEvent(new CustomEvent("gsho:support-read"));   // открыто — отметка на кнопке «Поддержка» обновится сразу
   }).catch((x) => setErr(errText(x))), [id]);
   useEffect(() => { load(); }, [load]);
-  if (!t || !meta) return <div className="card">{err ? <><div className="alert error">{err}</div><button className="btn ghost" onClick={onBack}>← Назад</button></> : <span className="muted">Загрузка…</span>}</div>;
+  if (!t || !meta) return err ? <><ErrorState hint={err} onRetry={() => { setErr(""); load(); }} /><button className="btn ghost" onClick={onBack}>← Назад</button></> : <Loading card />;
   async function doAct(action: string, body = "") {
     setErr("");
     try { const x = await api.post<Full>(`/api/support/tickets/${id}/transition`, { action, body }); setT(x); setAct(null); setActBody(""); } catch (x) { setErr(errText(x)); }

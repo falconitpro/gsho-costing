@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode, useRef } from "react";
 import LinkedLetters from "./LinkedLetters";
 import { api } from "../api";
-import { Loading } from "./States";
+import { ErrorState, Loading } from "./States";
 import MobileFilters from "./MobileFilters";
 import { useTableLabels } from "./useTableLabels";
 import { useNewUiFlag } from "../uiMode";
@@ -136,7 +136,7 @@ export function ClaimCard({ id, onClose }: { id: string; onClose: () => void }) 
   const [fileKind, setFileKind] = useState("signed_scan");
   const load = () => api.get<Claim>(`/api/legal/claims/${id}`).then(setC).catch((e) => setErr((e as Error).message));
   useEffect(() => { load(); }, [id]);
-  if (!c) return <Modal title="Претензия" onClose={onClose}><div className="poa-body">{err || "Загрузка…"}</div></Modal>;
+  if (!c) return <Modal title="Претензия" onClose={onClose}><div className="poa-body">{err ? <ErrorState hint={err} onRetry={() => { setErr(""); load(); }} /> : <Loading />}</div></Modal>;
   const step = (path: string, body: object = {}) => api.post<Claim>(`/api/legal/claims/${id}/${path}`, { comment, ...body }).then((x) => { setC(x); setErr(""); setComment(""); setInfo(x.status_title); }).catch((e) => setErr((e as Error).message));
   const out = c.direction === "outgoing";
   return (

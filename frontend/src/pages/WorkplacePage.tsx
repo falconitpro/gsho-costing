@@ -9,7 +9,7 @@ import { api } from "../api";
 import type { Me } from "../types";
 import { askConfirm } from "../components/Dialogs";
 import { LATEST, NEWS, markNewsSeen, seenNews } from "../whatsNew";
-import { Loading } from "../components/States";
+import { ErrorState, Loading } from "../components/States";
 
 // Рабочее место — главная страница под роль. Каркас «командный центр»: показатели → «главное сейчас» → три колонки
 // (сегодня и задачи · сделки, согласования, деньги · внимание, уведомления, сроки, команда). Набор блоков — по роли,
@@ -141,8 +141,7 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
     if (!el) return;
     el.scrollIntoView({ behavior: "smooth", block: "start" }); el.classList.add("wp-flash"); setTimeout(() => el.classList.remove("wp-flash"), 1600);
   }, [d, level, loc.hash, cols]);
-  if (err) return <div className="alert error">{err}</div>;
-  if (!d) return <div className="muted" style={{ padding: 24 }}>Загрузка рабочего места…</div>;
+  if (!d) return err ? <ErrorState hint={err} onRetry={() => { setErr(""); load(); }} /> : <Loading text="Загрузка рабочего места…" />;
   const done = (t: TaskRow) => api.post(`/api/tasks/${t.id}/done`, { comment: "с рабочего места" }).then(load).catch((e) => setErr((e as Error).message));
 
   const closeTask = async (id: string, title: string) => { if ((await askConfirm(`Закрыть задачу «${title}»?`))) api.post(`/api/tasks/${id}/done`, { comment: "с рабочего места" }).then(load).catch((e) => setErr((e as Error).message)); };
@@ -429,6 +428,7 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
   const narrow = typeof window !== "undefined" && window.matchMedia?.("(max-width: 760px)").matches;   // телефон: «Задачи» (что сделать) — первыми
   return (
     <div className="wp" ref={rootRef}>
+      {err && <div className="alert error" role="alert">{err}</div>}
       {head}
       {tailsRow}
       {me.roles.some((r) => r.code === "gd") && <DownloadRequests />}
@@ -466,8 +466,7 @@ export function WorkplaceSettings() {
   const [err, setErr] = useState("");
   const load = () => api.get<Data>("/api/workplace").then(setD).catch((e) => setErr((e as Error).message));
   useEffect(() => { load(); }, []);
-  if (err) return <div className="alert error">{err}</div>;
-  if (!d) return <Loading />;
+  if (!d) return err ? <ErrorState hint={err} onRetry={() => { setErr(""); load(); }} /> : <Loading />;
   return (
     <>
       {saved && <div className="alert ok">{saved}</div>}

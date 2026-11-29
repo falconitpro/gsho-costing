@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "../api";
+import { ErrorState, Loading } from "./States";
 
 /** «Настройки → Резервные копии» (docs/operations/10 §8): только факты из статуса хоста и истории запусков.
  *  Ручного запуска из CRM нет (D-026) — показываем фиксированную команду для администратора сервера. Секретов здесь нет и быть не может. */
@@ -60,8 +61,8 @@ export default function BackupStatusBlock() {
     try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { setCopied(false); }
   };
 
-  if (loading && !st) return <div className="card muted">Загрузка статуса резервных копий…</div>;
-  if (err) return <div className="card"><div className="alert error" role="alert">{err}</div><button className="btn secondary" onClick={load}>Повторить</button></div>;
+  if (loading && !st) return <Loading card text="Загрузка статуса резервных копий…" />;
+  if (err) return <ErrorState hint={err} onRetry={load} />;
   if (!st) return null;
   const [stTitle, stTone] = STATE[st.state];
   const lr = st.last_run, ls = st.last_success;

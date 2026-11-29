@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "../api";
 import SecurityModal from "../components/SecurityModal";
+import { ErrorState, Loading } from "../components/States";
 
 /** «Настройки → Журнал и предупреждения» (docs/operations/10 «Алерты», 04 §7): предупреждения безопасности и журнал событий —
  *  входы, права, скачивания и выгрузки. Без содержимого файлов: только кто, что, когда, формат, размер, число строк. */
@@ -79,7 +80,7 @@ function AlertDialog({ id, onClose, onChanged }: { id: string; onClose: () => vo
   const st = a ? STATUS[a.status] : null;
   return (
     <SecurityModal title={a ? a.rule_title : "Предупреждение"} onClose={onClose} width={760}>
-      {!a ? (err ? <div className="alert error">{err}</div> : <span className="muted">Загрузка…</span>) : <>
+      {!a ? (err ? <ErrorState hint={err} onRetry={() => { setErr(""); load(); }} /> : <Loading />) : <>
         <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
           <span className={`badge ${SEV[a.severity]}`}>{a.severity_title}</span>{st && <span className={`badge ${st[1]}`}>{st[0]}</span>}
           {a.subject_name && <span>Сотрудник: <b>{a.subject_name}</b></span>}
@@ -202,7 +203,7 @@ function ScannerTab() {
   const loadScanner = () => api.get<Scanner>("/api/security/scanner").then(setD).catch((x) => setErr(errText(x)));
   useEffect(() => { loadScanner(); }, []);
   if (err) return <div className="alert error" role="alert">{err}</div>;
-  if (!d) return <span className="muted">Загрузка…</span>;
+  if (!d) return <Loading />;
   const bpOn = async () => {
     try { await api.post("/api/security/scanner/bypass", { hours: Number(bp.hours), reason: bp.reason }); setBpErr(""); setBp({ hours: "2", reason: "" }); loadScanner(); }
     catch (x) { setBpErr(errText(x)); }

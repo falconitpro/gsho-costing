@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, fmtDate } from "../api";
 import { askConfirm } from "./Dialogs";
+import { ErrorState, Loading } from "./States";
 
 /** D-127: обсуждения сделки. Одна лента на сделку; раздел показывает свою часть, вкладка «Лента» — всё с фильтрами.
  *  Сообщение: текст, файлы и скриншоты (вставка из буфера), ответ, @упоминание, метки «вопрос / ответ», «ждём ответа до …», «зафиксировать». */
@@ -42,7 +43,7 @@ export function DealFeed({ dealId, section, full = false, onChange }: { dealId: 
   };
   useEffect(reload, [dealId, fSection, fTag, onlyMsg, onlyOpen]);
   const take = (f: Feed) => { reload(); return f; };
-  if (!feed) return <div className="muted">{err || "Загрузка обсуждения…"}</div>;
+  if (!feed) return err ? <ErrorState title="Не удалось загрузить обсуждение" hint={err} onRetry={() => { setErr(""); reload(); }} /> : <Loading text="Загрузка обсуждения…" />;
   const sec = fSection === "all" ? "" : fSection;
   const canWrite = feed.writable.includes(sec);
   const byId = new Map(feed.items.map((i) => [i.id, i]));

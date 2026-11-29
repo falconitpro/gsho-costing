@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, fmtDate } from "../api";
 import { askConfirm } from "./Dialogs";
 import { useUnsaved } from "../unsaved";
+import { ErrorState, Loading } from "./States";
 
 // Юридический блок, этап 1: юридические профили контрагента (клиент / поставщик / компания группы) и банковские профили.
 // Один владелец — несколько профилей (головная организация, филиал); один по умолчанию. Правки — с историей; банк — статус и подтверждение.
@@ -217,7 +218,7 @@ export default function LegalProfileBlock({ ownerKind, ownerId, title = "Юри�
   useEffect(() => { setOpen(null); load(); }, [ownerKind, ownerId]);
   useEffect(() => { api.get<Dicts>("/api/legal/dictionaries").then(setDicts).catch(() => undefined); }, []);
   if (denied) return null;
-  if (!data || !dicts) return <div className="card muted">{msg || "Загрузка юридического профиля…"}</div>;
+  if (!data || !dicts) return msg ? <ErrorState title="Не удалось загрузить юридический профиль" hint={msg} onRetry={() => { setMsg(""); load(); }} /> : <Loading card text="Загрузка юридического профиля…" />;
   return (
     <div className="card">
       <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
