@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { Empty, ErrorState, Loading } from "./States";
+import { notifySaved } from "../toast";
 
 /** D-200 (J-c): справочник узлов и агрегатов — общий (для любой техники) и по моделям ГШО. Только новый вид.
  *  Названия на трёх языках — для каталогов завода на английском и китайском (загрузка J-i). */
@@ -27,7 +28,7 @@ export default function AssembliesBlock() {
     if (!ed) return;
     const body = { model_id: ed.id ? ed.model_id ?? null : model || null, parent_id: null, code: ed.code || "", name_ru: ed.name_ru || "", name_en: ed.name_en || "", name_cn: ed.name_cn || "",
       position: ed.position || 0, is_active: ed.is_active ?? true };
-    try { await (ed.id ? api.put(`/api/parts/assemblies/${ed.id}`, body) : api.post("/api/parts/assemblies", body)); setEd(null); setMsg("Сохранено"); load(); }
+    try { await (ed.id ? api.put(`/api/parts/assemblies/${ed.id}`, body) : api.post("/api/parts/assemblies", body)); setEd(null); notifySaved(setMsg); load(); }
     catch (e) { setMsg((e as Error).message); }
   };
   const shown = d.items.filter((a) => (model ? true : a.scope === "general"));

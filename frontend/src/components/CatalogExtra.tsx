@@ -4,6 +4,7 @@ import { api } from "../api";
 import { can, type Me } from "../types";
 import { useNewUiFlag } from "../uiMode";
 import { Loading } from "./States";
+import { notifySaved } from "../toast";
 
 // Каталог: комплекты ТО, техника других производителей, склады (перенесены из раздела запчастей / новые экраны).
 
@@ -105,7 +106,7 @@ export function OtherModelsBlock({ me }: { me: Me }) {
   const load = () => api.get<Other[]>(`/api/parts/fleet/other-models?q=${encodeURIComponent(q)}`).then(setRows).catch((e) => setMsg((e as Error).message));
   useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [q]);
   const save = () => form && (form.id ? api.put(`/api/parts/fleet/other-models/${form.id}`, form) : api.post("/api/parts/fleet/other-models", form))
-    .then(() => { setForm(null); setMsg("Сохранено"); load(); }).catch((e) => setMsg((e as Error).message));
+    .then(() => { setForm(null); notifySaved(setMsg); load(); }).catch((e) => setMsg((e as Error).message));
   return (
     <div className="card">
       <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
