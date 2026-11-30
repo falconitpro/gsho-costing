@@ -25,7 +25,8 @@ KEY = "ai_gateway"
 
 # Классы задач и модели по умолчанию (Yandex AI Studio; имена моделей — как в каталоге AI Studio).
 CLASSES = {1: "простые", 2: "обычные", 3: "сложные", 4: "особо чувствительные — только без внешних моделей"}
-CLASS_MODELS = {1: "yandexgpt-lite/latest", 2: "yandexgpt/rc", 3: "qwen3-235b-a22b-fp8/latest"}
+# класс 3 — DeepSeek V3.2: на ключе рабочего сервера Qwen3 235B и gpt-oss отвечают 403 (проверка 30.11), DeepSeek — 200
+CLASS_MODELS = {1: "yandexgpt-lite/latest", 2: "yandexgpt/rc", 3: "deepseek-v32/latest"}
 
 # key: (название, класс, где используется, работает ли уже)
 TASKS: dict[str, tuple[str, int, str, bool]] = {
