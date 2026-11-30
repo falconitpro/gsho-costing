@@ -2571,4 +2571,26 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .cl-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .cl-head h1 { margin: 0; margin-right: auto; }
 .cl-name { display: flex; align-items: center; gap: 10px; }
+/* D-228: Настройки → ИИ */
+.ai-set { display: flex; flex-direction: column; gap: 16px; }
+.ai-set .card { margin: 0; }
+.ai-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ai-head h2 { margin: 0; }
+.ai-head .btn { margin-left: auto; }
+.ai-prov { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 12px 0; }
+.ai-prov-i { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
+.ai-prov-i > span { font-size: 13px; color: var(--muted); }
+.ai-prov-i.ok > span { color: var(--ok); font-weight: 600; }
+.ai-test { gap: 10px; align-items: center; }
+.ai-budget { display: grid; grid-template-columns: minmax(220px, 1.4fr) repeat(2, minmax(160px, 1fr)) auto; gap: 14px; align-items: end; }
+.ai-budget > div { display: flex; flex-direction: column; gap: 4px; }
+.ai-budget b { font-size: 24px; }
+.ai-bar { width: 100%; height: 6px; }
+.ai-bar .track { fill: #eceef1; } .ai-bar .bar { fill: var(--info); } .ai-bar .bad { fill: var(--bad); }
+.ai-usage { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; margin-top: 16px; }
+.ai-tasks input { width: 100%; min-width: 200px; }
+.ai-tasks tr.ai-c4 td { color: var(--muted); }
+.ai-tasks .badge { margin-left: 6px; }
+.ai-prices { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin-bottom: 12px; }
+@media (max-width: 900px) { .ai-budget, .ai-usage { grid-template-columns: minmax(0, 1fr); } }
 

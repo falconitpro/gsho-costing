@@ -993,6 +993,13 @@ def ai(did: str, body: AiIn, db: Session = Depends(get_db), user: CurrentUser = 
             or svc.in_route(doc, user)):
         raise HTTPException(403, "ИИ доступен делопроизводителю, автору, исполнителю, руководителю и согласующим документа")
     oa._guard(db, doc, user.id)
+    from ..services import ai_gateway as gw   # D-228: остановка, лимиты, бюджет и модель задачи — из «Настройки → ИИ»
+    task = f"office_{body.action}"
+    try:
+        cfg = gw.guard(db, user.id, task) if task in gw.TASKS else None
+    except gw.AiBlocked as e:
+        raise HTTPException(409, str(e))
+    model = gw.model_for(cfg, task) if cfg and (cfg.get("routing") or {}).get(task) else ""
     started, llm = time.monotonic(), None
     try:
         if body.action == "analyze":
@@ -1001,13 +1008,13 @@ def ai(did: str, body: AiIn, db: Session = Depends(get_db), user: CurrentUser = 
             text = (body.text or "").strip() or "\n\n".join(x for x in (doc.body, oa.file_text(doc, _files_dir(doc.id))) if x).strip()
             if len(text) < 40:
                 raise HTTPException(409, "Нет текста письма: скан без текстового слоя. Вставьте текст письма в поле «Текст письма» или приложите PDF с текстом / .eml")
-            res, llm = oa.analyze(text[:oa.MAX_CHARS], {"counterparty": doc.counterparty, "subject": doc.subject, "reg_date": str(doc.reg_date or "")})
+            res, llm = oa.analyze(text[:oa.MAX_CHARS], {"counterparty": doc.counterparty, "subject": doc.subject, "reg_date": str(doc.reg_date or "")}, model=model)
             out = {"action": "analyze", **res}
         elif body.action == "edit":
             text = (body.text or doc.body or "").strip()
             if len(text) < 20:
                 raise HTTPException(409, "Нет текста для правки")
-            new, warn, llm = oa.edit(text[:oa.MAX_CHARS], body.mode, svc.KINDS.get(doc.kind, ""))
+            new, warn, llm = oa.edit(text[:oa.MAX_CHARS], body.mode, svc.KINDS.get(doc.kind, ""), model=model)
             out = {"action": "edit", "mode": body.mode, "before": text, "after": new, "warnings": warn}
         elif body.action == "check":
             if doc.kind not in svc.APPROVABLE or not (doc.body or "").strip():
@@ -1016,13 +1023,13 @@ def ai(did: str, body: AiIn, db: Session = Depends(get_db), user: CurrentUser = 
             ptext = ""
             if parent is not None and not parent.confidential:
                 ptext = "\n\n".join(x for x in (parent.summary, parent.body, oa.file_text(parent, _files_dir(parent.id))) if x)
-            res, llm = oa.check(db, doc, ptext)
+            res, llm = oa.check(db, doc, ptext, model=model)
             out = {"action": "check", "with_parent": bool(ptext), **res}
         elif body.action == "translate":
             text = (body.text or doc.body or "").strip()
             if len(text) < 5:
                 raise HTTPException(409, "Нет текста для перевода")
-            new, warn, llm = oa.translate(text[:oa.MAX_CHARS], body.lang)
+            new, warn, llm = oa.translate(text[:oa.MAX_CHARS], body.lang, model=model)
             out = {"action": "translate", "lang": body.lang, "before": text, "after": new, "warnings": warn}
         else:
             raise HTTPException(422, "Действие: analyze, edit, check, translate")

@@ -63,12 +63,13 @@ class _YandexOpenAI(OpenAICompatible):
         return LLMResult(text=text, provider="yandex", model=self.model, usage=data.get("usage") or {})
 
 
-def _llm(translate: bool = False):
+def _llm(translate: bool = False, model: str = ""):
+    """model — модель из «Настройки → ИИ» (D-228); пусто — из backend/.env (OFFICE_AI_MODEL / OFFICE_AI_MODEL_TRANSLATE)."""
     e = os.environ
     st = state()
     if not st["enabled"]:
         raise HTTPException(409, "ИИ для писем не подключён: владелец задаёт ключ Yandex AI Studio на сервере (deploy/production/ai-setup.sh)")
-    return _YandexOpenAI(e["LLM_YANDEX_API_KEY"], e["YANDEX_FOLDER_ID"], st["translate_model"] if translate else st["model"])
+    return _YandexOpenAI(e["LLM_YANDEX_API_KEY"], e["YANDEX_FOLDER_ID"], model or (st["translate_model"] if translate else st["model"]))
 
 
 def file_text(doc: OfficeDoc, files_dir: str, limit: int = MAX_CHARS) -> str:
@@ -125,8 +126,8 @@ SYS = ("Ты — помощник делопроизводителя росси�
        "если чего-то нет в тексте — так и скажи. Не добавляй фактов, цифр, дат и обещаний, которых нет в исходном тексте.")
 
 
-def analyze(text: str, meta: dict) -> tuple[dict, Any]:
-    llm = _llm()
+def analyze(text: str, meta: dict, model: str = "") -> tuple[dict, Any]:
+    llm = _llm(model=model)
     prompt = (f"Входящее письмо. Отправитель: {meta.get('counterparty') or '—'}; тема: {meta.get('subject') or '—'}; дата регистрации: {meta.get('reg_date') or '—'}.\n"
               f"Текст письма:\n<<<\n{text}\n>>>\n\n"
               "Верни JSON: {\"summary\": \"3–5 коротких строк: суть, что просят, к какому сроку\", "
@@ -153,10 +154,10 @@ def analyze(text: str, meta: dict) -> tuple[dict, Any]:
     return data, llm
 
 
-def edit(text: str, mode: str, kind_title: str) -> tuple[str, list[str], Any]:
+def edit(text: str, mode: str, kind_title: str, model: str = "") -> tuple[str, list[str], Any]:
     if mode not in EDIT_MODES:
         raise HTTPException(422, "Режим правки: " + ", ".join(EDIT_MODES.values()))
-    llm = _llm()
+    llm = _llm(model=model)
     r = llm.complete(SYS + " Сохраняй все цифры, даты, номера, имена и смысл без изменений; не добавляй новых обязательств.",
                      f"Документ: {kind_title}. Задача: {EDIT_MODES[mode]}.\nВерни только исправленный текст без пояснений.\n<<<\n{text}\n>>>",
                      temperature=0.2, max_tokens=4000)
@@ -167,8 +168,8 @@ def edit(text: str, mode: str, kind_title: str) -> tuple[str, list[str], Any]:
     return out, warn, llm
 
 
-def check(db: Session, doc: OfficeDoc, parent_text: str) -> tuple[dict, Any]:
-    llm = _llm()
+def check(db: Session, doc: OfficeDoc, parent_text: str, model: str = "") -> tuple[dict, Any]:
+    llm = _llm(model=model)
     facts = []
     for did in doc.deal_ids or []:
         d = db.get(Deal, did)
@@ -191,10 +192,10 @@ def check(db: Session, doc: OfficeDoc, parent_text: str) -> tuple[dict, Any]:
     return data, llm
 
 
-def translate(text: str, lang: str) -> tuple[str, list[str], Any]:
+def translate(text: str, lang: str, model: str = "") -> tuple[str, list[str], Any]:
     if lang not in LANGS:
         raise HTTPException(422, "Язык: английский или китайский")
-    llm = _llm(translate=True)
+    llm = _llm(translate=True, model=model)
     r = llm.complete("You are a professional business translator for a Russian mining equipment company. Translate exactly, keep all numbers, "
                      "dates, model codes, units and names unchanged; keep the letter layout. Output only the translation. /no_think",
                      f"Translate into {({'en': 'English', 'zh': 'Simplified Chinese', 'ru': 'Russian'})[lang]}:\n<<<\n{text}\n>>>", temperature=0.1, max_tokens=6000)
@@ -213,3 +214,6 @@ def log_call(db: Session, user_id: str, doc: OfficeDoc, action: str, llm: Any, s
         pass
     audit(db, user_id, (doc.deal_ids or [None])[0], "office_ai", doc.id, action,
           after={"model": getattr(llm, "model", ""), "ok": ok, "ms": int((time.monotonic() - started) * 1000), "usage": usage, "error": err[:200]})
+    if llm is not None:   # D-228: учёт расходов шлюза ИИ (токены и стоимость, без текста)
+        from . import ai_gateway as gw
+        gw.record(db, user_id, f"office_{action}", "yandex", getattr(llm, "model", ""), usage, ok, int((time.monotonic() - started) * 1000), err)
