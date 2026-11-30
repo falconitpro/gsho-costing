@@ -568,12 +568,13 @@ def test_ai(db: Session = Depends(get_db), user: CurrentUser = Depends(get_curre
         return {"ok": False, "message": f"Ошибка провайдера: {str(e)[:600]}"}
 
 
-def _llm_for(db: Session, use_ai: bool):
+def _llm_for(db: Session, use_ai: bool, user_id: str | None = None):
     if not use_ai:
         return None
     cur = settings.get(db, "legal_ai") or {}
     try:
-        return make_llm(cur.get("provider", "yandexgpt"), cur.get("model", ""))
+        from ..services import ai_gateway as gw   # D-228: проверка шлюза и учёт расходов на каждом вызове
+        return gw.metered(make_llm(cur.get("provider", "yandexgpt"), cur.get("model", "")), db, user_id, "legal_review")
     except LLMNotConfigured:
         return None
 
@@ -675,7 +676,7 @@ def sale_preview(deal_id: str, body: SaleChoiceIn, db: Session = Depends(get_db)
             reps, stats = plan_replacements(local, ctx["seller"])
             clauses = rules.parse_clauses(local)
             findings = rules.analyze(clauses, ctx["rule_ctx"])
-            ai_f, ai_warn = rules.ai_findings(_llm_for(db, body.use_ai), clauses, findings, ctx["rule_ctx"])
+            ai_f, ai_warn = rules.ai_findings(_llm_for(db, body.use_ai, user.id), clauses, findings, ctx["rule_ctx"])
             findings += ai_f
         finally:
             shutil.rmtree(d, ignore_errors=True)
@@ -717,7 +718,7 @@ def sale_build(deal_id: str, body: SaleChoiceIn, db: Session = Depends(get_db), 
         reps, stats = plan_replacements(local, ctx["seller"])
         clauses = rules.parse_clauses(local)
         findings = rules.analyze(clauses, ctx["rule_ctx"])
-        ai_f, ai_warn = rules.ai_findings(_llm_for(db, body.use_ai), clauses, findings, ctx["rule_ctx"])
+        ai_f, ai_warn = rules.ai_findings(_llm_for(db, body.use_ai, user.id), clauses, findings, ctx["rule_ctx"])
         findings += ai_f
         if ai_warn:
             checks["warnings"].append(ai_warn)

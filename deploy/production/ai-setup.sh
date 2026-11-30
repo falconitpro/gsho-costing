@@ -15,6 +15,15 @@ read -rsp "Секрет API-ключа (ввод не отображается):
 read -rp "Модель для писем [yandexgpt/rc — YandexGPT Pro 5.1]: " MODEL; MODEL="${MODEL:-yandexgpt/rc}"
 read -rp "Модель для перевода [qwen3-235b-a22b-fp8/latest — Qwen3 235B]: " TMODEL; TMODEL="${TMODEL:-qwen3-235b-a22b-fp8/latest}"
 if [ -z "$FOLDER" ] || [ -z "$KEY" ]; then echo "Каталог и ключ обязательны — ничего не изменено"; exit 1; fi
+# D-228: проверка ввода — частая ошибка: вставлена ссылка, ID облака вместо каталога или лишний текст
+FOLDER="$(printf '%s' "$FOLDER" | tr -d '[:space:]')"
+case "$FOLDER" in *folders/*) FOLDER="${FOLDER##*folders/}"; FOLDER="${FOLDER%%[/?#]*}";; esac   # вставили адрес из консоли
+if ! printf '%s' "$FOLDER" | grep -Eq '^b1g[a-z0-9]{17}$'; then
+  echo "ID каталога «$FOLDER» не похож на ID каталога (20 символов, начинается с b1g; в адресе консоли — после /folders/). Ничего не изменено."; exit 1; fi
+for M in "$MODEL" "$TMODEL"; do
+  if ! printf '%s' "$M" | grep -Eq '^[a-z0-9][a-z0-9._/-]*$'; then echo "Имя модели «$M» неверно (пример: yandexgpt/rc). Ничего не изменено."; exit 1; fi
+done
+if printf '%s' "$KEY" | grep -q '[[:space:]]'; then echo "В ключе есть пробел или перевод строки — вставьте только секрет ключа. Ничего не изменено."; exit 1; fi
 
 cp -p "$ENVF" "$ENVF.bak-ai-$(date +%Y%m%d%H%M%S)"
 setenv() { sed -i "/^$1=/d" "$ENVF"; printf '%s=%s\n' "$1" "$2" >> "$ENVF"; }

@@ -3314,3 +3314,21 @@ class NumberCounter(Base):
     key: Mapped[str] = mapped_column(String(32), primary_key=True)
     year: Mapped[int] = mapped_column(Integer, primary_key=True)
     seq: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class AiUsage(Base):
+    """D-228: учёт обращений к ИИ через шлюз — без текста вопросов и ответов (только кто, задача, модель, токены, стоимость, итог)."""
+    __tablename__ = "ai_usage"
+    __table_args__ = (Index("ix_ai_usage_user_at", "user_id", "at"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    user_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    task: Mapped[str] = mapped_column(String(32))
+    provider: Mapped[str] = mapped_column(String(32), default="")
+    model: Mapped[str] = mapped_column(String(160), default="")
+    tokens_in: Mapped[int] = mapped_column(Integer, default=0)
+    tokens_out: Mapped[int] = mapped_column(Integer, default=0)
+    cost_rub: Mapped[Optional[float]] = mapped_column(_Numeric(12, 4, asdecimal=False), nullable=True)
+    ok: Mapped[bool] = mapped_column(Boolean, default=True)
+    error: Mapped[str] = mapped_column(String(64), default="")
+    ms: Mapped[int] = mapped_column(Integer, default=0)

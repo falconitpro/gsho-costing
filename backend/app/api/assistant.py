@@ -151,13 +151,16 @@ def _answer(db: Session, user: CurrentUser, mode: str, q: str, s):
         else:   # общий режим: модели уходит только сам вопрос — без страницы, истории CRM и результатов инструментов (AI-09)
             from ..adapters.llm import make_llm
             try:
-                r = make_llm(s.assistant_provider, s.assistant_model).complete("Ты помощник сотрудника. Отвечай кратко по-русски.", q, max_tokens=800)
+                from ..services import ai_gateway as gw   # D-228: шлюз — остановка, лимиты, учёт
+                r = gw.metered(make_llm(s.assistant_provider, s.assistant_model), db, user.id, "assistant").complete("Ты помощник сотрудника. Отвечай кратко по-русски.", q, max_tokens=800)
                 ans, provider, fb = ai.Answer(r.text.strip() or ai.GENERAL_OFF), s.assistant_provider, False
             except Exception:   # noqa: BLE001
                 ans, provider, fb = ai.Answer("Внешняя модель сейчас недоступна — попробуйте позже. Вопросы по CRM и справка работают.", status="fallback"), "none", True
         return ans, provider, fb
     base = ai.answer_help(db, user, q) if mode == "help" else ai.answer_crm(db, user, q)
-    return ai.rewrite(base, s)
+    from ..adapters.llm import make_llm
+    from ..services import ai_gateway as gw   # D-228: переформулирование тоже идёт через шлюз (учёт и лимиты)
+    return ai.rewrite(base, s, llm_factory=lambda p, m: gw.metered(make_llm(p, m), db, user.id, "assistant"))
 
 
 class FeedbackIn(BaseModel):
