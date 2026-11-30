@@ -35,6 +35,7 @@ def test_ai_settings_access_and_routing(client):  # noqa: F811
     assert t["hr"]["class"] == 4 and t["hr"]["model"] == ""                  # кадровые данные — без внешней модели
     assert t["legal_review"]["class"] == 3 and "deepseek-v32" in t["legal_review"]["model"]
     assert t["office_analyze"]["class"] == 1
+    assert t["office_translate"]["model"] == "qwen3.6-35b-a3b/latest"   # перевод — Qwen3.6 35B (D-229)
     # переопределение модели задачи; для класса 4 — запрещено
     r = _ok(client.put("/api/ai/settings", headers=H(GD), json={"routing": {"office_edit": "deepseek-v32/latest"}}))
     assert {x["key"]: x for x in r["tasks"]}["office_edit"]["model"] == "deepseek-v32/latest"
