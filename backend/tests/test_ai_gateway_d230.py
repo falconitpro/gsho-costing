@@ -88,8 +88,8 @@ def test_office_scan_ocr(client, monkeypatch, tmp_path):  # noqa: F811
     from app.services import office_ai
     from PIL import Image
     m = _ok(client.get("/api/office/meta", headers=H(CLERK)))
-    ru = next(e for e in m["entities"] if e["code"] == "ru")
-    d = _ok(client.post("/api/office/docs", headers=H(CLERK), json={"entity_id": ru["id"], "kind": "in", "letter_type": "other", "channel": "edo",
+    ent = next(e for e in m["entities"] if e["code"] != "ru")   # не трогаем нумерацию РФ: test_office ждёт первый номер РФ-ВХ
+    d = _ok(client.post("/api/office/docs", headers=H(CLERK), json={"entity_id": ent["id"], "kind": "in", "letter_type": "other", "channel": "edo",
                                                                     "subject": "Скан претензии"}), 201)
     img = tmp_path / "scan.jpg"
     Image.new("RGB", (400, 300), "white").save(img)
