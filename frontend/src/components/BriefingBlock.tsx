@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, ApiError } from "../api";
+import { toast } from "../toast";
+import { isNewUi } from "../uiMode";
 import SecurityModal from "./SecurityModal";
 
 /** «Ваши приоритеты» (docs/operations/07): 3–5 дел из фактических данных CRM — что сделать, почему сейчас, следующий шаг.
@@ -31,6 +33,12 @@ export default function BriefingBlock({ initial }: { initial: Briefing }) {
       if (kind === "unpin") await api.del(`/api/briefing/items/${key}/pin`);
       else if (kind === "snooze") await api.post(`/api/briefing/items/${key}/snooze`, { source_signature: it.source_signature, until: isoDay(new Date(Date.now() + days * 864e5)) });
       else await api.post(`/api/briefing/items/${key}/${kind}`, { source_signature: it.source_signature });
+      if (isNewUi()) {   // D-224: итог действия с отменой — сразу, до пересчёта списка (обратные действия — те же, что в «Скрытые и отложенные»)
+        const back = kind === "pin" ? () => api.del(`/api/briefing/items/${key}/pin`).then(refresh)
+          : kind === "unpin" ? () => api.post(`/api/briefing/items/${key}/pin`, { source_signature: it.source_signature }).then(refresh)
+          : () => api.post("/api/briefing/items/reset", { item_keys: [it.item_key] }).then(refresh);
+        toast({ pin: "Закреплено", unpin: "Откреплено", hide: "Скрыто", snooze: days === 1 ? "Отложено до завтра" : `Отложено на ${days} дн.` }[kind], { undo: back });
+      }
       await refresh();
     } catch (e) { setErr(e instanceof ApiError ? e.message : "Не удалось сохранить"); }
   };

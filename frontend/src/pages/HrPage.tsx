@@ -9,6 +9,7 @@ import PeoplePick from "../components/PeoplePick";
 import { can, type Me } from "../types";
 import { setNewUi, useNewUiFlag } from "../uiMode";
 import { useFormGuard, useUnsaved } from "../unsaved";
+import { notifySaved } from "../toast";
 
 /** D-205 (L1): блок «Персонал» — сотрудники, оргструктура, должности, штатное расписание. Только новый вид.
  *  Кадровые изменения — события с датой действия: история не переписывается, ошибочное событие отменяется с причиной.
@@ -562,7 +563,7 @@ function PersonalTab({ e, me }: { e: Employee; me: Me }) {
   const v = f || d.data;
   const set = (k: string, val: unknown) => setF({ ...(f || d.data), [k]: val as string });
   const save = async () => {
-    try { const r = await api.put<NonNullable<typeof d>>(`/api/hr/employees/${e.id}/personal`, f); setD(r); setF(null); setMsg("Сохранено"); }
+    try { const r = await api.put<NonNullable<typeof d>>(`/api/hr/employees/${e.id}/personal`, f); setD(r); setF(null); notifySaved(setMsg); }
     catch (x) { setMsg((x as Error).message); }
   };
   const children = (v.children as { name: string; birth_date: string | null }[]) || [];

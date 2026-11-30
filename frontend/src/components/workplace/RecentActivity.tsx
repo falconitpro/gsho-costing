@@ -26,6 +26,7 @@ export default function RecentActivity({ limit = 8, live = false }: { limit?: nu
   const [next, setNext] = useState<string | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [fresh, setFresh] = useState<Set<number>>(new Set());   // D-224: только что пришедшие — подсвечены несколько секунд
   const load = (before?: string) => {
     setBusy(true);
     api.get<Resp>(`/api/workplace/activity?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ""}`)
@@ -38,8 +39,9 @@ export default function RecentActivity({ limit = 8, live = false }: { limit?: nu
     const t = setInterval(() => { if (document.visibilityState === "visible") api.bg<Resp>(`/api/workplace/activity?limit=${limit}`).then((r) => setItems((p) => {
       if (!p) return r.items;
       const seen = new Set(p.map((x) => x.id));
-      const fresh = r.items.filter((x) => !seen.has(x.id));
-      return fresh.length ? [...fresh, ...p] : p;
+      const nw = r.items.filter((x) => !seen.has(x.id));
+      if (nw.length) { setFresh(new Set(nw.map((x) => x.id))); setTimeout(() => setFresh(new Set()), 6000); }
+      return nw.length ? [...nw, ...p] : p;
     })).catch(() => undefined); }, 60000);
     return () => clearInterval(t);
   }, []);   // eslint-disable-line react-hooks/exhaustive-deps
@@ -49,7 +51,7 @@ export default function RecentActivity({ limit = 8, live = false }: { limit?: nu
       <div className="wp-exec-h"><h2>{live ? "Что происходит" : "Последняя активность"}</h2><span className="muted">по сделкам, которые вы видите</span>{live && <span className="wpx-live">обновляется само</span>}</div>
       {err ? <p className="muted">Не загрузилось: {err}</p> : items === null ? <Loading p /> : !items.length ? <p className="muted">Событий по сделкам пока нет.</p> :
         <ol className="wp-act-list">{items.map((i) => (
-          <li key={i.id} className={live ? "wpx-act" : undefined}>
+          <li key={i.id} className={live ? `wpx-act${fresh.has(i.id) ? " wpx-fresh" : ""}` : undefined}>
             {live && <span className="wpx-ava" title={i.author}>{ini(i.author)}</span>}
             <time dateTime={i.at}>{when(i.at)}</time>
             <span className="wp-act-main"><Link to={i.url}>{i.title}</Link>

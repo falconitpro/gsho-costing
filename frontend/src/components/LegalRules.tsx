@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { Loading } from "./States";
+import { notifySaved } from "../toast";
 
 // Юридический блок: правила анализа договоров (версия, группы проверок) и ИИ-провайдер (выбор — ЗГД; ключи только в backend/.env).
 
@@ -30,7 +31,7 @@ export default function LegalRules() {
           и задайте его в <code>LLM_YANDEX_API_KEY</code>. Кнопка «Проверить соединение» покажет ответ провайдера.</div>}
         {provider !== "none" && !ai.configured[provider] && <div className="alert warn" style={{ fontSize: 12 }}>Ключ не задан. На сервере в <code>backend/.env</code> нужны: {ai.env_hint[provider]}; затем <code>docker compose … up -d backend</code>.</div>}
         <div className="row" style={{ marginTop: 8, gap: 6, flexWrap: "wrap" }}>
-          {ai.can_edit && <button className="btn" onClick={() => api.put<Ai>("/api/legal/ai", { provider, model }).then((r) => { setAi(r); setMsg("Сохранено"); }).catch((e) => setMsg((e as Error).message))}>Сохранить</button>}
+          {ai.can_edit && <button className="btn" onClick={() => api.put<Ai>("/api/legal/ai", { provider, model }).then((r) => { setAi(r); notifySaved(setMsg); }).catch((e) => setMsg((e as Error).message))}>Сохранить</button>}
           <button className="btn secondary" onClick={() => { setTest(null); api.post<typeof test>("/api/legal/ai/test").then(setTest).catch((e) => setMsg((e as Error).message)); }}>Проверить соединение</button>
           {!ai.can_edit && <span className="muted" style={{ fontSize: 12 }}>провайдера и модель выбирает ЗГД</span>}
         </div>

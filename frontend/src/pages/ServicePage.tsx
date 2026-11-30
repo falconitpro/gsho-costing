@@ -7,6 +7,7 @@ import { Empty, ErrorState, Loading } from "../components/States";
 import { can, type Me } from "../types";
 import { setNewUi, useNewUiFlag } from "../uiMode";
 import { useUnsaved } from "../unsaved";
+import { notifySaved } from "../toast";
 
 /** D-192 (I-1): рабочее место сервиса — наряды, обращения, справочники. Только новый вид.
  *  Наряд меняется только событиями (D-191): каждое действие уходит с номером события и версией наряда,
@@ -482,7 +483,7 @@ function RefsTab({ me }: { me: Me }) {
   const rows = refs[kind];
   const save = async (r: Ref, patch: Partial<Ref> = {}) => {
     const body = { ...r, ...patch };
-    try { await api.put(`/api/service/refs/${kind}/${r.id}`, body); setMsg(patch.is_draft === false ? `«${r.name}» утверждено` : "Сохранено"); setEd(null); load(); }
+    try { await api.put(`/api/service/refs/${kind}/${r.id}`, body); notifySaved(setMsg, patch.is_draft === false ? `«${r.name}» утверждено` : "Сохранено"); setEd(null); load(); }
     catch (e) { setMsg((e as Error).message); }
   };
   return (

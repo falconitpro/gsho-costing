@@ -10,6 +10,7 @@ import { useEffect, useState } from "react";
 import BrandLogo, { BrandImg } from "./components/BrandLogo";
 import FloatingScrollbar from "./components/FloatingScrollbar";
 import NotificationBell from "./components/NotificationBell";
+import Toaster from "./components/Toaster";
 import GlobalSearch from "./components/GlobalSearch";
 import InfoBar from "./components/InfoBar";
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
@@ -235,6 +236,7 @@ export default function App() {
               {routes}
             </main>
           </div>
+          <Toaster />
         </div>
       </BrowserRouter>);
   }
