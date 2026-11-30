@@ -112,6 +112,7 @@ export default function WorkplacePage({ me }: { me: Me }) {
 function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
   void me;
   const nav = useNavigate();
+  const nv = useNewUiFlag();
   const loc = useLocation();
   const [w] = useQueryParam("w");                       // уровень: null — входы, "all" — все блоки, иначе — направление
   const group = w && w !== "all" ? WP_GROUPS.find((g) => g.key === w) || null : null;
@@ -361,7 +362,8 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
       hint: ["deals", "approvals", "funnel", "team"].some(on) ? undefined : "реестр сделок и заявок на запчасти, карточки, расчёты и исполнение",
       top: on("approvals") && d.approvals[0] ? { label: <b>{d.approvals[0].title}</b>, sub: `ждёт решения · ${d.approvals[0].sub}`, to: d.approvals[0].url, tone: "warn" }
         : first ? { label: <b>{first.number} · {first.client_name}</b>, sub: first.action || first.status_title, to: first.url || `/deals/${first.id}`, tone: first.tone } : null,
-      links: [{ label: "Все данные направления", to: "/?w=deals" }, { label: "Реестр сделок", to: "/deals" }] });
+      links: [{ label: "Все данные направления", to: "/?w=deals" }, { label: "Реестр сделок", to: "/deals" }],
+      ...(nv ? { icon: "deals" as const } : {}) });
   }
   {
     const todo = on("todo") ? d.todo || [] : [];
@@ -379,13 +381,30 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
       top: td0 ? { label: <b>{td0.title}</b>, sub: `${td0.when} · ${td0.sub}`, to: td0.url, tone: td0.tone }
         : t0 ? { label: <b>{t0.title}</b>, sub: `${t0.overdue ? `просрочено ${-t0.days_left} дн.` : t0.days_left === 0 ? "сегодня" : t0.days_left === 1 ? "завтра" : dShort(t0.due)} · ${t0.deal_number} ${t0.client_name}`, to: `/deals/${t0.deal_id}`, tone: t0.overdue ? "bad" : "" }
         : dl0 ? { label: <b>{dl0.title}</b>, sub: `${dShort(dl0.on)} · ${dl0.sub}`, to: dl0.url, tone: dl0.tone } : null,
-      links: [{ label: "Все данные направления", to: "/?w=tasks" }, { label: "Мои задачи", to: "/tasks" }] });
+      links: [{ label: "Все данные направления", to: "/?w=tasks" }, { label: "Мои задачи", to: "/tasks" }],
+      ...(nv ? { icon: "assign" as const } : {}) });
   }
   {   // D-116: одна и та же сделка не показывается и в «Сделках», и в «Задачах» — в «Сделках» берётся следующая
     const [de, te] = mainEntries;
     if (de?.top && te?.top && de.top.to.split("?")[0] === te.top.to.split("?")[0]) {
       const other = (on("deals") ? d.deals : []).find((r) => (r.url || `/deals/${r.id}`).split("?")[0] !== te.top!.to.split("?")[0]);
       de.top = other ? { label: <b>{other.number} · {other.client_name}</b>, sub: other.action || other.status_title, to: other.url || `/deals/${other.id}`, tone: other.tone } : null;
+    }
+  }
+  if (nv) {   // D-226: новый вид — до трёх дел в «Сделках» и «Задачах» сразу (тот же порядок, без повторов между блоками)
+    const [de, te] = mainEntries;
+    const key = (u: string) => u.split("?")[0];
+    const used = new Set([de?.top, te?.top].filter(Boolean).map((t) => key(t!.to)));
+    if (te?.top) {
+      const todo = on("todo") ? d.todo || [] : [];
+      te.more = (todo.length ? todo.map((x) => ({ label: <b>{x.title}</b>, sub: `${x.when} · ${x.sub}`, to: x.url, tone: x.tone }))
+        : (on("tasks") ? d.tasks : []).map((t) => ({ label: <b>{t.title}</b>, sub: `${t.overdue ? `просрочено ${-t.days_left} дн.` : t.days_left === 0 ? "сегодня" : t.days_left === 1 ? "завтра" : dShort(t.due)} · ${t.deal_number} ${t.client_name}`, to: `/deals/${t.deal_id}`, tone: t.overdue ? "bad" : "" })))
+        .filter((x) => x.label && !used.has(key(x.to)) && x.to !== te.top!.to).slice(0, 2);
+      te.more.forEach((x) => used.add(key(x.to)));
+    }
+    if (de?.top) {
+      de.more = (on("deals") ? d.deals : []).map((r) => ({ label: <b>{r.number} · {r.client_name}</b>, sub: r.action || r.status_title, to: r.url || `/deals/${r.id}`, tone: r.tone }))
+        .filter((x) => !used.has(key(x.to))).slice(0, 2);
     }
   }
   if (on("attention") || on("notifications") || on("briefing") || on("focus")) {

@@ -1,4 +1,5 @@
 import { Crumbs, EntryGrid, type Entry } from "../components/Levels";
+import type { IcoName } from "../components/Ico";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError, fmtDate, fmtMoney, newKey } from "../api";
@@ -43,6 +44,8 @@ type Tx = { id: string; account_id: string | null; account_title: string; direct
   withdrawn: boolean; withdrawn_reason: string; origin_title: string };
 type List<T> = { total: number; items: T[]; totals?: Record<string, Record<string, string>>; can_edit?: boolean };
 
+/** D-226: иконки входов «Финансов» в новом виде (двухцветный набор). */
+const FIN_ICONS: Record<string, IcoName> = { calendar: "clock", debt: "money", liquidity: "finance", intragroup: "clients", economy: "summary", exposure: "doc", reconciliation: "approve" };
 const TABS = [["overview", "Обзор"], ["calendar", "Платёжный календарь"], ["debt", "Дебиторка и кредиторка"], ["liquidity", "Ликвидность и валюта"], ["intragroup", "Внутригрупповые расчёты"], ["economy", "Экономика сделок"], ["exposure", "Обеспечение и неустойки"], ["reconciliation", "Сверка и уточнения"]] as const;
 type Tab = (typeof TABS)[number][0];
 const STATUS_BADGE: Record<string, string> = { paid: "ok", partially_paid: "info", overdue: "bad", due_soon: "warn", no_date: "", planned: "", superseded: "", excluded: "" };
@@ -67,7 +70,7 @@ function StatusBadge({ o }: { o: Pick<Obligation, "status" | "status_title" | "d
 }
 
 function Kpi({ label, children, bad }: { label: string; children: ReactNode; bad?: boolean }) {
-  if (isNewUi()) return <div className={"card kpi fin-kpi" + (bad ? " bad" : "")}><div className="v">{children}</div><div className="l">{label}</div></div>;
+  if (isNewUi()) return <div className={"card kpi fin-kpi" + (bad ? " bad" : "")}><div className="l">{label}</div><div className="v">{children}</div></div>;   // D-226: подпись — сверху, как на пульте
   return <div className="card kpi" style={{ flex: "1 1 200px", margin: 0, borderLeft: bad ? "4px solid var(--bad)" : undefined }}><div className="v" style={{ fontSize: 17 }}>{children}</div><div className="l">{label}</div></div>;
 }
 
@@ -176,7 +179,8 @@ function Overview({ stamp, go, tabs }: { stamp: number; go: (p: Record<string, s
         if (k === "liquidity") stats.push({ value: d.stale_accounts.length, label: "счетов без подтверждённого остатка", tone: d.stale_accounts.length ? "warn" : "" },
           { value: d.unallocated.reduce((a, u) => a + u.count, 0), label: "неразнесённых операций", tone: d.unallocated.length ? "warn" : "", to: "/finance?tab=liquidity&unallocated=1" });
         if (k === "reconciliation") stats.push({ value: recCount, label: "требует сверки", tone: recCount ? "bad" : "" });
-        return { key: k, title: t, to: `/finance?tab=${k}`, hint: FIN_HINTS[k], stats, attention: k === "calendar" && d.overdue.count ? `${d.overdue.count} просрочено` : undefined };
+        return { key: k, title: t, to: `/finance?tab=${k}`, hint: FIN_HINTS[k], stats, attention: k === "calendar" && d.overdue.count ? `${d.overdue.count} просрочено` : undefined,
+          ...(isNewUi() ? { icon: FIN_ICONS[k] } : {}) };
       })} />}
       {<details className="card" style={{ padding: "10px 16px" }}>
         <summary style={{ cursor: "pointer", fontWeight: 600 }}>Списки: ближайшие платежи ({d.upcoming.count}), просрочено ({d.overdue.count}), неразнесённые операции, без согласованной даты ({d.no_date_count})</summary>
