@@ -2,7 +2,6 @@
 Ключи провайдеров здесь не показываются и не меняются — только в backend/.env (вводит владелец)."""
 from __future__ import annotations
 
-import os
 import time
 from typing import Optional
 
@@ -21,19 +20,15 @@ MANAGE = require_roles(Role.GD, Role.ADMIN)
 
 
 def _providers() -> list[dict]:
-    from ..adapters.llm import configured_providers
-    from ..core.config import get_settings
     from ..services import office_ai
-    e, conf, s = os.environ, configured_providers(), get_settings()
     ys = office_ai.state()
-    return [
-        {"key": "yandex", "title": "Yandex AI Studio", "configured": bool(e.get("LLM_YANDEX_API_KEY") or e.get("YANDEX_TRANSLATE_API_KEY")) and bool(e.get("YANDEX_FOLDER_ID")),
-         "note": "основной провайдер: YandexGPT, Qwen3 235B, DeepSeek, gpt-oss; данные в РФ"},
-        {"key": "cloudru", "title": "Cloud.ru (GigaChat и др.)", "configured": False, "note": "второй провайдер для сравнения и запаса — подключается после теста первого"},
-        {"key": "office", "title": "Канцелярия", "configured": ys["configured"], "enabled": ys["enabled"], "note": "включается OFFICE_AI=on"},
-        {"key": "assistant", "title": "Помощник CRM", "configured": s.assistant_provider != "none" and conf.get(s.assistant_provider, False),
-         "enabled": s.assistant_context_policy == "allow_minimized", "note": f"провайдер: {s.assistant_provider}"},
-    ]
+    out = [{"key": k, "title": p["title"], "configured": gw.configured(k), "ru": p["ru"],
+            "note": {"yandex": "YandexGPT, DeepSeek, Qwen3.6; данные обрабатываются в РФ",
+                     "cloudru": "GigaChat и открытые модели; данные в РФ; ключ — LLM_CLOUDRU_API_KEY",
+                     "openai": "зарубежный провайдер по официальному договору; личные данные уходят только метками; ключ — LLM_OPENAI_API_KEY, адрес — LLM_OPENAI_BASE_URL",
+                     "kimi": "зарубежный провайдер; личные данные — метками; ключ — LLM_KIMI_API_KEY"}[k]} for k, p in gw.PROVIDERS.items()]
+    out.append({"key": "office", "title": "Канцелярия", "configured": ys["configured"], "enabled": ys["enabled"], "ru": True, "note": "включается OFFICE_AI=on"})
+    return out
 
 
 def _dto(db: Session) -> dict:
@@ -41,12 +36,16 @@ def _dto(db: Session) -> dict:
     pr = gw.prices(cfg)
     tasks = []
     for k, (title, cls, where, live) in gw.TASKS.items():
-        m = gw.model_for(cfg, k)
+        r = gw.route(cfg, k)
         tasks.append({"key": k, "title": title, "class": cls, "class_title": gw.CLASSES[cls], "where": where, "live": live,
-                      "model": m, "custom": bool((cfg.get("routing") or {}).get(k)), "price": pr.get(gw.model_key(m)) if m else None})
+                      "provider": r["provider"], "model": r["model"], "default_model": gw.default_model(k) if cls != 4 else "", "custom": r["custom"],
+                      "price": pr.get(gw.model_key(r["model"])) if r["model"] else None,
+                      "masked": bool(r["provider"]) and gw.must_mask(cfg, r["provider"]), "provider_ready": gw.configured(r["provider"]) if r["provider"] else False})
     return {"stopped": bool(cfg["stopped"]), "user_daily_limit": int(cfg["user_daily_limit"]), "month_budget_rub": float(cfg["month_budget_rub"]),
             "month_spent_rub": round(gw.spent_month(db), 2), "tasks": tasks, "classes": gw.CLASSES, "class_models": gw.CLASS_MODELS,
-            "prices": [{"model": k, "price": v} for k, v in sorted(pr.items())], "providers": _providers()}
+            "mask": cfg.get("mask", "foreign"), "assistant_on": bool(cfg.get("assistant_on")), "assistant_ready": gw.assistant_on(db),
+            "prices": [{"model": k, "in": (v or {}).get("in"), "out": (v or {}).get("out")} for k, v in sorted(pr.items())],
+            "providers": _providers(), "provider_titles": {k: p["title"] for k, p in gw.PROVIDERS.items()}}
 
 
 @router.get("/settings")
@@ -54,35 +53,63 @@ def get_settings_(db: Session = Depends(get_db), _: CurrentUser = Depends(MANAGE
     return _dto(db)
 
 
+class RouteIn(BaseModel):
+    provider: str = "yandex"
+    model: str = ""
+
+
+class PriceIn(BaseModel):
+    in_: Optional[float] = Field(None, alias="in", ge=0)
+    out: Optional[float] = Field(None, ge=0)
+
+
 class SettingsIn(BaseModel):
     stopped: Optional[bool] = None
     user_daily_limit: Optional[int] = Field(None, ge=0, le=10000)
     month_budget_rub: Optional[float] = Field(None, ge=0, le=10_000_000)
-    routing: Optional[dict[str, str]] = None      # {task: model}; пустая строка — по классу
-    prices: Optional[dict[str, Optional[float]]] = None
+    routing: Optional[dict[str, RouteIn | str]] = None      # {task: {provider, model}}; пустая модель — по умолчанию
+    prices: Optional[dict[str, Optional[PriceIn | float]]] = None
+    mask: Optional[str] = None
+    assistant_on: Optional[bool] = None
     comment: str = ""
 
 
 @router.put("/settings")
 def put_settings(body: SettingsIn, db: Session = Depends(get_db), user: CurrentUser = Depends(MANAGE)):
     cur = {**gw.config(db)}
-    if body.stopped is not None:
-        cur["stopped"] = body.stopped
-    if body.user_daily_limit is not None:
-        cur["user_daily_limit"] = body.user_daily_limit
-    if body.month_budget_rub is not None:
-        cur["month_budget_rub"] = body.month_budget_rub
+    for k in ("stopped", "user_daily_limit", "month_budget_rub", "assistant_on"):
+        if getattr(body, k) is not None:
+            cur[k] = getattr(body, k)
+    if body.mask is not None:
+        if body.mask not in ("foreign", "always"):
+            raise HTTPException(422, "Маскирование: foreign или always")
+        cur["mask"] = body.mask
     if body.routing is not None:
         bad = [k for k in body.routing if k not in gw.TASKS or gw.TASKS[k][1] == 4]
         if bad:
             raise HTTPException(422, f"Нельзя задать модель для задач: {', '.join(bad)}")
-        cur["routing"] = {k: v.strip() for k, v in body.routing.items() if (v or "").strip()}
+        rt = {}
+        for k, v in body.routing.items():
+            r = RouteIn(model=v) if isinstance(v, str) else v
+            if r.provider not in gw.PROVIDERS:
+                raise HTTPException(422, f"Неизвестный провайдер: {r.provider}")
+            if r.model.strip() or r.provider != "yandex":
+                rt[k] = {"provider": r.provider, "model": r.model.strip()}
+        cur["routing"] = rt
     if body.prices is not None:
-        if any(v is not None and v < 0 for v in body.prices.values()):
-            raise HTTPException(422, "Цена не может быть отрицательной")
-        cur["prices"] = {gw.model_key(k): v for k, v in body.prices.items() if k.strip()}
-    settings_service.set_value(db, gw.KEY, {k: cur[k] for k in gw.DEFAULTS}, user.id,
-                               body.comment or ("ИИ остановлен" if body.stopped else "ИИ запущен" if body.stopped is False else "настройки ИИ"))
+        pr = {}
+        for k, v in body.prices.items():
+            if not k.strip():
+                continue
+            if v is None or isinstance(v, (int, float)):
+                if isinstance(v, (int, float)) and v < 0:
+                    raise HTTPException(422, "Цена не может быть отрицательной")
+                pr[gw.model_key(k)] = v
+            else:
+                pr[gw.model_key(k)] = None if v.in_ is None and v.out is None else {"in": v.in_ if v.in_ is not None else v.out, "out": v.out if v.out is not None else v.in_}
+        cur["prices"] = pr
+    note = body.comment or ("ИИ остановлен" if body.stopped else "ИИ запущен" if body.stopped is False else "настройки ИИ")
+    settings_service.set_value(db, gw.KEY, {k: cur[k] for k in gw.DEFAULTS}, user.id, note)
     db.commit()
     return _dto(db)
 
@@ -93,25 +120,16 @@ def usage(days: int = 30, db: Session = Depends(get_db), _: CurrentUser = Depend
 
 
 @router.post("/test")
-def test(db: Session = Depends(get_db), user: CurrentUser = Depends(MANAGE)):
-    """Короткий запрос к Yandex AI Studio моделью простых задач — проверка ключа, каталога и прав. Учитывается в расходах."""
-    from ..adapters.llm import LLMProviderError
-    from ..services import office_ai
-    e = os.environ
-    key, folder = e.get("LLM_YANDEX_API_KEY") or "", e.get("YANDEX_FOLDER_ID") or ""
-    if not (key and folder):
-        return {"ok": False, "message": "Ключ Yandex AI Studio не задан: владелец вводит его на сервере (deploy/production/ai-setup.sh)"}
-    try:
-        cfg = gw.guard(db, user.id, "check")
-    except gw.AiBlocked as ex:
-        return {"ok": False, "message": str(ex)}
-    model = gw.model_for(cfg, "check")
-    llm = office_ai._YandexOpenAI(key, folder, model)
+def test(task: str = "check", db: Session = Depends(get_db), user: CurrentUser = Depends(MANAGE)):
+    """Короткий запрос моделью задачи (по умолчанию — «Проверка подключения»): ключ, каталог, права, доступ к модели. Учитывается в расходах."""
+    if task not in gw.TASKS or gw.TASKS[task][1] == 4:
+        raise HTTPException(422, "Неизвестная задача")
     started = time.monotonic()
     try:
+        llm = gw.llm_for(db, user.id, task)
         r = llm.complete("Ты проверка связи.", "Ответь одним словом: готов", max_tokens=10)
-    except (LLMProviderError, Exception) as ex:   # noqa: BLE001
-        gw.record(db, user.id, "check", "yandex", model, getattr(llm, "_last_usage", None), False, int((time.monotonic() - started) * 1000), type(ex).__name__, cfg)
+    except gw.AiBlocked as ex:
+        return {"ok": False, "message": str(ex)}
+    except Exception as ex:   # noqa: BLE001
         return {"ok": False, "message": f"Провайдер не ответил: {str(ex)[:400]}"}
-    gw.record(db, user.id, "check", "yandex", r.model, r.usage, True, int((time.monotonic() - started) * 1000), cfg=cfg)
-    return {"ok": True, "model": gw.model_key(r.model), "answer": r.text[:60], "ms": int((time.monotonic() - started) * 1000)}
+    return {"ok": True, "provider": llm.name, "model": gw.model_key(r.model), "answer": r.text[:60], "ms": int((time.monotonic() - started) * 1000)}

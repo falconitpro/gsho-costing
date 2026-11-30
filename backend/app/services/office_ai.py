@@ -126,8 +126,8 @@ SYS = ("Ты — помощник делопроизводителя росси�
        "если чего-то нет в тексте — так и скажи. Не добавляй фактов, цифр, дат и обещаний, которых нет в исходном тексте.")
 
 
-def analyze(text: str, meta: dict, model: str = "") -> tuple[dict, Any]:
-    llm = _llm(model=model)
+def analyze(text: str, meta: dict, model: str = "", llm: Any = None) -> tuple[dict, Any]:
+    llm = llm or _llm(model=model)
     prompt = (f"Входящее письмо. Отправитель: {meta.get('counterparty') or '—'}; тема: {meta.get('subject') or '—'}; дата регистрации: {meta.get('reg_date') or '—'}.\n"
               f"Текст письма:\n<<<\n{text}\n>>>\n\n"
               "Верни JSON: {\"summary\": \"3–5 коротких строк: суть, что просят, к какому сроку\", "
@@ -154,10 +154,10 @@ def analyze(text: str, meta: dict, model: str = "") -> tuple[dict, Any]:
     return data, llm
 
 
-def edit(text: str, mode: str, kind_title: str, model: str = "") -> tuple[str, list[str], Any]:
+def edit(text: str, mode: str, kind_title: str, model: str = "", llm: Any = None) -> tuple[str, list[str], Any]:
     if mode not in EDIT_MODES:
         raise HTTPException(422, "Режим правки: " + ", ".join(EDIT_MODES.values()))
-    llm = _llm(model=model)
+    llm = llm or _llm(model=model)
     r = llm.complete(SYS + " Сохраняй все цифры, даты, номера, имена и смысл без изменений; не добавляй новых обязательств.",
                      f"Документ: {kind_title}. Задача: {EDIT_MODES[mode]}.\nВерни только исправленный текст без пояснений.\n<<<\n{text}\n>>>",
                      temperature=0.2, max_tokens=4000)
@@ -168,8 +168,8 @@ def edit(text: str, mode: str, kind_title: str, model: str = "") -> tuple[str, l
     return out, warn, llm
 
 
-def check(db: Session, doc: OfficeDoc, parent_text: str, model: str = "") -> tuple[dict, Any]:
-    llm = _llm(model=model)
+def check(db: Session, doc: OfficeDoc, parent_text: str, model: str = "", llm: Any = None) -> tuple[dict, Any]:
+    llm = llm or _llm(model=model)
     facts = []
     for did in doc.deal_ids or []:
         d = db.get(Deal, did)
@@ -192,10 +192,10 @@ def check(db: Session, doc: OfficeDoc, parent_text: str, model: str = "") -> tup
     return data, llm
 
 
-def translate(text: str, lang: str, model: str = "") -> tuple[str, list[str], Any]:
+def translate(text: str, lang: str, model: str = "", llm: Any = None) -> tuple[str, list[str], Any]:
     if lang not in LANGS:
         raise HTTPException(422, "Язык: английский или китайский")
-    llm = _llm(translate=True, model=model)
+    llm = llm or _llm(translate=True, model=model)
     r = llm.complete("You are a professional business translator for a Russian mining equipment company. Translate exactly, keep all numbers, "
                      "dates, model codes, units and names unchanged; keep the letter layout. Output only the translation. /no_think",
                      f"Translate into {({'en': 'English', 'zh': 'Simplified Chinese', 'ru': 'Russian'})[lang]}:\n<<<\n{text}\n>>>", temperature=0.1, max_tokens=6000)
@@ -214,6 +214,52 @@ def log_call(db: Session, user_id: str, doc: OfficeDoc, action: str, llm: Any, s
         pass
     audit(db, user_id, (doc.deal_ids or [None])[0], "office_ai", doc.id, action,
           after={"model": getattr(llm, "model", ""), "ok": ok, "ms": int((time.monotonic() - started) * 1000), "usage": usage, "error": err[:200]})
-    if llm is not None:   # D-228: учёт расходов шлюза ИИ (токены и стоимость, без текста)
+    if llm is not None and not getattr(llm, "_task", ""):   # учёт: вызовы через шлюз (D-230) уже записаны самим шлюзом
         from . import ai_gateway as gw
         gw.record(db, user_id, f"office_{action}", "yandex", getattr(llm, "model", ""), usage, ok, int((time.monotonic() - started) * 1000), err)
+
+
+# --- D-230: распознавание сканов и фото писем мультимодальной моделью (Qwen3.6 35B) ---
+OCR_MAX_PAGES = 6
+OCR_EXT = {".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".heic"}
+
+
+def scan_images(files_dir: str, max_pages: int = OCR_MAX_PAGES) -> list[tuple[str, bytes]]:
+    """Страницы сканов: PDF без текстового слоя → PNG (по 1 странице), фото — как есть (уменьшаются до 2000 px)."""
+    import io
+    out: list[tuple[str, bytes]] = []
+    try:
+        names = sorted(os.listdir(files_dir))
+    except FileNotFoundError:
+        return out
+    for name in names:
+        path, ext = os.path.join(files_dir, name), os.path.splitext(name)[1].lower()
+        if ext not in OCR_EXT or len(out) >= max_pages:
+            continue
+        try:
+            if ext == ".pdf":
+                import pymupdf as fitz   # PyMuPDF — уже в зависимостях (миниатюры чертежей)
+                with fitz.open(path) as pdf:
+                    for page in pdf:
+                        if len(out) >= max_pages:
+                            break
+                        if len((page.get_text() or "").strip()) > 40:
+                            continue      # у страницы есть текстовый слой — читается и так
+                        pix = page.get_pixmap(dpi=150)
+                        out.append(("image/jpeg", pix.tobytes("jpeg")))
+            else:
+                from PIL import Image
+                img = Image.open(path)
+                img.thumbnail((2000, 2000))
+                b = io.BytesIO()
+                img.convert("RGB").save(b, "JPEG", quality=85)
+                out.append(("image/jpeg", b.getvalue()))
+        except Exception:   # noqa: BLE001 — повреждённый файл не мешает остальным
+            continue
+    return out
+
+
+def ocr(llm: Any, images: list[tuple[str, bytes]]) -> str:
+    r = llm.vision("Это страницы делового письма (скан или фото). Перепиши текст письма дословно, сохраняя абзацы, номера, даты, суммы и подписи. "
+                   "Не добавляй ничего от себя и не переводи. Нечитаемые места помечай [неразборчиво]. Выведи только текст.", images)
+    return (r.text or "").strip()

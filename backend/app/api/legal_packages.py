@@ -517,7 +517,7 @@ def package_status(pid: str, body: StatusIn, db: Session = Depends(get_db), user
 from ..services import legal_sale as sale  # noqa: E402
 from ..services import legal_rules as rules  # noqa: E402
 from ..services import settings_service as settings  # noqa: E402
-from ..adapters.llm import PROVIDERS, DEFAULT_MODELS, configured_providers, make_llm, yandex_key_source, LLMNotConfigured  # noqa: E402
+from ..adapters.llm import PROVIDERS, DEFAULT_MODELS, configured_providers, yandex_key_source, LLMNotConfigured  # noqa: E402
 
 
 class AiSettingsIn(BaseModel):
@@ -557,9 +557,10 @@ def test_ai(db: Session = Depends(get_db), user: CurrentUser = Depends(get_curre
         raise HTTPException(403)
     cur = settings.get(db, "legal_ai") or {}
     try:
-        llm = make_llm(cur.get("provider", "yandexgpt"), cur.get("model", ""))
-        if llm.name == "none":
+        if cur.get("provider") == "none":
             return {"ok": False, "message": "Выбран режим без ИИ — работают только правила"}
+        from ..services import ai_gateway as gw   # D-230: модель — из «Настройки → ИИ»
+        llm = gw.llm_for(db, user.id, "legal_review")
         r = llm.complete("Ты помощник юриста.", "Ответь одним словом: готов", max_tokens=20)
         return {"ok": True, "provider": r.provider, "model": r.model, "answer": r.text[:100], "usage": r.usage}
     except LLMNotConfigured as e:
@@ -572,9 +573,11 @@ def _llm_for(db: Session, use_ai: bool, user_id: str | None = None):
     if not use_ai:
         return None
     cur = settings.get(db, "legal_ai") or {}
+    if cur.get("provider") == "none":      # «без ИИ (только правила)» в «Юридический блок → Правила»
+        return None
     try:
-        from ..services import ai_gateway as gw   # D-228: проверка шлюза и учёт расходов на каждом вызове
-        return gw.metered(make_llm(cur.get("provider", "yandexgpt"), cur.get("model", "")), db, user_id, "legal_review")
+        from ..services import ai_gateway as gw   # D-230: провайдер и модель — из «Настройки → ИИ» (задача «Оценка рисков договора»)
+        return gw.llm_for(db, user_id, "legal_review")
     except LLMNotConfigured:
         return None
 

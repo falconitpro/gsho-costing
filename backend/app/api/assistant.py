@@ -44,9 +44,9 @@ def _conv_dto(c: AiConversation) -> dict:
 
 
 @router.get("/status")
-def status(user: CurrentUser = Depends(_user)):
+def status(db: Session = Depends(get_db), user: CurrentUser = Depends(_user)):
     s = get_settings()
-    st = ai.provider_state(s)
+    st = _state(db, s)
     modes = {"crm": True, "help": True, "general": st["configured"] and st["external_context_allowed"]}
     return {"modes": modes, "mode_titles": ai.MODES, **st, "retention_days": s.assistant_retention_days, "daily_limit": s.assistant_daily_limit,
             "minute_limit": s.assistant_minute_limit, "general_off_text": ai.GENERAL_OFF, "max_text": ai.MAX_TEXT,
@@ -143,24 +143,43 @@ def message(body: MessageIn, request: Request, db: Session = Depends(get_db), us
             "repeated": False}
 
 
+def _state(db: Session, s) -> dict:
+    """D-230: ИИ в помощнике включается в «Настройки → ИИ» (шлюз); прежняя настройка через backend/.env — тоже работает."""
+    from ..services import ai_gateway as gw
+    if gw.assistant_on(db):
+        return {"provider": gw.route(gw.config(db), "assistant")["provider"], "configured": True, "external_context_allowed": True}
+    return ai.provider_state(s)
+
+
+def _gw_llm(db: Session, user: CurrentUser):
+    from ..services import ai_gateway as gw
+    if not gw.assistant_on(db):
+        return None
+    try:
+        return gw.llm_for(db, user.id, "assistant")
+    except gw.AiBlocked:
+        return None
+
+
 def _answer(db: Session, user: CurrentUser, mode: str, q: str, s):
     if mode == "general":
-        st = ai.provider_state(s)
+        st = _state(db, s)
         if not (st["configured"] and st["external_context_allowed"]):
             ans, provider, fb = ai.Answer(ai.GENERAL_OFF, status="fallback", tool="general_off"), "none", True
         else:   # общий режим: модели уходит только сам вопрос — без страницы, истории CRM и результатов инструментов (AI-09)
             from ..adapters.llm import make_llm
             try:
-                from ..services import ai_gateway as gw   # D-228: шлюз — остановка, лимиты, учёт
-                r = gw.metered(make_llm(s.assistant_provider, s.assistant_model), db, user.id, "assistant").complete("Ты помощник сотрудника. Отвечай кратко по-русски.", q, max_tokens=800)
-                ans, provider, fb = ai.Answer(r.text.strip() or ai.GENERAL_OFF), s.assistant_provider, False
+                from ..services import ai_gateway as gw   # D-228/230: шлюз — модель, остановка, лимиты, маскирование, учёт
+                llm = _gw_llm(db, user) or gw.metered(make_llm(s.assistant_provider, s.assistant_model), db, user.id, "assistant")
+                r = llm.complete("Ты помощник сотрудника. Отвечай кратко по-русски.", q, max_tokens=800)
+                ans, provider, fb = ai.Answer(r.text.strip() or ai.GENERAL_OFF), llm.name, False
             except Exception:   # noqa: BLE001
                 ans, provider, fb = ai.Answer("Внешняя модель сейчас недоступна — попробуйте позже. Вопросы по CRM и справка работают.", status="fallback"), "none", True
         return ans, provider, fb
     base = ai.answer_help(db, user, q) if mode == "help" else ai.answer_crm(db, user, q)
     from ..adapters.llm import make_llm
-    from ..services import ai_gateway as gw   # D-228: переформулирование тоже идёт через шлюз (учёт и лимиты)
-    return ai.rewrite(base, s, llm_factory=lambda p, m: gw.metered(make_llm(p, m), db, user.id, "assistant"))
+    from ..services import ai_gateway as gw   # D-228/230: переформулирование тоже идёт через шлюз (учёт и лимиты)
+    return ai.rewrite(base, s, llm_factory=lambda p, m: gw.metered(make_llm(p, m), db, user.id, "assistant"), llm=_gw_llm(db, user))
 
 
 class FeedbackIn(BaseModel):
@@ -198,4 +217,4 @@ def metrics(days: int = Query(7, ge=1, le=90), db: Session = Depends(get_db), us
     users = db.scalar(select(func.count(func.distinct(AiUsageDaily.user_id))).where(AiUsageDaily.usage_date >= since.date())) or 0
     fb = dict(db.execute(select(AiFeedback.rating, func.count()).where(AiFeedback.created_at >= since).group_by(AiFeedback.rating)).all())
     return {"days": days, "requests": int(req), "users": int(users), "tools": {k: int(v) for k, v in tools.items()}, "denied": int(denied),
-            "feedback": {k: int(v) for k, v in fb.items()}, **ai.provider_state(get_settings())}
+            "feedback": {k: int(v) for k, v in fb.items()}, **_state(db, get_settings())}

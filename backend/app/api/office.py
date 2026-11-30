@@ -993,28 +993,38 @@ def ai(did: str, body: AiIn, db: Session = Depends(get_db), user: CurrentUser = 
             or svc.in_route(doc, user)):
         raise HTTPException(403, "ИИ доступен делопроизводителю, автору, исполнителю, руководителю и согласующим документа")
     oa._guard(db, doc, user.id)
-    from ..services import ai_gateway as gw   # D-228: остановка, лимиты, бюджет и модель задачи — из «Настройки → ИИ»
+    from ..services import ai_gateway as gw   # D-230: модель и провайдер задачи, остановка, лимиты, бюджет, маскирование — шлюз ИИ
+    if not oa.state()["enabled"]:
+        raise HTTPException(409, "ИИ для писем не подключён: владелец задаёт ключ Yandex AI Studio на сервере (deploy/production/ai-setup.sh)")
     task = f"office_{body.action}"
-    try:
-        cfg = gw.guard(db, user.id, task) if task in gw.TASKS else None
-    except gw.AiBlocked as e:
-        raise HTTPException(409, str(e))
-    model = gw.model_for(cfg, task) if cfg and (cfg.get("routing") or {}).get(task) else ""
-    started, llm = time.monotonic(), None
+
+    def _gw(t: str):
+        try:
+            return gw.llm_for(db, user.id, t)
+        except gw.AiBlocked as e:
+            raise HTTPException(409, str(e))
+    started, llm, ocr_text, ocr_pages = time.monotonic(), None, "", 0
     try:
         if body.action == "analyze":
             if doc.kind != "in":
                 raise HTTPException(409, "Разбор — для входящих писем")
             text = (body.text or "").strip() or "\n\n".join(x for x in (doc.body, oa.file_text(doc, _files_dir(doc.id))) if x).strip()
-            if len(text) < 40:
-                raise HTTPException(409, "Нет текста письма: скан без текстового слоя. Вставьте текст письма в поле «Текст письма» или приложите PDF с текстом / .eml")
-            res, llm = oa.analyze(text[:oa.MAX_CHARS], {"counterparty": doc.counterparty, "subject": doc.subject, "reg_date": str(doc.reg_date or "")}, model=model)
-            out = {"action": "analyze", **res}
+            if len(text) < 40:   # D-230: скан или фото без текстового слоя — распознаём мультимодальной моделью
+                imgs = oa.scan_images(_files_dir(doc.id))
+                if not imgs:
+                    raise HTTPException(409, "Нет текста письма: приложите скан, фото, PDF или .eml либо вставьте текст в поле «Текст письма»")
+                ocr_llm = _gw("office_ocr")
+                ocr_text, ocr_pages = oa.ocr(ocr_llm, imgs), len(imgs)
+                text = ocr_text
+                if len(text) < 40:
+                    raise HTTPException(409, "Скан не распознан: текст не читается. Вставьте текст письма вручную")
+            res, llm = oa.analyze(text[:oa.MAX_CHARS], {"counterparty": doc.counterparty, "subject": doc.subject, "reg_date": str(doc.reg_date or "")}, llm=_gw(task))
+            out = {"action": "analyze", **res, **({"recognized_text": ocr_text, "recognized_pages": ocr_pages} if ocr_text else {})}
         elif body.action == "edit":
             text = (body.text or doc.body or "").strip()
             if len(text) < 20:
                 raise HTTPException(409, "Нет текста для правки")
-            new, warn, llm = oa.edit(text[:oa.MAX_CHARS], body.mode, svc.KINDS.get(doc.kind, ""), model=model)
+            new, warn, llm = oa.edit(text[:oa.MAX_CHARS], body.mode, svc.KINDS.get(doc.kind, ""), llm=_gw(task))
             out = {"action": "edit", "mode": body.mode, "before": text, "after": new, "warnings": warn}
         elif body.action == "check":
             if doc.kind not in svc.APPROVABLE or not (doc.body or "").strip():
@@ -1023,16 +1033,18 @@ def ai(did: str, body: AiIn, db: Session = Depends(get_db), user: CurrentUser = 
             ptext = ""
             if parent is not None and not parent.confidential:
                 ptext = "\n\n".join(x for x in (parent.summary, parent.body, oa.file_text(parent, _files_dir(parent.id))) if x)
-            res, llm = oa.check(db, doc, ptext, model=model)
+            res, llm = oa.check(db, doc, ptext, llm=_gw(task))
             out = {"action": "check", "with_parent": bool(ptext), **res}
         elif body.action == "translate":
             text = (body.text or doc.body or "").strip()
             if len(text) < 5:
                 raise HTTPException(409, "Нет текста для перевода")
-            new, warn, llm = oa.translate(text[:oa.MAX_CHARS], body.lang, model=model)
+            new, warn, llm = oa.translate(text[:oa.MAX_CHARS], body.lang, llm=_gw(task))
             out = {"action": "translate", "lang": body.lang, "before": text, "after": new, "warnings": warn}
         else:
             raise HTTPException(422, "Действие: analyze, edit, check, translate")
+    except gw.AiBlocked as e:   # остановка, лимит, бюджет, провайдер не подключён — без обращения к модели
+        raise HTTPException(409, str(e))
     except (LLMProviderError, LLMNotConfigured, ValueError) as e:
         oa.log_call(db, user.id, doc, body.action, llm, started, False, type(e).__name__)
         db.commit()
