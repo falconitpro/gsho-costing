@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { confirmLeave } from "../unsaved";
+import Ico from "./Ico";
 
 /** D-214: общий поиск (Ctrl+K / ⌘K или кнопка в шапке нового вида). Права проверяет сервер — здесь только показ и переход. */
 type Item = { id: string; title: string; sub: string; url: string };
@@ -69,7 +70,7 @@ export default function GlobalSearch() {
   return (
     <>
       <button type="button" className="gs-open" onClick={() => setOpen(true)} aria-label="Поиск по системе" title="Поиск по системе">
-        <span aria-hidden="true">⌕</span><span className="gs-open-text">Поиск</span><kbd className="gs-kbd">{isMac ? "⌘K" : "Ctrl K"}</kbd>
+        <Ico name="search" size={16} /><span className="gs-open-text">Поиск</span><kbd className="gs-kbd">{isMac ? "⌘K" : "Ctrl K"}</kbd>
       </button>
       {open && (
         <div className="gs-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}>

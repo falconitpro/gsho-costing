@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, fmtDate } from "../api";
 import type { Me } from "../types";
 import { useNewUiFlag } from "../uiMode";
+import MachineArt, { machineKind } from "./MachineArt";
 
 // Парк машин клиентов: машины из сделок ГШО и других производителей, наработка, ТО-комплекты, напоминания и заявка на комплект (ТЗ запчастей, раздел 9).
 
@@ -15,7 +16,7 @@ type Machine = { id: string; deal_id: string | null; client_id: string; client_n
   forecast: Forecast; readings?: { id: string; on: string; hours: number; comment: string }[]; kits?: Kit[];
   requests?: { id: string; number: string; created_at: string }[] };
 type Reminder = { id: string; machine_id: string; to_hours: number; due_on: string | null; manager_name: string; machine: Machine };
-type Models = { gsho: { id: string; title: string }[]; other: { id: string; title: string; manufacturer: string; model: string }[] };
+type Models = { gsho: { id: string; title: string; machine_type?: string }[]; other: { id: string; title: string; manufacturer: string; model: string }[] };
 type Ref = { id: string; name: string };
 
 const EMPTY = { client_id: "", equipment_model_id: "", other_manufacturer: "", other_model: "", serial: "", commissioned_on: "", site: "", hours_per_day: "", comment: "",
@@ -42,6 +43,7 @@ export default function PartsFleet({ me, fixedClient }: { me: Me; fixedClient?: 
   const [form, setForm] = useState<typeof EMPTY | null>(null);
   const [msg, setMsg] = useState("");
   const nu = useNewUiFlag();
+  const gshoType: Record<string, string> = Object.fromEntries(models.gsho.map((x) => [x.id, x.machine_type || ""]));   // D-223: силуэт по типу модели ГШО
   const [sites, setSites] = useState<SiteRef[] | null>(null);   // null — справочник недоступен: остаётся текстовое поле
   useEffect(() => {
     if (!nu || !form?.client_id) { setSites(null); return; }
@@ -105,7 +107,8 @@ export default function PartsFleet({ me, fixedClient }: { me: Me; fixedClient?: 
           <thead><tr><th>Клиент</th><th>Машина</th><th>Зав. №</th><th>Место</th><th className="num">Наработка, м·ч</th><th className="num">м·ч/день</th><th>Следующее ТО</th></tr></thead>
           <tbody>{list.map((m) => (
             <tr key={m.id} style={{ cursor: "pointer", background: cur?.id === m.id ? "var(--accent-soft)" : undefined }} onClick={() => open(m.id)}>
-              <td>{m.client_name}{nu && fixedClient && m.client_roles && m.client_roles.length > 0 && !m.client_is_main && <div className="muted cs-note">{m.client_roles.join(", ").toLowerCase()} · главный — {m.client_name}</div>}</td><td>{m.manufacturer} {m.model}{m.deal_number && <div className="muted" style={{ fontSize: 11 }}>сделка {m.deal_number}</div>}</td>
+              <td>{m.client_name}{nu && fixedClient && m.client_roles && m.client_roles.length > 0 && !m.client_is_main && <div className="muted cs-note">{m.client_roles.join(", ").toLowerCase()} · главный — {m.client_name}</div>}</td>{(() => { const mt = gshoType[m.equipment_model_id || ""]; const name = <>{m.manufacturer} {m.model}{m.deal_number && <div className="muted" style={{ fontSize: 11 }}>сделка {m.deal_number}</div>}</>;
+                return <td>{nu && machineKind(mt) ? <div className="fleet-model"><MachineArt type={mt} width={56} /><div>{name}</div></div> : name}</td>; })()}
               <td>{m.serial || <span className="muted">—</span>}</td><td>{nu ? m.site_name ?? m.site : m.site}</td><td className="num">{m.forecast.hours_now ?? "—"}</td><td className="num">{m.forecast.per_day ?? "—"}</td>
               <td>{m.forecast.next ? `${m.forecast.next.to_hours} м·ч${m.forecast.next.due_on ? ` ≈ ${fmtDate(m.forecast.next.due_on)}` : ""}` : <span className="muted">—</span>}</td></tr>))}
             {list.length === 0 && <tr><td colSpan={7} className="muted">Машин нет</td></tr>}</tbody>
