@@ -1,6 +1,7 @@
 import { Crumbs } from "../components/Levels";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNewUiFlag } from "../uiMode";
+import { changedSince, readSeen, writeSeen } from "../seen";
 import { useTableLabels } from "../components/useTableLabels";
 import { Loading } from "../components/States";
 import { PRIORITY_COLOR, toneOf } from "../colors";
@@ -13,7 +14,7 @@ import PartsCreateForm from "../components/PartsRequestCreate";
 import { askAlert } from "../components/Dialogs";
 
 type Exec = { done: number; total: number; overdue: number; next: { title: string; on: string } | null; delay_days: number | null };
-type Row = Deal & { group?: string; parent_number?: string; related_count?: number; manager_name?: string; machines?: number; equipment?: string; equipment_lines?: { qty: number; name: string }[]; equipment_more?: number;
+type Row = Deal & { updated_at?: string; group?: string; parent_number?: string; related_count?: number; manager_name?: string; machines?: number; equipment?: string; equipment_lines?: { qty: number; name: string }[]; equipment_more?: number;
   price_rub?: number | null; price_amount?: number | null; price_currency?: string | null; exec?: Exec; my_tasks?: { title: string; due: string | null; overdue: boolean; block?: string | null }[]; factory_contract_number?: string | null;
   kind?: "gsho" | "parts"; stage?: Stage; stage_title?: string; block?: Exclude<Block, "archive">; status_text?: string; lines?: number; urgent?: boolean; closed?: string };
 // Заявка на запчасти в списке сделок (единый раздел «Сделки»: ГШО и запчасти)
@@ -133,6 +134,7 @@ const save = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.str
 export default function DealsList({ me }: { me: Me }) {
   const [deals, setDeals] = useState<Row[]>([]);
   const nv = useNewUiFlag();
+  const [since] = useState(() => readSeen<string>("deals"));   // D-225: прошлый визит — для отметки «изменено»
   const [loaded, setLoaded] = useState(false);       // новый вид: «загрузка» отдельно от «сделок нет»
   const [fOpen, setFOpen] = useState(false);         // новый вид, телефон: фильтры свёрнуты
   const tblRef = useRef<HTMLTableElement>(null);
@@ -185,7 +187,7 @@ export default function DealsList({ me }: { me: Me }) {
   };
   const [archive, setArchive] = useState<Row[]>([]);
   const [parts, setParts] = useState<Row[]>([]);
-  useEffect(() => { api.get<Row[]>("/api/deals").then((rows) => setDeals(rows.map((d) => ({ ...d, kind: "gsho" as const })))).finally(() => setLoaded(true)); }, []);
+  useEffect(() => { api.get<Row[]>("/api/deals").then((rows) => { setDeals(rows.map((d) => ({ ...d, kind: "gsho" as const }))); writeSeen("deals", new Date().toISOString()); }).finally(() => setLoaded(true)); }, []);
   useEffect(() => { if (partsReader) api.get<PartsRow[]>("/api/parts/requests?open_only=false").then((rows) => setParts(rows.map(toRow))).catch(() => setParts([])); }, [partsReader]);
   const all = useMemo(() => [...deals, ...parts], [deals, parts]);
   useEffect(() => { if (block === "archive") api.get<Row[]>("/api/deals?archived=true").then((rows) => setArchive(rows.map((d) => ({ ...d, kind: "gsho" as const })))); }, [block]);
@@ -420,9 +422,10 @@ export default function DealsList({ me }: { me: Me }) {
           <tbody>
             {grouped(sorted).map((d) => {
               const late = kpOverdue(d) || (d.exec?.overdue || 0) > 0;
+              const fresh = nv && d.kind === "gsho" && changedSince(d.updated_at, since) ? "dl-fresh" : undefined;
               const rowStyle = { ...(d.parent_number ? { background: "#fafafa" } : {}), ...(late ? { boxShadow: "inset 3px 0 0 var(--accent)" } : {}) };
               return block === "won" ? (
-                <tr key={d.id} style={rowStyle}>
+                <tr key={d.id} style={rowStyle} className={fresh} title={fresh ? "изменилась с вашего прошлого визита" : undefined}>
                   {numCell(d)}{clientCell(d)}{eqCell(d)}{allCols && qtyCell(d)}
                   {allCols && <td style={{ fontSize: 12, whiteSpace: "nowrap" }}>{d.kind === "parts" ? <span className="muted">по заказу клиента</span> : d.contract_number ? <>клиент № {d.contract_number}{d.contract_signed_at && <span className="muted"> от {fmtDate(d.contract_signed_at)}</span>}</> : <span className="muted">не подписан</span>}
                     {d.kind !== "parts" && <div>{d.factory_contract_number ? <>завод № {d.factory_contract_number}{d.factory_contract_signed_at && <span className="muted"> от {fmtDate(d.factory_contract_signed_at)}</span>}</> : <span className="muted">завод — нет</span>}</div>}</td>}
@@ -432,7 +435,7 @@ export default function DealsList({ me }: { me: Me }) {
                     {fmtDate(d.exec.next.on)}{(daysTo(d.exec.next.on) ?? 1) < 0 ? ` · просрочен ${-(daysTo(d.exec.next.on) || 0)} дн.` : ""}</div></> : <span className="muted">—</span>}</td>
                   <td><StatusBadge d={d} /></td>{allCols && <td style={{ whiteSpace: "nowrap" }}>{d.manager_name}</td>}
                 </tr>) : (
-                <tr key={d.id} style={rowStyle}>
+                <tr key={d.id} style={rowStyle} className={fresh} title={fresh ? "изменилась с вашего прошлого визита" : undefined}>
                   {numCell(d)}{clientCell(d)}{eqCell(d)}{allCols && qtyCell(d)}<td><KpDue d={d} /></td><td><Prio p={d.priority} /></td>
                   {block === "work" && <td><MyTasks t={d.my_tasks} /></td>}
                   <td><StatusBadge d={d} /></td>{allCols && <td style={{ whiteSpace: "nowrap" }}>{d.manager_name}</td>}{allCols && fin && block !== "work" && <td>{money(d)}</td>}
