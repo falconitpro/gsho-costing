@@ -2534,3 +2534,8 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .wp-act-list li.wpx-act { grid-template-columns: 28px 100px minmax(0, 1fr) minmax(120px, 220px); align-items: center; }
 @media (max-width: 900px) { .wp-act-list li.wpx-act { grid-template-columns: 28px minmax(0, 1fr); } .wp-act-list li.wpx-act > :nth-child(n+3) { grid-column: 2; } .wpx-grid2, .wpx-grid2.main { grid-template-columns: minmax(0, 1fr); } .wpx-asg-nums { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wpx-rows li { flex-wrap: wrap; } .wpx-rows .wpx-ava { display: none; } .wpx-rows .wpx-row-main { flex-basis: calc(100% - 48px); } .wpx-rows .wpx-btn { margin-left: 48px; } }
 @media (max-width: 1024px) { .ui-new .wpx > .wp-act { order: 11; } }
+/* D-223: силуэты техники в позициях сделки и парке клиента (новый вид) */
+.pos-type { display: inline-flex; align-items: center; gap: 8px; }
+.pos-title { display: flex; align-items: center; gap: 12px; }
+.fleet-model { display: flex; align-items: center; gap: 10px; }
+.pos-type .ma, .pos-title .ma, .fleet-model .ma { flex: none; }

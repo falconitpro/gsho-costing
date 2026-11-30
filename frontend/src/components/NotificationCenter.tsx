@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, fmtDate } from "../api";
 import { confirmLeave } from "../unsaved";
+import Ico from "./Ico";
 
 /** D-217: уведомления в новом виде. Значок считает то, что требует действия (D-101); если среди них есть срочные — значок красный
  *  и срочные идут первыми с меткой «Срочно». «К сведению» — отдельная вкладка. Внизу — дневная сводка на почту (включает сам сотрудник). */
@@ -59,7 +60,7 @@ export default function NotificationCenter() {
     <div ref={box} className="nc">
       <button type="button" className={`hm-trigger nc-trigger${urgent ? " urgent" : ""}`} onClick={() => setOpen(!open)} aria-expanded={open}
         title="Уведомления" aria-label={`Уведомления: ждут действия ${c.unread}${urgent ? `, срочных ${urgent}` : ""}`}>
-        <span aria-hidden="true">🔔</span>
+        <Ico name="bell" size={20} />
         {c.unread > 0 && <span className="nc-badge">{c.unread > 99 ? "99+" : c.unread}</span>}
       </button>
       {open && (

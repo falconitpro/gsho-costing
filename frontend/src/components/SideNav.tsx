@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactElement } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import { api } from "../api";
 import type { Me } from "../types";
@@ -8,30 +8,34 @@ import { isActive, navItems, type NavItem } from "./RoleNav";
 /** D-159 «Новый вид»: боковая панель — ВСЕ разделы роли (те же права, что у верхнего меню, источник один — navItems),
  *  иконки, счётчики «Мои задачи» и «Поручения» (мне, открытые), сворачивание до иконок, возврат к прежнему виду. */
 
-const P: Record<string, string> = {   // контурные иконки 24×24, цвет — currentColor
-  work: "M3 11.5 12 4l9 7.5M5.5 9.5V20h13V9.5M10 20v-5.5h4V20",
-  deals: "M3 8h18v11H3zM8.5 8V5.5h7V8M3 13h18",
-  tasks: "M4 4h16v16H4zM8 12l3 3 5-6",
-  service: "M14.5 6.5a4 4 0 0 0-5.3 5.3L4 17v3h3l5.2-5.2a4 4 0 0 0 5.3-5.3l-2.5 2.5-2.3-.7-.7-2.3z",
-  clients: "M3 21V7l9-4 9 4v14M9 21v-6h6v6M8 10h.01M12 10h.01M16 10h.01",
-  more: "M6 12h.01M12 12h.01M18 12h.01",
-  hr: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c.6-3.6 3.2-6 6.5-6s5.9 2.4 6.5 6M16 4.3a3.5 3.5 0 0 1 0 6.4M18 14.4c2 .8 3.2 2.8 3.5 5.6",
-  assignments: "M7 4h10v3H7zM5 6h2m10 0h2v15H5V6M8.5 12h7M8.5 16h5",
-  board: "M4 4h4.5v16H4zM10 4h4.5v11H10zM16 4h4v7h-4z",
-  summary: "M4 20V10M10 20V4M16 20v-8M22 20H2",
-  finance: "M12 3c4.4 0 8 1.3 8 3s-3.6 3-8 3-8-1.3-8-3 3.6-3 8-3zM4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6",
-  legal: "M12 3v18M6 21h12M4 7h16M7 7l-3 7c0 1.2 1.3 2 3 2s3-.8 3-2L7 7zm10 0-3 7c0 1.2 1.3 2 3 2s3-.8 3-2l-3-7z",
-  office: "M3 5h18v14H3zM3 6l9 7 9-7",
-  catalog: "M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11",
-  supply: "M3 7.5 12 3l9 4.5v9L12 21l-9-4.5zM3 7.5l9 4.5 9-4.5M12 12v9",
-  settings: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM19.4 13a7.5 7.5 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-1.7-1L15 3.5h-4l-.3 2.5a7.6 7.6 0 0 0-1.7 1l-2.4-1-2 3.4L6.6 11a7.5 7.5 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 1.7 1l.3 2.5h4l.3-2.5a7.6 7.6 0 0 0 1.7-1l2.4 1 2-3.4z",
-  collapse: "M15 6l-6 6 6 6",
-  expand: "M9 6l6 6-6 6",
-  back: "M10 6 4 12l6 6M4 12h16",
+/** D-223: иконки панели — двухцветный стиль (согласовано 29.11): закрытая форма с лёгкой заливкой (.ico-f) + линии (.ico-l). */
+const F = (d: string) => <path className="ico-f" d={d} />;
+const L = (d: string) => <path className="ico-l" d={d} />;
+const R = (x: number, y: number, w: number, h: number, r = 2.5) => <rect className="ico-f" x={x} y={y} width={w} height={h} rx={r} />;
+const P: Record<string, ReactElement> = {   // 24×24, цвет — currentColor
+  work: F("M3.5 10.5 12 3.5l8.5 7V19a1.5 1.5 0 0 1-1.5 1.5h-4.5v-6h-5v6H5A1.5 1.5 0 0 1 3.5 19z"),
+  deals: <>{R(3, 7, 18, 13)}{L("M8.5 7V5.5A1.5 1.5 0 0 1 10 4h4a1.5 1.5 0 0 1 1.5 1.5V7M3 12.5h18")}</>,
+  tasks: <>{R(4, 4, 16, 16)}{L("M8.5 12l2.5 2.5 4.5-5")}</>,
+  service: F("M14.5 6.5a4 4 0 0 0-5.3 5.3L4 17v3h3l5.2-5.2a4 4 0 0 0 5.3-5.3l-2.5 2.5-2.3-.7-.7-2.3z"),
+  clients: <>{F("M4.5 20.5V5.5A1.5 1.5 0 0 1 6 4h7a1.5 1.5 0 0 1 1.5 1.5v15z")}{L("M14.5 9.5h3.5a1.5 1.5 0 0 1 1.5 1.5v9.5M8 8h3M8 11.5h3M8 15h3M2.5 20.5h19")}</>,
+  more: L("M6 12h.01M12 12h.01M18 12h.01"),
+  hr: <>{F("M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c.6-3.6 3.2-6 6.5-6s5.9 2.4 6.5 6z")}{L("M16 4.3a3.5 3.5 0 0 1 0 6.4M18 14.4c2 .8 3.2 2.8 3.5 5.6")}</>,
+  assignments: <>{R(4.5, 4.5, 15, 16.5)}{L("M9 4.5V3h6v1.5M8.5 11h7M8.5 15h5")}</>,
+  board: <>{R(3.5, 4, 4.5, 15, 1.5)}{R(9.75, 4, 4.5, 10, 1.5)}{R(16, 4, 4.5, 7, 1.5)}</>,
+  summary: <>{L("M4 20.5h16")}{R(5, 11, 3.5, 7, 1)}{R(10.25, 6, 3.5, 12, 1)}{R(15.5, 9, 3.5, 9, 1)}</>,
+  finance: <>{R(3, 6, 18, 14, 3)}{L("M3 10h18M15.5 15h2.5")}</>,
+  legal: <>{F("M4 14c0 1.2 1.3 2 3 2s3-.8 3-2zM14 14c0 1.2 1.3 2 3 2s3-.8 3-2z")}{L("M12 3v18M6 21h12M4 7h16M7 7l-3 7M7 7l3 7M17 7l-3 7M17 7l3 7")}</>,
+  office: <>{R(3, 5, 18, 14)}{L("M3.5 6.5 12 13l8.5-6.5")}</>,
+  catalog: <>{F("M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z")}{L("M5 17a3 3 0 0 1 3-3h11")}</>,
+  supply: <>{F("M3 7.5 12 3l9 4.5v9L12 21l-9-4.5z")}{L("M3 7.5l9 4.5 9-4.5M12 12v9")}</>,
+  settings: <>{F("M19.4 13a7.5 7.5 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-1.7-1L15 3.5h-4l-.3 2.5a7.6 7.6 0 0 0-1.7 1l-2.4-1-2 3.4L6.6 11a7.5 7.5 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 1.7 1l.3 2.5h4l.3-2.5a7.6 7.6 0 0 0 1.7-1l2.4 1 2-3.4z")}{L("M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z")}</>,
+  collapse: L("M15 6l-6 6 6 6"),
+  expand: L("M9 6l6 6-6 6"),
+  back: L("M10 6 4 12l6 6M4 12h16"),
 };
 
 export function Icon({ k }: { k: string }) {
-  return <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={P[k] || P.work} /></svg>;
+  return <svg className="ico" viewBox="0 0 24 24" aria-hidden="true">{P[k] || P.work}</svg>;
 }
 
 export function useSection(me: Me): string {

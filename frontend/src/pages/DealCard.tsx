@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useAutoTableCards } from "../components/useTableLabels";
 import { useNewUiFlag } from "../uiMode";
+import MachineArt, { machineKind } from "../components/MachineArt";
 import { ActionMenu, Crumbs, EntryGrid, type Entry } from "../components/Levels";
 import { toneOf } from "../colors";
 import ChecksPanel from "../components/ChecksPanel";
@@ -391,7 +392,7 @@ export default function DealCard({ me }: { me: Me }) {
               <tbody>{(deal.positions || []).map((p) => {
                 const pr = (p.price_reference || {}) as { last_price?: number; deviation_pct?: number; comment?: string };
                 const dt = p.delivery_term || {};
-                return (<tr key={p.id} style={multi && shownPos?.id === p.id ? { background: "var(--accent-soft)" } : undefined}><td>{p.factory_id ? factories[p.factory_id] || p.factory_id.slice(0, 8) : <span className="muted">не выбран</span>}</td><td>{p.machine_type}</td><td>{multi ? <a href={"#pos-" + p.id} title="открыть технические характеристики позиции" onClick={(e) => { e.preventDefault(); openPos(p.id); }}
+                return (<tr key={p.id} style={multi && shownPos?.id === p.id ? { background: "var(--accent-soft)" } : undefined}><td>{p.factory_id ? factories[p.factory_id] || p.factory_id.slice(0, 8) : <span className="muted">не выбран</span>}</td><td>{nv && machineKind(p.machine_type) ? <span className="pos-type"><MachineArt type={p.machine_type} width={48} />{p.machine_type}</span> : p.machine_type}</td><td>{multi ? <a href={"#pos-" + p.id} title="открыть технические характеристики позиции" onClick={(e) => { e.preventDefault(); openPos(p.id); }}
                     style={{ fontWeight: shownPos?.id === p.id ? 700 : 400 }}><b>{designation(p) || "модель — из ответа завода"}</b></a> : designation(p) ? <b>{designation(p)}</b> : <span className="muted">из ответа завода</span>}{p.execution_id && <span className="badge" title="из каталога"> каталог</span>}</td><td className="num">{p.qty}</td>
                   <td className="num">{p.unit_price ? fmtRub(p.unit_price) : <span className="muted">—</span>}</td><td>{p.currency}</td><td className="num">{fmtRub(p.options_price)}</td><td>{p.basis}</td><td>{posTerm(p)}</td>
                   <td className="muted">{TERM_UNITS[dt.unit || "calendar_days"]} {DELIVERY_START[dt.start_event || "client_contract"]} (+10 %, до недели)</td>
@@ -422,7 +423,7 @@ export default function DealCard({ me }: { me: Me }) {
           {(deal.positions || []).filter((p) => !multi || p.id === shownPos?.id).map((p) => (
             <div className="card" key={"q" + p.id} id={"pos-" + p.id} style={{ scrollMarginTop: 80 }}>
               <div className="row" style={{ justifyContent: "space-between" }}>
-                <h2 style={{ marginTop: 0 }}>{p.machine_type} {designation(p)} × {p.qty}</h2>
+                <h2 style={{ marginTop: 0 }} className={nv ? "pos-title" : undefined}>{nv && <MachineArt type={p.machine_type} width={80} />}<span>{p.machine_type} {designation(p)} × {p.qty}</span></h2>
                 {multi && <div className="row">
                   <span className="muted">позиция {(deal.positions || []).findIndex((x) => x.id === p.id) + 1} из {(deal.positions || []).length}:</span>
                   <select value={p.id} onChange={(e) => openPos(e.target.value)}>
