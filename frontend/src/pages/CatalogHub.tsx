@@ -2,6 +2,7 @@ import MachineArt from "../components/MachineArt";
 import AssembliesBlock from "../components/AssembliesBlock";
 import ApplicabilityQueue from "../components/ApplicabilityQueue";
 import { Crumbs, EntryGrid } from "../components/Levels";
+import type { IcoName } from "../components/Ico";
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api";
@@ -16,6 +17,8 @@ import { GroupSetupBlock } from "./PartsSetupPage";
 // Единый «Каталог» (решение владельца 08.11.2026): все справочники в одном разделе — оборудование ГШО, запчасти, комплекты ТО,
 // техника других производителей, склады, ТН ВЭД, компании группы и маршруты поставки. Выбранная вкладка — в адресе (?s=…).
 
+/** D-227: иконки разделов каталога в новом виде (двухцветный набор). */
+const CAT_ICONS: Record<string, IcoName> = { equipment: "machine", parts: "gear", applicability: "approve", assemblies: "gear", kits: "box", other: "machine", warehouses: "box", hs: "doc", entities: "clients", routes: "route" };
 type Sec = "equipment" | "parts" | "applicability" | "assemblies" | "kits" | "other" | "warehouses" | "hs" | "entities" | "routes";
 type Found = { models: { id: string; title: string; machine_type: string; match?: string }[]; parts: { id: string; article: string; name_ru: string; manufacturer: string; match?: string; exact?: boolean }[];
   other: { id: string; title: string; machine_type: string }[]; machines?: { id: string; title: string; serial: string; client_name: string; client_id: string; exact?: boolean }[] };
@@ -118,6 +121,7 @@ export default function CatalogHub({ me }: { me: Me }) {
             fontWeight: sec === k ? 700 : 500, color: sec === k ? "var(--ink)" : "var(--muted)", borderBottom: sec === k ? "3px solid var(--accent)" : "3px solid transparent", marginBottom: -1 }}>{t}</button>))}
       </div>}
       {overview && <EntryGrid entries={visible.map(([k, t]) => ({ key: k, title: t, to: `/catalog?s=${k}`, hint: HINTS[k],
+        ...(nv ? { icon: CAT_ICONS[k], art: k === "equipment" ? <>{(["pdm", "truck", "drill"] as const).map((m) => <MachineArt key={m} kind={m} width={70} />)}</> : undefined } : {}),
         stats: !nv ? undefined : k === "equipment" && stats.models != null ? [{ value: stats.models, label: "моделей" }, { value: stats.execs ?? 0, label: "исполнений" }]
           : k === "parts" && stats.parts != null ? [{ value: stats.parts, label: "карточек" }, { value: stats.inStock ?? "…", label: "в наличии", tone: "ok" as const }] : undefined }))} />}
       {sec === "equipment" && <CatalogPage me={me} embedded openModelId={qs.get("model") || undefined} />}

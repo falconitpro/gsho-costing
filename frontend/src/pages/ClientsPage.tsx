@@ -11,6 +11,12 @@ import PartsFleet from "../components/PartsFleet";
 import ClientSites from "../components/ClientSites";
 import ClientContacts from "../components/ClientContacts";
 import { useNewUiFlag } from "../uiMode";
+
+/** D-227: инициалы клиента для кружка в списке (без ОПФ и кавычек): ООО «Рудник Северный» → РС. */
+function initials(name: string): string {
+  const w = name.replace(/[«»"']/g, " ").split(/\s+/).filter((x) => x && !/^(ООО|АО|ПАО|ЗАО|ОАО|ИП|ТОО|ОсОО|LLC|Ltd)$/i.test(x));
+  return (w.length > 1 ? w[0][0] + w[1][0] : (w[0] || "?").slice(0, 2)).toUpperCase();
+}
 import type { Me } from "../types";
 import { payText } from "../components/PaymentTermsEditor";
 import type { PaymentLine } from "../types";
@@ -131,8 +137,11 @@ export default function ClientsPage({ me, embedded = false }: { me: Me; embedded
   return (
     <div className="grid cl-layout" style={{ gridTemplateColumns: card ? "minmax(0, 2fr) minmax(0, 3fr)" : "1fr" }}>
       <div>
-        {!embedded && <h1>Клиенты</h1>}
-        {can(me, "client_contacts", 2) && <div className="row"><Link className="btn ghost" to="/contacts-migration">Сверка переноса контактов</Link></div>}
+        {nu ? (!embedded || can(me, "client_contacts", 2)) && <div className="cl-head">   {/* D-227: заголовок и служебная ссылка — в одной строке */}
+            {!embedded && <h1>Клиенты</h1>}
+            {can(me, "client_contacts", 2) && <Link className="btn ghost" to="/contacts-migration">Сверка переноса контактов</Link>}</div>
+          : <>{!embedded && <h1>Клиенты</h1>}
+            {can(me, "client_contacts", 2) && <div className="row"><Link className="btn ghost" to="/contacts-migration">Сверка переноса контактов</Link></div>}</>}
         {(() => {
           const fin = clients.some((c) => c.stats?.sum_won_rub != null);
           const st = (c: Client): Stats => c.stats || { deals: 0, open: 0, won: 0, lost: 0, last_on: null, last_number: "", last_status: "", manager: "", sum_won_rub: null };
@@ -179,7 +188,7 @@ export default function ClientsPage({ me, embedded = false }: { me: Me; embedded
                     {allC && !card && <th>Менеджер</th>}{!card && <th title="юридический профиль и реквизиты для договоров">Юр. профиль</th>}</tr></thead>
                   <tbody>{shown.map((c) => { const x = st(c); const p = pt(c); return (
                     <tr key={c.id} style={{ cursor: "pointer", background: card?.id === c.id ? "var(--accent-soft)" : undefined }} onClick={() => api.get<Card>(`/api/refs/clients/${c.id}`).then(setCard)}>
-                      <td style={{ opacity: c.is_active === false ? .55 : 1 }}><b>{c.name}</b>{c.is_active === false && <span className="badge" style={{ marginLeft: 6 }}>архив</span>}<div className="muted" style={{ fontSize: 11 }}>ИНН {c.inn}{c.legal_status && c.legal_status !== "ACTIVE" && <span className="badge bad" style={{ marginLeft: 6 }}>{STATUS_RU[c.legal_status] || c.legal_status}</span>}</div></td>
+                      <td style={{ opacity: c.is_active === false ? .55 : 1 }}>{(() => { const nm = <><b>{c.name}</b>{c.is_active === false && <span className="badge" style={{ marginLeft: 6 }}>архив</span>}<div className="muted" style={{ fontSize: 11 }}>ИНН {c.inn}{c.legal_status && c.legal_status !== "ACTIVE" && <span className="badge bad" style={{ marginLeft: 6 }}>{STATUS_RU[c.legal_status] || c.legal_status}</span>}</div></>; return nu ? <div className="cl-name"><span className="wpx-ava lg" aria-hidden="true">{initials(c.name)}</span><div>{nm}</div></div> : nm; })()}</td>
                       {showG && <>
                         <td className="num">{x.deals || <span className="muted">—</span>}</td><td className="num">{x.open ? <span className="badge info">{x.open}</span> : <span className="muted">—</span>}</td>
                         <td className="num">{x.won ? <span className="badge ok">{x.won}</span> : <span className="muted">—</span>}{x.lost > 0 && <span className="muted" style={{ fontSize: 11 }}> / {x.lost} пр.</span>}</td>
