@@ -266,7 +266,7 @@ def a01(_):
         if k["value"] is None:
             assert k["data_quality"] == "unavailable" and k["quality_note"], f"{k['key']}: нет данных без причины"
     p = pult(X.page(GD))
-    assert p.locator(".wp-exec-kpi").count() == 6
+    assert p.locator(":is(.wp-exec-kpi, .wpx-kpi)").count() == 6
     assert p.locator(".wp-exec-switch").is_visible() and p.locator("text=Создать поручение").first.is_visible()
     assert p.locator(".wp-exec-kpi-foot").count() == 6
     X.shot(p, "A01")
@@ -276,7 +276,14 @@ def a01(_):
       "у срока — тип, ответственный, срочность; сроки по возрастанию даты", needs=("S01",), group="А", retry=True)
 def a02(_):
     p = pult(X.page(GD))
-    for t in ("Требует моего вмешательства", "Поручения", "Направления", "Денежный поток", "Согласования", "Юридический блок", "Ближайшие сроки"):
+    blocks = ["Требует моего вмешательства", "Поручения", "Направления", "Денежный поток", "Согласования", "Юридический блок", "Ближайшие сроки"]
+    if UI == "new":   # D-222: в новом виде «Обзор» — решения и очередь, остальное — на вкладке «Аналитика»
+        for t in blocks[:2]:
+            assert p.locator(f"h2:has-text('{t}')").count() >= 1, f"нет блока «{t}»"
+        p.click(".wp-exec-tabs button:has-text('Аналитика')")
+        p.wait_for_selector("h2:has-text('Ближайшие сроки')", timeout=30000)
+        blocks = blocks[2:]
+    for t in blocks:
         assert p.locator(f"h2:has-text('{t}')").count() >= 1, f"нет блока «{t}»"
     d = ex()["deadlines"]
     for x in d:
@@ -297,7 +304,7 @@ def a03(_):
         if k["reference"]:
             assert re.search(r"по курсу ЦБ на \d\d\.\d\d", k["reference"]["text"]) and all(x["on"] for x in k["reference"]["rates"])
     p = pult(X.page(GD))
-    p.click(".wp-exec-kpi >> nth=4")
+    p.click(":is(.wp-exec-kpi, .wpx-kpi) >> nth=4")
     p.wait_for_selector(".wp-exec-method")
     assert "Как считается" in p.locator(".wp-exec-method").inner_text()
     X.shot(p, "A03")
@@ -316,7 +323,7 @@ def a04(_):
     rows = e["drill"]["active"]["rows"]
     assert len(rows) == k["value"] and any(r["url"] == "/deals/" + X.golden["draft"] and r["value"] is None for r in rows), "черновик без цены не в списке или с суммой"
     p = pult(X.page(GD))
-    p.click(".wp-exec-kpi >> nth=0")
+    p.click(":is(.wp-exec-kpi, .wpx-kpi) >> nth=0")
     p.wait_for_selector(".wp-exec-drill")
     X.shot(p, "A04")
     p.keyboard.press("Escape")
@@ -334,7 +341,7 @@ def a05(_):
     risk = kpi(e, "risk")
     assert any(X.golden["number"] in r["title"] for r in e["drill"]["risk"]["rows"]) and len(e["drill"]["risk"]["rows"]) == risk["value"]
     p = pult(X.page(GD))
-    p.click(".wp-exec-kpi >> nth=5")
+    p.click(":is(.wp-exec-kpi, .wpx-kpi) >> nth=5")
     p.wait_for_selector(".wp-exec-drill")
     X.shot(p, "A05")
     p.keyboard.press("Escape")
@@ -665,7 +672,7 @@ def a27(_):
         n = len(H(GD).get(f"/api/management/assignments?scope=all&status={st}")["items"])
         assert s[key] == n, f"{key}: на пульте {s[key]}, в реестре {n}"
     p = pult(X.page(GD))
-    p.click(".wp-exec-asg a >> nth=0")
+    p.click(":is(.wp-exec-asg, .wpx-asg-nums) a >> nth=0")
     p.wait_for_selector(".asg-list")
     assert "status=inwork" in p.url
     X.shot(p, "A27")
@@ -707,7 +714,7 @@ def _width(cid, w, h):
     btn = p.locator("button:has-text('Создать поручение')").first
     box = btn.bounding_box()
     assert box and box["x"] >= 0 and box["x"] + box["width"] <= w, "кнопка «Создать поручение» за краем экрана"
-    assert p.locator(".wp-exec-kpi").first.is_visible() and p.locator(".wp-exec-queue").is_visible()
+    assert p.locator(":is(.wp-exec-kpi, .wpx-kpi)").first.is_visible() and p.locator(".wp-exec-queue").is_visible()
     X.shot(p, cid, full=w <= 768)
 
 

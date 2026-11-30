@@ -257,6 +257,7 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
               <b>{empty ? "нет данных" : k.value}{!empty && k.unit && k.unit !== "%" ? <em> {k.unit}</em> : null}</b>
               <span>{k.sub}</span>
               {k.data_quality !== "confirmed" && <i className={`wp-exec-q ${k.data_quality}`}>{qt[k.data_quality]}</i>}
+              <span className="wpx-kpi-foot wp-exec-kpi-foot">{k.period} · {hhmm(k.calculated_at)} МСК</span>
             </button>);
         })}
       </section>);
@@ -270,13 +271,13 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
           <svg className="wpx-seg" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label={segs.map(([v, , t]) => `${t}: ${v}`).join(", ")}>
             {parts.map(([v, c, t], i) => { const w = 100 * v / segTotal; const el = <rect key={t} className={c} x={x0} y="0" width={Math.max(w - (i < parts.length - 1 ? 0.8 : 0), 0.5)} height="6" rx="1.2" />; x0 += w; return el; })}
           </svg>); })()}
-        <div className="wpx-asg-nums">{segs.map(([v, c, t]) => <Link key={t} to={`/assignments?scope=all&status=${({ "просрочено": "overdue", "в работе": "inwork", "срок сегодня": "today", "на проверке": "review" } as Record<string, string>)[t]}`} className={v ? c : ""}><b>{v}</b><small>{t}</small></Link>)}</div>
+        <div className="wpx-asg-nums">{[segs[1], segs[0], segs[2], segs[3]].map(([v, c, t]) => <Link key={t} to={`/assignments?scope=all&status=${({ "просрочено": "overdue", "в работе": "inwork", "срок сегодня": "today", "на проверке": "review" } as Record<string, string>)[t]}`} className={v ? c : ""}><b>{v}</b><small>{t}</small></Link>)}</div>
         <ul className="wp-exec-mini">{a.items.slice(0, 3).map((i) => (
           <li key={i.id}><Link to={`/assignments?open=${i.id}`}>{i.title}</Link><span className={i.overdue ? "bad" : "muted"}>{i.number} · {i.executor || i.assignee} · до {ddmm(i.due_on)}</span></li>))}</ul>
       </div>);
     const queue = (
-      <section className="card wpx-queue">
-        <div className="wp-exec-h"><h2>Требует вмешательства {x.escalations.length > 0 && <span className="wp-exec-count">{x.escalations.length}</span>}</h2>
+      <section className="card wpx-queue wp-exec-queue">
+        <div className="wp-exec-h"><h2>Требует моего вмешательства {x.escalations.length > 0 && <span className="wp-exec-count">{x.escalations.length}</span>}</h2>
           <button className="btn ghost" onClick={() => setTab("ops")}>все проблемы →</button></div>
         {!restGroups.length ? <p className="muted">{x.escalations.length ? "Остальное — в «Решить сегодня» выше." : "Ничего не требует вмешательства."}</p> :
           <ul className="wpx-rows">{restGroups.map(({ g, items }) => { const e = items[0]; return (
@@ -292,7 +293,7 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
     const sIn = curve.reduce((n, c) => n + c.in, 0); const sOut = curve.reduce((n, c) => n + c.out, 0);
     const moneyChart = (
       <div className="card wpx-money">
-        <div className="wp-exec-h"><h2>Деньги по неделям</h2>{d.money?.url && <Link to={d.money.url}>финансы →</Link>}</div>
+        <div className="wp-exec-h"><h2>Денежный поток</h2><span className="muted">по неделям</span>{d.money?.url && <Link to={d.money.url}>финансы →</Link>}</div>
         {!d.money ? <p className="muted">Нет доступа к финансам.</p> : !curve.some((c) => c.in || c.out) ? <p className="muted">Поступлений и платежей за 8 недель в «Финансах» нет.</p> : <>
           <svg className="wpx-cash" viewBox={`0 0 ${curve.length * 64} 190`} role="img" aria-label="Поступления вверх и платежи вниз по неделям, рубли">
             <line x1="0" x2={curve.length * 64} y1="96" y2="96" className="wpx-cash-zero" />

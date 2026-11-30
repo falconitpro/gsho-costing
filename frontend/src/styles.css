@@ -2479,6 +2479,7 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .wpx-kpi b { font-size: 26px; font-weight: 700; line-height: 1.2; }
 .wpx-kpi b em { font-style: normal; font-size: 13px; font-weight: 500; color: var(--muted); }
 .wpx-kpi > span { font-size: 12px; color: var(--muted); }
+.wpx-kpi > .wpx-kpi-foot { margin-top: auto; padding-top: 4px; font-size: 11px; color: #8a909b; }
 .wpx-kpi.bad { border-color: #f2c9c5; } .wpx-kpi.bad b { color: var(--bad); } .wpx-kpi.ok b { color: var(--ok); } .wpx-kpi.warn b { color: var(--warn); }
 .wpx-grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
 .wpx-grid2.main { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); }
