@@ -3,7 +3,7 @@ import type { ReactElement } from "react";
 /** D-222: иконки действий и разделов в двухцветном стиле (согласовано владельцем 29.11): контур + лёгкая заливка цветом.
  *  Цвет — currentColor (задаётся у кнопки или классом), закрытые формы — класс .ico-f (заливка 16 %), линии — .ico-l. */
 export type IcoName = "home" | "deals" | "clients" | "assign" | "board" | "summary" | "finance" | "approve" | "send" | "bell" | "open"
-  | "search" | "money" | "clock" | "doc" | "alert" | "download";
+  | "search" | "money" | "clock" | "doc" | "alert" | "download" | "machine" | "gear" | "box" | "route";
 
 const P: Record<IcoName, ReactElement> = {
   home: <path className="ico-f" d="M3.5 10.5 12 3.5l8.5 7V19a1.5 1.5 0 0 1-1.5 1.5h-4.5v-6h-5v6H5A1.5 1.5 0 0 1 3.5 19z" />,
@@ -21,6 +21,10 @@ const P: Record<IcoName, ReactElement> = {
   money: <><rect className="ico-f" x="3" y="6" width="18" height="12" rx="2.5" /><circle className="ico-l" cx="12" cy="12" r="2.6" /><path className="ico-l" d="M6.5 9.5v5M17.5 9.5v5" /></>,
   clock: <><circle className="ico-f" cx="12" cy="12" r="8.5" /><path className="ico-l" d="M12 7.5V12l3 2" /></>,
   doc: <><path className="ico-f" d="M6 3.5h8l4.5 4.5v12.5H6z" /><path className="ico-l" d="M14 3.5V8h4.5M9 12.5h6M9 16h6" /></>,
+  machine: <><path className="ico-f" d="M3 14.5V11a1.5 1.5 0 0 1 1.5-1.5H9l1.5-3h5l1 3h2A1.5 1.5 0 0 1 20 11v3.5z" /><path className="ico-l" d="M2.5 14.5h19M7 18.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM17 18.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM20 11.5l2-2" /></>,
+  gear: <><path className="ico-f" d="M12 3.5l1.6 2.2 2.7-.6.6 2.7 2.4 1.4-1.2 2.5 1.2 2.5-2.4 1.4-.6 2.7-2.7-.6L12 20.5l-1.6-2.2-2.7.6-.6-2.7-2.4-1.4 1.2-2.5-1.2-2.5 2.4-1.4.6-2.7 2.7.6z" /><path className="ico-l" d="M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z" /></>,
+  box: <><path className="ico-f" d="M3.5 8 12 4l8.5 4v8.5L12 20.5l-8.5-4z" /><path className="ico-l" d="M3.5 8 12 12l8.5-4M12 12v8.5M7.75 6l8.5 4" /></>,
+  route: <><path className="ico-f" d="M6 9.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM18 19.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z" /><path className="ico-l" d="M8.5 7h7a3 3 0 0 1 0 6h-7a3 3 0 0 0 0 6h7" /></>,
   download: <><path className="ico-f" d="M4 15.5v3A2 2 0 0 0 6 20.5h12a2 2 0 0 0 2-2v-3z" /><path className="ico-l" d="M12 3.5v11M7.5 10l4.5 4.5 4.5-4.5" /></>,
   alert: <><path className="ico-f" d="M12 3.5 21 19.5H3z" /><path className="ico-l" d="M12 9.5v4.5M12 16.8v.2" /></>,
 };

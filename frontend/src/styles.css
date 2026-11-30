@@ -2565,4 +2565,10 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 @media (prefers-reduced-motion: reduce) { .ui-new tr.dl-fresh > td, .ui-new .board .deal.moved { animation: none; } }
 /* D-226: входы рабочего места — иконка у заголовка, до трёх дел (новый вид) */
 .lv-entry-title .lv-ico { display: inline-flex; vertical-align: -3px; margin-right: 8px; color: var(--muted); }
+/* D-227: каталог и клиенты — иконки, силуэты, инициалы (новый вид) */
+.lv-art { display: flex; gap: 6px; align-items: flex-end; color: var(--ink); margin: -2px 0 2px; overflow: hidden; }
+.ui-new .cl-layout table td { vertical-align: middle; }
+.cl-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.cl-head h1 { margin: 0; margin-right: auto; }
+.cl-name { display: flex; align-items: center; gap: 10px; }
 

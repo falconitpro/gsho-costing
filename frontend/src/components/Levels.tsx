@@ -57,6 +57,8 @@ export type Entry = {
   more?: { label: ReactNode; sub?: ReactNode; to: string; tone?: string }[];
   /** D-226: иконка у заголовка (двухцветный набор) */
   icon?: IcoName;
+  /** D-227: иллюстрация под заголовком (например, силуэты техники) */
+  art?: ReactNode;
   /** маркер внимания на блоке */
   attention?: string;
   /** дополнительные ссылки (следующий уровень, «Все данные») */
@@ -74,6 +76,7 @@ export function EntryGrid({ entries, className }: { entries: Entry[]; className?
         <section key={e.key} className={`lv-entry ${e.big ? "big" : ""} ${e.attention ? "att" : ""}`} data-entry={e.key}>
           <div className="lv-entry-head">
             <Link to={e.to} className="lv-entry-title">{e.icon && <span className="lv-ico"><Ico name={e.icon} size={20} /></span>}{e.title} <span aria-hidden="true">→</span></Link>
+            {e.art && <div className="lv-art" aria-hidden="true">{e.art}</div>}
             {e.attention && <span className="badge bad">{e.attention}</span>}
           </div>
           {e.hint && <div className="muted lv-hint">{e.hint}</div>}
