@@ -13,7 +13,7 @@ ENVF=backend/.env
 read -rp "ID каталога Yandex Cloud (b1g…): " FOLDER
 read -rsp "Секрет API-ключа (ввод не отображается): " KEY; echo
 read -rp "Модель для писем [yandexgpt/rc — YandexGPT Pro 5.1]: " MODEL; MODEL="${MODEL:-yandexgpt/rc}"
-read -rp "Модель для перевода [qwen3-235b-a22b-fp8/latest — Qwen3 235B]: " TMODEL; TMODEL="${TMODEL:-qwen3-235b-a22b-fp8/latest}"
+read -rp "Модель для перевода [qwen3.6-35b-a3b/latest — Qwen3.6 35B]: " TMODEL; TMODEL="${TMODEL:-qwen3.6-35b-a3b/latest}"
 if [ -z "$FOLDER" ] || [ -z "$KEY" ]; then echo "Каталог и ключ обязательны — ничего не изменено"; exit 1; fi
 # D-228: проверка ввода — частая ошибка: вставлена ссылка, ID облака вместо каталога или лишний текст
 FOLDER="$(printf '%s' "$FOLDER" | tr -d '[:space:]')"

@@ -27,6 +27,9 @@ KEY = "ai_gateway"
 CLASSES = {1: "простые", 2: "обычные", 3: "сложные", 4: "особо чувствительные — только без внешних моделей"}
 # класс 3 — DeepSeek V3.2: на ключе рабочего сервера Qwen3 235B и gpt-oss отвечают 403 (проверка 30.11), DeepSeek — 200
 CLASS_MODELS = {1: "yandexgpt-lite/latest", 2: "yandexgpt/rc", 3: "deepseek-v32/latest"}
+# Модель задачи по умолчанию, если она отличается от модели класса. Перевод — Qwen3.6 35B: в каталоге ключа рабочего сервера
+# это единственная Qwen (проверка 30.11: qwen3.6-35b-a3b/latest — 200; Qwen3 235B и gpt-oss — 403).
+TASK_MODELS = {"office_translate": "qwen3.6-35b-a3b/latest"}
 
 # key: (название, класс, где используется, работает ли уже)
 TASKS: dict[str, tuple[str, int, str, bool]] = {
@@ -45,7 +48,7 @@ TASKS: dict[str, tuple[str, int, str, bool]] = {
 
 # Цена, ₽ за 1000 токенов (вход и выход) — по тарифу Yandex AI Studio; уточняется в «Настройки → ИИ». Пусто — цена не задана.
 DEFAULT_PRICES: dict[str, Optional[float]] = {
-    "qwen3-235b-a22b-fp8": 0.50, "qwen3-32b": 0.40, "qwen3-14b": 0.20,
+    "qwen3-235b-a22b-fp8": 0.50, "qwen3-32b": 0.40, "qwen3-14b": 0.20, "qwen3.6-35b-a3b": None,
     "yandexgpt": None, "yandexgpt-lite": None, "deepseek-v32": None, "gpt-oss-120b": None, "gpt-oss-20b": None,
 }
 
@@ -87,7 +90,7 @@ def model_for(cfg: dict, task: str, default: str = "") -> str:
     t = TASKS.get(task)
     if not t or t[1] == 4:
         return ""
-    return (cfg.get("routing") or {}).get(task) or default or CLASS_MODELS.get(t[1], "")
+    return (cfg.get("routing") or {}).get(task) or default or TASK_MODELS.get(task) or CLASS_MODELS.get(t[1], "")
 
 
 def _month_start() -> datetime:

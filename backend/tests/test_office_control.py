@@ -121,7 +121,7 @@ def test_office_ai_mocked(client, monkeypatch):
     e = _ok(client.post(f"/api/office/docs/{o['id']}/ai", headers=H(CLERK), json={"action": "edit", "mode": "softer"}))
     assert e["after"].startswith("Просим") and any("пропали числа" in w for w in e["warnings"])
     t = _ok(client.post(f"/api/office/docs/{o['id']}/ai", headers=H(CLERK), json={"action": "translate", "lang": "zh"}))
-    assert "qwen3-235b" in seen["model"] and t["warnings"]
+    assert "qwen3.6-35b" in seen["model"] and t["warnings"]
     # конфиденциальное — в ИИ не уходит; документ не изменился
     _ok(client.patch(f"/api/office/docs/{o['id']}", headers=H(CLERK), json={"confidential": True}))
     assert client.post(f"/api/office/docs/{o['id']}/ai", headers=H(CLERK), json={"action": "edit"}).status_code == 409

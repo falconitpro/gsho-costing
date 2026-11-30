@@ -4,11 +4,11 @@
 - analyze   — входящее: краткое содержание 3–5 строк, вид письма, срок ответа из текста, требования, суммы и даты;
 - edit      — черновик исходящего / приказа / записки: деловой стиль, мягче, жёстче, короче, только грамматика; показ «было / стало»;
 - check     — проверка исходящего перед согласованием: цифры, даты, номера против входящего и сделки, недосказанности;
-- translate — перевод письма RU → EN / ZH (китайский — Qwen3 235B); включается после проверки качества на реальных письмах.
+- translate — перевод письма RU → EN / ZH (перевод — Qwen3.6 35B); включается после проверки качества на реальных письмах.
 Ограничения: конфиденциальные документы и приказы по личному составу в ИИ не уходят (152-ФЗ); в модель — только текст письма и
 нужные поля, без доступа к базе; в журнал — кто, документ, действие, модель, число токенов и время, без текста.
 Настройка (ключи — только в backend/.env, вводит владелец): LLM_YANDEX_API_KEY, YANDEX_FOLDER_ID, OFFICE_AI=on;
-модели — OFFICE_AI_MODEL (yandexgpt/rc — YandexGPT Pro 5.1), OFFICE_AI_MODEL_TRANSLATE (qwen3-235b-a22b-fp8/latest).
+модели — OFFICE_AI_MODEL (yandexgpt/rc — YandexGPT Pro 5.1), OFFICE_AI_MODEL_TRANSLATE (qwen3.6-35b-a3b/latest).
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from ..adapters.llm import LLMProviderError, OpenAICompatible
 from ..models import AuditLog, Deal, OfficeDoc
 
 BASE_URL = "https://llm.api.cloud.yandex.net/v1"
-DEFAULT_MODEL, DEFAULT_TRANSLATE = "yandexgpt/rc", "qwen3-235b-a22b-fp8/latest"
+DEFAULT_MODEL, DEFAULT_TRANSLATE = "yandexgpt/rc", "qwen3.6-35b-a3b/latest"
 DAILY_LIMIT = 200
 MAX_CHARS = 30000
 EDIT_MODES = {"business": "деловой стиль", "softer": "мягче", "firmer": "жёстче", "shorter": "короче", "grammar": "только грамматика и пунктуация"}
