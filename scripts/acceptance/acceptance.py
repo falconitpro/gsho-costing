@@ -403,6 +403,8 @@ def a07(_):
     assert by["sales"]["head_id"] == X.ids[CD] and by["finance"]["head_id"] == X.ids[FD]
     assert any(x["head_id"] is None for x in d["items"]), "ожидалось хотя бы одно направление без руководителя"
     p = pult(X.page(GD))
+    if UI == "new":   # D-222: «Направления» — на вкладке «Аналитика»
+        p.click(".wp-exec-tabs button:has-text('Аналитика')")
     p.click("button:has-text('Руководители')")
     p.wait_for_selector(".sec-modal select")
     X.shot(p, "A07")
