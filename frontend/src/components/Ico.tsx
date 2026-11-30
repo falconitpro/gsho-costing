@@ -3,7 +3,7 @@ import type { ReactElement } from "react";
 /** D-222: иконки действий и разделов в двухцветном стиле (согласовано владельцем 29.11): контур + лёгкая заливка цветом.
  *  Цвет — currentColor (задаётся у кнопки или классом), закрытые формы — класс .ico-f (заливка 16 %), линии — .ico-l. */
 export type IcoName = "home" | "deals" | "clients" | "assign" | "board" | "summary" | "finance" | "approve" | "send" | "bell" | "open"
-  | "search" | "money" | "clock" | "doc" | "alert";
+  | "search" | "money" | "clock" | "doc" | "alert" | "download";
 
 const P: Record<IcoName, ReactElement> = {
   home: <path className="ico-f" d="M3.5 10.5 12 3.5l8.5 7V19a1.5 1.5 0 0 1-1.5 1.5h-4.5v-6h-5v6H5A1.5 1.5 0 0 1 3.5 19z" />,
@@ -21,6 +21,7 @@ const P: Record<IcoName, ReactElement> = {
   money: <><rect className="ico-f" x="3" y="6" width="18" height="12" rx="2.5" /><circle className="ico-l" cx="12" cy="12" r="2.6" /><path className="ico-l" d="M6.5 9.5v5M17.5 9.5v5" /></>,
   clock: <><circle className="ico-f" cx="12" cy="12" r="8.5" /><path className="ico-l" d="M12 7.5V12l3 2" /></>,
   doc: <><path className="ico-f" d="M6 3.5h8l4.5 4.5v12.5H6z" /><path className="ico-l" d="M14 3.5V8h4.5M9 12.5h6M9 16h6" /></>,
+  download: <><path className="ico-f" d="M4 15.5v3A2 2 0 0 0 6 20.5h12a2 2 0 0 0 2-2v-3z" /><path className="ico-l" d="M12 3.5v11M7.5 10l4.5 4.5 4.5-4.5" /></>,
   alert: <><path className="ico-f" d="M12 3.5 21 19.5H3z" /><path className="ico-l" d="M12 9.5v4.5M12 16.8v.2" /></>,
 };
 

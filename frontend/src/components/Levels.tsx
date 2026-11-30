@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api";
+import Ico, { type IcoName } from "./Ico";
 
 // «Матрёшка»: общие элементы уровней навигации. Уровень выражается в адресе (query-параметры), поэтому обновление
 // страницы, «Назад» браузера и прямые ссылки возвращают на тот же уровень. Бизнес-данных здесь нет — только представление.
@@ -52,6 +53,10 @@ export type Entry = {
   stats?: { value: ReactNode; label: string; tone?: "bad" | "warn" | "ok" | "info" | ""; to?: string }[];
   /** приоритетный объект — ссылка сразу на объект */
   top?: { label: ReactNode; sub?: ReactNode; to: string; tone?: string } | null;
+  /** D-226: следующие объекты после top (новый вид — до трёх дел сразу) */
+  more?: { label: ReactNode; sub?: ReactNode; to: string; tone?: string }[];
+  /** D-226: иконка у заголовка (двухцветный набор) */
+  icon?: IcoName;
   /** маркер внимания на блоке */
   attention?: string;
   /** дополнительные ссылки (следующий уровень, «Все данные») */
@@ -68,7 +73,7 @@ export function EntryGrid({ entries, className }: { entries: Entry[]; className?
       {entries.map((e) => (
         <section key={e.key} className={`lv-entry ${e.big ? "big" : ""} ${e.attention ? "att" : ""}`} data-entry={e.key}>
           <div className="lv-entry-head">
-            <Link to={e.to} className="lv-entry-title">{e.title} <span aria-hidden="true">→</span></Link>
+            <Link to={e.to} className="lv-entry-title">{e.icon && <span className="lv-ico"><Ico name={e.icon} size={20} /></span>}{e.title} <span aria-hidden="true">→</span></Link>
             {e.attention && <span className="badge bad">{e.attention}</span>}
           </div>
           {e.hint && <div className="muted lv-hint">{e.hint}</div>}
@@ -77,10 +82,10 @@ export function EntryGrid({ entries, className }: { entries: Entry[]; className?
               const body = <><b style={{ color: TONE[s.tone || ""] }}>{s.value}</b><small>{s.label}</small></>;
               return s.to ? <Link key={i} to={s.to} className="lv-stat">{body}</Link> : <div key={i} className="lv-stat">{body}</div>;
             })}</div>)}
-          {e.top && (
-            <Link to={e.top.to} className="lv-top" style={{ borderLeftColor: e.top.tone ? TONE[e.top.tone] : undefined }}>
-              <span>{e.top.label}</span>{e.top.sub && <small className="muted">{e.top.sub}</small>}
-            </Link>)}
+          {(e.top ? [e.top, ...(e.more || [])] : []).map((t, i) => (
+            <Link key={t.to + i} to={t.to} className="lv-top" style={{ borderLeftColor: t.tone ? TONE[t.tone] : undefined }}>
+              <span>{t.label}</span>{t.sub && <small className="muted">{t.sub}</small>}
+            </Link>))}
           {!!e.links?.length && <div className="lv-links">{e.links.map((l) => <Link key={l.to + l.label} to={l.to}>{l.label} →</Link>)}</div>}
         </section>))}
     </div>);
