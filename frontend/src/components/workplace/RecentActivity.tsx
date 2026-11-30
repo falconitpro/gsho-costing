@@ -20,7 +20,8 @@ function when(iso: string): string {
   return `${d.toLocaleDateString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit" })} ${hm}`;
 }
 
-export default function RecentActivity({ limit = 8 }: { limit?: number }) {
+/** live (D-222, новый вид пульта ЗГД): заголовок «Что происходит», инициалы автора, обновление раз в минуту без перезагрузки. */
+export default function RecentActivity({ limit = 8, live = false }: { limit?: number; live?: boolean }) {
   const [items, setItems] = useState<Item[] | null>(null);
   const [next, setNext] = useState<string | null>(null);
   const [err, setErr] = useState("");
@@ -31,13 +32,25 @@ export default function RecentActivity({ limit = 8 }: { limit?: number }) {
       .then((r) => { setItems((p) => (before && p ? [...p, ...r.items] : r.items)); setNext(r.next_before); })
       .catch((e) => setErr((e as Error).message)).finally(() => setBusy(false));
   };
-  useEffect(() => { load(); }, []);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    load();
+    if (!live) return;
+    const t = setInterval(() => { if (document.visibilityState === "visible") api.bg<Resp>(`/api/workplace/activity?limit=${limit}`).then((r) => setItems((p) => {
+      if (!p) return r.items;
+      const seen = new Set(p.map((x) => x.id));
+      const fresh = r.items.filter((x) => !seen.has(x.id));
+      return fresh.length ? [...fresh, ...p] : p;
+    })).catch(() => undefined); }, 60000);
+    return () => clearInterval(t);
+  }, []);   // eslint-disable-line react-hooks/exhaustive-deps
+  const ini = (who: string) => who.replace(/\(.*\)/, "").trim().split(/\s+/).slice(0, 2).map((w) => w[0] || "").join("").toUpperCase() || "—";
   return (
     <section className="card wp-act" aria-label="Последняя активность">
-      <div className="wp-exec-h"><h2>Последняя активность</h2><span className="muted">по сделкам, которые вы видите</span></div>
+      <div className="wp-exec-h"><h2>{live ? "Что происходит" : "Последняя активность"}</h2><span className="muted">по сделкам, которые вы видите</span>{live && <span className="wpx-live">обновляется само</span>}</div>
       {err ? <p className="muted">Не загрузилось: {err}</p> : items === null ? <Loading p /> : !items.length ? <p className="muted">Событий по сделкам пока нет.</p> :
         <ol className="wp-act-list">{items.map((i) => (
-          <li key={i.id}>
+          <li key={i.id} className={live ? "wpx-act" : undefined}>
+            {live && <span className="wpx-ava" title={i.author}>{ini(i.author)}</span>}
             <time dateTime={i.at}>{when(i.at)}</time>
             <span className="wp-act-main"><Link to={i.url}>{i.title}</Link>
               <span className="muted">{i.deal_number}{i.client ? ` · ${i.client}` : ""}</span></span>

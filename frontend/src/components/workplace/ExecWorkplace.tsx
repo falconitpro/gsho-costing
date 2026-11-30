@@ -8,6 +8,7 @@ import DirectionsDialog from "./DirectionsDialog";
 import { Loading } from "../States";
 import RecentActivity from "./RecentActivity";
 import { useNewUiFlag } from "../../uiMode";
+import Ico, { type IcoName } from "../Ico";
 
 // Рабочее место ЗГД, вид «Пульт» (D-153; v2 — D-154 по ТЗ «Berghaus CRM 2.0»).
 // Данные — GET /api/workplace/executive. KPI: единица, период, время расчёта, качество данных, расшифровка тем же условием.
@@ -58,7 +59,8 @@ const ddmm = (iso: string) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}`;
 export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: () => void }) {
   const [d, setD] = useState<Data | null>(null);
   const [err, setErr] = useState("");
-  const [tab, setTab] = useState<"overview" | "ops">("overview");
+  const [tab, setTab] = useState<"overview" | "ops" | "analytics">("overview");
+  const [funnel, setFunnel] = useState<{ code: string; title: string; count: number }[] | null>(null);
   const [prio, setPrio] = useState<"" | Prio>("");
   const [drill, setDrill] = useState<Kpi | null>(null);
   const [asg, setAsg] = useState<AsgPrefill | null>(null);
@@ -68,6 +70,7 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
   const nv = useNewUiFlag();
   const load = () => api.get<Data>("/api/workplace/executive").then(setD).catch((e: Error) => setErr(String(e?.message || e)));
   useEffect(() => { load(); }, [me.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (tab === "analytics" && funnel === null) api.get<{ funnel?: { code: string; title: string; count: number }[] }>("/api/workplace").then((r) => setFunnel(r.funnel || [])).catch(() => setFunnel([])); }, [tab, funnel]);
   useEffect(() => { if (tab === "ops" && hist === null) api.get<{ items: SigHist[] }>("/api/management/signals/history").then((r) => setHist(r.items)).catch(() => setHist([])); }, [tab, hist]);
   const esc = useMemo(() => (d?.executive.escalations || []).filter((e) => !prio || e.priority === prio), [d, prio]);
   if (err) return <div className="wp-exec"><div className="card"><b>Пульт не загрузился.</b> <span className="muted">{err}</span> <button className="btn ghost" onClick={onClassic}>Обычный вид</button></div></div>;
@@ -140,8 +143,8 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
     <nav className="wp-exec-tabs" aria-label="Разделы пульта">
       <button className={tab === "overview" ? "cur" : ""} onClick={() => setTab("overview")}>Обзор</button>
       <button className={tab === "ops" ? "cur" : ""} onClick={() => setTab("ops")}>Все проблемы{x.escalations.length ? ` · ${x.escalations.length}` : ""}</button>
-      <Link to="/assignments">Поручения</Link>
-      <Link to="/summary">Аналитика</Link>
+      <Link to="/assignments">Поручения{nv && x.assignments.overdue ? ` · ${x.assignments.overdue}` : ""}</Link>
+      {nv ? <button className={tab === "analytics" ? "cur" : ""} onClick={() => setTab("analytics")}>Аналитика</button> : <Link to="/summary">Аналитика</Link>}
     </nav>);
 
   const kpis = (
@@ -207,6 +210,158 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
 
   const a = x.assignments;
   const mx = Math.max(1, ...(d.money?.curve || []).map((c) => Math.max(c.in, c.out)));
+
+  // ---- D-222: новый вид пульта (согласован владельцем 29.11: «Командный пункт» + аналитика + живая лента) ----
+  if (nv) {
+    const initials = (who: string) => who.replace(/\(.*\)/, "").trim().split(/\s+/).slice(0, 2).map((w) => w[0] || "").join("").toUpperCase() || "—";
+    const icoOf = (e: Esc): IcoName => (e.impact ? "money" : /поручен/i.test(e.object_type) ? "assign" : /договор|претенз/i.test(e.object_type) ? "doc" : e.days > 0 ? "clock" : "alert");
+    const groups = grouped(x.escalations);
+    const appr = d.approvals[0];
+    const waited = (iso: string | null) => (iso ? Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 86400000)) : 0);
+    const bandEsc = groups.slice(0, appr ? 2 : 3).map((g) => g.items[0]);
+    const restGroups = groups.slice(bandEsc.length, bandEsc.length + 5);
+    const more = x.escalations.length - bandEsc.length;
+    const band = (
+      <section className="wpx-band" aria-label="Решить сегодня">
+        <div className="wpx-band-h"><h2>Решить сегодня</h2><span>самое срочное</span>
+          {more > 0 && <button type="button" className="wpx-band-more" onClick={() => setTab("ops")}>ещё {more} в «Все проблемы» →</button>}</div>
+        {!appr && !bandEsc.length ? <p className="wpx-band-empty">Срочных решений нет.</p> :
+        <div className="wpx-band-grid">
+          {appr && (
+            <article className="wpx-dec">
+              <div className="wpx-dec-top"><span className="wpx-dec-ico warn"><Ico name="approve" size={20} /></span>
+                <div><div className="wpx-dec-kind warn">Виза{appr.waiting_since ? ` · ждёт ${waited(appr.waiting_since)} дн.` : ""}</div><div className="wpx-dec-title">{appr.title}</div></div></div>
+              <div className="wpx-dec-sub">{appr.sub}</div>
+              <div className="wpx-dec-act"><Link className="wpx-btn primary" to={appr.url}><Ico name="approve" size={16} />Открыть на визу</Link>
+                {d.approvals.length > 1 && <span className="wpx-dec-note">и ещё {d.approvals.length - 1}</span>}</div>
+            </article>)}
+          {bandEsc.map((e) => (
+            <article key={e.key} className="wpx-dec">
+              <div className="wpx-dec-top"><span className={`wpx-dec-ico ${PRIO[e.priority][1]}`}><Ico name={icoOf(e)} size={20} /></span>
+                <div><div className={`wpx-dec-kind ${PRIO[e.priority][1]}`}>{PRIO[e.priority][0]}{e.days > 0 ? ` · просрочено ${e.days} дн.` : ""}</div><div className="wpx-dec-title">{e.title}</div></div></div>
+              <div className="wpx-dec-sub">{e.object_number ? `${e.object_number} · ` : ""}{e.impact ? `${money(e.impact.amount, e.impact.currency)}${e.impact.rub_ref ? ` (${e.impact.rub_ref.replace(/ по курсу.*$/, "")})` : ""} · ` : ""}{e.owner || "ответственный не назначен"}</div>
+              <div className="wpx-dec-act">
+                {x.can_assign && !e.assignment ? <button className="wpx-btn light" onClick={() => setAsg(fromEsc(e, "task"))}><Ico name="send" size={16} />Поручить</button>
+                  : e.assignment ? <Link className="wpx-btn light" to={e.assignment.url}><Ico name="assign" size={16} />{e.assignment.number}</Link> : null}
+                <Link className="wpx-btn ghost" to={e.url}><Ico name="open" size={16} />Открыть</Link></div>
+            </article>))}
+        </div>}
+      </section>);
+    const kpiTiles = (
+      <section className="wpx-kpis" aria-label="Показатели компании">
+        {x.kpis.map((k) => {
+          const empty = k.value === null || k.value === undefined;
+          return (
+            <button key={k.key} type="button" onClick={() => setDrill(k)} className={`wpx-kpi ${k.tone}`} title={`${k.method}\nИсточник: ${k.source}`} aria-label={`${k.title}: открыть расшифровку`}>
+              <small>{k.title}</small>
+              <b>{empty ? "нет данных" : k.value}{!empty && k.unit && k.unit !== "%" ? <em> {k.unit}</em> : null}</b>
+              <span>{k.sub}</span>
+              {k.data_quality !== "confirmed" && <i className={`wp-exec-q ${k.data_quality}`}>{qt[k.data_quality]}</i>}
+              <span className="wpx-kpi-foot wp-exec-kpi-foot">{k.period} · {hhmm(k.calculated_at)} МСК</span>
+            </button>);
+        })}
+      </section>);
+    const segs: [number, string, string][] = [[a.overdue, "bad", "просрочено"], [Math.max(0, a.open - a.overdue - a.today), "info", "в работе"], [a.today, "warn", "срок сегодня"], [a.review, "ok", "на проверке"]];
+    const segTotal = segs.reduce((n, [v]) => n + v, 0);
+    const asgCard = (
+      <div className="card wpx-asg">
+        <div className="wp-exec-h"><h2>Поручения</h2><Link to={a.url + "?scope=control"}>на контроле →</Link></div>
+        <div className="wpx-asg-total"><b>{a.open}</b> открыто</div>
+        {segTotal > 0 && (() => { let x0 = 0; const parts = segs.filter(([v]) => v > 0); return (
+          <svg className="wpx-seg" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label={segs.map(([v, , t]) => `${t}: ${v}`).join(", ")}>
+            {parts.map(([v, c, t], i) => { const w = 100 * v / segTotal; const el = <rect key={t} className={c} x={x0} y="0" width={Math.max(w - (i < parts.length - 1 ? 0.8 : 0), 0.5)} height="6" rx="1.2" />; x0 += w; return el; })}
+          </svg>); })()}
+        <div className="wpx-asg-nums">{[segs[1], segs[0], segs[2], segs[3]].map(([v, c, t]) => <Link key={t} to={`/assignments?scope=all&status=${({ "просрочено": "overdue", "в работе": "inwork", "срок сегодня": "today", "на проверке": "review" } as Record<string, string>)[t]}`} className={v ? c : ""}><b>{v}</b><small>{t}</small></Link>)}</div>
+        <ul className="wp-exec-mini">{a.items.slice(0, 3).map((i) => (
+          <li key={i.id}><Link to={`/assignments?open=${i.id}`}>{i.title}</Link><span className={i.overdue ? "bad" : "muted"}>{i.number} · {i.executor || i.assignee} · до {ddmm(i.due_on)}</span></li>))}</ul>
+      </div>);
+    const queue = (
+      <section className="card wpx-queue wp-exec-queue">
+        <div className="wp-exec-h"><h2>Требует моего вмешательства {x.escalations.length > 0 && <span className="wp-exec-count">{x.escalations.length}</span>}</h2>
+          <button className="btn ghost" onClick={() => setTab("ops")}>все проблемы →</button></div>
+        {!restGroups.length ? <p className="muted">{x.escalations.length ? "Остальное — в «Решить сегодня» выше." : "Ничего не требует вмешательства."}</p> :
+          <ul className="wpx-rows">{restGroups.map(({ g, items }) => { const e = items[0]; return (
+            <li key={g}>
+              <span className={`wpx-row-ico ${PRIO[e.priority][1]}`}><Ico name={icoOf(e)} size={18} /></span>
+              <div className="wpx-row-main"><Link to={e.url}>{e.title}</Link><span className="muted">{e.reason}{items.length > 1 ? ` · ещё ${items.length - 1}` : ""}</span></div>
+              <span className="wpx-ava" title={e.owner}>{initials(e.owner)}</span>
+              {x.can_assign && !e.assignment ? <button className="wpx-btn outline" onClick={() => setAsg(fromEsc(e, "task"))}><Ico name="send" size={16} />Поручить</button>
+                : e.assignment ? <Link className="wpx-btn outline" to={e.assignment.url}>{e.assignment.number}</Link> : <Link className="wpx-btn outline" to={e.url}>Открыть</Link>}
+            </li>); })}</ul>}
+      </section>);
+    const curve = d.money?.curve || [];
+    const sIn = curve.reduce((n, c) => n + c.in, 0); const sOut = curve.reduce((n, c) => n + c.out, 0);
+    const moneyChart = (
+      <div className="card wpx-money">
+        <div className="wp-exec-h"><h2>Денежный поток</h2><span className="muted">по неделям</span>{d.money?.url && <Link to={d.money.url}>финансы →</Link>}</div>
+        {!d.money ? <p className="muted">Нет доступа к финансам.</p> : !curve.some((c) => c.in || c.out) ? <p className="muted">Поступлений и платежей за 8 недель в «Финансах» нет.</p> : <>
+          <svg className="wpx-cash" viewBox={`0 0 ${curve.length * 64} 190`} role="img" aria-label="Поступления вверх и платежи вниз по неделям, рубли">
+            <line x1="0" x2={curve.length * 64} y1="96" y2="96" className="wpx-cash-zero" />
+            {curve.map((c, i) => { const hi = 82 * c.in / mx; const ho = 64 * c.out / mx; return (
+              <g key={c.week}><title>{`${c.label}: поступления ${money(c.in)}, платежи ${money(c.out)}`}</title>
+                {c.in > 0 && <rect className="in" x={i * 64 + 18} y={95 - Math.max(hi, 2)} width="28" height={Math.max(hi, 2)} rx="5" />}
+                {c.out > 0 && <rect className="out" x={i * 64 + 18} y="97" width="28" height={Math.max(ho, 2)} rx="5" />}
+                <text x={i * 64 + 32} y="184" textAnchor="middle">{c.label}</text></g>); })}
+            <text x={curve.length * 64 - 96} y="12" textAnchor="end" className="wpx-cash-in">поступления ↑</text>
+            <text x={curve.length * 64 - 4} y="12" textAnchor="end" className="wpx-cash-out">платежи ↓</text>
+          </svg>
+          <p className="wp-exec-note">За 8 недель: поступления {money(sIn)}, платежи {money(sOut)}. {d.money.balance_status === "confirmed" && d.money.min_cum !== null ? `Минимум прогнозного остатка ${money(d.money.min_cum)} — ${d.money.min_week}.` : "Остаток на счетах не подтверждён — прогноз остатка не показывается."}</p>
+        </>}
+      </div>);
+    const fmax = Math.max(1, ...(funnel || []).map((f) => f.count));
+    const funnelCard = (
+      <div className="card wpx-funnel">
+        <div className="wp-exec-h"><h2>Воронка сделок</h2><span className="muted">сделок на этапе сейчас</span><Link to="/board">доска →</Link></div>
+        {funnel === null ? <Loading p /> : !funnel.length ? <p className="muted">Нет данных воронки.</p> :
+          <ul className="wpx-fbars">{funnel.map((f) => (
+            <li key={f.code}><span>{f.title}</span><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect className="track" x="0" y="0" width="100" height="10" rx="2" /><rect className={f.code === "won" ? "ok" : "bar"} x="0" y="0" width={Math.max(2, 100 * f.count / fmax)} height="10" rx="2" /></svg><em>{f.count}</em></li>))}</ul>}
+      </div>);
+    const tail = (<>
+      <div className="card">
+        <div className="wp-exec-h"><h2>Согласования</h2><span className="muted">{d.approvals.length}</span></div>
+        <ul className="wp-exec-mini">{d.approvals.slice(0, 4).map((p) => <li key={p.url + p.title}><Link to={p.url}>{p.title}</Link><span className="muted">{p.sub}</span></li>)}
+          {!d.approvals.length && <li className="muted">Решений не ждёт.</li>}</ul>
+      </div>
+      <div className="card">
+        <div className="wp-exec-h"><h2>Юридический блок</h2><Link to="/legal">реестр →</Link></div>
+        {d.legal ? <ul className="wp-exec-mini">
+          <li><Link to="/legal?tab=contracts&flag=no_scan">Без скана</Link><b>{d.legal.contracts_no_scan}</b></li>
+          <li><Link to="/legal?tab=contracts">На проверке и подписи</Link><b>{(d.legal.contracts_review || 0) + (d.legal.contracts_signing || 0)}</b></li>
+          <li><Link to="/legal?tab=contracts&flag=expiring">Истекают в 30 дней</Link><b>{d.legal.contracts_expiring}</b></li>
+          <li><Link to="/legal?tab=claims">Претензии: открыто / срок истёк</Link><b>{d.legal.claims_open ?? 0} / {d.legal.claims_answer_overdue ?? 0}</b></li>
+        </ul> : <p className="muted">Нет доступа.</p>}
+      </div>
+      <div className="card">
+        <div className="wp-exec-h"><h2>Ближайшие сроки</h2><span className="muted">14 дней</span></div>
+        <ul className="wp-exec-mini">{x.deadlines.slice(0, 5).map((e) => (
+          <li key={e.url + e.on + e.title} className={`wp-exec-dl ${e.urgency}`}><Link to={e.url}>{e.title}</Link>
+            <span><b className="wp-exec-dl-on">{e.urgency === "overdue" ? `просрочено с ${ddmm(e.on)}` : e.urgency === "today" ? "сегодня" : ddmm(e.on)}</b> · {e.type}{e.who ? ` · ${e.who}` : ""}</span></li>))}
+          {!x.deadlines.length && <li className="muted">В ближайшие 14 дней сроков нет.</li>}</ul>
+      </div></>);
+    if (tab === "analytics") return (
+      <div className="wp-exec wpx">
+        {header}{tabs}{kpiTiles}
+        <section className="wpx-grid2">{funnelCard}{moneyChart}</section>
+        <section className="card">
+          <div className="wp-exec-h"><h2>Направления</h2>{x.can_assign && <button className="btn ghost" onClick={() => setDirs(true)}>Руководители</button>}</div>
+          <ul className="wpx-dirs">{x.directions.map((r) => (
+            <li key={r.key} className={r.tone}><span className="wpx-ava lg" title={r.head?.name || "не назначен"}>{r.head ? initials(r.head.name) : "—"}</span>
+              <div><Link to={r.card_url}><b>{r.title}</b></Link> <span className="muted">· {r.head ? r.head.name : "руководитель не назначен"}</span>
+                <div className="muted">{[...r.results, ...r.deviations].slice(0, 2).join(" · ") || "отклонений нет"}</div></div></li>))}</ul>
+        </section>
+        <section className="wpx-grid3">{tail}</section>
+        {modals}
+      </div>);
+    return (
+      <div className="wp-exec wpx">
+        {header}{tabs}{band}{kpiTiles}
+        <section className="wpx-grid2 main">{queue}<div className="wpx-col">{asgCard}
+          <button type="button" className="card wpx-to-an" onClick={() => setTab("analytics")}><Ico name="summary" size={22} /><span><b>Воронка, деньги, направления</b><small>вкладка «Аналитика»</small></span><span aria-hidden="true">→</span></button></div></section>
+        <RecentActivity live />
+        {modals}
+      </div>);
+  }
+
   return (
     <div className="wp-exec">
       {header}{quick}{tabs}{kpis}
