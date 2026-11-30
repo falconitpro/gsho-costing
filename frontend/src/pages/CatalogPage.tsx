@@ -1,3 +1,4 @@
+import MachineArt, { machineKind } from "../components/MachineArt";
 import TemplateEditor from "../components/TemplateEditor";
 import { useEffect, useState } from "react";
 import { lbl, CATALOG_STATUS, GLOSSARY_KIND } from "../labels";
@@ -86,6 +87,7 @@ export default function CatalogPage({ me, embedded, openModelId }: { me: Me; emb
             <>
               <div className="eq-head card">
                 <button type="button" className="btn ghost eq-back" onClick={() => { setModelId(""); setExec(null); }}>← Все модели</button>
+                {curModel && machineKind(curModel.machine_type) && <span className="eq-head-art" aria-hidden="true"><MachineArt type={curModel.machine_type} width={112} /></span>}
                 {curModel && <div className="eq-head-t"><span className="muted">{curModel.machine_type} · {curModel.factory}</span>
                   <b>{designation(curModel)}{curModel.brand_name && <span className="badge accent">{curModel.brand_name}</span>}{curModel.status === "pending" && <span className="badge warn">на проверке</span>}</b></div>}
                 {curModel && curModel.executions.length > 0 && <div className="eq-execs" role="group" aria-label="Исполнения">
@@ -309,6 +311,7 @@ function EqBrowser({ models, empty, onOpen }: { models: EqModel[]; empty: boolea
             return (
               <button key={m.id} type="button" className="eq-card" onClick={() => onOpen(m.id)}>
                 <span className="eq-card-top"><span>{m.machine_type || "без типа"}</span>{pend && <i className="badge warn">на проверке</i>}</span>
+                {machineKind(m.machine_type) && <span className="eq-card-art" aria-hidden="true"><MachineArt type={m.machine_type} width={176} /></span>}
                 <b className="eq-card-title">{designation(m)}</b>
                 {m.brand_name && <span className="eq-card-brand">под брендом: {m.brand_name}</span>}
                 <span className="eq-card-fac">{m.factory}</span>

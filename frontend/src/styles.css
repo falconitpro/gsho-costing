@@ -1279,6 +1279,20 @@ a.lv-stat:hover { background: var(--accent-soft); }
 .ui-new .app-topbar .top-row { min-height: var(--nv-topbar-h); gap: 12px; }
 .app-topbar-title { flex: 1 1 auto; min-width: 0; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .app-topbar .account { flex: none; }
+/* D-221: силуэты техники (двухцветный стиль) */
+.ma { color: #1d4f91; flex: none; display: block; }
+.ma-shadow { fill: #16191f; fill-opacity: .07; }
+.ma-f { fill: currentColor; fill-opacity: .14; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+.ma-d { fill: currentColor; fill-opacity: .45; stroke: currentColor; stroke-width: 1.2; stroke-linejoin: round; }
+.ma-l { fill: none; stroke: currentColor; stroke-linecap: round; }
+.ma-t { fill: currentColor; fill-opacity: .30; stroke: currentColor; stroke-width: 1.6; }
+.ma-rim, .ma-win { fill: #fff; stroke: currentColor; stroke-width: 1.4; }
+.ma-hub { fill: currentColor; }
+.ma-lamp { fill: #f2b84b; stroke: #8a5a00; stroke-width: 1; }
+.ma-roof { fill: none; stroke: #5f6670; stroke-width: 1.2; stroke-dasharray: 4 4; }
+.eq-card-art { background: #f4f6fa; border-radius: 10px; display: flex; justify-content: center; padding: 6px; margin: 2px 0 4px; }
+.eq-head-art { background: #f4f6fa; border-radius: 10px; padding: 4px 6px; }
+.cat-hit { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 /* D-219: прежний вид отключается */
 .legacy-banner { margin: 0; border-radius: 0; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .legacy-ctl { align-items: flex-end; gap: 8px; flex-wrap: wrap; }
