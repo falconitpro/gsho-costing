@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useAutoTableCards } from "../components/useTableLabels";
 import { useNewUiFlag } from "../uiMode";
+import { notifySaved, toast } from "../toast";
 import MachineArt, { machineKind } from "../components/MachineArt";
 import { ActionMenu, Crumbs, EntryGrid, type Entry } from "../components/Levels";
 import { toneOf } from "../colors";
@@ -186,11 +187,13 @@ export default function DealCard({ me }: { me: Me }) {
     if (!reason.trim()) { setErr("Укажите причину"); return; }
     try {
       await api.post(`/api/deals/${deal!.id}/delete`, { reason });
-      if (draft) nav("/deals"); else { setErr("Сделка перенесена в архив"); load(); }
+      if (draft) nav("/deals");
+      else if (nv && has("cd", "gd")) { const id = deal!.id; toast("Сделка перенесена в архив", { undo: () => api.post(`/api/deals/${id}/unarchive`).then(load) }); load(); }   // D-225: отмена = «Вернуть из архива»
+      else { setErr("Сделка перенесена в архив"); load(); }
     } catch (e) { setErr((e as Error).message); }
   }
   async function unarchive() {
-    try { await api.post(`/api/deals/${deal!.id}/unarchive`); setErr("Сделка возвращена из архива"); load(); } catch (e) { setErr((e as Error).message); }
+    try { await api.post(`/api/deals/${deal!.id}/unarchive`); notifySaved(setErr, "Сделка возвращена из архива"); load(); } catch (e) { setErr((e as Error).message); }
   }
   async function duplicate() {
     const comment = (await askPrompt("Дублировать заявку (новая заявка того же клиента: требования, технические характеристики, изображения, расчёты логиста и сервиса с пометкой «проверить»). Комментарий:")) ?? null;

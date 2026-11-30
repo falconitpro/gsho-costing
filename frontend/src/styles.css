@@ -2554,4 +2554,11 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 @keyframes wpx-fresh { 0%, 40% { background: var(--info-bg); } 100% { background: transparent; } }
 @media (max-width: 600px) { .tst-area { left: 12px; right: 12px; bottom: 12px; align-items: stretch; } .tst { max-width: none; } }
 @media (prefers-reduced-motion: reduce) { .tst, .wp-act-list li.wpx-fresh { animation: none; } }
+/* D-225: что изменилось с прошлого визита (новый вид) */
+.ui-new tr.dl-fresh > td { animation: dl-fresh 4s ease-out; }
+.ui-new tr.dl-fresh > td:first-child::after { content: "изменено"; display: block; margin-top: 2px; font-size: 11px; font-weight: 600; color: var(--info); }
+@keyframes dl-fresh { 0%, 50% { background: var(--info-bg); } 100% { background: transparent; } }
+.ui-new .board .deal.moved { animation: dl-fresh 4s ease-out; }
+.board-moved { font-size: 11px; font-weight: 600; color: var(--info); margin-bottom: 2px; }
+@media (prefers-reduced-motion: reduce) { .ui-new tr.dl-fresh > td, .ui-new .board .deal.moved { animation: none; } }
 

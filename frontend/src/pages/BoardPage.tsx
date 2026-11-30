@@ -5,6 +5,7 @@ import { lbl, PRIORITY, ROLE } from "../labels";
 import { Link } from "react-router-dom";
 import { api, fmtDate } from "../api";
 import { useNewUiFlag } from "../uiMode";
+import { readSeen, writeSeen } from "../seen";
 
 type Col = { title: string; kind?: string; deals: { id: string; number: string; client: string; priority: string; overdue: boolean; status_detail?: string; tasks: { title: string; role: string; due: string; overdue: boolean }[];
   group?: string; group_number?: string; related?: number; url?: string }[] };
@@ -16,7 +17,13 @@ export default function BoardPage() {
   const nv = useNewUiFlag();
   const [stage, setStage] = useState("");
   // прямой адрес /board у роли без доступа: вместо необработанной ошибки — пояснение и переход к реестру (права не меняются)
-  useEffect(() => { api.get<Record<string, Col>>("/api/board").then(setCols).catch((e) => setErr((e as Error).message || "Нет доступа")); }, []);
+  const [prevStage] = useState(() => readSeen<Record<string, string>>("board") || {});   // D-225: этап сделки при прошлом визите
+  useEffect(() => { api.get<Record<string, Col>>("/api/board").then((c) => {
+    setCols(c);
+    const m: Record<string, string> = {};
+    Object.entries(c).forEach(([k, col]) => col.deals.forEach((d) => { m[d.id] = k; }));
+    writeSeen("board", m);
+  }).catch((e) => setErr((e as Error).message || "Нет доступа")); }, []);
   const gsho = ["draft", "logistics_calc", "service_calc", "calc_ready", "cd_approval", "fd_visa", "gd_visa", "rework", "approved", "kp_sent", "won", "contract", "execution", "closed", "lost", "cancelled"];
   const partsCols = ["parts_request", "parts_calc", "parts_kp", "parts_execution"];
   const [type, setType] = useState<"" | "gsho" | "parts">(() => { try { return (localStorage.getItem("gsho.boardType") as "gsho") || ""; } catch { return ""; } });
@@ -63,7 +70,8 @@ export default function BoardPage() {
             <h3 style={nv ? undefined : { color: toneOf(PARTS_TONE[k] || k)[1] }}>{cols[k].title} {nv ? <span className="board-n">{cols[k].deals.length}</span> : <span className="muted">({cols[k].deals.length})</span>}</h3>
             {nv && cols[k].deals.length === 0 && <div className="board-empty">Сделок нет</div>}
             {cols[k].deals.map((d) => (
-              <div key={d.id} className={"deal" + (d.overdue ? " overdue" : "")}>
+              <div key={d.id} className={"deal" + (d.overdue ? " overdue" : "") + (nv && prevStage[d.id] && prevStage[d.id] !== k ? " moved" : "")}>
+                {nv && prevStage[d.id] && prevStage[d.id] !== k && cols[prevStage[d.id]] && <div className="board-moved">перешла с этапа «{cols[prevStage[d.id]].title}»</div>}
                 <Link to={d.url || `/deals/${d.id}`}><b>{d.number}</b></Link> {(!nv || d.priority !== "normal") && <span className={"badge" + (nv && d.priority !== "normal" ? " warn" : "")}>{lbl(PRIORITY, d.priority)}</span>}
                 {nv && d.overdue && <span className="badge bad">просрочено</span>}
                 {d.status_detail && d.status_detail.includes("·") && <div className="muted" style={{ fontSize: 12 }}>{d.status_detail.split("·")[1].trim()}</div>}
