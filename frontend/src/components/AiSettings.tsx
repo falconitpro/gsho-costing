@@ -9,9 +9,9 @@ import { notifySaved } from "../toast";
 type Price = { in: number; out: number } | null;
 type Task = { key: string; title: string; class: number; class_title: string; where: string; live: boolean; provider: string; model: string; default_model: string;
   custom: boolean; price: Price; masked: boolean; provider_ready: boolean };
-type Prov = { key: string; title: string; configured: boolean; enabled?: boolean; ru: boolean; note: string };
+type Prov = { key: string; title: string; configured: boolean; enabled?: boolean; ru: boolean; note: string; model?: string };
 type D = { stopped: boolean; user_daily_limit: number; month_budget_rub: number; month_spent_rub: number; tasks: Task[]; class_models: Record<string, string>;
-  prices: { model: string; in: number | null; out: number | null }[]; providers: Prov[]; provider_titles: Record<string, string>;
+  prices: { model: string; in: number | null; out: number | null }[]; providers: Prov[]; provider_titles: Record<string, string>; provider_models?: Record<string, string>;
   mask: "foreign" | "always"; assistant_on: boolean; assistant_ready: boolean };
 type Agg = { key: string; calls: number; tokens: number; cost_rub: number; errors: number; unpriced: number; title?: string; name?: string };
 type U = { days: number; month_spent_rub: number; by_task: Agg[]; by_model: Agg[]; by_user: Agg[]; by_day: Agg[] };
@@ -48,9 +48,9 @@ export default function AiSettings() {
     if (d.stopped) return put({ stopped: false }, "ИИ запущен");
     if (await askConfirm("Остановить ИИ? Ни один запрос не уйдёт к внешней модели; Канцелярия, юридический блок и помощник продолжат работать без ИИ.", { ok: "Остановить" })) put({ stopped: true }, "ИИ остановлен");
   };
-  const runTest = async (task = "check") => {
+  const runTest = async (task = "check", provider = "") => {
     setTest("Проверяю…");
-    try { const r = await api.post<{ ok: boolean; message?: string; model?: string; ms?: number }>(`/api/ai/test?task=${task}`, {});
+    try { const r = await api.post<{ ok: boolean; message?: string; model?: string; ms?: number }>(`/api/ai/test?task=${task}${provider ? `&provider=${provider}` : ""}`, {});
       setTest(r.ok ? `Работает: модель ${r.model}, ответ за ${r.ms} мс` : r.message || "Не работает"); load(); }
     catch (e) { setTest((e as Error).message); }
   };
@@ -68,6 +68,7 @@ export default function AiSettings() {
         <div className="ai-prov">{d.providers.map((p) => (
           <div key={p.key} className={`ai-prov-i${p.configured ? " ok" : ""}`}>
             <b>{p.title}{!p.ru && <span className="badge warn ai-foreign">зарубежный</span>}</b><span>{p.configured ? (p.enabled === false ? "ключ есть, выключено" : "подключено") : "не подключено"}</span><small className="muted">{p.note}</small>
+            {p.configured && p.key !== "yandex" && p.key !== "office" && <button className="btn ghost ai-mini" onClick={() => runTest("check", p.key)}>Проверить{p.model ? ` ${p.model}` : ""}</button>}
           </div>))}</div>
         <div className="row ai-test"><button className="btn ghost" onClick={() => runTest()}>Проверить подключение</button>{test && <span role="status">{test}</span>}</div>
       </div>
@@ -114,7 +115,7 @@ export default function AiSettings() {
               <td><select aria-label={`Провайдер: ${t.title}`} value={route[t.key]?.provider || "yandex"} onChange={(e) => setRoute({ ...route, [t.key]: { provider: e.target.value, model: route[t.key]?.model || "" } })}>
                 {Object.entries(d.provider_titles).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
                 {t.masked && <small className="muted ai-mask-note">личные данные — метками</small>}{!t.provider_ready && <small className="ai-warn-note">не подключён</small>}</td>
-              <td><input aria-label={`Модель: ${t.title}`} placeholder={`${t.default_model} (по умолчанию)`} value={route[t.key]?.model || ""} onChange={(e) => setRoute({ ...route, [t.key]: { provider: route[t.key]?.provider || "yandex", model: e.target.value } })} /></td>
+              <td><input aria-label={`Модель: ${t.title}`} placeholder={`${(route[t.key]?.provider && route[t.key]?.provider !== "yandex" && d.provider_models?.[route[t.key]!.provider]) || t.default_model} (по умолчанию)`} value={route[t.key]?.model || ""} onChange={(e) => setRoute({ ...route, [t.key]: { provider: route[t.key]?.provider || "yandex", model: e.target.value } })} /></td>
               <td className="num">{t.price == null ? "—" : t.price.in === t.price.out ? t.price.in : `${t.price.in} / ${t.price.out}`}</td>
               <td>{t.live && <button className="btn ghost ai-mini" onClick={() => runTest(t.key)}>Проверить</button>}</td></>}
             </tr>))}</tbody></table>

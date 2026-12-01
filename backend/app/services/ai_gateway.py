@@ -32,9 +32,21 @@ PROVIDERS: dict[str, dict] = {
                 "base_env": "LLM_CLOUDRU_BASE_URL", "project_env": "", "hint": "проверьте ключ и доступ к модели в каталоге Cloud.ru"},
     "openai":  {"title": "Зарубежный OpenAI-совместимый API", "ru": False, "key": "LLM_OPENAI_API_KEY", "base": "https://api.openai.com/v1",
                 "base_env": "LLM_OPENAI_BASE_URL", "project_env": "", "hint": "проверьте ключ и доступ к модели у провайдера"},
+    # D-235: Kimi Open Platform (platform.kimi.ai, оплата по объёму). Ключ подписки Kimi (Kimi Code) сюда не подходит:
+    # по условиям Kimi он только для программ разработчика. Модель по умолчанию — kimi-k3 (контекст до 1 млн токенов, изображения).
     "kimi":    {"title": "Kimi (Moonshot)", "ru": False, "key": "LLM_KIMI_API_KEY", "base": "https://api.moonshot.ai/v1",
-                "base_env": "LLM_KIMI_BASE_URL", "project_env": "", "hint": "проверьте ключ Kimi"},
+                "base_env": "LLM_KIMI_BASE_URL", "project_env": "", "model_env": "LLM_KIMI_MODEL", "model": "kimi-k3",
+                "hint": "ключ — с platform.kimi.ai (оплата по объёму); ключ подписки Kimi Code не подходит",
+                # K3: рассуждения не отключаются — low для дешёвых коротких ответов; temperature у моделей Kimi задаёт сам провайдер
+                "body": {"reasoning_effort_env": "LLM_KIMI_REASONING", "reasoning_effort": "low", "no_temperature": True}},
 }
+
+
+def provider_model(provider: str) -> str:
+    """Модель провайдера по умолчанию (для задач, переключённых на него без явной модели). Yandex — пусто: модель задачи."""
+    import os
+    p = PROVIDERS.get(provider) or {}
+    return (os.environ.get(p["model_env"]) if p.get("model_env") else "") or p.get("model", "")
 
 # Классы задач и модели по умолчанию (Yandex AI Studio; имена — как в каталоге AI Studio).
 CLASSES = {1: "простые", 2: "обычные", 3: "сложные", 4: "особо чувствительные — только без внешних моделей"}
@@ -69,6 +81,8 @@ DEFAULT_PRICES: dict[str, Any] = {
     "qwen3.6-35b-a3b": {"in": 0.20, "out": 0.30}, "qwen3-235b-a22b-fp8": 0.50,
     # DeepSeek: с 28.05.2026 deepseek-v32 переадресуется на DeepSeek V4 Flash — тариф V4 Flash (aistudio.yandex.ru, 01.12.2026)
     "deepseek-v32": {"in": 0.30, "out": 0.50}, "deepseek-v4-flash": {"in": 0.30, "out": 0.50},
+    # Kimi K3 (platform.kimi.ai, сентябрь 2026): $3 вход / $15 выход за 1 млн токенов; пересчёт ≈80 ₽/$ — уточнить по счёту
+    "kimi-k3": {"in": 0.24, "out": 1.20},
 }
 
 DEFAULTS: dict[str, Any] = {
@@ -149,7 +163,7 @@ def route(cfg: dict, task: str) -> dict:
         return {"provider": "yandex", "model": r.strip(), "custom": True}
     if isinstance(r, dict) and (r.get("model") or r.get("provider")):
         prov = r.get("provider") if r.get("provider") in PROVIDERS else "yandex"
-        return {"provider": prov, "model": (r.get("model") or "").strip() or default_model(task), "custom": True}
+        return {"provider": prov, "model": (r.get("model") or "").strip() or provider_model(prov) or default_model(task), "custom": True}
     return {"provider": "yandex", "model": default_model(task), "custom": False}
 
 
@@ -322,8 +336,13 @@ def build(provider: str, model: str) -> LLMAdapter:
     if not configured(provider):
         raise AiBlocked(f"{p['title']}: не подключён — ключ задаёт владелец в backend/.env")
     base = (os.environ.get(p["base_env"]) if p["base_env"] else "") or p["base"]
-    return OpenAIChat(provider, p["title"], os.environ.get(p["key"], ""), base, model,
-                      project=os.environ.get(p["project_env"], "") if p["project_env"] else "", hint_403=p["hint"])
+    body = dict(p.get("body") or {})
+    extra: dict = {}
+    if body.get("reasoning_effort"):
+        extra["reasoning_effort"] = os.environ.get(body.get("reasoning_effort_env", ""), "") or body["reasoning_effort"]
+    return OpenAIChat(provider, p["title"], os.environ.get(p["key"], ""), base, model or provider_model(provider),
+                      project=os.environ.get(p["project_env"], "") if p["project_env"] else "", hint_403=p["hint"],
+                      extra=extra, temperature=not body.get("no_temperature"))
 
 
 def llm_for(db: Session, user_id: Optional[str], task: str) -> Metered:
