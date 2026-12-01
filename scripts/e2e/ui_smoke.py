@@ -58,10 +58,9 @@ def make_deal() -> str:
 
 fails: list[str] = []
 visited = 0
-NEW_ONLY = {"/service", "/hr"}   # D-192: разделы, которые есть только в новом виде (решение владельца «всё — только в новом виде»)
 
 
-VIEWS = [v for v in os.environ.get("UI_VIEWS", "classic,new").split(",") if v]
+VIEWS = ["new"]   # D-234: прежнего вида нет — проверяется только новый вид
 MENUS: dict = {}
 MIN_SCREENS = int(os.environ.get("UI_SMOKE_MIN", str(120 * len(VIEWS))))   # 23.11.2026: 132 экрана на вид
 
@@ -125,20 +124,12 @@ async def check_role(browser, user, title, mode, did):
 
 async def main():
     did = make_deal()
-    global VIEWS
-    if not api(MGR, "GET", "/api/auth/me").get("ui", {}).get("legacy_allowed", True):   # D-219: прежний вид отключён — проверять нечего
-        VIEWS = [v for v in VIEWS if v != "classic"] or ["new"]
     async with async_playwright() as p:
         browser = await p.chromium.launch(executable_path=CHROME, args=["--no-sandbox"]) if CHROME else await p.chromium.launch()
         for user, title in ROLES:
-            for mode in VIEWS:   # D-159: прежний вид и «Новый вид» (переключатель) — оба проверяются
+            for mode in VIEWS:
                 await check_role(browser, user, title, mode, did)
         await browser.close()
-    # одинаковые разделы в обоих видах: новый вид не должен терять пункты меню роли
-    for user, title in ROLES:
-        a, b = set(MENUS.get((title, VIEWS[0]), [])), set(MENUS.get((title, VIEWS[-1]), [])) - NEW_ONLY
-        if len(VIEWS) == 2 and a != b:
-            fails.append(f"{title}: разделы меню различаются — только в прежнем {sorted(a - b)}, только в новом {sorted(b - a)}")
     # защита от тихого сокращения покрытия (смена оболочки, селекторов): экранов не меньше порога
     if visited < MIN_SCREENS:
         fails.append(f"проверено экранов {visited} < порога {MIN_SCREENS}: меню или вкладки не найдены — покрытие сократилось")
