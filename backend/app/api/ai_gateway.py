@@ -26,7 +26,8 @@ def _providers() -> list[dict]:
             "note": {"yandex": "YandexGPT, DeepSeek, Qwen3.6; данные обрабатываются в РФ",
                      "cloudru": "GigaChat и открытые модели; данные в РФ; ключ — LLM_CLOUDRU_API_KEY",
                      "openai": "зарубежный провайдер по официальному договору; личные данные уходят только метками; ключ — LLM_OPENAI_API_KEY, адрес — LLM_OPENAI_BASE_URL",
-                     "kimi": "зарубежный провайдер; личные данные — метками; ключ — LLM_KIMI_API_KEY"}[k]} for k, p in gw.PROVIDERS.items()]
+                     "kimi": "Kimi K3 (Китай): китайский язык, документы до 1 млн токенов; личные данные — метками; ключ с platform.kimi.ai — deploy/production/ai-setup-kimi.sh"}[k],
+            "model": gw.provider_model(k)} for k, p in gw.PROVIDERS.items()]
     out.append({"key": "office", "title": "Канцелярия", "configured": ys["configured"], "enabled": ys["enabled"], "ru": True, "note": "включается OFFICE_AI=on"})
     return out
 
@@ -45,7 +46,8 @@ def _dto(db: Session) -> dict:
             "month_spent_rub": round(gw.spent_month(db), 2), "tasks": tasks, "classes": gw.CLASSES, "class_models": gw.CLASS_MODELS,
             "mask": cfg.get("mask", "foreign"), "assistant_on": bool(cfg.get("assistant_on")), "assistant_ready": gw.assistant_on(db),
             "prices": [{"model": k, "in": (v or {}).get("in"), "out": (v or {}).get("out")} for k, v in sorted(pr.items())],
-            "providers": _providers(), "provider_titles": {k: p["title"] for k, p in gw.PROVIDERS.items()}}
+            "providers": _providers(), "provider_titles": {k: p["title"] for k, p in gw.PROVIDERS.items()},
+            "provider_models": {k: gw.provider_model(k) for k in gw.PROVIDERS}}
 
 
 @router.get("/settings")
@@ -120,13 +122,20 @@ def usage(days: int = 30, db: Session = Depends(get_db), _: CurrentUser = Depend
 
 
 @router.post("/test")
-def test(task: str = "check", db: Session = Depends(get_db), user: CurrentUser = Depends(MANAGE)):
-    """Короткий запрос моделью задачи (по умолчанию — «Проверка подключения»): ключ, каталог, права, доступ к модели. Учитывается в расходах."""
+def test(task: str = "check", provider: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(MANAGE)):
+    """Короткий запрос моделью задачи (по умолчанию — «Проверка подключения») или моделью провайдера по умолчанию (D-235: ?provider=kimi):
+    ключ, каталог, права, доступ к модели. Учитывается в расходах."""
     if task not in gw.TASKS or gw.TASKS[task][1] == 4:
         raise HTTPException(422, "Неизвестная задача")
+    if provider and provider not in gw.PROVIDERS:
+        raise HTTPException(422, "Неизвестный провайдер")
     started = time.monotonic()
     try:
-        llm = gw.llm_for(db, user.id, task)
+        if provider:
+            gw.guard(db, user.id, task)
+            llm = gw.Metered(gw.build(provider, gw.provider_model(provider) or gw.default_model(task)), db, user.id, task)
+        else:
+            llm = gw.llm_for(db, user.id, task)
         r = llm.complete("Ты проверка связи.", "Ответь одним словом: готов", max_tokens=10)
     except gw.AiBlocked as ex:
         return {"ok": False, "message": str(ex)}

@@ -3,7 +3,7 @@
 Провайдеры (ключи — только в backend/.env, в интерфейсе не показываются):
   yandexgpt — Yandex Foundation Models: LLM_YANDEX_API_KEY (или YANDEX_TRANSLATE_API_KEY), YANDEX_FOLDER_ID; модель по умолчанию yandexgpt/latest
   openai    — любой OpenAI-совместимый API: LLM_OPENAI_API_KEY, LLM_OPENAI_BASE_URL (по умолчанию https://api.openai.com/v1), LLM_OPENAI_MODEL
-  kimi      — Moonshot Kimi (OpenAI-совместимый): LLM_KIMI_API_KEY, LLM_KIMI_BASE_URL (по умолчанию https://api.moonshot.ai/v1), LLM_KIMI_MODEL (kimi-k2-0711-preview)
+  kimi      — Moonshot Kimi (OpenAI-совместимый): LLM_KIMI_API_KEY, LLM_KIMI_BASE_URL (по умолчанию https://api.moonshot.ai/v1), LLM_KIMI_MODEL (kimi-k3)
 Провайдер и модель по умолчанию — YandexGPT; ЗГД переключает в «Юридический блок → Правила». Анализ работает и без ИИ — правила внутри системы.
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 PROVIDERS = {"none": "без ИИ (только правила)", "yandexgpt": "YandexGPT", "openai": "OpenAI-совместимый API", "kimi": "Kimi (Moonshot)"}
-DEFAULT_MODELS = {"yandexgpt": "yandexgpt/latest", "openai": "gpt-4o-mini", "kimi": "kimi-k2-0711-preview"}
+DEFAULT_MODELS = {"yandexgpt": "yandexgpt/latest", "openai": "gpt-4o-mini", "kimi": "kimi-k3"}   # D-235: серия kimi-k2 снята Moonshot
 
 
 class LLMNotConfigured(RuntimeError):
@@ -124,12 +124,14 @@ class OpenAIChat(LLMAdapter):
     """D-230: OpenAI-совместимый чат для шлюза ИИ — текст и изображения (распознавание сканов).
     Yandex AI Studio: ключ — Bearer, каталог — заголовок OpenAI-Project, модель — gpt://<каталог>/<модель>."""
 
-    def __init__(self, name: str, title: str, api_key: str, base_url: str, model: str, project: str = "", timeout: float = 120.0, hint_403: str = ""):
+    def __init__(self, name: str, title: str, api_key: str, base_url: str, model: str, project: str = "", timeout: float = 120.0, hint_403: str = "",
+                 extra: Optional[dict] = None, temperature: bool = True):
         if not api_key:
             raise LLMNotConfigured(f"{title}: ключ не задан в backend/.env (вводит владелец)")
         self.name, self.title, self.api_key, self.base_url, self.project, self.timeout, self.hint = name, title, api_key, base_url.rstrip("/"), project, timeout, hint_403
         self.model = f"gpt://{project}/{model}" if (project and not model.startswith("gpt://")) else model
         self._last_usage: dict = {}
+        self.extra, self.send_temperature = dict(extra or {}), temperature   # D-235: параметры провайдера (Kimi: reasoning_effort, без temperature)
 
     def chat(self, messages: list[dict], temperature: float = 0.1, max_tokens: int = 4000) -> LLMResult:
         import httpx
@@ -137,7 +139,8 @@ class OpenAIChat(LLMAdapter):
         if self.project:
             h["OpenAI-Project"] = self.project
         r = httpx.post(f"{self.base_url}/chat/completions", timeout=self.timeout, headers=h,
-                       json={"model": self.model, "temperature": temperature, "max_tokens": max_tokens, "messages": messages})
+                       json={"model": self.model, **({"temperature": temperature} if self.send_temperature else {}), "max_tokens": max_tokens,
+                             "messages": messages, **self.extra})
         _raise_for(r, self.title, self.hint)
         data = r.json()
         text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "") or ""
