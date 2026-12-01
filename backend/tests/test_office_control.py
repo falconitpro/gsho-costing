@@ -111,7 +111,8 @@ def test_office_ai_mocked(client, monkeypatch):
         if "Translate" in user:
             return LLMResult("We demand replacement of the bucket under contract No. 45-P and 1,250,000 RUB.", "yandex", self.model, {})
         return LLMResult("Просим заменить ковш по договору № 45-П от 01.02.2026.", "yandex", self.model, {})
-    monkeypatch.setattr(office_ai._YandexOpenAI, "complete", fake)
+    from app.adapters import llm as llm_mod
+    monkeypatch.setattr(llm_mod.OpenAIChat, "complete", fake)   # D-230: Канцелярия ходит к модели через шлюз ИИ
     r = _ok(client.post(f"/api/office/docs/{d['id']}/ai", headers=H(CLERK), json={"action": "analyze", "text": letter}))
     assert r["letter_type"] == "claim" and r["due_on"] == "2026-12-05"
     assert r["amounts"] == ["1 250 000 руб."]                     # выдуманная сумма отброшена

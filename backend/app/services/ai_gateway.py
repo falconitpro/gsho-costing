@@ -23,18 +23,32 @@ from ..models import AiUsage
 
 KEY = "ai_gateway"
 
-# Классы задач и модели по умолчанию (Yandex AI Studio; имена моделей — как в каталоге AI Studio).
+# Провайдеры: ключи — только в backend/.env (вводит владелец). ru — обработка в РФ; иначе — зарубежный (личные данные — метками).
+PROVIDERS: dict[str, dict] = {
+    "yandex":  {"title": "Yandex AI Studio", "ru": True, "key": "LLM_YANDEX_API_KEY", "base": "https://llm.api.cloud.yandex.net/v1",
+                "base_env": "", "project_env": "YANDEX_FOLDER_ID",
+                "hint": "сервисному аккаунту ключа нужна роль ai.languageModels.user в каталоге, у ключа — область yc.ai.languageModels.execute"},
+    "cloudru": {"title": "Cloud.ru Foundation Models", "ru": True, "key": "LLM_CLOUDRU_API_KEY", "base": "https://foundation-models.api.cloud.ru/v1",
+                "base_env": "LLM_CLOUDRU_BASE_URL", "project_env": "", "hint": "проверьте ключ и доступ к модели в каталоге Cloud.ru"},
+    "openai":  {"title": "Зарубежный OpenAI-совместимый API", "ru": False, "key": "LLM_OPENAI_API_KEY", "base": "https://api.openai.com/v1",
+                "base_env": "LLM_OPENAI_BASE_URL", "project_env": "", "hint": "проверьте ключ и доступ к модели у провайдера"},
+    "kimi":    {"title": "Kimi (Moonshot)", "ru": False, "key": "LLM_KIMI_API_KEY", "base": "https://api.moonshot.ai/v1",
+                "base_env": "LLM_KIMI_BASE_URL", "project_env": "", "hint": "проверьте ключ Kimi"},
+}
+
+# Классы задач и модели по умолчанию (Yandex AI Studio; имена — как в каталоге AI Studio).
 CLASSES = {1: "простые", 2: "обычные", 3: "сложные", 4: "особо чувствительные — только без внешних моделей"}
-# класс 3 — DeepSeek V3.2: на ключе рабочего сервера Qwen3 235B и gpt-oss отвечают 403 (проверка 30.11), DeepSeek — 200
+# Проверка ключа рабочего сервера 30.11: YandexGPT Pro 5.1, YandexGPT Lite, DeepSeek V3.2, qwen3.6-35b-a3b/latest — 200;
+# Qwen3 235B и gpt-oss — 403. DeepSeek V3.2 с 28.05.2026 переадресуется Яндексом на DeepSeek V4 Flash.
 CLASS_MODELS = {1: "yandexgpt-lite/latest", 2: "yandexgpt/rc", 3: "deepseek-v32/latest"}
-# Модель задачи по умолчанию, если она отличается от модели класса. Перевод — Qwen3.6 35B: в каталоге ключа рабочего сервера
-# это единственная Qwen (проверка 30.11: qwen3.6-35b-a3b/latest — 200; Qwen3 235B и gpt-oss — 403).
-TASK_MODELS = {"office_translate": "qwen3.6-35b-a3b/latest"}
+# Модель задачи по умолчанию, если она отличается от модели класса (Канцелярия — из OFFICE_AI_MODEL*, см. default_model).
+TASK_MODELS = {"office_translate": "qwen3.6-35b-a3b/latest", "office_ocr": "qwen3.6-35b-a3b/latest"}
 
 # key: (название, класс, где используется, работает ли уже)
 TASKS: dict[str, tuple[str, int, str, bool]] = {
     "assistant":        ("Помощник CRM: переформулировать ответ и общие вопросы", 2, "Помощник в шапке", True),
-    "office_analyze":   ("Разбор входящего письма", 1, "Канцелярия", True),
+    "office_analyze":   ("Разбор входящего письма", 2, "Канцелярия", True),
+    "office_ocr":       ("Распознавание сканов и фото писем", 2, "Канцелярия", True),
     "office_edit":      ("Правка стиля документа", 2, "Канцелярия", True),
     "office_check":     ("Проверка исходящего перед согласованием", 2, "Канцелярия", True),
     "office_translate": ("Перевод писем на английский и китайский", 3, "Канцелярия", True),
@@ -46,24 +60,29 @@ TASKS: dict[str, tuple[str, int, str, bool]] = {
     "check":            ("Проверка подключения", 1, "Настройки → ИИ", True),
 }
 
-# Цена, ₽ за 1000 токенов (вход и выход) — по тарифу Yandex AI Studio; уточняется в «Настройки → ИИ». Пусто — цена не задана.
-DEFAULT_PRICES: dict[str, Optional[float]] = {
-    "qwen3-235b-a22b-fp8": 0.50, "qwen3-32b": 0.40, "qwen3-14b": 0.20, "qwen3.6-35b-a3b": None,
-    "yandexgpt": None, "yandexgpt-lite": None, "deepseek-v32": None, "gpt-oss-120b": None, "gpt-oss-20b": None,
+# Цена, ₽ за 1000 токенов: число — вход и выход одинаково, {"in": x, "out": y} — раздельно. Тариф Yandex AI Studio
+# (ноябрь 2026; для договора с ООО «Яндекс.Облако» — в рублях с НДС, пересчёт долларовой сетки по курсу тарифа ≈ 122 ₽/$).
+# Пусто — цена не задана: обращения учитываются, стоимость — нет. Уточняется в «Настройки → ИИ».
+DEFAULT_PRICES: dict[str, Any] = {
+    "yandexgpt": 0.80, "yandexgpt-lite": 0.20, "aliceai-llm": {"in": 0.50, "out": 1.20},
+    "qwen3.6-35b-a3b": {"in": 0.20, "out": 0.30}, "qwen3-235b-a22b-fp8": 0.50,
+    "deepseek-v32": None, "deepseek-v4-flash": None,
 }
 
 DEFAULTS: dict[str, Any] = {
     "stopped": False,            # аварийная остановка: ни один вызов ИИ не уходит наружу
-    "routing": {},               # {task: model} — переопределение модели задачи; пусто — по классу
-    "prices": {},                # {model: ₽ за 1000 токенов} — переопределение цен
+    "routing": {},               # {task: {"provider": "yandex", "model": "…"}} — переопределение; пусто — по умолчанию
+    "prices": {},                # {model: ₽ за 1000 токенов | {"in", "out"}}
     "user_daily_limit": 150,     # обращений на сотрудника в сутки (все задачи)
     "month_budget_rub": 10000,   # бюджет месяца; при достижении — ИИ останавливается до 1-го числа
+    "mask": "foreign",           # foreign — личные данные метками только для зарубежных провайдеров; always — всегда
+    "assistant_on": False,       # ИИ в помощнике CRM (переформулирование ответа и общий режим)
 }
 
 
 class AiBlocked(LLMNotConfigured):
-    """Вызов ИИ не допущен шлюзом (остановка, класс 4, лимит, бюджет). Наследует LLMNotConfigured — существующие
-    вызовы уже показывают такие ошибки как «ИИ недоступен» и продолжают работу без модели."""
+    """Вызов ИИ не допущен шлюзом (остановка, класс 4, лимит, бюджет, провайдер не подключён). Наследует LLMNotConfigured —
+    существующие вызовы показывают такие ошибки как «ИИ недоступен» и продолжают работу без модели."""
 
 
 def config(db: Session) -> dict:
@@ -73,24 +92,67 @@ def config(db: Session) -> dict:
 
 
 def model_key(model: str) -> str:
-    """gpt://<каталог>/qwen3-235b-a22b-fp8/latest → qwen3-235b-a22b-fp8 (для цен и сводок)."""
+    """gpt://<каталог>/qwen3.6-35b-a3b/latest → qwen3.6-35b-a3b (для цен и сводок)."""
     m = re.sub(r"^gpt://[^/]+/", "", model or "")
     return re.sub(r"/(latest|rc|deprecated)(@.*)?$", "", m)
 
 
-def prices(cfg: dict) -> dict[str, Optional[float]]:
-    out = dict(DEFAULT_PRICES)
+def _price(v: Any) -> Optional[dict]:
+    if v in (None, ""):
+        return None
+    if isinstance(v, dict):
+        try:
+            return {"in": float(v.get("in")), "out": float(v.get("out", v.get("in")))}
+        except (TypeError, ValueError):
+            return None
+    try:
+        return {"in": float(v), "out": float(v)}
+    except (TypeError, ValueError):
+        return None
+
+
+def prices(cfg: dict) -> dict[str, Optional[dict]]:
+    out = {k: _price(v) for k, v in DEFAULT_PRICES.items()}
     for k, v in (cfg.get("prices") or {}).items():
-        out[model_key(k)] = None if v in (None, "") else float(v)
+        out[model_key(k)] = _price(v)
     return out
 
 
-def model_for(cfg: dict, task: str, default: str = "") -> str:
-    """Модель задачи: явная настройка → модель по умолчанию вызывающего модуля → модель класса."""
+def configured(provider: str) -> bool:
+    import os
+    p = PROVIDERS.get(provider)
+    return bool(p and os.environ.get(p["key"]) and (not p["project_env"] or os.environ.get(p["project_env"])))
+
+
+def default_model(task: str) -> str:
+    """Модель задачи без явной настройки: Канцелярия — из backend/.env (OFFICE_AI_MODEL*), иначе — задачи или класса."""
+    import os
+    if task in ("office_analyze", "office_edit", "office_check"):
+        return os.environ.get("OFFICE_AI_MODEL") or "yandexgpt/rc"
+    if task == "office_translate":
+        return os.environ.get("OFFICE_AI_MODEL_TRANSLATE") or TASK_MODELS[task]
+    t = TASKS.get(task)
+    return TASK_MODELS.get(task) or (CLASS_MODELS.get(t[1], "") if t else "")
+
+
+def route(cfg: dict, task: str) -> dict:
+    """Фактический маршрут задачи: {"provider", "model", "custom"}. Класс 4 — пусто (во внешние модели не уходит)."""
     t = TASKS.get(task)
     if not t or t[1] == 4:
-        return ""
-    return (cfg.get("routing") or {}).get(task) or default or TASK_MODELS.get(task) or CLASS_MODELS.get(t[1], "")
+        return {"provider": "", "model": "", "custom": False}
+    r = (cfg.get("routing") or {}).get(task)
+    if isinstance(r, str) and r.strip():          # формат D-228: только имя модели Yandex
+        return {"provider": "yandex", "model": r.strip(), "custom": True}
+    if isinstance(r, dict) and (r.get("model") or r.get("provider")):
+        prov = r.get("provider") if r.get("provider") in PROVIDERS else "yandex"
+        return {"provider": prov, "model": (r.get("model") or "").strip() or default_model(task), "custom": True}
+    return {"provider": "yandex", "model": default_model(task), "custom": False}
+
+
+def model_for(cfg: dict, task: str, default: str = "") -> str:
+    """Совместимость с D-228: имя модели задачи."""
+    r = route(cfg, task)
+    return r["model"] if r["custom"] or not default else default
 
 
 def _month_start() -> datetime:
@@ -139,9 +201,9 @@ def record(db: Session, user_id: Optional[str], task: str, provider: str, model:
     """Строка учёта. Пишется в отдельной сессии — не теряется, если основная операция откатилась."""
     from ..db import SessionLocal
     tin, tout = _tokens(usage or {})
-    price = prices(cfg or config(db)).get(model_key(model))
+    pr = prices(cfg or config(db)).get(model_key(model))
     row = AiUsage(user_id=user_id, task=task, provider=provider or "", model=model_key(model)[:160], tokens_in=tin, tokens_out=tout,
-                  cost_rub=round((tin + tout) / 1000 * price, 4) if price is not None else None, ok=ok, error=(error or "")[:64], ms=int(ms))
+                  cost_rub=round((tin * pr["in"] + tout * pr["out"]) / 1000, 4) if pr else None, ok=ok, error=(error or "")[:64], ms=int(ms))
     s = SessionLocal(bind=db.get_bind())
     try:
         s.add(row)
@@ -151,22 +213,63 @@ def record(db: Session, user_id: Optional[str], task: str, provider: str, model:
     return row
 
 
-class Metered(LLMAdapter):
-    """Обёртка адаптера модели: перед каждым вызовом — проверка шлюза, после — строка учёта.
-    Остальное (name, model, base_url…) — как у исходного адаптера."""
+# --- Личные данные → метки (D-230). Обратная подстановка — в ответе модели. ---
+_PII = [
+    ("EMAIL", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")),
+    ("PHONE", re.compile(r"(?<![\d])(?:\+7|8)[\s(-]*\d{3}[\s)-]*\d{3}[\s-]*\d{2}[\s-]*\d{2}(?![\d])|\+\d{10,14}(?![\d])")),
+    ("SNILS", re.compile(r"(?<![\d])\d{3}-\d{3}-\d{3}[\s-]\d{2}(?![\d])")),
+    ("PASSPORT", re.compile(r"(?i)(?<=паспорт)[^\d\n]{0,25}\d{2}\s?\d{2}\s?№?\s?\d{6}")),
+    ("INN", re.compile(r"(?<![\d])\d{12}(?![\d])")),     # ИНН физлица (12 цифр); ИНН организаций (10) не трогаем
+    ("FIO", re.compile(r"\b[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?\s+[А-ЯЁ][а-яё]+\s+[А-ЯЁ][а-яё]+(?:вич|вна|чна|ична|ич|кызы|оглы)\b")),
+    ("FIO", re.compile(r"\b[А-ЯЁ][а-яё]{2,}(?:-[А-ЯЁ][а-яё]+)?\s+[А-ЯЁ]\.\s?[А-ЯЁ]\.")),
+    ("FIO", re.compile(r"\b[А-ЯЁ]\.\s?[А-ЯЁ]\.\s?[А-ЯЁ][а-яё]{2,}(?:-[А-ЯЁ][а-яё]+)?")),
+]
 
-    def __init__(self, inner: LLMAdapter, db: Session, user_id: Optional[str], task: str):
-        self._inner, self._db, self._user, self._task = inner, db, user_id, task
+
+def mask(text: str, table: Optional[dict[str, str]] = None) -> tuple[str, dict[str, str]]:
+    """Заменяет ФИО, телефоны, почту, паспорт, СНИЛС, ИНН физлица метками ⟦ФИО_1⟧…; одинаковое значение — одна метка."""
+    table = table if table is not None else {}
+    rev = {v: k for k, v in table.items()}
+    for kind, rx in _PII:
+        def sub(m, kind=kind):
+            val = m.group(0)
+            if val in rev:
+                return rev[val]
+            n = sum(1 for k in table if k.startswith(f"⟦{kind}_")) + 1
+            tag = f"⟦{kind}_{n}⟧"
+            table[tag], rev[val] = val, tag
+            return tag
+        text = rx.sub(sub, text or "")
+    return text, table
+
+
+def unmask(text: str, table: dict[str, str]) -> str:
+    for tag, val in sorted(table.items(), key=lambda x: -len(x[0])):
+        text = text.replace(tag, val)
+        text = text.replace(tag.strip("⟦⟧"), val) if tag.strip("⟦⟧") in text else text   # модель иногда теряет скобки
+    return text
+
+
+def must_mask(cfg: dict, provider: str) -> bool:
+    return cfg.get("mask") == "always" or not PROVIDERS.get(provider, {}).get("ru", False)
+
+
+class Metered(LLMAdapter):
+    """Обёртка адаптера модели: проверка шлюза → маскирование (по настройке) → вызов → обратная подстановка → строка учёта."""
+
+    def __init__(self, inner: LLMAdapter, db: Session, user_id: Optional[str], task: str, masked: Optional[bool] = None):
+        self._inner, self._db, self._user, self._task, self._masked = inner, db, user_id, task, masked
         self.name, self.model = getattr(inner, "name", "none"), getattr(inner, "model", "")
+        self.masked_count = 0
 
     def __getattr__(self, item):
         return getattr(self._inner, item)
 
-    def complete(self, system: str, user: str, temperature: float = 0.1, max_tokens: int = 4000):
+    def _call(self, fn, *a, **kw):
         cfg = guard(self._db, self._user, self._task)
         started = time.monotonic()
         try:
-            r = self._inner.complete(system, user, temperature=temperature, max_tokens=max_tokens)
+            r = fn(*a, **kw)
         except Exception as e:
             record(self._db, self._user, self._task, self.name, self.model, getattr(self._inner, "_last_usage", None), False,
                    int((time.monotonic() - started) * 1000), type(e).__name__, cfg)
@@ -175,11 +278,60 @@ class Metered(LLMAdapter):
         record(self._db, self._user, self._task, r.provider or self.name, r.model or self.model, r.usage, True, int((time.monotonic() - started) * 1000), cfg=cfg)
         return r
 
+    def complete(self, system: str, user: str, temperature: float = 0.1, max_tokens: int = 4000):
+        do_mask = self._masked if self._masked is not None else must_mask(config(self._db), _prov_key(self.name))
+        table: dict[str, str] = {}
+        if do_mask:
+            system, table = mask(system, table)
+            user, table = mask(user, table)
+            self.masked_count = len(table)
+        r = self._call(self._inner.complete, system, user, temperature=temperature, max_tokens=max_tokens)
+        if table:
+            r.text = unmask(r.text, table)
+        return r
+
+    def vision(self, prompt: str, images: list, max_tokens: int = 6000):
+        if not PROVIDERS.get(_prov_key(self.name), {}).get("ru", False):
+            raise AiBlocked("Сканы писем с личными данными распознаются только российскими моделями")
+        if not hasattr(self._inner, "vision"):
+            raise AiBlocked("Модель задачи не умеет читать изображения")
+        return self._call(self._inner.vision, prompt, images, max_tokens=max_tokens)
+
+
+def _prov_key(name: str) -> str:
+    return {"yandexgpt": "yandex", "yandex": "yandex"}.get(name, name)
+
 
 def metered(llm: Optional[LLMAdapter], db: Session, user_id: Optional[str], task: str) -> Optional[LLMAdapter]:
     if llm is None or getattr(llm, "name", "none") == "none":
         return llm
     return Metered(llm, db, user_id, task)
+
+
+def build(provider: str, model: str) -> LLMAdapter:
+    """Адаптер модели провайдера по ключам из backend/.env."""
+    import os
+    from ..adapters.llm import OpenAIChat
+    p = PROVIDERS.get(provider)
+    if p is None:
+        raise AiBlocked(f"Неизвестный провайдер: {provider}")
+    if not configured(provider):
+        raise AiBlocked(f"{p['title']}: не подключён — ключ задаёт владелец в backend/.env")
+    base = (os.environ.get(p["base_env"]) if p["base_env"] else "") or p["base"]
+    return OpenAIChat(provider, p["title"], os.environ.get(p["key"], ""), base, model,
+                      project=os.environ.get(p["project_env"], "") if p["project_env"] else "", hint_403=p["hint"])
+
+
+def llm_for(db: Session, user_id: Optional[str], task: str) -> Metered:
+    """Единственная точка выбора модели (D-230): провайдер и модель задачи из «Настройки → ИИ», проверка шлюза, учёт."""
+    cfg = guard(db, user_id, task)
+    r = route(cfg, task)
+    return Metered(build(r["provider"], r["model"]), db, user_id, task)
+
+
+def assistant_on(db: Session) -> bool:
+    cfg = config(db)
+    return bool(cfg.get("assistant_on")) and not cfg.get("stopped") and configured(route(cfg, "assistant")["provider"])
 
 
 def summary(db: Session, days: int = 30) -> dict:

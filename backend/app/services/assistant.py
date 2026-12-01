@@ -414,14 +414,19 @@ def provider_state(s: Settings) -> dict:
             "external_context_allowed": bool(configured and s.assistant_context_policy == "allow_minimized")}
 
 
-def rewrite(ans: Answer, s: Settings, llm_factory: Optional[Callable] = None) -> tuple[Answer, str, bool]:
+def rewrite(ans: Answer, s: Settings, llm_factory: Optional[Callable] = None, llm=None) -> tuple[Answer, str, bool]:
     """Модель только переформулирует готовый ответ из фактов; проверка: те же числа, никаких новых ссылок. Иначе — исходный текст.
+    llm — готовая модель из шлюза ИИ (D-230, включается в «Настройки → ИИ»); без неё — по backend/.env (D-055).
     Возвращает (ответ, провайдер, fallback)."""
-    st = provider_state(s)
-    if not st["external_context_allowed"] or ans.tool in ("clarify", "help_search"):
+    if ans.tool in ("clarify", "help_search"):
         return ans, "none", True
-    from ..adapters.llm import make_llm
-    llm = (llm_factory or make_llm)(s.assistant_provider, s.assistant_model)
+    if llm is None:
+        st = provider_state(s)
+        if not st["external_context_allowed"]:
+            return ans, "none", True
+        from ..adapters.llm import make_llm
+        llm = (llm_factory or make_llm)(s.assistant_provider, s.assistant_model)
+    prov = getattr(llm, "name", "") or s.assistant_provider
     payload = ans.text      # минимальный контекст: только готовый текст ответа (без ID, ссылок, истории и страницы)
     try:
         r = llm.complete("Переформулируй ответ сотруднику CRM короче и яснее. Не добавляй фактов, чисел, дат, ссылок и советов, "
@@ -433,9 +438,9 @@ def rewrite(ans: Answer, s: Settings, llm_factory: Optional[Callable] = None) ->
         return ans, "none", True
     if not out or _numbers(out) - _numbers(ans.text) or re.search(r"https?://|/api/|\b[0-9a-f]{8}-[0-9a-f]{4}-", out):
         ans.warnings.append("Переформулированный ответ не прошёл проверку — показан исходный.")
-        return ans, s.assistant_provider, True
+        return ans, prov, True
     ans.text = out
-    return ans, s.assistant_provider, False
+    return ans, prov, False
 
 
 # ------------------------------------------------------------------ лимиты

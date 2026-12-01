@@ -22,10 +22,9 @@ export default function LegalRules() {
       <div className="card">
         <h2 style={{ marginTop: 0 }}>ИИ-анализ договоров</h2>
         <p className="muted" style={{ fontSize: 12 }}>Модель дополняет замечания правил при разборе договора заказчика. Все замечания — черновик, проверяет юрист. Ключи API хранятся только в <code>backend/.env</code> на сервере и здесь не показываются.</p>
-        <label className="f">Провайдер<select value={provider} disabled={!ai.can_edit} onChange={(e) => { setProvider(e.target.value); setModel(""); }}>
-          {Object.entries(ai.providers).map(([k, t]) => <option key={k} value={k}>{t}{k !== "none" ? (ai.configured[k] ? " — настроен" : " — ключ не задан") : ""}</option>)}</select></label>
-        {provider !== "none" && <label className="f" style={{ marginTop: 6 }}>Модель<input value={model} disabled={!ai.can_edit} placeholder={ai.default_models[provider] || ""} onChange={(e) => setModel(e.target.value)} />
-          <span className="muted" style={{ fontSize: 11 }}>пусто — модель по умолчанию ({ai.default_models[provider]}); для YandexGPT можно указать yandexgpt-lite/latest или gpt://&lt;folder&gt;/…</span></label>}
+        <label className="f">Режим<select value={provider === "none" ? "none" : "yandexgpt"} disabled={!ai.can_edit} onChange={(e) => { setProvider(e.target.value); setModel(""); }}>
+          <option value="none">без ИИ (только правила)</option><option value="yandexgpt">правила + ИИ</option></select></label>
+        {provider !== "none" && <p className="muted legal-ai-note">Провайдер и модель для оценки договоров задаются в «Настройки → ИИ» (задача «Оценка рисков договора со всех ролей») — там же расходы, лимиты и остановка ИИ.</p>}
         {provider === "yandexgpt" && ai.yandex_key_source === "YANDEX_TRANSLATE_API_KEY" && <div className="alert warn" style={{ fontSize: 12 }}>YandexGPT работает с ключом переводчика
           (<code>YANDEX_TRANSLATE_API_KEY</code>) — у него обычно нет доступа к модели (ошибка 403). Создайте API-ключ сервисного аккаунта с ролью <code>ai.languageModels.user</code> в каталоге
           и задайте его в <code>LLM_YANDEX_API_KEY</code>. Кнопка «Проверить соединение» покажет ответ провайдера.</div>}

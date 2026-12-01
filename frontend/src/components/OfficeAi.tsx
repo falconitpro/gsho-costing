@@ -3,7 +3,7 @@ import { api, ApiError } from "../api";
 
 /** D-134: ИИ для писем (Yandex AI Studio). ИИ предлагает — человек принимает: документ меняется только кнопкой «Применить». */
 type Doc = { id: string; kind: string; status: string; body?: string; summary: string; letter_type: string; due_on: string | null; can_edit: boolean; confidential: boolean; category: string };
-type Analyze = { summary: string; letter_type: string; due_on: string; due_quote?: string; requirements?: string[]; amounts?: string[]; dates?: string[]; refs?: string[]; suggested_role?: string; needs_reply?: boolean };
+type Analyze = { summary: string; letter_type: string; due_on: string; due_quote?: string; requirements?: string[]; amounts?: string[]; dates?: string[]; refs?: string[]; suggested_role?: string; needs_reply?: boolean; recognized_text?: string; recognized_pages?: number };
 type Diff = { before: string; after: string; warnings: string[]; mode?: string; lang?: string };
 type Check = { issues?: { level: string; text: string }[]; unanswered?: string[]; numbers_to_verify?: string[]; with_parent?: boolean };
 
@@ -51,6 +51,11 @@ export default function OfficeAi({ d, letterTypes, roles, onPatch }: { d: Doc; l
           {!!an.amounts?.length && <div><span className="muted">Суммы</span> {an.amounts.join("; ")}</div>}
           {!!an.refs?.length && <div><span className="muted">Ссылки</span> {an.refs.join("; ")}</div>}
           {an.suggested_role && <div><span className="muted">Кому поручить</span> {roles[an.suggested_role] || an.suggested_role}</div>}
+          {an.recognized_text && <details className="office-ai-ocr">   {/* D-230: текст распознан со скана или фото */}
+            <summary>Текст распознан со скана ({an.recognized_pages} стр.) — проверьте с оригиналом</summary>
+            <pre>{an.recognized_text}</pre>
+            {d.can_edit && !d.body && <button className="btn ghost" onClick={() => onPatch({ body: an.recognized_text })}>Сохранить как текст письма</button>}
+          </details>}
           {d.can_edit && <div className="row">
             <button className="btn" onClick={() => onPatch({ summary: an.summary })}>Применить краткое</button>
             {an.letter_type && an.letter_type !== d.letter_type && <button className="btn ghost" onClick={() => onPatch({ letter_type: an.letter_type })}>Вид: {letterTypes[an.letter_type]}</button>}

@@ -120,6 +120,42 @@ class OpenAICompatible(LLMAdapter):
         return LLMResult(text=text or "", provider=self.name, model=self.model, usage=data.get("usage") or {})
 
 
+class OpenAIChat(LLMAdapter):
+    """D-230: OpenAI-совместимый чат для шлюза ИИ — текст и изображения (распознавание сканов).
+    Yandex AI Studio: ключ — Bearer, каталог — заголовок OpenAI-Project, модель — gpt://<каталог>/<модель>."""
+
+    def __init__(self, name: str, title: str, api_key: str, base_url: str, model: str, project: str = "", timeout: float = 120.0, hint_403: str = ""):
+        if not api_key:
+            raise LLMNotConfigured(f"{title}: ключ не задан в backend/.env (вводит владелец)")
+        self.name, self.title, self.api_key, self.base_url, self.project, self.timeout, self.hint = name, title, api_key, base_url.rstrip("/"), project, timeout, hint_403
+        self.model = f"gpt://{project}/{model}" if (project and not model.startswith("gpt://")) else model
+        self._last_usage: dict = {}
+
+    def chat(self, messages: list[dict], temperature: float = 0.1, max_tokens: int = 4000) -> LLMResult:
+        import httpx
+        h = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+        if self.project:
+            h["OpenAI-Project"] = self.project
+        r = httpx.post(f"{self.base_url}/chat/completions", timeout=self.timeout, headers=h,
+                       json={"model": self.model, "temperature": temperature, "max_tokens": max_tokens, "messages": messages})
+        _raise_for(r, self.title, self.hint)
+        data = r.json()
+        text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "") or ""
+        text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()   # рассуждения Qwen — не показываем
+        self._last_usage = data.get("usage") or {}
+        return LLMResult(text=text, provider=self.name, model=self.model, usage=self._last_usage)
+
+    def complete(self, system: str, user: str, temperature: float = 0.1, max_tokens: int = 4000) -> LLMResult:
+        return self.chat([{"role": "system", "content": system}, {"role": "user", "content": user}], temperature, max_tokens)
+
+    def vision(self, prompt: str, images: list[tuple[str, bytes]], max_tokens: int = 6000) -> LLMResult:
+        """images: [(mime, bytes)] — страницы скана или фото; модель должна понимать изображения (Qwen3.6 35B)."""
+        import base64
+        parts: list[dict] = [{"type": "text", "text": prompt}]
+        parts += [{"type": "image_url", "image_url": {"url": f"data:{m};base64,{base64.b64encode(b).decode()}"}} for m, b in images]
+        return self.chat([{"role": "user", "content": parts}], 0.0, max_tokens)
+
+
 def make_llm(provider: str, model: str = "", env: Optional[dict[str, str]] = None) -> LLMAdapter:
     e = env if env is not None else os.environ
     if provider == "yandexgpt":
