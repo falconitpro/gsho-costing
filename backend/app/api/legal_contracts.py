@@ -386,6 +386,31 @@ def pull_terms(cid: str, db: Session = Depends(get_db), user: CurrentUser = Depe
     return _out(db, user, c)
 
 
+class RecognizeIn(BaseModel):
+    file_id: Optional[str] = None
+
+
+@router.post("/legal/contracts/{cid}/recognize")
+def recognize_contract(cid: str, body: RecognizeIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """D-232: распознать файл договора ИИ — только предложения для полей карточки; применяет человек обычным сохранением (PUT)."""
+    from ..adapters.llm import LLMNotConfigured, LLMProviderError
+    from ..services import contract_recognize as cr
+    c = _get(db, cid, user)
+    if not _can_edit(user, c) or c.status in svc.LOCKED:
+        raise HTTPException(409, "Распознавание заполняет карточку договора до подписания; подписанный меняется доп. соглашением")
+    try:
+        res = cr.recognize(db, user.id, c, _files_dir(c.id), body.file_id)
+    except LLMNotConfigured as e:
+        raise HTTPException(409, f"ИИ недоступен: {e}")
+    except LLMProviderError as e:
+        raise HTTPException(502, f"Модель не ответила: {e}")
+    except (ValueError, KeyError) as e:
+        raise HTTPException(422, str(e))
+    svc.hist(c, user.id, "ai_recognize", f"распознан файл {res['file']['name']}: предложений {len(res['proposals'])}")
+    db.commit()
+    return res
+
+
 class StatusIn(BaseModel):
     status: str
     comment: str = ""

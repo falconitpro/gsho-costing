@@ -2,8 +2,10 @@ import { useState } from "react";
 import { api, ApiError } from "../api";
 
 /** D-134: ИИ для писем (Yandex AI Studio). ИИ предлагает — человек принимает: документ меняется только кнопкой «Применить». */
-type Doc = { id: string; kind: string; status: string; body?: string; summary: string; letter_type: string; due_on: string | null; can_edit: boolean; confidential: boolean; category: string };
-type Analyze = { summary: string; letter_type: string; due_on: string; due_quote?: string; requirements?: string[]; amounts?: string[]; dates?: string[]; refs?: string[]; suggested_role?: string; needs_reply?: boolean; recognized_text?: string; recognized_pages?: number };
+type Doc = { id: string; kind: string; status: string; body?: string; summary: string; letter_type: string; due_on: string | null; can_edit: boolean; confidential: boolean; category: string; counterparty?: string; sender_number?: string; sender_date?: string | null; subject?: string };
+type Analyze = { summary: string; letter_type: string; due_on: string; due_quote?: string; requirements?: string[]; amounts?: string[]; dates?: string[]; refs?: string[]; suggested_role?: string; needs_reply?: boolean; recognized_text?: string; recognized_pages?: number; card?: Card };
+type Card = { counterparty?: string; sender_number?: string; sender_date?: string; subject?: string };
+const CARD: Record<keyof Card, string> = { counterparty: "Отправитель", sender_number: "Исх. №", sender_date: "от", subject: "Тема" };
 type Diff = { before: string; after: string; warnings: string[]; mode?: string; lang?: string };
 type Check = { issues?: { level: string; text: string }[]; unanswered?: string[]; numbers_to_verify?: string[]; with_parent?: boolean };
 
@@ -61,6 +63,16 @@ export default function OfficeAi({ d, letterTypes, roles, onPatch }: { d: Doc; l
             {an.letter_type && an.letter_type !== d.letter_type && <button className="btn ghost" onClick={() => onPatch({ letter_type: an.letter_type })}>Вид: {letterTypes[an.letter_type]}</button>}
             {an.due_on && an.due_on !== d.due_on && <button className="btn ghost" onClick={() => onPatch({ due_on: an.due_on })}>Срок: {new Date(an.due_on).toLocaleDateString("ru-RU")}</button>}
           </div>}
+          {d.can_edit && (() => {
+            const diffCard = Object.fromEntries(Object.entries(an.card || {}).filter(([k, v]) => v && v !== (d as Record<string, unknown>)[k])) as Card;
+            const keys = Object.keys(diffCard) as (keyof Card)[];
+            if (!keys.length) return null;
+            return <div className="row">
+              <span className="muted">Реквизиты из письма:</span>
+              {keys.map(k => <span key={k}>{CARD[k]} <b>{k === "sender_date" ? new Date(diffCard[k] as string).toLocaleDateString("ru-RU") : diffCard[k]}</b></span>)}
+              <button className="btn ghost" onClick={() => onPatch(diffCard)}>Заполнить реквизиты</button>
+            </div>;
+          })()}
         </div>
       )}
       {diff && (

@@ -1,4 +1,5 @@
 import { useAllColumns } from "./Levels";
+import ContractRecognize from "./ContractRecognize";
 import { useEffect, useMemo, useState, type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 import LinkedLetters from "./LinkedLetters";
@@ -8,7 +9,7 @@ import { askConfirm } from "./Dialogs";
 import { ErrorState, Loading } from "./States";
 import MobileFilters from "./MobileFilters";
 import { useTableLabels } from "./useTableLabels";
-import { useNewUiFlag } from "../uiMode";
+import { isNewUi, useNewUiFlag } from "../uiMode";
 import { useUnsaved } from "../unsaved";
 
 // Реестр договоров (юридический блок, этап 1): договоры с клиентами, поставщиками, подрядчиками и прочие.
@@ -189,6 +190,7 @@ function ContractCard({ id, cat, onClose, onOpen }: { id: string; cat: Catalog; 
     .then((x) => { setC(x); setDraft({}); setErr([]); setInfo(fix ? "Исправление сохранено — записано в историю" : "Сохранено"); if (fix) { setFix(false); setFixReason(""); } }).catch(fail);
   const status = (to: string) => api.post<Full>(`/api/legal/contracts/${id}/status`, { status: to, comment: reason }).then((x) => { setC({ ...c, ...x }); setReason(""); setErr([]); setInfo(`Статус: ${x.status_title}`); }).catch(fail);
   const act = (path: string, body: object = {}) => api.post<Full>(`/api/legal/contracts/${id}/${path}`, body).then((x) => { setC(x); setDraft({}); setReason(""); setErr([]); setInfo(`Статус: ${x.status_title}`); }).catch(fail);
+  const newUi = isNewUi();
   const inRoute = ["legal_review", "approval", "approved", "signing"].includes(c.status);
   const pull = () => api.post<Full>(`/api/legal/contracts/${id}/pull-terms`).then((x) => { setC(x); setDraft({}); setInfo("Цена и условия оплаты перенесены из расчёта сделки"); }).catch(fail);
   const tabs: [Tab, string][] = [["main", "Основное"], ["pay", "Оплата"], ["perf", "Сроки и неустойки"], ...(c.obligations ? [["exec", "Исполнение"] as [Tab, string]] : []), ["files", c.package ? `Документы (${c.files.length} + пакет)` : `Документы (${c.files.length})`], ["history", "История"]];
@@ -227,6 +229,7 @@ function ContractCard({ id, cat, onClose, onOpen }: { id: string; cat: Catalog; 
         </div>}
         <RouteStrip c={c} />
 
+        {tab === "main" && newUi && !ro && !c.locked && <ContractRecognize id={id} files={c.files} onApply={(p, n) => { set(p as Partial<Full>); setInfo(`Перенесено полей: ${n}. Проверьте вкладки «Основное», «Оплата», «Сроки и неустойки» и нажмите «Сохранить»`); }} />}
         {tab === "main" && (
           <div className="poa-cols">
             <Section title="Стороны">

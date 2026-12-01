@@ -135,7 +135,9 @@ def analyze(text: str, meta: dict, model: str = "", llm: Any = None) -> tuple[di
               "\"due_on\": \"ГГГГ-ММ-ДД или пусто, только если срок прямо указан в письме\", \"due_quote\": \"дословная фраза письма со сроком\", "
               "\"requirements\": [\"что конкретно требуют\"], \"amounts\": [\"суммы с валютой как в тексте\"], \"dates\": [\"значимые даты как в тексте\"], "
               "\"refs\": [\"номера договоров, счетов, писем из текста\"], \"suggested_role\": \"manager|logistician|service_head|lawyer|fd|cd|gd\", "
-              "\"needs_reply\": true|false}")
+              "\"needs_reply\": true|false, "
+              "\"card\": {\"counterparty\": \"организация-отправитель из бланка или подписи\", \"sender_number\": \"исходящий номер отправителя как в письме\", "
+              "\"sender_date\": \"ГГГГ-ММ-ДД — дата исходящего письма\", \"subject\": \"тема письма в 5–10 словах\"} (пусто, если в письме нет)}")
     data = llm.complete_json(SYS, prompt, max_tokens=1500)
     if not isinstance(data, dict):
         raise LLMProviderError("модель вернула не JSON")
@@ -151,7 +153,34 @@ def analyze(text: str, meta: dict, model: str = "", llm: Any = None) -> tuple[di
     if d and not (quote and re.search(r"\d", quote) and quote.lower() in re.sub(r"\s+", " ", text).lower()):
         d = None   # срок не подтверждён цитатой из письма — не предлагаем
     data["due_on"] = d.isoformat() if d else ""
+    data["card"] = _card(data.get("card"), text)
     return data, llm
+
+
+def _card(card: Any, text: str) -> dict:
+    """D-232: реквизиты для карточки письма — только подтверждённые текстом (номер и дата исходящего должны быть в письме)."""
+    c = card if isinstance(card, dict) else {}
+    flat = re.sub(r"\s+", " ", text).lower()
+    out: dict = {}
+    cp = str(c.get("counterparty") or "").strip()[:255]
+    if cp and (cp.lower() in flat or any(w in flat for w in re.findall(r"[«\"]([^»\"]{3,})[»\"]", cp.lower()))):
+        out["counterparty"] = cp
+    num = str(c.get("sender_number") or "").strip()[:64]
+    if num and num.lower() in flat:
+        out["sender_number"] = num
+    sd = str(c.get("sender_date") or "")
+    try:
+        dd = date.fromisoformat(sd) if sd else None
+    except ValueError:
+        dd = None
+    mon = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
+    if dd and any(f in flat for f in (dd.strftime("%d.%m.%Y"), dd.strftime("%d.%m.%y"), dd.isoformat(), f"{dd.day} {mon[dd.month - 1]} {dd.year}",
+                                     f"{dd.day:02d} {mon[dd.month - 1]} {dd.year}")):
+        out["sender_date"] = dd.isoformat()
+    subj = str(c.get("subject") or "").strip()[:200]
+    if subj:
+        out["subject"] = subj
+    return out
 
 
 def edit(text: str, mode: str, kind_title: str, model: str = "", llm: Any = None) -> tuple[str, list[str], Any]:
