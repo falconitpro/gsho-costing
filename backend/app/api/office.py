@@ -1042,6 +1042,8 @@ def ai(did: str, body: AiIn, db: Session = Depends(get_db), user: CurrentUser = 
     if not oa.state()["enabled"]:
         raise HTTPException(409, "ИИ для писем не подключён: владелец задаёт ключ Yandex AI Studio на сервере (deploy/production/ai-setup.sh)")
     task = f"office_{body.action}"
+    if body.action == "translate" and body.lang == "zh":
+        task = "office_translate_zh"          # D-236: китайский — своя задача (по умолчанию Kimi), английский — Qwen3.6
 
     def _gw(t: str):
         try:

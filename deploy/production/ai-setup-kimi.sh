@@ -32,12 +32,17 @@ echo "Перезапуск сервера приложения и фоновых
 sleep 8
 echo "Проверочный запрос к Kimi (без личных данных)…"
 if "${DC[@]}" exec -T backend python -c '
+import sys
 from app.services import ai_gateway as gw
-llm = gw.build("kimi", gw.provider_model("kimi"))
-r = llm.complete("Ты проверка связи.", "Переведи на китайский: ковш экскаватора", max_tokens=200)
+try:
+    r = gw.build("kimi", gw.provider_model("kimi")).complete("Ты проверка связи.", "Переведи на китайский: ковш экскаватора", max_tokens=200)
+except Exception as e:  # noqa: BLE001 — коротко, без трассировки
+    print("Ошибка:", str(e)[:400])
+    sys.exit(1)
 print("Kimi ответила (" + r.model + "):", (r.text or "")[:80])
 '; then
-  echo "Готово. В CRM: «Настройки → ИИ» → у нужных задач выберите провайдера «Kimi (Moonshot)» и сохраните."
+  echo "Готово. Перевод писем на китайский теперь идёт через Kimi (если в «Настройки → ИИ» у задачи не выбран другой провайдер)."
+  echo "Другие задачи можно переключить на Kimi там же: «Настройки → ИИ» → провайдер задачи."
   echo "Отключить — удалить LLM_KIMI_API_KEY из backend/.env и перезапустить и переключить задачи в «Настройки → ИИ» обратно на Yandex AI Studio."
 else
   echo "Kimi не ответила. Проверьте: ключ с platform.kimi.ai (не ключ подписки), баланс пополнен, имя модели верное."
