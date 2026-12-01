@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import { can, type Me } from "../types";
-import { useNewUiFlag } from "../uiMode";
 import { Loading } from "./States";
 import { notifySaved } from "../toast";
 
@@ -22,9 +21,8 @@ export function KitsBlock({ me }: { me: Me }) {
   const [models, setModels] = useState<ModelRef[]>([]);
   const [q, setQ] = useState("");
   const [form, setForm] = useState<{ id?: string; model: string; name: string; interval_hours: string; text: string; active: boolean; works: string[]; serial_from: string; serial_to: string } | null>(null);
-  const nv = useNewUiFlag();
   const [wtypes, setWtypes] = useState<{ id: string; code: string; name: string; norm_hours: number | null }[]>([]);
-  useEffect(() => { if (nv && can(me, "service_refs")) api.get<{ work_types: { id: string; code: string; name: string; norm_hours: number | null; is_active: boolean }[] }>("/api/service/refs").then((r) => setWtypes(r.work_types.filter((w) => w.is_active))).catch(() => setWtypes([])); }, [nv, me]);
+  useEffect(() => { if (can(me, "service_refs")) api.get<{ work_types: { id: string; code: string; name: string; norm_hours: number | null; is_active: boolean }[] }>("/api/service/refs").then((r) => setWtypes(r.work_types.filter((w) => w.is_active))).catch(() => setWtypes([])); }, [me]);
   const [msg, setMsg] = useState("");
   const edit = has(me, "manager", "service_head", "cd", "gd", "admin");
   const load = () => api.get<Kit[]>("/api/parts/fleet/kits").then(setRows).catch((e) => setMsg((e as Error).message));
@@ -45,7 +43,7 @@ export function KitsBlock({ me }: { me: Me }) {
     const lines = form.text.split("\n").map((s) => s.split(/\t|;/)).filter((x) => x[0]?.trim()).map((x) => ({ article: x[0].trim(), qty: Number((x[1] || "1").replace(",", ".")) || 1 }));
     const body = { name: form.name, interval_hours: Number(form.interval_hours), lines, active: form.active,
       equipment_model_id: m?.kind === "equipment" ? m.id : null, other_model_id: m?.kind === "other" ? m.id : null,
-      ...(nv ? { works: form.works.map((id) => ({ work_type_id: id })), serial_from: form.serial_from, serial_to: form.serial_to } : {}) };
+      ...({ works: form.works.map((id) => ({ work_type_id: id })), serial_from: form.serial_from, serial_to: form.serial_to }) };
     (form.id ? api.put(`/api/parts/fleet/kits/${form.id}`, body) : api.post("/api/parts/fleet/kits", body))
       .then(() => { setForm(null); setMsg("Комплект сохранён"); load(); }).catch((e) => setMsg((e as Error).message));
   };
@@ -66,7 +64,7 @@ export function KitsBlock({ me }: { me: Me }) {
             <label className="f"><span>Название</span><input value={form.name} placeholder="ТО-500" onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
             <label className="f"><span>Каждые, м·ч</span><input inputMode="decimal" value={form.interval_hours} onChange={(e) => setForm({ ...form, interval_hours: e.target.value })} /></label>
             <label className="f" style={{ gridColumn: "span 2" }}><span>Состав: артикул ⇥ количество — по строке</span><textarea rows={6} value={form.text} onChange={(e) => setForm({ ...form, text: e.target.value })} /></label>
-            {nv && <>
+            {<>
               <label className="f"><span>Зав. № машин с</span><input value={form.serial_from} placeholder="пусто — без ограничения" onChange={(e) => setForm({ ...form, serial_from: e.target.value })} /></label>
               <label className="f"><span>по</span><input value={form.serial_to} placeholder="пусто — без ограничения" onChange={(e) => setForm({ ...form, serial_to: e.target.value })} /></label>
               {wtypes.length > 0 && <fieldset className="f kit-works"><legend>Работы из справочника сервиса</legend>
@@ -83,8 +81,8 @@ export function KitsBlock({ me }: { me: Me }) {
           {shown.length === 0 && <tr><td colSpan={5} className="muted">Комплектов нет. Их можно завести здесь или взять из ЗИП на ТО сделки (Парк машин → карточка машины).</td></tr>}
           {shown.map((k) => (
             <tr key={k.id} style={{ opacity: k.active ? 1 : 0.5 }}>
-              <td>{k.model_title || "—"}{nv && (k.serial_from || k.serial_to) && <div className="kit-sub">зав. № {k.serial_from || "…"} — {k.serial_to || "…"}</div>}</td><td><b>{k.name}</b>{k.source === "deal_zip" && <div className="muted" style={{ fontSize: 11 }}>из ЗИП сделки</div>}
-                {nv && (k.works || []).map((w) => <div key={w.work_type_id} className="kit-sub">работа: {w.title}{w.norm_hours != null ? ` · ${w.norm_hours} ч` : ""}</div>)}</td><td className="num">{k.interval_hours}</td>
+              <td>{k.model_title || "—"}{(k.serial_from || k.serial_to) && <div className="kit-sub">зав. № {k.serial_from || "…"} — {k.serial_to || "…"}</div>}</td><td><b>{k.name}</b>{k.source === "deal_zip" && <div className="muted" style={{ fontSize: 11 }}>из ЗИП сделки</div>}
+                {(k.works || []).map((w) => <div key={w.work_type_id} className="kit-sub">работа: {w.title}{w.norm_hours != null ? ` · ${w.norm_hours} ч` : ""}</div>)}</td><td className="num">{k.interval_hours}</td>
               <td style={{ fontSize: 12 }}>{k.lines.map((l, i) => <div key={i} style={{ color: l.part_id ? undefined : "var(--bad)" }}>{l.article} × {l.qty}{l.name ? ` — ${l.name}` : l.part_id ? "" : " (нет карточки)"}</div>)}</td>
               <td>{edit && <button className="btn ghost" style={{ padding: "0 8px" }} onClick={() => setForm({ id: k.id, model: k.equipment_model_id || k.other_model_id || "", name: k.name, interval_hours: String(k.interval_hours), active: k.active, text: k.lines.map((l) => `${l.article}\t${l.qty}`).join("\n"),
                 works: (k.works || []).map((w) => w.work_type_id), serial_from: k.serial_from || "", serial_to: k.serial_to || "" })}>изменить</button>}</td>

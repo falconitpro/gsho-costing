@@ -7,7 +7,6 @@ export interface Me {
   roles: { code: RoleCode; title: string }[];
   acting_roles?: string[];        // D-112: роли ФД / ЗГД сотрудников, которых он сейчас замещает
   perms?: Record<string, number>;   // группа доступа → 0 не видит / 1 видит / 2 редактирует (задача 11)
-  ui?: { legacy_until: string; legacy_allowed: boolean; days_left: number };   // D-219: прежний вид — до какой даты
   security?: MeSecurity;
 }
 

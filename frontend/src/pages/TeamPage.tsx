@@ -4,7 +4,6 @@ import type { Me } from "../types";
 import { DeputyBlock, ObserverScopeBlock } from "../components/TeamExtras";
 import { askConfirm } from "../components/Dialogs";
 import { InviteFields, LinkResultBox, type LinkResult } from "../components/PasswordLink";
-import { useNewUiFlag } from "../uiMode";
 import { Empty } from "../components/States";
 
 type Contacts = { position: string; department: string; mobile: string; work_phone: string; wechat: string; telegram: string; whatsapp: string; max: string; extra_email: string; note: string };
@@ -42,13 +41,12 @@ export default function TeamPage({ me, embedded = false }: { me: Me; embedded?: 
   const [overrides, setOverrides] = useState<Override[]>([]);
   const [ovr, setOvr] = useState({ group: "", level: 1, valid_to: "", comment: "" });
   const [err, setErr] = useState("");
-  const nv = useNewUiFlag();
   const [st, setSt] = useState<"all" | "active" | "off" | "pending">("all");
   useEffect(() => {
-    if (!nv || !cur) return;
+    if (!cur) return;
     const h = (e: KeyboardEvent) => { if (e.key === "Escape" && !(e.target as HTMLElement)?.closest?.("input, textarea, select")) setCur(null); };
     window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h);
-  }, [nv, cur]);
+  }, [cur]);
   const load = () => api.get<{ users: Card[]; channels: Record<string, string>; can_manage?: boolean; roles?: RoleT[] }>("/api/team?include_inactive=true").then((r) => {
     setUsers(r.users); setChannels(r.channels); setCanManage(!!r.can_manage); setRoles(r.roles || []);
   });
@@ -226,7 +224,7 @@ export default function TeamPage({ me, embedded = false }: { me: Me; embedded?: 
       <p className="muted">При постановке задачи исполнитель сразу получает уведомление во все выбранные каналы. Каналы выбирают КД, ЗГД или администратор; контакты заполняет сам сотрудник. Каналы без подключённой интеграции отмечаются в журнале «ожидает подключения канала».</p>
       {msg && <div className="alert info">{msg}</div>}
       {linkRes && <LinkResultBox r={linkRes} onClose={() => setLinkRes(null)} />}
-      {nv ? (
+      {(
         <div className={"pc-shell" + (cur ? " with-card" : "")}>
           <div className="card tm-listcard">
             <div className="dc-groups tm-filter" role="group" aria-label="Отбор сотрудников">
@@ -253,21 +251,6 @@ export default function TeamPage({ me, embedded = false }: { me: Me; embedded?: 
             <button type="button" className="btn ghost pc-close" aria-label="Закрыть карточку" title="Закрыть (Esc)" onClick={() => setCur(null)}>✕</button>
             {cardEl}
           </aside>}
-        </div>
-      ) : (
-      <div className="grid" style={{ gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1.2fr)" }}>
-          <div className="card">
-            <table><thead><tr><th>Сотрудник</th><th>Контакты</th><th>Уведомления</th></tr></thead>
-              <tbody>{shown.map((u) => (
-                <tr key={u.id} style={{ cursor: "pointer", background: cur?.id === u.id ? "var(--accent-soft)" : undefined }} onClick={() => open(u)}>
-                  <td style={{ opacity: u.is_active ? 1 : 0.5 }}><b>{u.display_name}</b>{!u.is_active && <span className="badge"> отключён</span>}<div className="muted" style={{ fontSize: 12 }}>{u.contacts.position || u.role_titles.join(", ")}</div></td>
-                  <td style={{ fontSize: 12 }}>{u.contacts.mobile && <div>📱 {u.contacts.mobile}</div>}<div>✉ {u.email}</div>{u.contacts.wechat && <div>WeChat: {u.contacts.wechat}</div>}{u.contacts.telegram && <div>Telegram: {u.contacts.telegram}</div>}</td>
-                  <td style={{ fontSize: 12 }}>{u.notify_channels.map((c) => channels[c] || c).join(", ")}</td>
-                </tr>))}</tbody></table>
-          </div>
-          <div>
-            {!cur ? <div className="card muted">Выберите сотрудника слева</div> : cardEl}
-          </div>
         </div>
       )}
     </>

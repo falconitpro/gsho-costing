@@ -1,12 +1,10 @@
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
 import Ico from "./Ico";
-import { isNewUi } from "../uiMode";
 import KpRecipients, { newDispatchKey, type Candidate, type Picked } from "./KpRecipients";
 
 /** КП в карточке сделки: «Сформировать КП», «Выгрузить КП» (Word / PDF), «Отправить клиенту» (письмо из системы, отметка «КП отправлено»). */
 export default function KpActions({ dealId, status, canAct, canMark = canAct, onDone }: { dealId: string; status: string; canAct: boolean; canMark?: boolean; onDone: () => void }) {
-  const nv = isNewUi();   // D-226: иконки на кнопках КП — в новом виде
   const [open, setOpen] = useState(false);
   const [cand, setCand] = useState<Candidate[]>([]);   // D-188: контакты клиента из справочника, ничего не отмечено
   const [clientId, setClientId] = useState<string | null>(null);
@@ -54,9 +52,9 @@ export default function KpActions({ dealId, status, canAct, canMark = canAct, on
   return (
     <>
       <div className="row" style={{ flexWrap: "wrap" }}>
-        {canAct && <button className="btn secondary" disabled={busy} onClick={build} title="пересобрать файл КП по утверждённой версии расчёта">{nv && <Ico name="doc" size={16} />}Сформировать КП</button>}
-        <a className="btn ghost" href={`/api/deals/${dealId}/kp/file?format=docx`}>{nv && <Ico name="download" size={16} />}Выгрузить КП: Word</a>
-        <a className="btn ghost" href={`/api/deals/${dealId}/kp/file?format=pdf`}>{nv && <Ico name="download" size={16} />}PDF</a>
+        {canAct && <button className="btn secondary" disabled={busy} onClick={build} title="пересобрать файл КП по утверждённой версии расчёта">{<Ico name="doc" size={16} />}Сформировать КП</button>}
+        <a className="btn ghost" href={`/api/deals/${dealId}/kp/file?format=docx`}>{<Ico name="download" size={16} />}Выгрузить КП: Word</a>
+        <a className="btn ghost" href={`/api/deals/${dealId}/kp/file?format=pdf`}>{<Ico name="download" size={16} />}PDF</a>
         {canAct && status === "approved" && mailOn && <button className="btn" disabled={busy} onClick={openSend}>Отправить клиенту</button>}
         {canMark && status === "approved" && !mailOn && <button className="btn" disabled={busy} onClick={() => openSend()} title="КП отправлено своей почтой — отметить в сделке">Отправил клиенту — отметить</button>}
       </div>

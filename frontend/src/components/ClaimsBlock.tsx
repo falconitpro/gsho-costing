@@ -4,7 +4,6 @@ import { api } from "../api";
 import { ErrorState, Loading } from "./States";
 import MobileFilters from "./MobileFilters";
 import { useTableLabels } from "./useTableLabels";
-import { useNewUiFlag } from "../uiMode";
 
 // Претензии по договорам: реестр, карточка (строки требований, подпись КД / ЗГД, отправка, ответ, суд / закрытие), печатная форма.
 
@@ -56,12 +55,11 @@ export default function ClaimsBlock() {
 }
 
 export function ClaimsTable({ items, onOpen, empty }: { items: ClaimRow[]; onOpen: (id: string) => void; empty: string }) {
-  const nv = useNewUiFlag();
   const tblRef = useRef<HTMLTableElement>(null);
-  useTableLabels(tblRef, nv);
+  useTableLabels(tblRef, true);
   return (
     <div style={{ overflowX: "auto" }}>
-      <table ref={tblRef} className={"table" + (nv ? " nv-cards" : "")} style={{ marginTop: 8, fontSize: 13 }}>
+      <table ref={tblRef} className="table nv-cards" style={{ marginTop: 8, fontSize: 13 }}>
         <thead><tr><th>Номер</th><th>Договор · контрагент</th><th>Суть</th><th className="num">Сумма</th><th>Отправлена</th><th>Ответ до</th><th>Статус</th></tr></thead>
         <tbody>
           {items.length === 0 && <tr><td colSpan={7} className="muted">{empty}</td></tr>}

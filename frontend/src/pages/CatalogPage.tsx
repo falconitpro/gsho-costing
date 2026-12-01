@@ -7,7 +7,6 @@ import { can, type Me } from "../types";
 import CatalogCard from "../components/CatalogCard";
 import CatalogAdd from "../components/CatalogAdd";
 import { askPrompt } from "../components/Dialogs";
-import { useNewUiFlag } from "../uiMode";
 
 type Tree = { factory_id: string; factory: string; types: { machine_type: string; models: { id: string; model: string; trademark?: string; brand_name: string; status: string; executions: { id: string; name: string; brand_name: string; status: string; params: number; images: number; source_deal_id: string | null }[] }[] }[] }[];
 type Exec = { id: string; name: string; brand_name: string; status: string; tech_params: { no: number; name_ru: string; unit: string; value_ru: string; required: boolean; local_ru: boolean }[]; images: unknown[];
@@ -20,8 +19,6 @@ type Gl = { id: string; term_ru: string; term_zh: string; kind: string; status: 
 export default function CatalogPage({ me, embedded, openModelId }: { me: Me; embedded?: boolean; openModelId?: string }) {
   const [tab, setTab] = useState<"tree" | "add" | "pending" | "glossary" | "templates" | "archive">(() => (new URLSearchParams(window.location.search).get("tab") === "templates" ? "templates" : "tree"));
   const [mergeExec, setMergeExec] = useState("");
-  const [selType, setSelType] = useState("");
-  const [selBrand, setSelBrand] = useState("");
   const [cmp, setCmp] = useState<string[]>([]);
   const [showCmp, setShowCmp] = useState(false);
   const [archive, setArchive] = useState<{ models: { id: string; model: string; trademark?: string; brand_name: string }[]; executions: { id: string; name: string; model_id: string }[] }>({ models: [], executions: [] });
@@ -36,7 +33,6 @@ export default function CatalogPage({ me, embedded, openModelId }: { me: Me; emb
   const [types, setTypes] = useState<{ id: string; name: string; status: string }[]>([]);
   const [msg, setMsg] = useState("");
   const editor = can(me, "catalog", 2);
-  const nv = useNewUiFlag();
   const contributor = me.roles.some((r) => ["manager", "cd", "gd"].includes(r.code));
   const loadTree = () => api.get<Tree>(`/api/catalog/tree?include_pending=${editor}`).then(setTree);
   const loadGl = () => api.get<Gl[]>(`/api/refs/glossary?q=${encodeURIComponent(glQ)}`).then(setGl).catch(() => setGl([]));
@@ -58,8 +54,8 @@ export default function CatalogPage({ me, embedded, openModelId }: { me: Me; emb
     <>
       {!embedded && <h1>Каталог оборудования</h1>}
       {msg && <div className="alert info">{msg}</div>}
-      <div className={"tabs" + (nv ? " eq-subtabs" : "")}>
-        <button className={tab === "tree" ? "active" : ""} onClick={() => setTab("tree")}>{nv ? "Модели и исполнения" : "Тип → бренд → модель → исполнение"}</button>
+      <div className="tabs eq-subtabs">
+        <button className={tab === "tree" ? "active" : ""} onClick={() => setTab("tree")}>{"Модели и исполнения"}</button>
         {contributor && <button className={tab === "add" ? "active" : ""} onClick={() => setTab("add")}>+ Добавить оборудование</button>}
         {editor && <button className={tab === "pending" ? "active" : ""} onClick={() => setTab("pending")}>На подтверждение ({pending.length + types.filter((t) => t.status === "pending").length})</button>}
         {can(me, "glossary") && <button className={tab === "glossary" ? "active" : ""} onClick={() => setTab("glossary")}>Глоссарий RU ↔ CN</button>}
@@ -67,20 +63,15 @@ export default function CatalogPage({ me, embedded, openModelId }: { me: Me; emb
         {editor && <button className={tab === "archive" ? "active" : ""} onClick={() => setTab("archive")}>Архив</button>}
       </div>
       {tab === "tree" && (() => {
-        const brandOf = (m: { trademark?: string; factory: string }) => (m.trademark || m.factory || "").trim();
-        const typeList = [...new Set(allModels.map((m) => m.machine_type || "без типа"))].sort((a, b) => a.localeCompare(b, "ru"));
-        const byType = allModels.filter((m) => !selType || (m.machine_type || "без типа") === selType);
-        const brandList = [...new Set(byType.map(brandOf))].sort((a, b) => a.localeCompare(b, "ru"));
-        const modelList = byType.filter((m) => !selBrand || brandOf(m) === selBrand).sort((a, b) => designation(a).localeCompare(designation(b), "ru"));
         const curModel = allModels.find((m) => m.id === modelId);
-        const cmpBar = nv && cmp.length > 0 && (
+        const cmpBar = cmp.length > 0 && (
           <div className="eq-cmpbar" role="region" aria-label="Сравнение исполнений">
             <span className="eq-cmpbar-l">Сравнение:</span>
             {cmp.map((id) => { const x = allExecs.find((e) => e.id === id); return <span key={id} className="eq-chip">{x ? `${x.model} › ${x.name}` : id.slice(0, 6)}<button type="button" aria-label="Убрать из сравнения" onClick={() => setCmp(cmp.filter((y) => y !== id))}>×</button></span>; })}
             <button className="btn" disabled={cmp.length < 2} onClick={() => setShowCmp(true)}>{cmp.length < 2 ? "Добавьте ещё одно исполнение" : `Сравнить (${cmp.length})`}</button>
             <button className="btn ghost" onClick={() => { setCmp([]); setShowCmp(false); }}>Очистить</button>
           </div>);
-        if (nv) return (
+        return (
         <>
           {showCmp && cmp.length > 1 && <CompareTable ids={cmp} onClose={() => setShowCmp(false)} />}
           {!modelId ? <EqBrowser models={allModels} empty={tree.length === 0} onOpen={(id) => { setModelId(id); setExec(null); window.scrollTo({ top: 0 }); }} /> : (
@@ -118,51 +109,6 @@ export default function CatalogPage({ me, embedded, openModelId }: { me: Me; emb
               <CatalogCard modelId={modelId} execId={exec?.id} onExec={(id) => openExec(id)} models={allModels.map((x) => ({ id: x.id, label: `${designation(x)} (${x.factory.slice(0, 24)})` }))} onChanged={() => { loadTree(); setModelId(""); setExec(null); }} />
             </>)}
           {cmpBar}
-        </>);
-        return (
-        <>
-          <div className="card">
-            {tree.length === 0 ? <div className="muted">Каталог пуст — модели появляются после отправки КП (менеджер предлагает, КД/ЗГД подтверждает)</div> : (
-              <div className="row" style={{ flexWrap: "wrap", alignItems: "flex-end" }}>
-                <label className="f">Тип оборудования<select value={selType} onChange={(e) => { setSelType(e.target.value); setSelBrand(""); setModelId(""); setExec(null); }}>
-                  <option value="">все типы ({typeList.length})</option>{typeList.map((t) => <option key={t} value={t}>{t}</option>)}</select></label>
-                <label className="f">Бренд<select value={selBrand} onChange={(e) => { setSelBrand(e.target.value); setModelId(""); setExec(null); }}>
-                  <option value="">все бренды ({brandList.length})</option>{brandList.map((b) => <option key={b} value={b}>{b}</option>)}</select></label>
-                <label className="f">Модель<select value={modelId} onChange={(e) => { setModelId(e.target.value); setExec(null); }} style={{ minWidth: 220 }}>
-                  <option value="">— выберите модель ({modelList.length}) —</option>
-                  {modelList.map((m) => <option key={m.id} value={m.id}>{designation(m)}{m.brand_name ? ` · ${m.brand_name}` : ""}{m.status === "pending" ? " · на проверке" : ""}{!selBrand ? ` — ${brandOf(m)}` : ""}</option>)}</select></label>
-                {curModel && curModel.executions.length > 0 && <label className="f">Исполнение<select value={exec?.id || ""} onChange={(e) => e.target.value ? openExec(e.target.value) : setExec(null)} style={{ minWidth: 200 }}>
-                  <option value="">— исполнение —</option>{curModel.executions.map((e) => <option key={e.id} value={e.id}>{e.name} ({e.params} парам.){e.status === "pending" ? " · на проверке" : ""}</option>)}</select></label>}
-                {exec && !cmp.includes(exec.id) && <button className="btn ghost" onClick={() => setCmp([...cmp, exec.id])}>+ к сравнению</button>}
-                {cmp.length > 0 && <span className="row" style={{ flexWrap: "wrap" }}>
-                  <span className="muted">сравнение:</span>{cmp.map((id) => { const x = allExecs.find((e) => e.id === id); return (
-                    <span key={id} className="badge">{x ? `${x.model} › ${x.name}` : id.slice(0, 6)} <a href="#" onClick={(e) => { e.preventDefault(); setCmp(cmp.filter((y) => y !== id)); }}>×</a></span>); })}
-                  <button className="btn" disabled={cmp.length < 2} onClick={() => setShowCmp(true)}>Сравнить ({cmp.length})</button></span>}
-              </div>)}
-          </div>
-          {showCmp && cmp.length > 1 && <CompareTable ids={cmp} onClose={() => setShowCmp(false)} />}
-          <div>
-            {modelId ? (
-              <>
-                {exec && editor && (exec.status === "pending" || exec.status === "approved") && <div className="card">
-                <div className="row" style={{ justifyContent: "space-between" }}>
-                  <h2 style={{ marginTop: 0 }}>{exec.model ? designation(exec.model) : ""} — {exec.name} {exec.brand_name && <span className="badge accent">{exec.brand_name}</span>} <span className={"badge " + (exec.status === "approved" ? "ok" : "warn")}>{lbl(CATALOG_STATUS, exec.status)}</span></h2>
-                  {editor && exec.status === "pending" && <div className="row"><button className="btn" onClick={() => decide(exec.id, true)}>Подтвердить</button><button className="btn ghost" onClick={() => decide(exec.id, false)}>Отклонить</button></div>}
-                </div>
-                {editor && exec.status === "pending" && <p className="muted" style={{ marginTop: 0 }}>Перед подтверждением можно исправить любые данные в карточке ниже: технические характеристики, фото и подписи, опции, регламенты, ТН ВЭД и данные для логистики, а также модель («Изменить модель»).</p>}
-                {editor && exec.status === "approved" && (
-                  <div className="row" style={{ marginBottom: 8 }}>
-                    <select value={mergeExec} onChange={(e) => setMergeExec(e.target.value)} title="дубль: сделки и история цен перейдут в выбранное исполнение">
-                      <option value="">объединить дубль с исполнением…</option>
-                      {allExecs.filter((x) => x.id !== exec.id).map((x) => <option key={x.id} value={x.id}>{x.model} › {x.name}</option>)}</select>
-                    <button className="btn ghost" disabled={!mergeExec} onClick={() => act(() => api.post(`/api/catalog/executions/${exec.id}/merge`, { into_id: mergeExec }).then(() => { setExec(null); setMergeExec(""); }), "Исполнения объединены; дубль в архиве")}>объединить</button>
-                    <button className="btn ghost" onClick={() => act(() => api.patch(`/api/catalog/executions/${exec.id}`, { status: "archived" }).then(() => setExec(null)), "Исполнение в архиве")}>в архив</button>
-                  </div>)}
-                </div>}
-                <CatalogCard modelId={modelId} execId={exec?.id} onExec={(id) => openExec(id)} models={allModels.map((x) => ({ id: x.id, label: `${designation(x)} (${x.factory.slice(0, 24)})` }))} onChanged={() => { loadTree(); setModelId(""); setExec(null); }} />
-              </>
-            ) : <div className="card muted">Выберите тип оборудования, бренд и модель — откроется карточка машины: технические характеристики, фото и чертежи, документы, опции и регламенты{editor ? ", цены и аналитическая справка" : ""}. Исполнения разных моделей и брендов можно добавить к сравнению.</div>}
-          </div>
         </>); })()}
       {tab === "archive" && (
         <div className="card">
@@ -213,7 +159,7 @@ type CmpExec = { id: string; name: string; brand_name: string; tech_params: { co
 function CompareTable({ ids, onClose }: { ids: string[]; onClose: () => void }) {
   const [list, setList] = useState<CmpExec[]>([]);
   const [onlyDiff, setOnlyDiff] = useState(false);
-  useEffect(() => { Promise.all(ids.map((id) => api.get<CmpExec>(`/api/catalog/executions/${id}`))).then(setList).catch(() => setList([])); }, [ids.join(",")]);
+  useEffect(() => { Promise.all(ids.map((id) => api.get<CmpExec>(`/api/catalog/executions/${id}`))).then(setList).catch(() => setList([])); }, [ids.join(", ")]);
   const key = (r: { code?: string; name_ru: string }) => (r.code || "").trim() || r.name_ru.trim().toLowerCase();
   const rows: { key: string; name: string; unit: string; section: string }[] = [];
   const seen = new Set<string>();

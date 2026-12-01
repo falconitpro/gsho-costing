@@ -1,67 +1,15 @@
 import { useEffect, useState } from "react";
 
-/** D-159: переключатель «Новый вид» (мастер-ТЗ UX/UI A–H). Хранится в браузере сотрудника.
- *  D-212: по умолчанию — новый вид; прежний — только если сотрудник сам выбрал его кнопкой «Прежний вид» (временно, до его отключения).
- *  Все изменения нового вида включаются классом body.ui-new и разметкой оболочки — прежний вид не меняется. */
-const KEY = "gsho.newUi";
-const EVT = "gsho:ui-mode";
+/** D-159…D-219: «Новый вид» был переключателем; с 05.12.2026 прежнего вида нет (D-234) — у всех новый вид.
+ *  Функции оставлены для совместимости экранов: всегда «новый вид». Класс body.ui-new ставится всегда — стили нового вида его используют. */
+try { localStorage.removeItem("gsho.newUi"); localStorage.removeItem("gsho.uiReset"); } catch { /* приватный режим */ }
 
-/* D-218 (решение владельца 29.11): новый вид — у всех по умолчанию, прежний — только переключателем.
-   Выбор «прежний вид», сделанный до этого выпуска, сбрасывается один раз: после обновления все открывают CRM в новом виде,
-   а кто снова выберет прежний — у того он сохранится. */
-const RESET = "gsho.uiReset";
-const RESET_V = "2";
-try {
-  if (localStorage.getItem(RESET) !== RESET_V) { localStorage.removeItem(KEY); localStorage.setItem(RESET, RESET_V); }
-} catch { /* приватный режим — и так новый вид по умолчанию */ }
-
-/* D-219: с даты отключения (5.12.2026, решение владельца) прежнего вида нет — у всех новый, переключатель скрыт.
-   Разрешение приходит с сервера в /api/auth/me (ui.legacy_allowed); App передаёт его сюда. */
-let legacyOk = true;
-let legacyUntil = "";
-export function setLegacyPolicy(allowed: boolean, until = ""): void {
-  const changed = allowed !== legacyOk;
-  legacyOk = allowed;
-  legacyUntil = until;
-  if (changed) window.dispatchEvent(new Event(EVT));
-}
-export const legacyAllowed = () => legacyOk;
-/** Дата отключения прежнего вида в виде ДД.ММ (пусто — не назначена). */
-export const legacyUntilShort = () => (legacyUntil ? `${legacyUntil.slice(8, 10)}.${legacyUntil.slice(5, 7)}` : "");
-
-export function isNewUi(): boolean {
-  if (!legacyOk) return true;
-  try { return localStorage.getItem(KEY) !== "0"; } catch { return true; }
-}
-
-export function setNewUi(on: boolean): void {
-  if (!on && !legacyOk) return;
-  try { localStorage.setItem(KEY, on ? "1" : "0"); } catch { /* приватный режим — только на эту вкладку */ }
-  window.dispatchEvent(new Event(EVT));
-}
-
-/** Только узнать, включён ли новый вид (для разметки экранов); класс body ставит App через useNewUi. */
-export function useNewUiFlag(): boolean {
-  const [on, setOn] = useState(isNewUi());
-  useEffect(() => {
-    const f = () => setOn(isNewUi());
-    window.addEventListener(EVT, f);
-    window.addEventListener("storage", f);
-    return () => { window.removeEventListener(EVT, f); window.removeEventListener("storage", f); };
-  }, []);
-  return on;
-}
+export const isNewUi = (): boolean => true;
+export const useNewUiFlag = (): boolean => true;
 
 export function useNewUi(): boolean {
-  const [on, setOn] = useState(isNewUi());
-  useEffect(() => {
-    const f = () => setOn(isNewUi());
-    window.addEventListener(EVT, f);
-    window.addEventListener("storage", f);
-    return () => { window.removeEventListener(EVT, f); window.removeEventListener("storage", f); };
-  }, []);
-  useEffect(() => { document.body.classList.toggle("ui-new", on); }, [on]);
-  return on;
+  useEffect(() => { document.body.classList.add("ui-new"); }, []);
+  return true;
 }
 
 const SIDE = "gsho.sideCollapsed";

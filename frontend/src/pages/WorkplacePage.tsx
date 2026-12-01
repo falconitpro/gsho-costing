@@ -1,6 +1,5 @@
 import DownloadRequests from "../components/DownloadRequests";
 import ExecWorkplace from "../components/workplace/ExecWorkplace";
-import { useNewUiFlag } from "../uiMode";
 import BriefingBlock, { type Briefing } from "../components/BriefingBlock";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
@@ -100,10 +99,9 @@ const money = (v: number) => Math.abs(v) >= 1e6 ? `${(v / 1e6).toLocaleString("r
 /** Рабочее место. У ЗГД — переключатель «Обычный вид / Пульт» (D-153); выбор — в браузере (gsho.gdView). */
 export default function WorkplacePage({ me }: { me: Me }) {
   const isGd = me.roles.some((r) => r.code === "gd");
-  const nv = useNewUiFlag();
   // D-162 (пакет A): в «Новом виде» рабочее место ЗГД — «Пульт», пока сотрудник сам не выбрал «Обычный вид»
   const [saved, setView] = useState<string | null>(() => { try { return localStorage.getItem("gsho.gdView"); } catch { return null; } });
-  const view = saved || (nv ? "pult" : "classic");
+  const view = saved || ("pult");
   const pick = (v: string) => { setView(v); try { localStorage.setItem("gsho.gdView", v); } catch { /* браузер без хранилища — выбор до перезагрузки */ } };
   if (isGd && view === "pult") return <ExecWorkplace me={me} onClassic={() => pick("classic")} />;
   return <ClassicWorkplace me={me} onPult={isGd ? () => pick("pult") : undefined} />;
@@ -112,7 +110,6 @@ export default function WorkplacePage({ me }: { me: Me }) {
 function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
   void me;
   const nav = useNavigate();
-  const nv = useNewUiFlag();
   const loc = useLocation();
   const [w] = useQueryParam("w");                       // уровень: null — входы, "all" — все блоки, иначе — направление
   const group = w && w !== "all" ? WP_GROUPS.find((g) => g.key === w) || null : null;
@@ -363,10 +360,9 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
       top: on("approvals") && d.approvals[0] ? { label: <b>{d.approvals[0].title}</b>, sub: `ждёт решения · ${d.approvals[0].sub}`, to: d.approvals[0].url, tone: "warn" }
         : first ? { label: <b>{first.number} · {first.client_name}</b>, sub: first.action || first.status_title, to: first.url || `/deals/${first.id}`, tone: first.tone } : null,
       links: [{ label: "Все данные направления", to: "/?w=deals" }, { label: "Реестр сделок", to: "/deals" }],
-      ...(nv ? { icon: "deals" as const } : {}) });
+      ...{ icon: "deals" as const } });
   }
-  {
-    const todo = on("todo") ? d.todo || [] : [];
+      const todo = on("todo") ? d.todo || [] : [];
     const td0 = todo[0];
     const t0 = on("tasks") ? (d.tasks.find((t) => t.overdue) || d.tasks[0]) : undefined;
     const dl0 = on("deadlines") ? d.upcoming[0] : undefined;
@@ -382,17 +378,14 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
         : t0 ? { label: <b>{t0.title}</b>, sub: `${t0.overdue ? `просрочено ${-t0.days_left} дн.` : t0.days_left === 0 ? "сегодня" : t0.days_left === 1 ? "завтра" : dShort(t0.due)} · ${t0.deal_number} ${t0.client_name}`, to: `/deals/${t0.deal_id}`, tone: t0.overdue ? "bad" : "" }
         : dl0 ? { label: <b>{dl0.title}</b>, sub: `${dShort(dl0.on)} · ${dl0.sub}`, to: dl0.url, tone: dl0.tone } : null,
       links: [{ label: "Все данные направления", to: "/?w=tasks" }, { label: "Мои задачи", to: "/tasks" }],
-      ...(nv ? { icon: "assign" as const } : {}) });
-  }
-  {   // D-116: одна и та же сделка не показывается и в «Сделках», и в «Задачах» — в «Сделках» берётся следующая
+      ...{ icon: "assign" as const } });
+     // D-116: одна и та же сделка не показывается и в «Сделках», и в «Задачах» — в «Сделках» берётся следующая
     const [de, te] = mainEntries;
     if (de?.top && te?.top && de.top.to.split("?")[0] === te.top.to.split("?")[0]) {
       const other = (on("deals") ? d.deals : []).find((r) => (r.url || `/deals/${r.id}`).split("?")[0] !== te.top!.to.split("?")[0]);
       de.top = other ? { label: <b>{other.number} · {other.client_name}</b>, sub: other.action || other.status_title, to: other.url || `/deals/${other.id}`, tone: other.tone } : null;
     }
-  }
-  if (nv) {   // D-226: новый вид — до трёх дел в «Сделках» и «Задачах» сразу (тот же порядок, без повторов между блоками)
-    const [de, te] = mainEntries;
+     // D-226: новый вид — до трёх дел в «Сделках» и «Задачах» сразу (тот же порядок, без повторов между блоками)
     const key = (u: string) => u.split("?")[0];
     const used = new Set([de?.top, te?.top].filter(Boolean).map((t) => key(t!.to)));
     if (te?.top) {
@@ -406,7 +399,6 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
       de.more = (on("deals") ? d.deals : []).map((r) => ({ label: <b>{r.number} · {r.client_name}</b>, sub: r.action || r.status_title, to: r.url || `/deals/${r.id}`, tone: r.tone }))
         .filter((x) => !used.has(key(x.to))).slice(0, 2);
     }
-  }
   if (on("attention") || on("notifications") || on("briefing") || on("focus")) {
     const unread = d.notifications.filter((n) => !n.read).length;
     const att0 = on("attention") ? d.attention[0] : undefined;

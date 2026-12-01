@@ -7,7 +7,6 @@ import AssignmentDialog, { type AsgPrefill } from "./AssignmentDialog";
 import DirectionsDialog from "./DirectionsDialog";
 import { Loading } from "../States";
 import RecentActivity from "./RecentActivity";
-import { useNewUiFlag } from "../../uiMode";
 import Ico, { type IcoName } from "../Ico";
 
 // Рабочее место ЗГД, вид «Пульт» (D-153; v2 — D-154 по ТЗ «Berghaus CRM 2.0»).
@@ -45,7 +44,6 @@ type Data = {
 };
 
 const PRIO: Record<Prio, [string, string]> = { critical: ["Критично", "bad"], high: ["Высокий", "warn"], normal: ["Обычный", "info"], info: ["Информационно", "muted"] };
-const PR_CLS: Record<string, string> = { critical: "bad", high: "warn", normal: "info" };
 const hhmm = (iso: string) => new Date(iso).toLocaleTimeString("ru-RU", { timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit" });
 const SIGN: Record<string, string> = { RUB: "₽", CNY: "¥", USD: "$", EUR: "€" };
 const money = (v: number, ccy = "RUB") => {
@@ -67,7 +65,6 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
   const [dirs, setDirs] = useState(false);
   const [hist, setHist] = useState<SigHist[] | null>(null);
   const [opened, setOpened] = useState<Record<string, boolean>>({});
-  const nv = useNewUiFlag();
   const load = () => api.get<Data>("/api/workplace/executive").then(setD).catch((e: Error) => setErr(String(e?.message || e)));
   useEffect(() => { load(); }, [me.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (tab === "analytics" && funnel === null) api.get<{ funnel?: { code: string; title: string; count: number }[] }>("/api/workplace").then((r) => setFunnel(r.funnel || [])).catch(() => setFunnel([])); }, [tab, funnel]);
@@ -118,13 +115,12 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
       {items.length > 1 && <button className="wp-exec-more" onClick={() => setOpened({ ...opened, [g]: !opened[g] })}>
         {opened[g] ? "свернуть" : `ещё ${items.length - 1} ${items.length - 1 === 1 ? "проблема" : "проблемы"} по ${items[0].object_type === "сделка" ? "этой сделке" : "этому объекту"}`}</button>}
     </li>));
-  const groupsCount = grouped(x.escalations).length;
 
   const header = (
     <header className="wp-exec-head">
       <div>
         <h1>{d.user.greeting}, {d.user.first_name || d.user.name}</h1>
-        <div className="muted">{d.user.role_title} · {d.date.text} · период показателей: {x.meta.period}{nv && <> · <span className="wp-exec-upd">обновлено {hhmm(x.meta.generated_at)} МСК</span></>}</div>
+        <div className="muted">{d.user.role_title} · {d.date.text} · период показателей: {x.meta.period}{<> · <span className="wp-exec-upd">обновлено {hhmm(x.meta.generated_at)} МСК</span></>}</div>
       </div>
       <div className="wp-exec-head-act">
         <div className="wp-exec-switch" role="group" aria-label="Вид рабочего места">
@@ -143,27 +139,9 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
     <nav className="wp-exec-tabs" aria-label="Разделы пульта">
       <button className={tab === "overview" ? "cur" : ""} onClick={() => setTab("overview")}>Обзор</button>
       <button className={tab === "ops" ? "cur" : ""} onClick={() => setTab("ops")}>Все проблемы{x.escalations.length ? ` · ${x.escalations.length}` : ""}</button>
-      <Link to="/assignments">Поручения{nv && x.assignments.overdue ? ` · ${x.assignments.overdue}` : ""}</Link>
-      {nv ? <button className={tab === "analytics" ? "cur" : ""} onClick={() => setTab("analytics")}>Аналитика</button> : <Link to="/summary">Аналитика</Link>}
+      <Link to="/assignments">Поручения{x.assignments.overdue ? ` · ${x.assignments.overdue}` : ""}</Link>
+      {<button className={tab === "analytics" ? "cur" : ""} onClick={() => setTab("analytics")}>Аналитика</button>}
     </nav>);
-
-  const kpis = (
-    <section className="wp-exec-kpis" aria-label="Показатели компании">
-      {x.kpis.map((k) => {
-        const empty = k.value === null || k.value === undefined;
-        const open = () => setDrill(k);
-        return (
-          <button key={k.key} type="button" onClick={open} className={`wp-exec-kpi ${k.tone}`} title={`${k.method}\nИсточник: ${k.source}`} aria-label={`${k.title}: открыть расшифровку и методику`}>
-            <small>{k.title}</small>
-            <b>{empty ? "нет данных" : k.value}{!empty && k.unit && k.unit !== "%" ? <em> {k.unit}</em> : null}</b>
-            <span>{k.sub}</span>
-            {k.reference && <span className="wp-exec-kpi-ref">{k.reference.text}</span>}
-            {k.extra.map((e) => <span key={e.label} className="wp-exec-kpi-x">{e.label}: <b>{e.value}</b></span>)}
-            {k.data_quality !== "confirmed" && <i className={`wp-exec-q ${k.data_quality}`}>{qt[k.data_quality]}{k.quality_note ? ` — ${k.quality_note}` : ""}</i>}
-            <span className="wp-exec-kpi-foot">{k.period} · {hhmm(k.calculated_at)} МСК</span>
-          </button>);
-      })}
-    </section>);
 
   const modals = (<>
     {drill && (() => { const dr = drill.drilldown.list ? x.drill[drill.drilldown.list] : null; return (
@@ -212,8 +190,7 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
   const mx = Math.max(1, ...(d.money?.curve || []).map((c) => Math.max(c.in, c.out)));
 
   // ---- D-222: новый вид пульта (согласован владельцем 29.11: «Командный пункт» + аналитика + живая лента) ----
-  if (nv) {
-    const initials = (who: string) => who.replace(/\(.*\)/, "").trim().split(/\s+/).slice(0, 2).map((w) => w[0] || "").join("").toUpperCase() || "—";
+      const initials = (who: string) => who.replace(/\(.*\)/, "").trim().split(/\s+/).slice(0, 2).map((w) => w[0] || "").join("").toUpperCase() || "—";
     const icoOf = (e: Esc): IcoName => (e.impact ? "money" : /поручен/i.test(e.object_type) ? "assign" : /договор|претенз/i.test(e.object_type) ? "doc" : e.days > 0 ? "clock" : "alert");
     const groups = grouped(x.escalations);
     const appr = d.approvals[0];
@@ -360,87 +337,4 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
         <RecentActivity live />
         {modals}
       </div>);
-  }
-
-  return (
-    <div className="wp-exec">
-      {header}{quick}{tabs}{kpis}
-      <section className="card wp-exec-queue">
-        <div className="wp-exec-h"><h2>Требует моего вмешательства {x.escalations.length > 0 && <span className="wp-exec-count">{x.escalations.length}</span>}</h2>
-          {groupsCount > 5 && <button className="btn ghost" onClick={() => setTab("ops")}>Все проблемы ({x.escalations.length}) →</button>}</div>
-        {x.escalations.length ? <ul className="wp-exec-list">{groupRows(x.escalations, 5)}</ul> : <p className="muted">Ничего не требует вмешательства.</p>}
-      </section>
-      <section className="wp-exec-grid2">
-        <div className="card">
-          <div className="wp-exec-h"><h2>Поручения</h2><Link to={a.url + "?scope=control"}>На контроле →</Link></div>
-          <div className="wp-exec-asg">
-            <Link to="/assignments?scope=all&status=inwork"><b>{a.open}</b><small>в работе</small></Link>
-            <Link to="/assignments?scope=all&status=overdue" className={a.overdue ? "bad" : ""}><b>{a.overdue}</b><small>просрочено</small></Link>
-            <Link to="/assignments?scope=all&status=today"><b>{a.today}</b><small>срок сегодня</small></Link>
-            <Link to="/assignments?scope=all&status=review" className={a.review ? "warn" : ""}><b>{a.review}</b><small>на проверке</small></Link>
-          </div>
-          <ul className="wp-exec-mini">{a.items.map((i) => (
-            <li key={i.id}><Link to={`/assignments?open=${i.id}`}><span className={`wp-exec-prio ${PR_CLS[i.priority]}`}>{i.priority_title}</span> {i.title}</Link>
-              <span className={i.overdue ? "bad" : "muted"}>{i.number} · {i.executor || i.assignee} · {i.status_title} · до {ddmm(i.due_on)}</span></li>))}
-            {!a.items.length && <li className="muted">Открытых поручений нет.</li>}</ul>
-          {a.office.open > 0 && <p className="muted wp-exec-note">Документы Канцелярии на исполнении: {a.office.open}{a.office.overdue ? `, просрочено ${a.office.overdue}` : ""} — <Link to={a.office.url}>контроль</Link></p>}
-        </div>
-        <div className="card">
-          <div className="wp-exec-h"><h2>Направления</h2>{x.can_assign && <button className="btn ghost" onClick={() => setDirs(true)}>Руководители</button>}</div>
-          <table className="wp-exec-dirs"><thead><tr><th>Направление</th><th>Руководитель</th><th>Результат</th><th>Отклонения</th><th></th></tr></thead>
-            <tbody>{x.directions.map((r) => (
-              <tr key={r.key} className={r.tone}>
-                <td><Link to={r.card_url} className="wp-exec-dir-link"><b>{r.title}</b></Link><div className="muted">сотрудников: {r.staff_count}</div></td>
-                <td>{r.head ? <>{r.head.name}{r.head.position && <div className="muted">{r.head.position}</div>}
-                  {r.head.deputy && <div className="wp-exec-dep">{r.head.deputy.temporary ? `замещение${r.head.deputy.to ? ` до ${ddmm(r.head.deputy.to)}` : ""}: ${r.head.deputy.name}` : `заместитель: ${r.head.deputy.name}`}</div>}</>
-                  : <span className="muted">не назначен</span>}</td>
-                <td>{r.results.map((l) => <div key={l}>{l}</div>)}</td>
-                <td>{r.deviations.length ? r.deviations.map((l) => <div key={l} className={r.tone === "bad" ? "bad" : "warn"}>{l}</div>) : <span className="muted">нет</span>}</td>
-                <td><Link to={r.card_url} aria-label={`Карточка направления: ${r.title}`}>→</Link></td>
-              </tr>))}</tbody></table>
-        </div>
-      </section>
-      <section className="wp-exec-grid4">
-        <div className="card">
-          <div className="wp-exec-h"><h2>Денежный поток</h2>{d.money?.url && <Link to={d.money.url}>Финансы →</Link>}</div>
-          {d.money && !d.money.curve.some((c) => c.in || c.out) ? <p className="muted">Поступлений и платежей за 8 недель в «Финансах» нет.</p> : d.money ? <>
-            <svg className="wp-exec-bars" viewBox={`0 0 ${d.money.curve.length * 40} 110`} role="img" aria-label="Поступления и платежи по неделям, рубли">
-              {d.money.curve.map((c, i) => (
-                <g key={c.week}><title>{`${c.label}: поступления ${money(c.in)}, платежи ${money(c.out)}`}</title>
-                  <rect className="in" x={i * 40 + 6} y={90 - 80 * c.in / mx} width="12" height={80 * c.in / mx} />
-                  <rect className="out" x={i * 40 + 20} y={90 - 80 * c.out / mx} width="12" height={80 * c.out / mx} />
-                  <text x={i * 40 + 19} y="104" textAnchor="middle">{c.label}</text></g>))}
-            </svg>
-            <div className="wp-exec-legend"><span><i className="in" />поступления</span><span><i className="out" />платежи</span><span className="muted">₽, 8 недель</span></div>
-            {nv && (() => { const sIn = d.money.curve.reduce((n, c) => n + c.in, 0); const sOut = d.money.curve.reduce((n, c) => n + c.out, 0);
-              return <p className="wp-exec-note wp-exec-sum">За 8 недель на графике: поступления {money(sIn)}, платежи {money(sOut)}{sIn - sOut !== 0 ? `, разница ${sIn - sOut > 0 ? "+" : "−"}${money(Math.abs(sIn - sOut))}` : ""}.</p>; })()}
-            <div className="muted wp-exec-note">{d.money.balance_status === "confirmed" && d.money.min_cum !== null ? `минимум прогнозного остатка ${money(d.money.min_cum)} — ${d.money.min_week}` : "остаток на счетах не подтверждён — прогноз остатка не показывается"}</div>
-          </> : <p className="muted">Нет доступа к финансам.</p>}
-        </div>
-        <div className="card">
-          <div className="wp-exec-h"><h2>Согласования</h2><span className="muted">{d.approvals.length}</span></div>
-          <ul className="wp-exec-mini">{d.approvals.slice(0, 3).map((p) => <li key={p.url + p.title}><Link to={p.url}>{p.title}</Link><span className="muted">{p.sub}</span></li>)}
-            {!d.approvals.length && <li className="muted">Решений не ждёт.</li>}</ul>
-        </div>
-        <div className="card">
-          <div className="wp-exec-h"><h2>Юридический блок</h2><Link to="/legal">Реестр →</Link></div>
-          {d.legal ? <ul className="wp-exec-mini">
-            <li><Link to="/legal?tab=contracts&flag=no_scan">Без скана</Link><b>{d.legal.contracts_no_scan}</b></li>
-            <li><Link to="/legal?tab=contracts">На проверке и подписи</Link><b>{(d.legal.contracts_review || 0) + (d.legal.contracts_signing || 0)}</b></li>
-            <li><Link to="/legal?tab=contracts&flag=expiring">Истекают в 30 дней</Link><b>{d.legal.contracts_expiring}</b></li>
-            <li><Link to="/legal?tab=claims">Претензии: открыто / срок истёк</Link><b>{d.legal.claims_open ?? 0} / {d.legal.claims_answer_overdue ?? 0}</b></li>
-          </ul> : <p className="muted">Нет доступа.</p>}
-        </div>
-        <div className="card">
-          <div className="wp-exec-h"><h2>Ближайшие сроки</h2><span className="muted">14 дней</span></div>
-          <ul className="wp-exec-mini">{x.deadlines.slice(0, 5).map((e) => (
-            <li key={e.url + e.on + e.title} className={`wp-exec-dl ${e.urgency}`}><Link to={e.url}>{e.title}</Link>
-              <span><b className="wp-exec-dl-on">{e.urgency === "overdue" ? `просрочено с ${ddmm(e.on)}` : e.urgency === "today" ? "сегодня" : ddmm(e.on)}</b> · {e.type}{e.who ? ` · ${e.who}` : ""}</span></li>))}
-            {!x.deadlines.length && <li className="muted">В ближайшие 14 дней сроков нет.</li>}</ul>
-        </div>
-      </section>
-      {nv && <RecentActivity />}
-      <p className="muted wp-exec-note wp-exec-foot">Обновлено {new Date(x.meta.generated_at).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" })} МСК. Нажатие на показатель открывает список с теми же условиями; подсказка — источник.</p>
-      {modals}
-    </div>);
 }

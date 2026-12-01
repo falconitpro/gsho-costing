@@ -3,7 +3,6 @@ import PartsRequestCreate from "./PartsRequestCreate";
 import NewSupplierInline from "./NewSupplierInline";
 import { MeContext } from "../App";
 import { useEffect, useRef, useState } from "react";
-import { useNewUiFlag } from "../uiMode";
 import { useTableLabels } from "./useTableLabels";
 import { Link, useNavigate } from "react-router-dom";
 import { api, fmtDate, fmtRub } from "../api";
@@ -101,9 +100,8 @@ function RequestCard({ r, meta, seesCost, approver, act }: { r: Req; meta: Meta;
   }
   const closed = !!r.closed;
   const kpSel = sel.filter((id) => r.lines.find((l) => l.id === id)?.price != null);
-  const nv = useNewUiFlag();
   const tblRef = useRef<HTMLTableElement>(null);
-  useTableLabels(tblRef, nv);
+  useTableLabels(tblRef, true);
   // D-176 (B-07): сводка заявки — только из полей ответа сервера, без пересчёта
   const live = r.lines.filter((l) => !["cancelled", "unavailable", "replaced"].includes(l.status));
   const facts: [string, string | number, string][] = [
@@ -114,7 +112,7 @@ function RequestCard({ r, meta, seesCost, approver, act }: { r: Req; meta: Meta;
     ["с ценой", live.filter((l) => l.price != null).length, ""],
     ["отгружено, шт", live.reduce((n, l) => n + (l.shipped_qty || 0), 0), ""],
   ];
-  const nvHead = nv && (
+  const nvHead = (
     <div className="pr-head">
       <div className="pr-head-main">
         <h2>{r.number} · {r.client_name}</h2>
@@ -143,20 +141,15 @@ function RequestCard({ r, meta, seesCost, approver, act }: { r: Req; meta: Meta;
       </nav>
     </div>);
   return (
-    <div className={"card" + (nv ? " pr-card" : "")}>
+    <div className="card pr-card">
       {nvHead}
-      {!nv && <><div className="row" style={{ justifyContent: "space-between" }}>
-        <h2 style={{ margin: 0 }}>{r.number} · {r.client_name} {r.urgent && <span className="badge bad">машина стоит</span>} {r.warranty && <span className="badge">гарантия</span>}{r.stage_title && <span className="badge" style={{ marginLeft: 6 }}>{r.stage_title}</span>}{r.deal && <Link to={`/deals/${r.deal.id}`} className="badge" style={{ marginLeft: 6 }} title="сделка ГШО, по которой поставлена машина">сделка {r.deal.number}</Link>}</h2>
-        <span className="muted">{r.status_text}</span>
-      </div>
-      <p className="muted" style={{ marginTop: 4 }}>{[r.machine, r.contact, meta.channels[r.channel], r.manager_name && `менеджер ${r.manager_name}`].filter(Boolean).join(" · ")}{r.comment && ` · ${r.comment}`}</p>
-      </>}
+      
       <div className="row" id="pr-lines" style={{ marginBottom: 6 }}>
         {!closed && <button className="btn ghost" onClick={() => act(() => api.post<Req>(`${base}/match`), "Подбор повторён")}>Подобрать по каталогу</button>}
         {!closed && <button className="btn ghost" onClick={() => act(() => api.post<Req>(`${base}/reprice`), "Цены пересчитаны")}>Пересчитать цены</button>}
       </div>
       <div style={{ overflowX: "auto" }}>
-        <table ref={tblRef} className={nv ? "nv-cards pr-lines" : undefined}>
+        <table ref={tblRef} className={"nv-cards pr-lines"}>
           <thead><tr><th title="отметить для КП или запроса поставщикам">✓</th><th>№</th><th>Запрос клиента</th><th>Подобрано</th><th className="num">Кол-во</th><th>Источник</th><th className="num">Срок, дн</th><th className="num">Цена</th><th className="num">Сумма, ₽</th>
             {seesCost && <><th className="num">Себест., ₽/ед</th><th className="num">Маржа</th></>}<th className="num">Порог</th><th>Статус</th></tr></thead>
           <tbody>{r.lines.map((l) => (

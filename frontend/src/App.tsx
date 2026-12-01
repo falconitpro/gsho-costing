@@ -4,7 +4,6 @@ import AssistantDrawer from "./components/AssistantDrawer";
 import { SupportAdmin, SupportList, SupportTicketRoute } from "./pages/SupportPage";
 import { HelpMenu, UserMenu } from "./components/HeaderMenus";
 import WhatsNewPage from "./pages/WhatsNewPage";
-import RoleNav from "./components/RoleNav";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { useEffect, useState } from "react";
 import BrandLogo, { BrandImg } from "./components/BrandLogo";
@@ -13,7 +12,7 @@ import NotificationBell from "./components/NotificationBell";
 import Toaster from "./components/Toaster";
 import GlobalSearch from "./components/GlobalSearch";
 import InfoBar from "./components/InfoBar";
-import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import { api, setDevUser } from "./api";
 import type { Me } from "./types";
 import DealsList from "./pages/DealsList";
@@ -41,7 +40,7 @@ import ContactsMigrationPage from "./pages/ContactsMigrationPage";
 import AssignmentsPage from "./pages/AssignmentsPage";
 import DirectionPage from "./pages/DirectionPage";
 import SideNav, { useSection } from "./components/SideNav";
-import { legacyUntilShort, setLegacyPolicy, setNewUi, useNewUi, useSideCollapsed } from "./uiMode";
+import { useNewUi, useSideCollapsed } from "./uiMode";
 import { PartsRequestView } from "./components/PartsRequests";
 import LoginPage from "./pages/LoginPage";
 
@@ -79,9 +78,7 @@ function RouteBoundary({ children }: { children: React.ReactNode }) {
 export default function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [checked, setChecked] = useState(false);          // сессия проверена: до этого ничего не показываем, чтобы рабочее место не мелькало
-  const newUi = useNewUi();                                 // D-159: переключатель «Новый вид»
-  // D-219: какой вид у сотрудника — ЗГД видит в Настройках → «Прежний вид», кого предупредить перед отключением
-  useEffect(() => { if (me) api.post("/api/ui-mode/report", { mode: newUi ? "new" : "legacy" }).catch(() => undefined); }, [me?.id, newUi]);
+  useNewUi();                                               // D-234: только новый вид (класс body.ui-new)
   const [sideCollapsed, setSideCollapsed] = useSideCollapsed();
   const [drawer, setDrawer] = useState(false);              // «Новый вид» на планшете и телефоне: панель разделов выезжает
   const [aiOpen, setAiOpen] = useState(false);            // помощник CRM: открыт ли (черновик сохраняется, пока вкладка открыта)
@@ -90,7 +87,6 @@ export default function App() {
   async function load() {
     try {
       const m = await api.get<Me>("/api/auth/me");
-      setLegacyPolicy(m.ui?.legacy_allowed ?? true, m.ui?.legacy_until || "");   // D-219
       setMe(m);
       MeContext.current = m;
       api.get<typeof devUsers>("/api/auth/dev-users").then(setDevUsers).catch(() => setDevUsers([]));   // тестовый стенд: переключатель учётных записей в шапке
@@ -212,57 +208,33 @@ export default function App() {
       <SessionExpiryWarning />
   </>);
 
-  if (newUi) {   // D-159 «Новый вид»: тёмная боковая панель со всеми разделами роли + светлая рабочая область; прежний вид ниже — без изменений
-    return (
-      <BrowserRouter>
-        <div className={`app-shell${sideCollapsed ? " collapsed" : ""}${drawer ? " drawer-open" : ""}`}>
-          <aside className="app-sidebar" aria-label="Основная навигация">
-            <div className="app-brand"><BrandLogo variant="full-dark" extra="mark" placement="sidebar" /></div>
-            <SideNav me={me} collapsed={sideCollapsed} onCollapse={setSideCollapsed} onNavigate={() => setDrawer(false)} />
-          </aside>
-          <button type="button" className="app-scrim" aria-label="Закрыть меню" tabIndex={drawer ? 0 : -1} onClick={() => setDrawer(false)} />
-          <div className="app-main-column">
-            <header className="top app-topbar">
-              <div className="top-row">
-                <button type="button" className="app-burger" aria-label="Меню разделов" aria-expanded={drawer} onClick={() => setDrawer(true)}>☰</button>
-                <BrandLogo variant="full-light" placement="topbar" />
-                <SectionTitle me={me} />
-                {me && <GlobalSearch />}
-                {accountBlock}
-              </div>
-            </header>
-            {hosts}
-            <main>
-              {routes}
-            </main>
-          </div>
-          <Toaster />
-        </div>
-      </BrowserRouter>);
-  }
-
+  // D-159 «Новый вид» (с D-234 — единственный): тёмная боковая панель со всеми разделами роли + светлая рабочая область
   return (
     <BrowserRouter>
-      {me && legacyUntilShort() && (   // D-219: прежний вид отключается — предупреждение с датой и переход в один щелчок
-        <div className="alert warn legacy-banner" role="status">
-          Прежний вид интерфейса отключается {legacyUntilShort()}. После этого у всех будет только новый вид.{" "}
-          <button type="button" className="btn" onClick={() => setNewUi(true)}>Перейти в новый вид</button>
-        </div>)}
-      <header className="top">
-        <div className="top-row">
-          <NavLink to="/" className="brand">
-            <img src="/brand/logo-main-96.png" srcSet="/brand/logo-main.png 2x" alt="Berghaus" />
-          </NavLink>
-          {me && <RoleNav me={me} />}
-          {accountBlock}
+      <div className={`app-shell${sideCollapsed ? " collapsed" : ""}${drawer ? " drawer-open" : ""}`}>
+        <aside className="app-sidebar" aria-label="Основная навигация">
+          <div className="app-brand"><BrandLogo variant="full-dark" extra="mark" placement="sidebar" /></div>
+          <SideNav me={me} collapsed={sideCollapsed} onCollapse={setSideCollapsed} onNavigate={() => setDrawer(false)} />
+        </aside>
+        <button type="button" className="app-scrim" aria-label="Закрыть меню" tabIndex={drawer ? 0 : -1} onClick={() => setDrawer(false)} />
+        <div className="app-main-column">
+          <header className="top app-topbar">
+            <div className="top-row">
+              <button type="button" className="app-burger" aria-label="Меню разделов" aria-expanded={drawer} onClick={() => setDrawer(true)}>☰</button>
+              <BrandLogo variant="full-light" placement="topbar" />
+              <SectionTitle me={me} />
+              {me && <GlobalSearch />}
+              {accountBlock}
+            </div>
+          </header>
+          {hosts}
+          <main>
+            {routes}
+          </main>
         </div>
-      </header>
-      {hosts}
-      <main>
-        {routes}
-      </main>
-    </BrowserRouter>
-  );
+        <Toaster />
+      </div>
+    </BrowserRouter>);
 }
 
 function SectionTitle({ me }: { me: Me }) {
