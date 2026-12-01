@@ -982,6 +982,51 @@ class AiIn(BaseModel):
     text: Optional[str] = Field(None, max_length=60000)   # свой текст (например выделенный фрагмент); пусто — текст документа
 
 
+@router.post("/ai/prefill")
+async def ai_prefill(file: UploadFile = File(...), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """D-233: регистрация входящего — ИИ читает выбранный скан (PDF, фото, .eml, .docx) до регистрации и предлагает реквизиты
+    для формы: отправитель, исх. № и дата, тема, вид, кратко, срок. Ничего не сохраняется: поля заполняет форма, регистрирует человек."""
+    import tempfile
+    import time
+    from types import SimpleNamespace
+    from ..adapters.llm import LLMNotConfigured, LLMProviderError
+    from ..services import ai_gateway as gw
+    from ..services import office_ai as oa
+    if not user.can("office", 2):
+        raise HTTPException(403, "Входящие регистрирует делопроизводитель")
+    if not oa.state()["enabled"]:
+        raise HTTPException(409, "ИИ для писем не подключён")
+    d = tempfile.mkdtemp()
+    started, llm, pages = time.monotonic(), None, 0
+    try:
+        name = safe_filename(file.filename, "scan").replace("/", "-")[:200] or "scan"
+        with open(os.path.join(d, f"f1__{name}"), "wb") as fh:
+            while chunk := await file.read(1 << 20):
+                fh.write(chunk)
+        stub = SimpleNamespace(files=[{"id": "f1", "name": name, "kind": "scan"}])
+        text = oa.file_text(stub, d).strip()
+        if len(text) < 40:
+            imgs = oa.scan_images(d)
+            if not imgs:
+                raise HTTPException(409, "Файл не читается: нужен PDF, фото, .eml или .docx")
+            text, pages = oa.ocr(gw.llm_for(db, user.id, "office_ocr"), imgs), len(imgs)
+            if len(text.strip()) < 40:
+                raise HTTPException(409, "Скан не распознан — заполните поля вручную")
+        res, llm = oa.analyze(text[:oa.MAX_CHARS], {}, llm=gw.llm_for(db, user.id, "office_analyze"))
+    except gw.AiBlocked as e:
+        raise HTTPException(409, str(e))
+    except (LLMProviderError, LLMNotConfigured, ValueError) as e:
+        raise HTTPException(502, f"ИИ не ответил: {str(e)[:300]}")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    from ..services.deal_service import audit
+    audit(db, user.id, None, "office_ai", "prefill", "prefill", after={"model": getattr(llm, "model", ""), "ok": True, "ms": int((time.monotonic() - started) * 1000), "pages": pages})
+    db.commit()
+    keep = ("summary", "letter_type", "due_on", "due_quote", "needs_reply", "card")
+    return {**{k: res.get(k) for k in keep}, "recognized_pages": pages, "model": getattr(llm, "model", ""),
+            "note": "Предложение ИИ — проверьте поля перед регистрацией"}
+
+
 @router.post("/docs/{did}/ai")
 def ai(did: str, body: AiIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """ИИ предлагает — человек принимает. Ничего в документе не меняется, пока пользователь не нажмёт «Применить»."""

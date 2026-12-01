@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api";
 
 /** D-134: ИИ для писем (Yandex AI Studio). ИИ предлагает — человек принимает: документ меняется только кнопкой «Применить». */
-type Doc = { id: string; kind: string; status: string; body?: string; summary: string; letter_type: string; due_on: string | null; can_edit: boolean; confidential: boolean; category: string; counterparty?: string; sender_number?: string; sender_date?: string | null; subject?: string };
+type Doc = { id: string; kind: string; status: string; body?: string; summary: string; letter_type: string; due_on: string | null; can_edit: boolean; confidential: boolean; category: string; counterparty?: string; sender_number?: string; sender_date?: string | null; subject?: string; files?: { id: string; kind: string }[] };
 type Analyze = { summary: string; letter_type: string; due_on: string; due_quote?: string; requirements?: string[]; amounts?: string[]; dates?: string[]; refs?: string[]; suggested_role?: string; needs_reply?: boolean; recognized_text?: string; recognized_pages?: number; card?: Card };
 type Card = { counterparty?: string; sender_number?: string; sender_date?: string; subject?: string };
 const CARD: Record<keyof Card, string> = { counterparty: "Отправитель", sender_number: "Исх. №", sender_date: "от", subject: "Тема" };
@@ -20,7 +20,18 @@ export default function OfficeAi({ d, letterTypes, roles, onPatch }: { d: Doc; l
   const [chk, setChk] = useState<Check | null>(null);
   const [mode, setMode] = useState("business");
   const [lang, setLang] = useState("zh");
-  if (d.confidential || (d.kind === "order" && d.category === "hr")) return <div className="muted office-ai">ИИ: конфиденциальные документы и приказы по личному составу в ИИ не отправляются.</div>;
+  // D-233: приложили скан или оригинал входящего, а реквизитов отправителя ещё нет — разбираем сразу; заполняет человек кнопкой
+  const letterFiles = (d.files || []).filter((f) => f.kind === "scan" || f.kind === "original").length;
+  const seenFiles = useRef<{ id: string; n: number } | null>(null);
+  const blocked = d.confidential || (d.kind === "order" && d.category === "hr");
+  useEffect(() => {
+    const prev = seenFiles.current;
+    seenFiles.current = { id: d.id, n: letterFiles };
+    if (blocked || !prev || prev.id !== d.id || letterFiles <= prev.n) return;
+    if (d.kind === "in" && d.can_edit && !d.sender_number && !d.sender_date && !busy) run("analyze");
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [d.id, letterFiles]);
+  if (blocked) return <div className="muted office-ai">ИИ: конфиденциальные документы и приказы по личному составу в ИИ не отправляются.</div>;
   const run = async (action: string, extra: Record<string, unknown> = {}) => {
     setBusy(action); setErr(""); setAn(null); setDiff(null); setChk(null);
     try {
