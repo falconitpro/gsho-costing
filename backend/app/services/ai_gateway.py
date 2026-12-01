@@ -42,7 +42,7 @@ CLASSES = {1: "простые", 2: "обычные", 3: "сложные", 4: "о
 # Qwen3 235B и gpt-oss — 403. DeepSeek V3.2 с 28.05.2026 переадресуется Яндексом на DeepSeek V4 Flash.
 CLASS_MODELS = {1: "yandexgpt-lite/latest", 2: "yandexgpt/rc", 3: "deepseek-v32/latest"}
 # Модель задачи по умолчанию, если она отличается от модели класса (Канцелярия — из OFFICE_AI_MODEL*, см. default_model).
-TASK_MODELS = {"office_translate": "qwen3.6-35b-a3b/latest", "office_ocr": "qwen3.6-35b-a3b/latest"}
+TASK_MODELS = {"office_translate": "qwen3.6-35b-a3b/latest", "office_ocr": "qwen3.6-35b-a3b/latest", "legal_ocr": "qwen3.6-35b-a3b/latest"}
 
 # key: (название, класс, где используется, работает ли уже)
 TASKS: dict[str, tuple[str, int, str, bool]] = {
@@ -53,7 +53,8 @@ TASKS: dict[str, tuple[str, int, str, bool]] = {
     "office_check":     ("Проверка исходящего перед согласованием", 2, "Канцелярия", True),
     "office_translate": ("Перевод писем на английский и китайский", 3, "Канцелярия", True),
     "legal_review":     ("Оценка рисков договора со всех ролей", 3, "Юридический блок", True),
-    "legal_extract":    ("Распознавание договора и заполнение карточки", 1, "Юридический блок", False),
+    "legal_extract":    ("Распознавание договора и заполнение карточки", 3, "Юридический блок", True),
+    "legal_ocr":        ("Распознавание сканов договоров", 2, "Юридический блок", True),
     "tender_screen":    ("Отбор новых тендеров по направлениям", 1, "Тендеры", False),
     "briefing":         ("Утренняя сводка руководителя", 2, "Пульт ЗГД", False),
     "hr":               ("Кадровые документы и данные сотрудников", 4, "Персонал", False),
@@ -66,7 +67,8 @@ TASKS: dict[str, tuple[str, int, str, bool]] = {
 DEFAULT_PRICES: dict[str, Any] = {
     "yandexgpt": 0.80, "yandexgpt-lite": 0.20, "aliceai-llm": {"in": 0.50, "out": 1.20},
     "qwen3.6-35b-a3b": {"in": 0.20, "out": 0.30}, "qwen3-235b-a22b-fp8": 0.50,
-    "deepseek-v32": None, "deepseek-v4-flash": None,
+    # DeepSeek: с 28.05.2026 deepseek-v32 переадресуется на DeepSeek V4 Flash — тариф V4 Flash (aistudio.yandex.ru, 01.12.2026)
+    "deepseek-v32": {"in": 0.30, "out": 0.50}, "deepseek-v4-flash": {"in": 0.30, "out": 0.50},
 }
 
 DEFAULTS: dict[str, Any] = {
@@ -114,7 +116,9 @@ def _price(v: Any) -> Optional[dict]:
 def prices(cfg: dict) -> dict[str, Optional[dict]]:
     out = {k: _price(v) for k, v in DEFAULT_PRICES.items()}
     for k, v in (cfg.get("prices") or {}).items():
-        out[model_key(k)] = _price(v)
+        pv = _price(v)
+        if pv is not None or model_key(k) not in DEFAULT_PRICES:   # пустое поле не стирает тарифную цену
+            out[model_key(k)] = pv
     return out
 
 
@@ -292,7 +296,7 @@ class Metered(LLMAdapter):
 
     def vision(self, prompt: str, images: list, max_tokens: int = 6000):
         if not PROVIDERS.get(_prov_key(self.name), {}).get("ru", False):
-            raise AiBlocked("Сканы писем с личными данными распознаются только российскими моделями")
+            raise AiBlocked("Сканы с личными данными распознаются только российскими моделями")
         if not hasattr(self._inner, "vision"):
             raise AiBlocked("Модель задачи не умеет читать изображения")
         return self._call(self._inner.vision, prompt, images, max_tokens=max_tokens)
