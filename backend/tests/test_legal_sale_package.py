@@ -56,6 +56,30 @@ def _text(content: bytes) -> str:
     return "\n".join(parts)
 
 
+def _as_pdf(docx_bytes: bytes) -> bytes:
+    """DOCX → PDF с текстовым слоем (как «Сохранить как PDF»): строки по ~90 символов, с переносами внутри пунктов."""
+    import textwrap
+    import pymupdf
+    doc = Document(io.BytesIO(docx_bytes))
+    lines = []
+    for p in doc.paragraphs:
+        lines += textwrap.wrap(p.text, 90) if p.text.strip() else []
+    for t in doc.tables:
+        for row in t.rows:
+            for cell in row.cells:
+                lines += [x for x in cell.text.splitlines() if x.strip()]
+    pdf = pymupdf.open()
+    ttf = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    font = pymupdf.Font(fontfile=ttf) if os.path.isfile(ttf) else pymupdf.Font("cjk")   # встроенный шрифт PyMuPDF с кириллицей
+    for i in range(0, len(lines), 50):
+        page = pdf.new_page()
+        tw = pymupdf.TextWriter(page.rect)
+        for j, ln in enumerate(lines[i:i + 50]):
+            tw.append((40, 50 + j * 14), ln, font=font, fontsize=9)
+        tw.write_text(page)
+    return pdf.tobytes()
+
+
 def test_sale_package_flow():
     seed()
     with TestClient(app) as c:
@@ -95,7 +119,7 @@ def test_sale_package_flow():
         # без договора — предпросмотр с ошибкой; загрузка не-DOCX — 422
         pv0 = c.post(f"{base}/sale/preview", headers=H(MGR), json={}).json()
         assert not pv0["checks"]["ok"] and any("Не загружен договор" in e for e in pv0["checks"]["errors"])
-        assert c.post(f"{base}/sale/upload", headers=H(MGR), files={"file": ("scan.pdf", b"%PDF")}).status_code == 422
+        assert c.post(f"{base}/sale/upload", headers=H(MGR), files={"file": ("scan.exe", b"MZ")}).status_code == 422
         up = c.post(f"{base}/sale/upload", headers=H(MGR), files={"file": ("dogovor_zakazchika.docx", _client_contract())}).json()
         assert c.get(f"{base}/sale/options", headers=H(MGR)).json()["sources"][0]["id"] == up["id"]
 
@@ -112,6 +136,17 @@ def test_sale_package_flow():
         assert pv["ai"]["used"] is False
         assert any("2000" in f["our_text"] for f in pv["findings"] if f["rule"] == "WARRANTY") or True
         assert pv["context"]["items"][0]["designation"] and "unit_price" not in pv["context"]["items"][0]   # белый список: цен в контексте техспецификации нет
+
+        # D-233: тот же договор в PDF — текст извлекается один раз в «Текст договора из …», правила срабатывают так же
+        pdf = c.post(f"{base}/sale/upload", headers=H(MGR), files={"file": ("dogovor_zakazchika.pdf", _as_pdf(_client_contract()))}).json()
+        pv_pdf = c.post(f"{base}/sale/preview", headers=H(MGR), json={"source_attachment_id": pdf["id"], "own_bank_id": bk["id"], "use_ai": False}).json()
+        assert {"PAY-POSTPAY", "PRICE-FX", "PENALTY-CAP"} <= {f["rule"] for f in pv_pdf["findings"]}, pv_pdf.get("clauses")
+        assert pv_pdf["source"]["converted"]["method"] == "извлечён из PDF" and "Договор не в DOCX" in pv_pdf["checks"]["warnings"][0]
+        pv_pdf2 = c.post(f"{base}/sale/preview", headers=H(MGR), json={"source_attachment_id": pdf["id"], "own_bank_id": bk["id"], "use_ai": False}).json()
+        assert pv_pdf2["source"]["converted"]["cached"] is True
+        docs_now = c.get(f"/api/deals/{d['id']}/documents", headers=H(MGR)).json()["documents"]
+        assert sum(1 for x in docs_now if x["file_name"].startswith("Текст договора из")) == 1
+        assert all(not s_["file_name"].startswith("Текст договора из") for s_ in c.get(f"{base}/sale/options", headers=H(MGR)).json()["sources"])
 
         # формирование: подтверждаем преамбулу → пакет из трёх документов
         approved = [r["id"] for r in reps if r["confidence"] == "high"] + [kinds["preamble"]["id"]]

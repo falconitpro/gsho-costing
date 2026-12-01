@@ -157,6 +157,30 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
   useEffect(() => { api.get<{ id: string; number: string; client_name?: string }[]>("/api/deals").then(setDeals).catch(() => setDeals([])); }, []);
   const set = (k: string) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const isIn = kind === "in";
+  // D-233: выбрали скан входящего — ИИ сразу предлагает реквизиты; заполняются только пустые поля, регистрирует человек
+  const [pre, setPre] = useState<{ busy: boolean; msg: string; filled: string[] }>({ busy: false, msg: "", filled: [] });
+  const pickScan = async (file: File | null) => {
+    setScan(file);
+    if (!file || !isIn || !meta.ai.enabled) return;
+    setPre({ busy: true, msg: "", filled: [] });
+    try {
+      const r = await api.upload<{ summary?: string; letter_type?: string; due_on?: string; needs_reply?: boolean; recognized_pages?: number;
+        card?: { counterparty?: string; sender_number?: string; sender_date?: string; subject?: string } }>("/api/office/ai/prefill", file, {});
+      const prop: Record<string, string> = { ...(r.card || {}), summary: r.summary || "", due_on: r.due_on || "",
+        letter_type: r.letter_type && meta.letter_types[r.letter_type] ? r.letter_type : "" } as Record<string, string>;
+      const filled: string[] = [];
+      setF((cur) => {
+        const next = { ...cur };
+        for (const [k, v] of Object.entries(prop)) {
+          if (!v) continue;
+          if (k === "letter_type" ? cur.letter_type === "request" && v !== "request" : !cur[k]) { next[k] = v; filled.push(k); }
+        }
+        return next;
+      });
+      setPre({ busy: false, filled, msg: filled.length ? `ИИ заполнил${r.recognized_pages ? ` по скану (${r.recognized_pages} стр.)` : ""} — проверьте с письмом` : "ИИ не нашёл новых реквизитов" });
+    } catch (e) { setPre({ busy: false, filled: [], msg: e instanceof Error ? `ИИ: ${e.message}` : "ИИ не ответил" }); }
+  };
+  const aiMark = (k: string) => pre.filled.includes(k) ? " office-ai-filled" : "";
   const letter = isIn || kind === "out";
   const noReplyTypes = ["notice", "other"];
   const missing = [!f.subject.trim() && "тема", isIn && !f.channel && "источник поступления", isIn && !scan && "скан письма",
@@ -188,12 +212,12 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
         {letter && <label>{isIn ? "Источник поступления *" : "Как отправим"}<select value={f.channel} onChange={set("channel")} className={isIn && !f.channel ? "need" : ""}>
           <option value="">{isIn ? "выберите…" : "решим при отправке"}</option>{Object.entries(meta.channels).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>}
         {letter && f.channel && meta.channel_detail[f.channel] && <label>{meta.channel_detail[f.channel][0].toUpperCase() + meta.channel_detail[f.channel].slice(1)}<input value={f.tracking} onChange={set("tracking")} /></label>}
-        <label className="span2">Тема *<input value={f.subject} onChange={set("subject")} /></label>
-        {letter && <label>{isIn ? "Отправитель" : "Адресат"}<input value={f.counterparty} onChange={set("counterparty")} placeholder="организация" /></label>}
+        <label className={"span2" + aiMark("subject")}>Тема *<input value={f.subject} onChange={set("subject")} /></label>
+        {letter && <label className={aiMark("counterparty")}>{isIn ? "Отправитель" : "Адресат"}<input value={f.counterparty} onChange={set("counterparty")} placeholder="организация" /></label>}
         {letter && <label>Контакт<input value={f.contact} onChange={set("contact")} placeholder="ФИО, должность, телефон" /></label>}
         {kind === "out" && <label className="span2">Адрес / e-mail адресата<input value={f.address} onChange={set("address")} /></label>}
-        {isIn && <label>Исх. № отправителя<input value={f.sender_number} onChange={set("sender_number")} /></label>}
-        {isIn && <label>от<input type="date" value={f.sender_date} onChange={set("sender_date")} /></label>}
+        {isIn && <label className={aiMark("sender_number")}>Исх. № отправителя<input value={f.sender_number} onChange={set("sender_number")} /></label>}
+        {isIn && <label className={aiMark("sender_date")}>от<input type="date" value={f.sender_date} onChange={set("sender_date")} /></label>}
         {isIn && <label>Дата поступления<input type="date" value={f.received_on} onChange={set("received_on")} /></label>}
         {letter && <label>Листов / приложений<span className="row"><input type="number" min={0} value={f.pages} onChange={set("pages")} placeholder="листов" /><input type="number" min={0} value={f.attachments_count} onChange={set("attachments_count")} placeholder="прил." /></span></label>}
         <div className="span2 row">
@@ -201,7 +225,7 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
           <label className="row"><input type="checkbox" checked={flags.confidential} onChange={(e) => setFlags({ ...flags, confidential: e.target.checked })} /> конфиденциально (видят исполнители и Канцелярия)</label>
           {isIn && <label className="row"><input type="checkbox" checked={flags.needs_reply} onChange={(e) => setFlags({ ...flags, needs_reply: e.target.checked })} /> требует ответа</label>}
         </div>
-        {isIn && flags.needs_reply && <label>Срок ответа<input type="date" value={f.due_on} onChange={set("due_on")} />
+        {isIn && flags.needs_reply && <label className={aiMark("due_on")}>Срок ответа<input type="date" value={f.due_on} onChange={set("due_on")} />
           <span className="muted">{f.letter_type === "gov" ? "обязательно — из письма" : f.due_on ? "" : `по умолчанию: ${({ request: "2", claim: "5 (или по договору)", complaint: "5" } as Record<string, string>)[f.letter_type] ?? "—"} раб. дн.`}</span></label>}
         {isIn && <label>Дальше<select value={f.route} onChange={set("route")}>
           <option value="review">на рассмотрение руководителю</option><option value="exec">сразу исполнителю</option><option value="later">решу позже</option></select></label>}
@@ -211,11 +235,11 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
         {letter && <label>Сделка<select value={f.deal} onChange={set("deal")}><option value="">без сделки</option>{deals.map((d) => <option key={d.id} value={d.id}>{d.number}{d.client_name ? ` · ${d.client_name}` : ""}</option>)}</select></label>}
         {letter && f.deal && <label>Раздел сделки<select value={f.deal_section} onChange={set("deal_section")}>
           {Object.entries({ "": "Общее", sale: "Продажа", logistics: "Логистика", service: "Сервис", legal: "Договор и юр.", execution: "Исполнение", finance: "Финансы" }).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>}
-        <label className="span2">{isIn ? "Краткое содержание" : "Краткое содержание (для журнала)"}<textarea rows={2} value={f.summary} onChange={set("summary")} /></label>
+        <label className={"span2" + aiMark("summary")}>{isIn ? "Краткое содержание" : "Краткое содержание (для журнала)"}<textarea rows={2} value={f.summary} onChange={set("summary")} /></label>
         {!isIn && <label className="span2">Текст документа<textarea rows={6} value={f.body} onChange={set("body")} placeholder="Бланк юр. лица подставится, когда будут загружены шаблоны" /></label>}
         <label className="span2">Комментарий делопроизводителя<input value={f.note} onChange={set("note")} placeholder="например: оригинал в папке «Претензии 2026», конверт сохранён" /></label>
-        <label>{isIn ? "Скан письма *" : "Файл проекта"}<input type="file" onChange={(e) => setScan(e.target.files?.[0] || null)} />
-          {isIn && <span className="muted">скан бумажного письма или исходный файл (PDF, письмо .eml)</span>}</label>
+        <label>{isIn ? "Скан письма *" : "Файл проекта"}<input type="file" onChange={(e) => pickScan(e.target.files?.[0] || null)} />
+          {isIn && <span className="muted">{pre.busy ? "ИИ читает письмо…" : pre.msg || "скан бумажного письма или исходный файл (PDF, письмо .eml)" + (meta.ai.enabled ? " — ИИ сразу предложит реквизиты" : "")}</span>}</label>
         <label>Приложения<input type="file" multiple onChange={(e) => setExtra(Array.from(e.target.files || []))} /></label>
       </div>
       <div className="row">
