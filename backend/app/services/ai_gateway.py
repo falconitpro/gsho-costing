@@ -86,6 +86,8 @@ DEFAULT_PRICES: dict[str, Any] = {
     "deepseek-v32": {"in": 0.30, "out": 0.50}, "deepseek-v4-flash": {"in": 0.30, "out": 0.50},
     # Kimi K3 (platform.kimi.ai, сентябрь 2026): $3 вход / $15 выход за 1 млн токенов; пересчёт ≈80 ₽/$ — уточнить по счёту
     "kimi-k3": {"in": 0.24, "out": 1.20},
+    # D-237: Vision OCR (печатный текст) — $0,00108 за страницу ≈ 0,11 ₽ с НДС; учёт: 1 «токен» = 1 страница, цена — за 1000 страниц
+    "vision-ocr": {"in": 110.0, "out": 0.0},
 }
 
 DEFAULTS: dict[str, Any] = {
@@ -96,7 +98,16 @@ DEFAULTS: dict[str, Any] = {
     "month_budget_rub": 10000,   # бюджет месяца; при достижении — ИИ останавливается до 1-го числа
     "mask": "foreign",           # foreign — личные данные метками только для зарубежных провайдеров; always — всегда
     "assistant_on": False,       # ИИ в помощнике CRM (переформулирование ответа и общий режим)
+    "ocr_engine": "auto",        # D-237: сканы — auto (Vision OCR, если подключён, иначе модель задачи) | vision | llm
 }
+OCR_TASKS = ("office_ocr", "legal_ocr")
+
+
+def ocr_engine(cfg: dict) -> str:
+    """Чем распознаются сканы: vision — Yandex Vision OCR (постранично, при неудаче страницы — модель задачи); llm — модель задачи."""
+    from ..adapters import vision_ocr
+    e = cfg.get("ocr_engine", "auto")
+    return "vision" if e in ("auto", "vision") and vision_ocr.configured() else "llm"
 
 
 class AiBlocked(LLMNotConfigured):
@@ -315,6 +326,37 @@ class Metered(LLMAdapter):
         return r
 
     def vision(self, prompt: str, images: list, max_tokens: int = 6000):
+        if self._task in OCR_TASKS and ocr_engine(config(self._db)) == "vision":
+            return self._vision_ocr(prompt, images, max_tokens)
+        return self._llm_vision(prompt, images, max_tokens)
+
+    def _vision_ocr(self, prompt: str, images: list, max_tokens: int):
+        """D-237: страницы — Yandex Vision OCR; страница, которую сервис не прочитал (ошибка или почти пусто), — модель задачи."""
+        from ..adapters import vision_ocr
+        from ..adapters.llm import LLMResult
+        cfg = guard(self._db, self._user, self._task)
+        texts: list[str] = []
+        fallback = 0
+        for mime, data in images:
+            started, text = time.monotonic(), ""
+            try:
+                text = vision_ocr.recognize(data, mime)
+                record(self._db, self._user, self._task, "yandex", "vision-ocr", {"prompt_tokens": 1, "completion_tokens": 0}, True,
+                       int((time.monotonic() - started) * 1000), cfg=cfg)
+            except vision_ocr.VisionOcrError as e:
+                record(self._db, self._user, self._task, "yandex", "vision-ocr", None, False, int((time.monotonic() - started) * 1000), type(e).__name__, cfg)
+            if len(text.strip()) < 20:
+                try:
+                    text = self._llm_vision(prompt, [(mime, data)], max_tokens).text or ""
+                    fallback += 1
+                except AiBlocked:
+                    pass
+            texts.append(text.strip())
+        res = LLMResult("\n\n".join(t for t in texts if t), "yandex", "vision-ocr" + (f"+{self.model}" if fallback else ""), {})
+        self._last_usage = {}
+        return res
+
+    def _llm_vision(self, prompt: str, images: list, max_tokens: int = 6000):
         if not PROVIDERS.get(_prov_key(self.name), {}).get("ru", False):
             raise AiBlocked("Сканы с личными данными распознаются только российскими моделями")
         if not hasattr(self._inner, "vision"):
