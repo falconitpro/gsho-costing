@@ -27,7 +27,8 @@ export default function AssistantDrawer({ open, onClose }: { open: boolean; onCl
   const [notice, setNotice] = useState(() => { try { return !localStorage.getItem(NOTICE_KEY); } catch { return true; } });
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { if (open && !st) api.get<Status>("/api/assistant/status").then(setSt).catch((e) => setErr(e instanceof ApiError ? e.message : "Помощник недоступен")); }, [open, st]);
+  // D-231: состояние ИИ перечитывается при каждом открытии — включение в «Настройки → ИИ» видно без перезагрузки страницы
+  useEffect(() => { if (open) api.get<Status>("/api/assistant/status").then(setSt).catch((e) => setErr(e instanceof ApiError ? e.message : "Помощник недоступен")); }, [open]);
   useEffect(() => { if (open) setTimeout(() => inputRef.current?.focus(), 50); }, [open]);
   useEffect(() => { listRef.current?.scrollTo({ top: listRef.current.scrollHeight }); }, [msgs, busy]);
   useEffect(() => {
