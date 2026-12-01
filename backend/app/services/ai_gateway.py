@@ -67,7 +67,8 @@ TASKS: dict[str, tuple[str, int, str, bool]] = {
 DEFAULT_PRICES: dict[str, Any] = {
     "yandexgpt": 0.80, "yandexgpt-lite": 0.20, "aliceai-llm": {"in": 0.50, "out": 1.20},
     "qwen3.6-35b-a3b": {"in": 0.20, "out": 0.30}, "qwen3-235b-a22b-fp8": 0.50,
-    "deepseek-v32": None, "deepseek-v4-flash": None,
+    # DeepSeek: с 28.05.2026 deepseek-v32 переадресуется на DeepSeek V4 Flash — тариф V4 Flash (aistudio.yandex.ru, 01.12.2026)
+    "deepseek-v32": {"in": 0.30, "out": 0.50}, "deepseek-v4-flash": {"in": 0.30, "out": 0.50},
 }
 
 DEFAULTS: dict[str, Any] = {
@@ -115,7 +116,9 @@ def _price(v: Any) -> Optional[dict]:
 def prices(cfg: dict) -> dict[str, Optional[dict]]:
     out = {k: _price(v) for k, v in DEFAULT_PRICES.items()}
     for k, v in (cfg.get("prices") or {}).items():
-        out[model_key(k)] = _price(v)
+        pv = _price(v)
+        if pv is not None or model_key(k) not in DEFAULT_PRICES:   # пустое поле не стирает тарифную цену
+            out[model_key(k)] = pv
     return out
 
 

@@ -119,3 +119,10 @@ def test_letter_card_fields():
     assert c == {"counterparty": "ООО «Северная руда»", "sender_number": "112/4", "sender_date": "2026-11-03", "subject": "Запрос КП"}
     c = _card({"counterparty": "АО «Выдумка»", "sender_number": "999", "sender_date": "2026-11-04"}, text)
     assert "counterparty" not in c and "sender_number" not in c and "sender_date" not in c
+
+
+def test_deepseek_price_default():
+    from app.services import ai_gateway as gw
+    p = gw.prices({"prices": {"deepseek-v32": None, "qwen3.6-35b-a3b": {"in": 0.25, "out": 0.35}}})
+    assert p["deepseek-v32"] == {"in": 0.30, "out": 0.50} and p["deepseek-v4-flash"] == {"in": 0.30, "out": 0.50}
+    assert p["qwen3.6-35b-a3b"] == {"in": 0.25, "out": 0.35}
