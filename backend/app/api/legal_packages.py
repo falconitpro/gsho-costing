@@ -569,6 +569,18 @@ def test_ai(db: Session = Depends(get_db), user: CurrentUser = Depends(get_curre
         return {"ok": False, "message": f"Ошибка провайдера: {str(e)[:600]}"}
 
 
+def _ai_state(db: Session, ai: dict) -> dict:
+    """D-231: что покажет мастер договора — фактический провайдер и модель из «Настройки → ИИ» (задача «Оценка рисков договора»)."""
+    from ..services import ai_gateway as gw
+    if ai.get("provider") == "none":
+        return {"provider": "none", "model": "", "configured": False, "title": "ИИ выключен в «Юридический блок → Правила»"}
+    cfg = gw.config(db)
+    r = gw.route(cfg, "legal_review")
+    ok = gw.configured(r["provider"]) and not cfg.get("stopped")
+    return {"provider": r["provider"], "model": gw.model_key(r["model"]), "configured": ok,
+            "title": gw.PROVIDERS.get(r["provider"], {}).get("title", "ИИ") + ("" if not cfg.get("stopped") else " — остановлен в «Настройки → ИИ»")}
+
+
 def _llm_for(db: Session, use_ai: bool, user_id: str | None = None):
     if not use_ai:
         return None
@@ -642,7 +654,7 @@ def sale_options(deal_id: str, db: Session = Depends(get_db), user: CurrentUser 
                  for t in db.scalars(select(Template).where(Template.kind.in_(("disagreements_protocol", "tech_spec_client")), Template.is_active.is_(True), Template.is_example.is_(False))).all()]
     ai = settings.get(db, "legal_ai") or {}
     return {"sources": sources, "own_entity": {"id": ent.id, "name": ent.name} if ent else None, "own_profiles": own, "client_profiles": client_profiles, "templates": templates,
-            "doc_titles": sale.SALE_TITLES, "ai": {"provider": ai.get("provider", "yandexgpt"), "model": ai.get("model", ""), "configured": configured_providers().get(ai.get("provider", "yandexgpt"), False), "title": PROVIDERS.get(ai.get("provider", "yandexgpt"), "")},
+            "doc_titles": sale.SALE_TITLES, "ai": _ai_state(db, ai),
             "can_build": (user.has(Role.LAWYER, Role.CD, Role.GD) or (user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id))) and deal.status in LEGAL_STATUSES,
             "brand_company": deal.kp_brand == "company", "variant": {"id": deal.won_variant_id}, "deal_version": {"id": deal.approved_version_id},
             "frameworks": _frameworks(db, deal.client_id, "income")}

@@ -91,7 +91,7 @@ def test_sale_package_flow():
         c.post(f"/api/legal/banks/{bk['id']}/verify", headers=H(FD))
 
         opts = c.get(f"{base}/sale/options", headers=H(MGR)).json()
-        assert opts["sources"] == [] and opts["own_entity"] and opts["can_build"] and opts["ai"]["provider"] == "yandexgpt"
+        assert opts["sources"] == [] and opts["own_entity"] and opts["can_build"] and opts["ai"]["provider"] == "yandex"   # D-231: фактический провайдер из шлюза ИИ
         # без договора — предпросмотр с ошибкой; загрузка не-DOCX — 422
         pv0 = c.post(f"{base}/sale/preview", headers=H(MGR), json={}).json()
         assert not pv0["checks"]["ok"] and any("Не загружен договор" in e for e in pv0["checks"]["errors"])
