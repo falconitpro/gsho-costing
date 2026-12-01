@@ -54,7 +54,9 @@ CLASSES = {1: "простые", 2: "обычные", 3: "сложные", 4: "о
 # Qwen3 235B и gpt-oss — 403. DeepSeek V3.2 с 28.05.2026 переадресуется Яндексом на DeepSeek V4 Flash.
 CLASS_MODELS = {1: "yandexgpt-lite/latest", 2: "yandexgpt/rc", 3: "deepseek-v32/latest"}
 # Модель задачи по умолчанию, если она отличается от модели класса (Канцелярия — из OFFICE_AI_MODEL*, см. default_model).
-TASK_MODELS = {"office_translate": "qwen3.6-35b-a3b/latest", "office_ocr": "qwen3.6-35b-a3b/latest", "legal_ocr": "qwen3.6-35b-a3b/latest"}
+# D-236: провайдер задачи по умолчанию, если он подключён (ключ на сервере); иначе — Yandex AI Studio
+TASK_PROVIDERS = {"office_translate_zh": "kimi"}
+TASK_MODELS = {"office_translate": "qwen3.6-35b-a3b/latest", "office_translate_zh": "qwen3.6-35b-a3b/latest", "office_ocr": "qwen3.6-35b-a3b/latest", "legal_ocr": "qwen3.6-35b-a3b/latest"}
 
 # key: (название, класс, где используется, работает ли уже)
 TASKS: dict[str, tuple[str, int, str, bool]] = {
@@ -63,7 +65,8 @@ TASKS: dict[str, tuple[str, int, str, bool]] = {
     "office_ocr":       ("Распознавание сканов и фото писем", 2, "Канцелярия", True),
     "office_edit":      ("Правка стиля документа", 2, "Канцелярия", True),
     "office_check":     ("Проверка исходящего перед согласованием", 2, "Канцелярия", True),
-    "office_translate": ("Перевод писем на английский и китайский", 3, "Канцелярия", True),
+    "office_translate": ("Перевод писем на английский", 3, "Канцелярия", True),
+    "office_translate_zh": ("Перевод писем на китайский", 3, "Канцелярия", True),   # D-236: по умолчанию Kimi, если подключена
     "legal_review":     ("Оценка рисков договора со всех ролей", 3, "Юридический блок", True),
     "legal_extract":    ("Распознавание договора и заполнение карточки", 3, "Юридический блок", True),
     "legal_ocr":        ("Распознавание сканов договоров", 2, "Юридический блок", True),
@@ -147,7 +150,7 @@ def default_model(task: str) -> str:
     import os
     if task in ("office_analyze", "office_edit", "office_check"):
         return os.environ.get("OFFICE_AI_MODEL") or "yandexgpt/rc"
-    if task == "office_translate":
+    if task in ("office_translate", "office_translate_zh"):
         return os.environ.get("OFFICE_AI_MODEL_TRANSLATE") or TASK_MODELS[task]
     t = TASKS.get(task)
     return TASK_MODELS.get(task) or (CLASS_MODELS.get(t[1], "") if t else "")
@@ -164,6 +167,9 @@ def route(cfg: dict, task: str) -> dict:
     if isinstance(r, dict) and (r.get("model") or r.get("provider")):
         prov = r.get("provider") if r.get("provider") in PROVIDERS else "yandex"
         return {"provider": prov, "model": (r.get("model") or "").strip() or provider_model(prov) or default_model(task), "custom": True}
+    dp = TASK_PROVIDERS.get(task)
+    if dp and configured(dp):                     # D-236: китайский — Kimi, когда её ключ задан на сервере
+        return {"provider": dp, "model": provider_model(dp) or default_model(task), "custom": False}
     return {"provider": "yandex", "model": default_model(task), "custom": False}
 
 

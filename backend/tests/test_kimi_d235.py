@@ -57,3 +57,28 @@ def test_kimi_route_body_mask_price(client, monkeypatch):  # noqa: F811
     assert r["ok"] and r["provider"] == "kimi" and r["model"] == "kimi-k3"
     assert client.post("/api/ai/test?provider=evil", headers=H(GD)).status_code == 422
     _reset(client)
+
+
+def test_zh_translate_defaults_to_kimi(client, monkeypatch):  # noqa: F811
+    """D-236: перевод на китайский — своя задача; по умолчанию Kimi, если её ключ задан, иначе Qwen3.6; английский — Qwen3.6."""
+    from app.adapters.llm import LLMProviderError, _raise_for
+    from app.services import ai_gateway as gw
+    _reset(client)
+    monkeypatch.delenv("LLM_KIMI_API_KEY", raising=False)
+    assert gw.route({}, "office_translate_zh") == {"provider": "yandex", "model": "qwen3.6-35b-a3b/latest", "custom": False}
+    monkeypatch.setenv("LLM_KIMI_API_KEY", "sk-test")
+    assert gw.route({}, "office_translate_zh") == {"provider": "kimi", "model": "kimi-k3", "custom": False}
+    assert gw.route({}, "office_translate")["provider"] == "yandex"
+    # явный выбор владельца важнее значения по умолчанию
+    assert gw.route({"routing": {"office_translate_zh": {"provider": "yandex"}}}, "office_translate_zh")["provider"] == "yandex"
+    t = {x["key"]: x for x in _ok(client.get("/api/ai/settings", headers=H(GD)))["tasks"]}
+    assert t["office_translate_zh"]["provider"] == "kimi" and t["office_translate_zh"]["masked"] is True
+
+    class R:
+        status_code = 429
+        text = '{"error": {"message": "Your account is suspended due to insufficient balance"}}'
+
+        def json(self):
+            return {"error": {"message": "Your account is suspended due to insufficient balance"}}
+    with pytest.raises(LLMProviderError, match="пополните баланс"):
+        _raise_for(R(), "Kimi", "")

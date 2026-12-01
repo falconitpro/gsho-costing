@@ -67,6 +67,8 @@ def _raise_for(r, name: str, hint_403: str = "") -> None:
         msg = (r.text or "")[:300]
     hint = {401: "ключ не принят — проверьте значение ключа", 403: hint_403 or "у ключа нет доступа к модели", 404: "модель не найдена — проверьте имя модели",
             429: "превышена квота или частота запросов"}.get(r.status_code, "")
+    if r.status_code in (402, 429) and re.search(r"balance|insufficient|余额|quota_exceeded|billing", msg, re.I):   # D-236: Kimi при пустом счёте отвечает 429
+        hint = "на счёте провайдера закончились деньги — пополните баланс в его кабинете"
     raise LLMProviderError(f"{name}: HTTP {r.status_code}" + (f" — {msg}" if msg else "") + (f". Что проверить: {hint}" if hint else ""))
 
 
