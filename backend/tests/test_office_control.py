@@ -117,6 +117,13 @@ def test_office_ai_mocked(client, monkeypatch):
     assert r["letter_type"] == "claim" and r["due_on"] == "2026-12-05"
     assert r["amounts"] == ["1 250 000 руб."]                     # выдуманная сумма отброшена
     assert seen["model"] == "gpt://b1gtest/yandexgpt/rc"
+    # D-233: регистрация — реквизиты из файла до регистрации; номер и дата — только если есть в тексте
+    answers["analyze"] = answers["analyze"][:-1] + ', "card": {"counterparty": "АО «Рудник»", "sender_number": "45-П", "sender_date": "2026-02-01", "subject": "Замена ковша"}}'
+    eml = ("Subject: Претензия\nFrom: ruda@example.com\nContent-Type: text/plain; charset=utf-8\n\nАО «Рудник». Исх. 45-П от 01.02.2026. " + letter).encode()
+    pf = _ok(client.post("/api/office/ai/prefill", headers=H(CLERK), files={"file": ("pretenziya.eml", eml, "message/rfc822")}))
+    assert pf["card"] == {"counterparty": "АО «Рудник»", "sender_number": "45-П", "sender_date": "2026-02-01", "subject": "Замена ковша"}
+    assert pf["letter_type"] == "claim" and pf["due_on"] == "2026-12-05" and pf["recognized_pages"] == 0
+    assert client.post("/api/office/ai/prefill", headers=H(MGR), files={"file": ("x.eml", eml, "message/rfc822")}).status_code == 403
     # правка: потерянные числа — предупреждение
     o = _ok(client.post("/api/office/docs", headers=H(CLERK), json={"entity_id": ru["id"], "kind": "out", "subject": "Ответ", "body": letter}), 201)
     e = _ok(client.post(f"/api/office/docs/{o['id']}/ai", headers=H(CLERK), json={"action": "edit", "mode": "softer"}))

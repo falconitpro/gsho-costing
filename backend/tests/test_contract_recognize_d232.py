@@ -126,3 +126,29 @@ def test_deepseek_price_default():
     p = gw.prices({"prices": {"deepseek-v32": None, "qwen3.6-35b-a3b": {"in": 0.25, "out": 0.35}}})
     assert p["deepseek-v32"] == {"in": 0.30, "out": 0.50} and p["deepseek-v4-flash"] == {"in": 0.30, "out": 0.50}
     assert p["qwen3.6-35b-a3b"] == {"in": 0.25, "out": 0.35}
+
+
+def test_scan_to_docx_and_reflow(tmp_path):
+    """D-233: скан договора → OCR (подменён) → абзацы по пунктам → DOCX; правила видят пункты."""
+    from PIL import Image
+    from app.services import legal_source as ls
+    from app.services.legal_rules import parse_clauses
+    png = tmp_path / "scan.png"
+    Image.new("RGB", (800, 1100), "white").save(png)
+    ocr_text = ("ДОГОВОР ПОСТАВКИ № 7\n1. ПРЕДМЕТ ДОГОВОРА\n1.1. Поставщик обязуется поставить оборудо-\nвание, указанное в Спецификации,\n"
+                "а Покупатель — принять и оплатить его.\nСтр. 1 из 2\n4.1. Оплата производится в течение 60 дней\nпосле поставки.\n")
+    seen = {}
+
+    def fake_ocr(imgs):
+        seen["pages"] = len(imgs)
+        return ocr_text * 3
+    info = ls.to_docx(str(png), str(tmp_path / "out.docx"), fake_ocr)
+    assert info["method"] == "ocr" and seen["pages"] == 1
+    cl = {c.no: c.text for c in parse_clauses(info["path"])}
+    assert "оборудование, указанное в Спецификации, а Покупатель — принять и оплатить его." in cl["1.1"]
+    assert cl["4.1"].endswith("в течение 60 дней после поставки.")
+    try:
+        ls.to_docx(str(png), str(tmp_path / "x.docx"), None)
+        raise AssertionError("скан без ИИ должен давать понятную ошибку")
+    except ValueError as e:
+        assert "нужен ИИ" in str(e)

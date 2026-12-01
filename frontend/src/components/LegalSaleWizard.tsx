@@ -72,9 +72,9 @@ export default function LegalSaleWizard({ dealId, onBuilt, onMsg }: { dealId: st
     <div className="card" style={{ borderColor: "var(--accent)" }}>
       <h3 style={{ marginTop: 0 }}>Договор заказчика: рабочая копия + протокол разногласий + техническая спецификация</h3>
       <div className="grid cols-3">
-        <label className="f">1. Договор заказчика (DOCX)
+        <label className="f">1. Договор заказчика (DOCX, PDF или скан)
           <select value={src} onChange={(e) => { setSrc(e.target.value); setPv(null); }}><option value="">— выберите загруженный —</option>{opt.sources.map((s) => <option key={s.id} value={s.id}>{s.file_name} · {fmtDate(s.uploaded_at)}</option>)}</select>
-          <div className="row" style={{ marginTop: 4, gap: 6 }}><input type="file" accept=".docx" onChange={(e) => setFile(e.target.files?.[0] || null)} style={{ fontSize: 12 }} /><button className="btn ghost" style={{ padding: "3px 10px", fontSize: 12 }} disabled={!file || busy === "upload"} onClick={upload}>Загрузить</button></div></label>
+          <div className="row" style={{ marginTop: 4, gap: 6 }}><input type="file" accept=".docx,.pdf,.jpg,.jpeg,.png,.tif,.tiff" onChange={(e) => setFile(e.target.files?.[0] || null)} style={{ fontSize: 12 }} /><button className="btn ghost" style={{ padding: "3px 10px", fontSize: 12 }} disabled={!file || busy === "upload"} onClick={upload}>Загрузить</button></div></label>
         <label className="f">2. Продавец — {opt.own_entity?.name || "компания РФ"}
           <select value={ownProfile} onChange={(e) => { setOwnProfile(e.target.value); const p = opt.own_profiles.find((x) => x.id === e.target.value); setOwnBank(p?.banks?.[0]?.id || ""); setPv(null); }}>{opt.own_profiles.map((p) => <option key={p.id} value={p.id}>{p.title}{p.is_default ? " (по умолчанию)" : ""} · {p.check_status === "checked" ? "проверен" : "не проверен"}</option>)}</select>
           <select style={{ marginTop: 4 }} value={ownBank} onChange={(e) => { setOwnBank(e.target.value); setPv(null); }}><option value="">— банковский профиль (RUB) —</option>{(prof?.banks || []).map((b) => <option key={b.id} value={b.id}>{b.title} · {b.currency} · {b.bank_name} …{b.account.slice(-4)}{b.verified ? " ✓" : " (не подтверждён)"}</option>)}</select></label>

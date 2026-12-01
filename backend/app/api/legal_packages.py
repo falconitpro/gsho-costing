@@ -517,7 +517,7 @@ def package_status(pid: str, body: StatusIn, db: Session = Depends(get_db), user
 from ..services import legal_sale as sale  # noqa: E402
 from ..services import legal_rules as rules  # noqa: E402
 from ..services import settings_service as settings  # noqa: E402
-from ..adapters.llm import PROVIDERS, DEFAULT_MODELS, configured_providers, yandex_key_source, LLMNotConfigured  # noqa: E402
+from ..adapters.llm import PROVIDERS, DEFAULT_MODELS, configured_providers, yandex_key_source, LLMNotConfigured, LLMProviderError  # noqa: E402
 
 
 class AiSettingsIn(BaseModel):
@@ -623,14 +623,68 @@ def _sale_templates(db: Session, override: dict[str, Optional[str]]) -> dict[str
     return out
 
 
-def _source_path(db: Session, deal: Deal, att_id: str) -> tuple[str, str, Attachment]:
+def _source_path(db: Session, deal: Deal, att_id: str, user_id: str | None = None) -> tuple[str, str, Attachment, dict]:
+    """Договор заказчика → локальный DOCX. PDF и сканы (D-233): текст один раз переводится в DOCX «Текст договора из …»
+    (вложение в папке 08, исходник не меняется); повторный разбор берёт готовый текст, без повторного распознавания."""
+    from ..services import legal_source as ls
     att = db.get(Attachment, att_id) if att_id else None
-    if att is None or att.deal_id != deal.id or not att.file_name.lower().endswith(".docx"):
-        raise HTTPException(404, "Договор заказчика (DOCX) не найден среди документов сделки")
+    if att is None or att.deal_id != deal.id or not ls.is_source(att.file_name):
+        raise HTTPException(404, "Договор заказчика (DOCX, PDF или скан) не найден среди документов сделки")
     d = tempfile.mkdtemp()
+    conv: dict = {}
+    if ls.needs_conversion(att.file_name):
+        mark = f"[src:{att.id}]"
+        ready = db.scalars(select(Attachment).where(Attachment.deal_id == deal.id, Attachment.entity == "deal_doc", Attachment.comment.contains(mark))
+                           .order_by(Attachment.uploaded_at.desc())).first()
+        local = os.path.join(d, "text.docx")
+        if ready is not None:
+            adapters.storage().download(ready.storage_path, local)
+            conv = {"method": (ready.comment or "").split("·")[0].strip(), "file_name": ready.file_name, "cached": True}
+        else:
+            src = os.path.join(d, att.file_name)
+            adapters.storage().download(att.storage_path, src)
+            ocr = None
+            try:
+                from ..services import ai_gateway as gw
+                ocr = ls.ocr_with(gw.llm_for(db, user_id, "legal_ocr"))
+            except LLMNotConfigured:
+                ocr = None
+            try:
+                info = ls.to_docx(src, local, ocr)
+            except LLMNotConfigured as e:
+                shutil.rmtree(d, ignore_errors=True)
+                raise HTTPException(409, f"Скан распознаётся ИИ, а ИИ недоступен: {e}")
+            except ValueError as e:
+                shutil.rmtree(d, ignore_errors=True)
+                raise HTTPException(422, str(e))
+            except LLMProviderError as e:
+                shutil.rmtree(d, ignore_errors=True)
+                raise HTTPException(502, f"Модель не распознала скан: {e}")
+            stem = os.path.splitext(att.file_name)[0]
+            name = f"Текст договора из {stem}.docx".replace("/", "-")
+            ensure_folders(db, deal)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+            stored = adapters.storage().upload(local, deal.storage_folder, "08_legal", f"{os.path.splitext(name)[0]} [{stamp}].docx")
+            how = "распознан со скана ИИ" if info["method"] == "ocr" else "извлечён из PDF"
+            db.add(Attachment(deal_id=deal.id, folder="08_legal", entity="deal_doc", entity_id=deal.id, category="client_other",
+                              comment=f"{how} · {info['pages'] or ''} {mark} — сверить с оригиналом «{att.file_name}»".replace("·  ", "· "),
+                              file_name=name, storage_path=stored.path, storage_url=stored.url, sha256=stored.sha256, size=stored.size, uploaded_by=user_id))
+            db.flush()
+            conv = {"method": how, "file_name": name, "cached": False, "pages": info["pages"]}
+        return local, d, att, conv
     local = os.path.join(d, att.file_name)
     adapters.storage().download(att.storage_path, local)
-    return local, d, att
+    return local, d, att, conv
+
+
+def ls_is_source(name: str) -> bool:
+    from ..services.legal_source import is_source
+    return is_source(name)
+
+
+def _conv_warning(conv: dict) -> str:
+    return (f"Договор не в DOCX: текст {conv['method']} («{conv['file_name']}», папка 08). Рабочая копия собрана из этого текста — "
+            "сверьте номера пунктов и суммы с оригиналом; форматирование исходника не сохраняется") if conv else ""
 
 
 @router.get("/deals/{deal_id}/legal/sale/options")
@@ -639,7 +693,7 @@ def sale_options(deal_id: str, db: Session = Depends(get_db), user: CurrentUser 
     deal = _deal(db, deal_id, user)
     sources = [{"id": a.id, "file_name": a.file_name, "uploaded_at": a.uploaded_at, "category": a.category, "comment": a.comment}
                for a in db.scalars(select(Attachment).where(Attachment.deal_id == deal.id, Attachment.entity == "deal_doc", Attachment.category.in_(("contract_form", "client_other"))).order_by(Attachment.uploaded_at.desc())).all()
-               if a.file_name.lower().endswith(".docx")]
+               if ls_is_source(a.file_name) and "[src:" not in (a.comment or "")]
     ent = next((e for e in db.scalars(select(LegalEntity).where(LegalEntity.is_active.is_(True))).all() if e.sells_to_clients), None)
     own = []
     if ent:
@@ -665,8 +719,9 @@ def sale_upload(deal_id: str, file: UploadFile = File(...), comment: str = Form(
     """Загрузка договора заказчика (DOCX): исходник сохраняется в «08 Документы клиента и юридические» неизменным (категория «Типовая форма договора клиента»)."""
     from .documents import _save
     deal = _deal(db, deal_id, user)
-    if not (file.filename or "").lower().endswith(".docx"):
-        raise HTTPException(422, "Договор заказчика нужен в формате DOCX (PDF и сканы система не разбирает)")
+    from ..services import legal_source as ls
+    if not ls.is_source(file.filename or ""):
+        raise HTTPException(422, "Договор заказчика: DOCX, PDF, скан или фото (JPG, PNG, TIFF)")
     att = _save(db, deal, user, file, "contract_form", comment or "договор заказчика для юридического пакета")
     db.commit()
     return {"id": att.id, "file_name": att.file_name}
@@ -683,9 +738,10 @@ def sale_preview(deal_id: str, body: SaleChoiceIn, db: Session = Depends(get_db)
         raise HTTPException(409, str(e))
     templates = _sale_templates(db, body.templates)
     has_source = bool(body.source_attachment_id)
+    conv: dict = {}
     out: dict = {"context": {k: v for k, v in ctx.items() if k not in ("rule_ctx",)}, "templates": {k: ({"id": t.id, "title": t.title, "version": t.version} if t else None) for k, t in templates.items()}}
     if has_source:
-        local, d, att = _source_path(db, deal, body.source_attachment_id)
+        local, d, att, conv = _source_path(db, deal, body.source_attachment_id, user.id)
         try:
             from ..services.legal_client_contract import plan_replacements, replacements_payload
             reps, stats = plan_replacements(local, ctx["seller"])
@@ -699,6 +755,9 @@ def sale_preview(deal_id: str, body: SaleChoiceIn, db: Session = Depends(get_db)
                     "clauses": [{"no": c.no, "section": c.section, "text": c.text[:300]} for c in clauses], "findings": rules.findings_payload(findings),
                     "ai": {"used": bool(ai_f), "warning": ai_warn, "count": len(ai_f)}})
     checks = sale.check_sale(ctx, has_source, templates)
+    if has_source and conv:
+        checks["warnings"].insert(0, _conv_warning(conv))
+        out["source"]["converted"] = conv
     if has_source and not out.get("clauses"):
         checks["warnings"].append("В договоре не найдены нумерованные пункты — анализ правил не сработал, протокол будет пустым")
     if has_source and out.get("replacement_stats", {}).get("high", 0) == 0:
@@ -725,7 +784,9 @@ def sale_build(deal_id: str, body: SaleChoiceIn, db: Session = Depends(get_db), 
     checks = sale.check_sale(ctx, bool(body.source_attachment_id), templates)
     if checks["errors"]:
         raise HTTPException(422, {"message": "Пакет не сформирован — есть блокирующие ошибки", "errors": checks["errors"], "warnings": checks["warnings"]})
-    local, d, att = _source_path(db, deal, body.source_attachment_id)
+    local, d, att, conv = _source_path(db, deal, body.source_attachment_id, user.id)
+    if conv:
+        checks["warnings"].insert(0, _conv_warning(conv))
     prev = db.scalars(select(LegalPackage).where(LegalPackage.deal_id == deal.id, LegalPackage.kind == "sale").order_by(LegalPackage.version_no.desc())).all()
     version_no = (prev[0].version_no + 1) if prev else 1
     try:
