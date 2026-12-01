@@ -4,7 +4,6 @@ import { toneOf } from "../colors";
 import { lbl, PRIORITY, ROLE } from "../labels";
 import { Link } from "react-router-dom";
 import { api, fmtDate } from "../api";
-import { useNewUiFlag } from "../uiMode";
 import { readSeen, writeSeen } from "../seen";
 
 type Col = { title: string; kind?: string; deals: { id: string; number: string; client: string; priority: string; overdue: boolean; status_detail?: string; tasks: { title: string; role: string; due: string; overdue: boolean }[];
@@ -14,7 +13,6 @@ const PARTS_TONE: Record<string, string> = { parts_request: "draft", parts_calc:
 export default function BoardPage() {
   const [cols, setCols] = useState<Record<string, Col>>({});
   const [err, setErr] = useState("");
-  const nv = useNewUiFlag();
   const [stage, setStage] = useState("");
   // прямой адрес /board у роли без доступа: вместо необработанной ошибки — пояснение и переход к реестру (права не меняются)
   const [prevStage] = useState(() => readSeen<Record<string, string>>("board") || {});   // D-225: этап сделки при прошлом визите
@@ -34,7 +32,7 @@ export default function BoardPage() {
   const shown = order.filter((k) => cols[k] && (type !== "" || !k.startsWith("parts_") || cols[k].deals.length > 0));
   // телефон в новом виде: одна колонка, этап выбирается списком; по умолчанию — первый этап со сделками
   const cur = shown.includes(stage) ? stage : (shown.find((k) => cols[k].deals.length > 0) || shown[0] || "");
-  const colStyle = (k: string) => { const [bg, fg] = toneOf(PARTS_TONE[k] || k); return nv ? { borderTopColor: fg } : { background: bg }; };
+  const colStyle = (k: string) => { const [, fg] = toneOf(PARTS_TONE[k] || k); return { borderTopColor: fg }; };
   if (err) return (
     <>
       <Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "Доска сделок" }]} />
@@ -51,7 +49,7 @@ export default function BoardPage() {
       <div className="page-head"><h1>Доска сделок</h1>
         <div className="tabs board-type" style={{ margin: 0 }}>{([["", "Все"], ["gsho", `ГШО · ${nGsho}`], ["parts", `Запчасти · ${nParts}`]] as const).map(([k, t]) => <button key={k} className={type === k ? "active" : ""} onClick={() => pick(k)}>{t}</button>)}</div>
       </div>
-      {nv && (() => {
+      {(() => {
         const total = shown.reduce((n, k) => n + cols[k].deals.length, 0);
         const late = shown.reduce((n, k) => n + cols[k].deals.filter((d) => d.overdue).length, 0);
         return (
@@ -64,21 +62,21 @@ export default function BoardPage() {
               </select></label>
           </div>);
       })()}
-      <div className={"board" + (nv ? " nv-board" : "")}>
+      <div className="board nv-board">
         {shown.map((k) => (
           <div className={"col" + (k === cur ? " cur" : "")} key={k} style={colStyle(k)}>
-            <h3 style={nv ? undefined : { color: toneOf(PARTS_TONE[k] || k)[1] }}>{cols[k].title} {nv ? <span className="board-n">{cols[k].deals.length}</span> : <span className="muted">({cols[k].deals.length})</span>}</h3>
-            {nv && cols[k].deals.length === 0 && <div className="board-empty">Сделок нет</div>}
+            <h3>{cols[k].title} {<span className="board-n">{cols[k].deals.length}</span>}</h3>
+            {cols[k].deals.length === 0 && <div className="board-empty">Сделок нет</div>}
             {cols[k].deals.map((d) => (
-              <div key={d.id} className={"deal" + (d.overdue ? " overdue" : "") + (nv && prevStage[d.id] && prevStage[d.id] !== k ? " moved" : "")}>
-                {nv && prevStage[d.id] && prevStage[d.id] !== k && cols[prevStage[d.id]] && <div className="board-moved">перешла с этапа «{cols[prevStage[d.id]].title}»</div>}
-                <Link to={d.url || `/deals/${d.id}`}><b>{d.number}</b></Link> {(!nv || d.priority !== "normal") && <span className={"badge" + (nv && d.priority !== "normal" ? " warn" : "")}>{lbl(PRIORITY, d.priority)}</span>}
-                {nv && d.overdue && <span className="badge bad">просрочено</span>}
+              <div key={d.id} className={"deal" + (d.overdue ? " overdue" : "") + (prevStage[d.id] && prevStage[d.id] !== k ? " moved" : "")}>
+                {prevStage[d.id] && prevStage[d.id] !== k && cols[prevStage[d.id]] && <div className="board-moved">перешла с этапа «{cols[prevStage[d.id]].title}»</div>}
+                <Link to={d.url || `/deals/${d.id}`}><b>{d.number}</b></Link> {(d.priority !== "normal") && <span className={"badge" + (d.priority !== "normal" ? " warn" : "")}>{lbl(PRIORITY, d.priority)}</span>}
+                {d.overdue && <span className="badge bad">просрочено</span>}
                 {d.status_detail && d.status_detail.includes("·") && <div className="muted" style={{ fontSize: 12 }}>{d.status_detail.split("·")[1].trim()}</div>}
                 {(d.related || 0) > 0 && <span className="badge" title={`одна группа заявок по запросу клиента ${d.group_number}`} style={{ marginLeft: 4 }}>запрос {d.group_number}: +{d.related}</span>}
                 <div className="muted">{d.client}</div>
-                {(nv ? d.tasks.slice(0, 2) : d.tasks).map((t, i) => <div key={i} className={nv ? "board-task" + (t.overdue ? " bad" : "") : undefined} style={nv ? undefined : { fontSize: 12 }}>• {t.title} — {lbl(ROLE, t.role)}, до {fmtDate(t.due)}{t.overdue ? (nv ? " · просрочено" : " ⚠") : ""}</div>)}
-                {nv && d.tasks.length > 2 && <Link className="board-more" to={d.url || `/deals/${d.id}`}>ещё {d.tasks.length - 2} {d.tasks.length - 2 === 1 ? "задача" : d.tasks.length - 2 < 5 ? "задачи" : "задач"} →</Link>}
+                {(d.tasks.slice(0, 2)).map((t, i) => <div key={i} className={"board-task" + (t.overdue ? " bad" : "")}>• {t.title} — {lbl(ROLE, t.role)}, до {fmtDate(t.due)}{t.overdue ? (" · просрочено") : ""}</div>)}
+                {d.tasks.length > 2 && <Link className="board-more" to={d.url || `/deals/${d.id}`}>ещё {d.tasks.length - 2} {d.tasks.length - 2 === 1 ? "задача" : d.tasks.length - 2 < 5 ? "задачи" : "задач"} →</Link>}
               </div>
             ))}
           </div>

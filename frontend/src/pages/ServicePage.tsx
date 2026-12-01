@@ -5,7 +5,6 @@ import { Crumbs, useQueryParam } from "../components/Levels";
 import { askConfirm, askPrompt } from "../components/Dialogs";
 import { Empty, ErrorState, Loading } from "../components/States";
 import { can, type Me } from "../types";
-import { setNewUi, useNewUiFlag } from "../uiMode";
 import { useUnsaved } from "../unsaved";
 import { notifySaved } from "../toast";
 
@@ -48,15 +47,10 @@ const ACTION_BTN: [string, string][] = [["start", "Начать"], ["hold", "П�
   ["reopen", "Вернуть в работу"], ["close", "Закрыть с подписью клиента"], ["cancel", "Отменить наряд"]];
 
 export default function ServicePage({ me }: { me: Me }) {
-  const nv = useNewUiFlag();
   const [tab, setTab] = useQueryParam("tab");
   const engOnly = me.roles.length > 0 && me.roles.every((r) => r.code === "engineer");
   const showReq = !engOnly && can(me, "service_orders");
   const showRefs = can(me, "service_refs");
-  if (!nv) return (
-    <div><Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "Сервис" }]} />
-      <Empty title="Раздел «Сервис» — в новом виде интерфейса" hint="Наряды, обращения и справочники сервиса открываются только в новом виде."
-        action={<button className="btn" onClick={() => setNewUi(true)}>Включить новый вид</button>} /></div>);
   if (!can(me, "service_orders")) return <div><h1>Сервис</h1><Empty title="Нет доступа к сервису" hint="Доступ выдаёт ЗГД в «Уровнях доступа»: группа «Сервис: обращения и наряды»." /></div>;
   const cur = tab === "requests" && showReq ? "requests" : tab === "refs" && showRefs ? "refs" : tab === "plan" && showReq ? "plan" : tab === "permits" ? "permits" : "orders";
   return (

@@ -36,7 +36,7 @@ BROWSER = os.environ.get("BROWSER_EXECUTABLE") or None
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else os.environ.get("ACCEPT_OUT", "artifacts/acceptance"))
 RUN_ID = os.environ.get("RUN_ID") or dt.datetime.now().strftime("%m%d-%H%M%S")
 RETRY = os.environ.get("ACCEPT_RETRY", "1") == "1"
-UI = os.environ.get("ACCEPT_UI", "classic")      # classic — прежний вид, new — «Новый вид» (D-159, переключатель)
+UI = os.environ.get("ACCEPT_UI", "new")      # D-234: прежнего вида нет — только «Новый вид»
 TAG = f"[приёмка {RUN_ID}]"
 
 MGR, CD, FD, LOG, LAW, ADM, SVC = ("manager@example.com", "cd@example.com", "fd@example.com", "logist@example.com", "lawyer@example.com",

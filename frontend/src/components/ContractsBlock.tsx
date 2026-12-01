@@ -9,7 +9,6 @@ import { askConfirm } from "./Dialogs";
 import { ErrorState, Loading } from "./States";
 import MobileFilters from "./MobileFilters";
 import { useTableLabels } from "./useTableLabels";
-import { isNewUi, useNewUiFlag } from "../uiMode";
 import { useUnsaved } from "../unsaved";
 
 // Реестр договоров (юридический блок, этап 1): договоры с клиентами, поставщиками, подрядчиками и прочие.
@@ -57,9 +56,8 @@ const ACTION: Record<string, string> = { created: "создан", edited: "из�
 export default function ContractsBlock({ dealId, compact }: { dealId?: string; compact?: boolean }) {
   const [reg, setReg] = useState<Registry | null>(null);
   const [cat, setCat] = useState<Catalog | null>(null);
-  const nv = useNewUiFlag();
   const tblRef = useRef<HTMLTableElement>(null);
-  useTableLabels(tblRef, nv);
+  useTableLabels(tblRef, true);
   const qs = new URLSearchParams(window.location.search);
   // flag — отметка из сводки (ссылки «Хвосты» ЗГД и обзора юр. блока, D-150): без скана, с просрочкой, истекают, без условий оплаты
   const [f, setF] = useState({ q: "", status: "", direction: "", kind: "", flag: dealId ? "" : qs.get("flag") || "" });
@@ -101,7 +99,7 @@ export default function ContractsBlock({ dealId, compact }: { dealId?: string; c
       {msg && <div className="alert error" style={{ marginTop: 8 }}>{msg}</div>}
       {colsEl}
       <div style={{ overflowX: "auto" }}>
-        <table ref={tblRef} className={"table" + (nv ? " nv-cards" : "")} style={{ marginTop: 8, fontSize: 13 }}>
+        <table ref={tblRef} className="table nv-cards" style={{ marginTop: 8, fontSize: 13 }}>
           <thead><tr><th>Номер</th><th>Вид</th><th>Контрагент</th>{allC && !compact && <th>Компания</th>}{allC && <th className="num">Сумма</th>}<th>Условия оплаты</th><th>Подписан</th><th>Статус</th></tr></thead>
           <tbody>
             {reg.items.length === 0 && <tr><td colSpan={8} className="muted">Договоров нет — нажмите «+ Договор». Проекты договоров сделки появляются и при формировании юридического пакета.</td></tr>}
@@ -190,7 +188,6 @@ function ContractCard({ id, cat, onClose, onOpen }: { id: string; cat: Catalog; 
     .then((x) => { setC(x); setDraft({}); setErr([]); setInfo(fix ? "Исправление сохранено — записано в историю" : "Сохранено"); if (fix) { setFix(false); setFixReason(""); } }).catch(fail);
   const status = (to: string) => api.post<Full>(`/api/legal/contracts/${id}/status`, { status: to, comment: reason }).then((x) => { setC({ ...c, ...x }); setReason(""); setErr([]); setInfo(`Статус: ${x.status_title}`); }).catch(fail);
   const act = (path: string, body: object = {}) => api.post<Full>(`/api/legal/contracts/${id}/${path}`, body).then((x) => { setC(x); setDraft({}); setReason(""); setErr([]); setInfo(`Статус: ${x.status_title}`); }).catch(fail);
-  const newUi = isNewUi();
   const inRoute = ["legal_review", "approval", "approved", "signing"].includes(c.status);
   const pull = () => api.post<Full>(`/api/legal/contracts/${id}/pull-terms`).then((x) => { setC(x); setDraft({}); setInfo("Цена и условия оплаты перенесены из расчёта сделки"); }).catch(fail);
   const tabs: [Tab, string][] = [["main", "Основное"], ["pay", "Оплата"], ["perf", "Сроки и неустойки"], ...(c.obligations ? [["exec", "Исполнение"] as [Tab, string]] : []), ["files", c.package ? `Документы (${c.files.length} + пакет)` : `Документы (${c.files.length})`], ["history", "История"]];
@@ -229,7 +226,7 @@ function ContractCard({ id, cat, onClose, onOpen }: { id: string; cat: Catalog; 
         </div>}
         <RouteStrip c={c} />
 
-        {tab === "main" && newUi && !ro && !c.locked && <ContractRecognize id={id} files={c.files} onApply={(p, n) => { set(p as Partial<Full>); setInfo(`Перенесено полей: ${n}. Проверьте вкладки «Основное», «Оплата», «Сроки и неустойки» и нажмите «Сохранить»`); }} />}
+        {tab === "main" && !ro && !c.locked && <ContractRecognize id={id} files={c.files} onApply={(p, n) => { set(p as Partial<Full>); setInfo(`Перенесено полей: ${n}. Проверьте вкладки «Основное», «Оплата», «Сроки и неустойки» и нажмите «Сохранить»`); }} />}
         {tab === "main" && (
           <div className="poa-cols">
             <Section title="Стороны">

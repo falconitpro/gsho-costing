@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { useNewUiFlag } from "../uiMode";
 import { useTableLabels } from "./useTableLabels";
 import { Loading } from "./States";
 import { api, fmtDate, fmtRub } from "../api";
@@ -181,12 +180,11 @@ export default function PartsCatalog({ me, openId }: { me: Me; openId?: string }
   const [showImport, setShowImport] = useState(false);
   const seesPurchase = can(me, "factory_price_history");
   // «Новый вид» (D-169): список и карточка рядом, группы — метками, наличие — понятной меткой, карточка — разделы с навигацией
-  const nv = useNewUiFlag();
   const [loaded, setLoaded] = useState(false);
   const [snap, setSnap] = useState("");                       // сохранённое состояние карточки — для «есть несохранённые изменения»
   const [models, setModels] = useState<{ id: string; title: string }[]>([]);
   const tblRef = useRef<HTMLTableElement>(null);
-  useTableLabels(tblRef, nv);
+  useTableLabels(tblRef, true);
 
   const load = (p = page) => {
     const qs = new URLSearchParams({ q, group, status, in_stock: String(inStock), limit: String(PAGE), offset: String(p * PAGE) });
@@ -203,23 +201,22 @@ export default function PartsCatalog({ me, openId }: { me: Me; openId?: string }
   useEffect(() => { const t = setTimeout(() => { setPage(0); load(0); }, 300); return () => clearTimeout(t); }, [q, group, status, inStock, belowMin]);
   useEffect(() => { if (openId) open(openId); }, [openId]);
   useEffect(() => {      // новый вид: модели каталога ГШО для применимости (выбор из списка, а не текстом)
-    if (!nv) return;
     api.get<{ factory: string; types: { machine_type: string; models: { id: string; model: string; trademark?: string }[] }[] }[]>("/api/catalog/tree")
       .then((t) => setModels(t.flatMap((f) => f.types.flatMap((ty) => ty.models.map((m) => ({ id: m.id, title: `${ty.machine_type} ${m.trademark ? m.trademark + " " : ""}${m.model}` }))))))
       .catch(() => setModels([]));
-  }, [nv]);
+  }, []);
   useEffect(() => {      // Esc закрывает карточку (новый вид)
-    if (!nv || !cur) return;
+    if (!cur) return;
     const f = (e: KeyboardEvent) => { if (e.key === "Escape" && !(e.target as HTMLElement)?.closest?.("input,textarea,select")) setCur(null); };
     window.addEventListener("keydown", f);
     return () => window.removeEventListener("keydown", f);
-  }, [nv, cur]);
+  }, [cur]);
 
   async function open(id: string) {
     const p = await api.get<Part>(`/api/parts/catalog/${id}`);
     const c = { ...EMPTY, ...p, names: p.names || {} };
     setCur(c); setSnap(JSON.stringify(c)); setDups([]); setMsg("");
-    if (nv) { const u = new URL(window.location.href); u.searchParams.set("s", "parts"); u.searchParams.set("part", id); window.history.replaceState(window.history.state, "", u); }
+    const u = new URL(window.location.href); u.searchParams.set("s", "parts"); u.searchParams.set("part", id); window.history.replaceState(window.history.state, "", u);
   }
   async function save(force = false) {
     if (!cur) return;
@@ -245,36 +242,6 @@ export default function PartsCatalog({ me, openId }: { me: Me; openId?: string }
     <label className="f">{label}<input type="number" value={(cur?.[key] as number | null) ?? ""} disabled={!edit} onChange={(e) => set({ [key]: n(e.target.value) } as Partial<Part>)} /></label>);
   const curSel = (key: keyof Part) => (
     <select value={String(cur?.[key] || "EUR")} disabled={!edit} onChange={(e) => set({ [key]: e.target.value } as Partial<Part>)}>{CUR.map((c) => <option key={c}>{c}</option>)}</select>);
-
-  const listEl = (
-      <div className="card">
-        <div className="row" style={{ flexWrap: "wrap" }}>
-          <input style={{ minWidth: 280 }} placeholder="артикул, наименование, OEM или номер поставщика" value={q} onChange={(e) => setQ(e.target.value)} />
-          <select value={group} onChange={(e) => setGroup(e.target.value)}><option value="">все группы</option>{meta?.groups.map((g) => <option key={g}>{g}</option>)}</select>
-          <select value={status} onChange={(e) => setStatus(e.target.value)}><option value="active">активные</option><option value="archive">архив</option><option value="">все</option></select>
-          <label className="row"><input type="checkbox" checked={inStock} onChange={(e) => setInStock(e.target.checked)} /> только в наличии</label>
-          <div className="push" style={{ marginLeft: "auto" }}>
-            {meta?.can_import && <button className="btn ghost" onClick={() => setShowImport(!showImport)}>Перенос из МойСклад</button>}
-            {edit && <button className="btn add" onClick={() => { setCur({ ...EMPTY }); setSnap(""); setDups([]); setMsg(""); }}>Запчасть</button>}
-          </div>
-        </div>
-        {showImport && <ImportPanel warehouses={warehouses} onDone={() => { load(); api.get<Meta>("/api/parts/meta/catalog").then(setMeta); api.get<typeof warehouses>("/api/parts/warehouses").then(setWarehouses); }} />}
-        <table style={{ marginTop: 8 }}>
-          <thead><tr><th>Артикул</th><th>Наименование</th><th>Группа</th><th>Производитель / OEM</th><th className="num">Остаток</th><th className="num">Цена продажи</th></tr></thead>
-          <tbody>{list.items.map((r) => (
-            <tr key={r.id} style={{ cursor: "pointer", background: cur?.id === r.id ? "var(--accent-soft)" : undefined, opacity: r.status === "archive" ? 0.5 : 1 }} onClick={() => open(r.id)}>
-              <td><b>{r.article}</b></td><td>{r.name_ru}{r.has_client_prices && <span className="badge" style={{ marginLeft: 4 }}>договорная цена</span>}</td><td>{r.part_group}</td>
-              <td>{[r.manufacturer, r.oem_number].filter(Boolean).join(" · ")}</td><td className="num">{r.stock_total ? `${r.stock_total} ${r.unit}` : "—"}</td>
-              <td className="num">{r.sale_price ? `${fmtRub(r.sale_price, 2)} ${r.sale_currency}` : "—"}</td></tr>))}
-            {list.items.length === 0 && <tr><td colSpan={6} className="muted">Ничего не найдено</td></tr>}</tbody>
-        </table>
-        <div className="row" style={{ marginTop: 6 }}>
-          <span className="muted">{list.total ? `${page * PAGE + 1}–${Math.min((page + 1) * PAGE, list.total)} из ${list.total}` : ""}</span>
-          <button className="btn ghost" disabled={page === 0} onClick={() => { setPage(page - 1); load(page - 1); }}>назад</button>
-          <button className="btn ghost" disabled={(page + 1) * PAGE >= list.total} onClick={() => { setPage(page + 1); load(page + 1); }}>вперёд</button>
-        </div>
-      </div>
-  );
   const cardEl = cur ? (
         <div className="card">
           <h2 style={{ marginTop: 0 }}>{cur.id ? `${cur.article} — ${cur.name_ru}` : "Новая запчасть"} {cur.source === "moysklad" && <span className="badge">из МойСклад</span>}</h2>
@@ -282,8 +249,8 @@ export default function PartsCatalog({ me, openId }: { me: Me; openId?: string }
             <div className="alert info">Похожие карточки: {dups.map((d) => <a key={d.id} href="#" style={{ marginRight: 8 }} onClick={(e) => { e.preventDefault(); open(d.id); }}>{d.article} {d.name_ru}{d.manufacturer && ` (${d.manufacturer})`}</a>)}
               <button className="btn ghost" onClick={() => save(true)}>всё равно сохранить новую</button></div>)}
 
-          {nv && cur.id && <PartSummary cur={cur} />}
-          {nv && <nav className="pc-secnav" aria-label="Разделы карточки">{SECTIONS.map(([id, t]) => <a key={id} href={`#${id}`} onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>{t}</a>)}</nav>}
+          {cur.id && <PartSummary cur={cur} />}
+          {<nav className="pc-secnav" aria-label="Разделы карточки">{SECTIONS.map(([id, t]) => <a key={id} href={`#${id}`} onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>{t}</a>)}</nav>}
           <h3 id="pc-main">Основное</h3>
           <div className="grid cols-3">
             {txt("Артикул (основной номер) *", "article")}{txt("Наименование *", "name_ru")}{txt("Единица измерения *", "unit", "шт")}
@@ -299,11 +266,11 @@ export default function PartsCatalog({ me, openId }: { me: Me; openId?: string }
           <div className="grid cols-3">{txt("Производитель", "manufacturer")}{txt("Артикул производителя (OEM)", "oem_number")}</div>
           {cur.cross_refs.map((c, i) => (
             <div key={i} className="row" style={{ marginBottom: 4 }}>
-              <select value={c.kind} disabled={!edit} onChange={(e) => set({ cross_refs: cur.cross_refs.map((x, j) => (j === i ? { ...x, kind: e.target.value } : x)) })}>{Object.entries(meta?.cross_kinds || {}).filter(([k]) => nv || !NEW_CROSS.includes(k) || k === c.kind).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select>
+              <select value={c.kind} disabled={!edit} onChange={(e) => set({ cross_refs: cur.cross_refs.map((x, j) => (j === i ? { ...x, kind: e.target.value } : x)) })}>{Object.entries(meta?.cross_kinds || {}).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select>
               <input placeholder="номер" value={c.number} disabled={!edit} onChange={(e) => set({ cross_refs: cur.cross_refs.map((x, j) => (j === i ? { ...x, number: e.target.value } : x)) })} />
               {c.kind === "supplier" ? <select value={c.supplier_id || ""} disabled={!edit} onChange={(e) => set({ cross_refs: cur.cross_refs.map((x, j) => (j === i ? { ...x, supplier_id: e.target.value || null } : x)) })}><option value="">— поставщик —</option>{suppliers.map((s) => <option key={s.id} value={s.id}>{s.short_name || s.name}</option>)}</select>
                 : <input placeholder={c.kind === "machine_maker" ? "завод машины" : c.kind === "oem" ? "производитель детали" : "производитель аналога"} value={c.manufacturer} disabled={!edit} onChange={(e) => set({ cross_refs: cur.cross_refs.map((x, j) => (j === i ? { ...x, manufacturer: e.target.value } : x)) })} />}
-              {nv && NEW_CROSS.includes(c.kind) && c.id && <span className={`badge ${{ confirmed: "ok", probable: "info", unverified: "warn", not_applicable: "bad" }[c.status || "unverified"] || ""}`}>
+              {NEW_CROSS.includes(c.kind) && c.id && <span className={`badge ${{ confirmed: "ok", probable: "info", unverified: "warn", not_applicable: "bad" }[c.status || "unverified"] || ""}`}>
                 {{ confirmed: "подтверждено", probable: "вероятно", unverified: "не подтверждено", not_applicable: "не подходит", replaced: "заменена" }[c.status || "unverified"]}{c.source === "import" ? " · импорт" : c.source === "ai" ? " · ИИ" : ""}</span>}
               {edit && <button className="btn ghost" onClick={() => set({ cross_refs: cur.cross_refs.filter((_, j) => j !== i) })}>удалить</button>}
             </div>))}
@@ -311,18 +278,17 @@ export default function PartsCatalog({ me, openId }: { me: Me; openId?: string }
 
           <h3 id="pc-appl">Применимость</h3>
           {cur.applicability.map((a, i) => (
-            <div key={a.id || i} className={nv ? "pc-appl" : "row"} style={nv ? undefined : { marginBottom: 4 }}>
-              {nv && <ApplStatus a={a} edit={edit} onChange={(patch) => set({ applicability: cur.applicability.map((x, j) => (j === i ? { ...x, ...patch } : x)) })} />}
+            <div key={a.id || i} className={"pc-appl"}>
+              {<ApplStatus a={a} edit={edit} onChange={(patch) => set({ applicability: cur.applicability.map((x, j) => (j === i ? { ...x, ...patch } : x)) })} />}
               {a.model_title ? <span className="badge">{a.model_title}</span> : a.equipment_model_id ? <span className="badge">{models.find((m) => m.id === a.equipment_model_id)?.title || "модель каталога"}</span> : <>
                 <input placeholder="производитель машины" value={a.other_manufacturer} disabled={!edit} onChange={(e) => set({ applicability: cur.applicability.map((x, j) => (j === i ? { ...x, other_manufacturer: e.target.value } : x)) })} />
                 <input placeholder="модель" value={a.other_model} disabled={!edit} onChange={(e) => set({ applicability: cur.applicability.map((x, j) => (j === i ? { ...x, other_model: e.target.value } : x)) })} /></>}
-              {nv ? <AsmPick a={a} edit={edit} onChange={(patch) => set({ applicability: cur.applicability.map((x, j) => (j === i ? { ...x, ...patch } : x)) })} />
-                : <input placeholder="узел / агрегат" value={a.assembly} disabled={!edit} onChange={(e) => set({ applicability: cur.applicability.map((x, j) => (j === i ? { ...x, assembly: e.target.value } : x)) })} />}
+              {<AsmPick a={a} edit={edit} onChange={(patch) => set({ applicability: cur.applicability.map((x, j) => (j === i ? { ...x, ...patch } : x)) })} />}
               {edit && <button className="btn ghost" onClick={() => set({ applicability: cur.applicability.filter((_, j) => j !== i) })}>удалить</button>}
             </div>))}
-          {edit && nv && models.length > 0 && <select className="pc-addmodel" value="" aria-label="Добавить модель из каталога ГШО" onChange={(e) => { if (e.target.value) set({ applicability: [...cur.applicability, { equipment_model_id: e.target.value, other_manufacturer: "", other_model: "", assembly: "" }] }); }}>
+          {edit && models.length > 0 && <select className="pc-addmodel" value="" aria-label="Добавить модель из каталога ГШО" onChange={(e) => { if (e.target.value) set({ applicability: [...cur.applicability, { equipment_model_id: e.target.value, other_manufacturer: "", other_model: "", assembly: "" }] }); }}>
             <option value="">+ модель из каталога ГШО…</option>{models.filter((m) => !cur.applicability.some((a) => a.equipment_model_id === m.id)).map((m) => <option key={m.id} value={m.id}>{m.title}</option>)}</select>}
-          {edit && <button className="btn add" onClick={() => set({ applicability: [...cur.applicability, { equipment_model_id: null, other_manufacturer: "", other_model: "", assembly: "" }] })}>{nv ? "Модель другого производителя" : "Модель машины"}</button>}
+          {edit && <button className="btn add" onClick={() => set({ applicability: [...cur.applicability, { equipment_model_id: null, other_manufacturer: "", other_model: "", assembly: "" }] })}>{"Модель другого производителя"}</button>}
 
           <h3 id="pc-buy">Закупка</h3>
           <div className="grid cols-3">
@@ -385,11 +351,11 @@ export default function PartsCatalog({ me, openId }: { me: Me; openId?: string }
             {txt("Спецификация, №", "spec_no")}{txt("Доп. соглашение, №", "addendum_no")}
           </div>
 
-          {nv && cur.id && <><h3 id="pc-docs">Документы детали</h3><PartDocs id={cur.id} /></>}
-          {nv && cur.id && <><h3 id="pc-hist">История</h3><PartHistory id={cur.id} /></>}
+          {cur.id && <><h3 id="pc-docs">Документы детали</h3><PartDocs id={cur.id} /></>}
+          {cur.id && <><h3 id="pc-hist">История</h3><PartHistory id={cur.id} /></>}
 
-          <div className={"row pc-footrow" + (nv ? " pc-foot" : "")}>
-            {nv && edit && <span className={"pc-dirty" + (JSON.stringify(cur) !== snap ? " on" : "")}>{!cur.id ? "новая карточка — не сохранена" : JSON.stringify(cur) !== snap ? "есть несохранённые изменения" : "изменений нет"}</span>}
+          <div className="row pc-footrow pc-foot">
+            {edit && <span className={"pc-dirty" + (JSON.stringify(cur) !== snap ? " on" : "")}>{!cur.id ? "новая карточка — не сохранена" : JSON.stringify(cur) !== snap ? "есть несохранённые изменения" : "изменений нет"}</span>}
             {edit && <button className="btn" onClick={() => save(false)} disabled={!cur.article || !cur.name_ru || !cur.unit.trim()}>Сохранить карточку</button>}
             <button className="btn ghost" onClick={() => setCur(null)}>закрыть</button>
           </div>
@@ -444,7 +410,7 @@ export default function PartsCatalog({ me, openId }: { me: Me; openId?: string }
         <button className="btn ghost" disabled={(page + 1) * PAGE >= list.total} onClick={() => { setPage(page + 1); load(page + 1); }}>вперёд →</button>
       </div>}
     </div>);
-  if (nv) return (
+  return (
     <>
       {msg && <div className="alert info">{msg}</div>}
       <div className={"pc-shell" + (cur ? " with-card" : "")}>
@@ -454,13 +420,6 @@ export default function PartsCatalog({ me, openId }: { me: Me; openId?: string }
           {cardEl}</aside>}
       </div>
     </>);
-  return (
-    <>
-      {msg && <div className="alert info">{msg}</div>}
-      {listEl}
-      {cardEl}
-    </>
-  );
 }
 
 type ImportRes = { report: { rows: number; duplicate_articles?: string[]; clients?: string[]; warehouses?: string[]; filled?: Record<string, number>; no_article?: number };

@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, fmtDate } from "../api";
 import type { Me } from "../types";
-import { useNewUiFlag } from "../uiMode";
 import MachineArt, { machineKind } from "./MachineArt";
 
 // Парк машин клиентов: машины из сделок ГШО и других производителей, наработка, ТО-комплекты, напоминания и заявка на комплект (ТЗ запчастей, раздел 9).
@@ -42,13 +41,12 @@ export default function PartsFleet({ me, fixedClient }: { me: Me; fixedClient?: 
   const [cur, setCur] = useState<Machine | null>(null);
   const [form, setForm] = useState<typeof EMPTY | null>(null);
   const [msg, setMsg] = useState("");
-  const nu = useNewUiFlag();
   const gshoType: Record<string, string> = Object.fromEntries(models.gsho.map((x) => [x.id, x.machine_type || ""]));   // D-223: силуэт по типу модели ГШО
   const [sites, setSites] = useState<SiteRef[] | null>(null);   // null — справочник недоступен: остаётся текстовое поле
   useEffect(() => {
-    if (!nu || !form?.client_id) { setSites(null); return; }
+    if (!form?.client_id) { setSites(null); return; }
     api.get<{ items: SiteRef[] }>(`/api/clients/sites?client_id=${form.client_id}`).then((r) => setSites(r.items)).catch(() => setSites(null));
-  }, [nu, form?.client_id]);
+  }, [form?.client_id]);
   const load = () => {
     api.get<Machine[]>(`/api/parts/fleet/machines?client_id=${clientId}&q=${encodeURIComponent(q)}${soon ? "&due_days=30" : ""}`).then(setList).catch((e) => setMsg((e as Error).message));
     api.get<Reminder[]>("/api/parts/fleet/reminders").then((rs) => setRem(fixedClient ? rs.filter((r) => r.machine.client_id === fixedClient) : rs)).catch(() => setRem([]));
@@ -70,7 +68,7 @@ export default function PartsFleet({ me, fixedClient }: { me: Me; fixedClient?: 
     const body = { ...rest, equipment_model_id: form.equipment_model_id || null, commissioned_on: form.commissioned_on || null,
       hours_per_day: form.hours_per_day ? Number(form.hours_per_day.replace(",", ".")) : null, active: true,
       // прежний вид присылает только текст «Место работы», как раньше
-      ...(nu ? { origin, warranty_until: warranty_until || null, ...(sites ? { site_id: site_id || null } : {}) } : {}) };
+      ...({ origin, warranty_until: warranty_until || null, ...(sites ? { site_id: site_id || null } : {}) }) };
     act(() => (editingId ? api.put<Machine>(`/api/parts/fleet/machines/${editingId}`, body) : api.post<Machine>("/api/parts/fleet/machines", body)), "Сохранено")
       .then((m) => { if (m) setForm(null); });
   }
@@ -107,9 +105,9 @@ export default function PartsFleet({ me, fixedClient }: { me: Me; fixedClient?: 
           <thead><tr><th>Клиент</th><th>Машина</th><th>Зав. №</th><th>Место</th><th className="num">Наработка, м·ч</th><th className="num">м·ч/день</th><th>Следующее ТО</th></tr></thead>
           <tbody>{list.map((m) => (
             <tr key={m.id} style={{ cursor: "pointer", background: cur?.id === m.id ? "var(--accent-soft)" : undefined }} onClick={() => open(m.id)}>
-              <td>{m.client_name}{nu && fixedClient && m.client_roles && m.client_roles.length > 0 && !m.client_is_main && <div className="muted cs-note">{m.client_roles.join(", ").toLowerCase()} · главный — {m.client_name}</div>}</td>{(() => { const mt = gshoType[m.equipment_model_id || ""]; const name = <>{m.manufacturer} {m.model}{m.deal_number && <div className="muted" style={{ fontSize: 11 }}>сделка {m.deal_number}</div>}</>;
-                return <td>{nu && machineKind(mt) ? <div className="fleet-model"><MachineArt type={mt} width={56} /><div>{name}</div></div> : name}</td>; })()}
-              <td>{m.serial || <span className="muted">—</span>}</td><td>{nu ? m.site_name ?? m.site : m.site}</td><td className="num">{m.forecast.hours_now ?? "—"}</td><td className="num">{m.forecast.per_day ?? "—"}</td>
+              <td>{m.client_name}{fixedClient && m.client_roles && m.client_roles.length > 0 && !m.client_is_main && <div className="muted cs-note">{m.client_roles.join(", ").toLowerCase()} · главный — {m.client_name}</div>}</td>{(() => { const mt = gshoType[m.equipment_model_id || ""]; const name = <>{m.manufacturer} {m.model}{m.deal_number && <div className="muted" style={{ fontSize: 11 }}>сделка {m.deal_number}</div>}</>;
+                return <td>{machineKind(mt) ? <div className="fleet-model"><MachineArt type={mt} width={56} /><div>{name}</div></div> : name}</td>; })()}
+              <td>{m.serial || <span className="muted">—</span>}</td><td>{m.site_name ?? m.site}</td><td className="num">{m.forecast.hours_now ?? "—"}</td><td className="num">{m.forecast.per_day ?? "—"}</td>
               <td>{m.forecast.next ? `${m.forecast.next.to_hours} м·ч${m.forecast.next.due_on ? ` ≈ ${fmtDate(m.forecast.next.due_on)}` : ""}` : <span className="muted">—</span>}</td></tr>))}
             {list.length === 0 && <tr><td colSpan={7} className="muted">Машин нет</td></tr>}</tbody>
         </table>
@@ -129,13 +127,13 @@ export default function PartsFleet({ me, fixedClient }: { me: Me; fixedClient?: 
                 <datalist id="fleet-model">{models.other.filter((o) => !form.other_manufacturer || o.manufacturer === form.other_manufacturer).map((o) => <option key={o.id} value={o.model} />)}</datalist></label></>}
             <label className="f">Заводской №<input value={form.serial} onChange={(e) => setForm({ ...form, serial: e.target.value })} /></label>
             <label className="f">Дата ввода<input type="date" value={form.commissioned_on} onChange={(e) => setForm({ ...form, commissioned_on: e.target.value })} /></label>
-            {nu && sites ? <>
+            {sites ? <>
               <label className="f">Площадка<select value={form.site_id} onChange={(e) => setForm({ ...form, site_id: e.target.value })}>
                 <option value="">— не выбрана —</option>{sites.map((x) => <option key={x.id} value={x.id}>{x.name} · {x.site_type_title}</option>)}</select>
                 {sites.length === 0 && <span className="muted cs-note">у клиента нет площадок — добавьте в карточке клиента</span>}</label>
               {!form.site_id && <label className="f">Место работы (текстом)<input value={form.site} onChange={(e) => setForm({ ...form, site: e.target.value })} /></label>}</>
               : <label className="f">Место работы<input value={form.site} onChange={(e) => setForm({ ...form, site: e.target.value })} /></label>}
-            {nu && <>
+            {<>
               <label className="f">Происхождение<select value={form.origin} onChange={(e) => setForm({ ...form, origin: e.target.value })}>{ORIGINS.map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
               <label className="f">Гарантия до<input type="date" value={form.warranty_until} onChange={(e) => setForm({ ...form, warranty_until: e.target.value })} /></label></>}
             <label className="f">м·ч в день (если замеров мало)<input inputMode="decimal" value={form.hours_per_day} onChange={(e) => setForm({ ...form, hours_per_day: e.target.value })} /></label>
@@ -145,12 +143,12 @@ export default function PartsFleet({ me, fixedClient }: { me: Me; fixedClient?: 
             <button className="btn ghost" onClick={() => setForm(null)}>отмена</button></div>
         </div>)}
 
-      {cur && !form && <MachineCard m={cur} edit={edit} act={act} nu={nu} clients={clients} onEdit={() => startEdit(cur)} onKit={() => kitRequest(cur)} />}
+      {cur && !form && <MachineCard m={cur} edit={edit} act={act} clients={clients} onEdit={() => startEdit(cur)} onKit={() => kitRequest(cur)} />}
     </>
   );
 }
 
-function MachineCard({ m, edit, act, nu, clients, onEdit, onKit }: { m: Machine; edit: boolean; act: <T>(fn: () => Promise<T>, ok?: string) => Promise<T | undefined>; nu?: boolean;
+function MachineCard({ m, edit, act, clients, onEdit, onKit }: { m: Machine; edit: boolean; act: <T>(fn: () => Promise<T>, ok?: string) => Promise<T | undefined>;
   clients?: Ref[]; onEdit: () => void; onKit: () => void }) {
   const [hrs, setHrs] = useState({ on: new Date().toISOString().slice(0, 10), hours: "", comment: "" });
   const [kit, setKit] = useState<{ id?: string; name: string; interval_hours: string; text: string } | null>(null);
@@ -167,8 +165,8 @@ function MachineCard({ m, edit, act, nu, clients, onEdit, onKit }: { m: Machine;
     <div className="card">
       <div className="row" style={{ justifyContent: "space-between" }}>
         <h2 style={{ margin: 0 }}>{m.manufacturer} {m.model}{m.serial && ` · зав. № ${m.serial}`}</h2>{edit && <button className="btn ghost" onClick={onEdit}>изменить</button>}</div>
-      <p className="muted" style={{ marginTop: 4 }}>{[m.client_name, nu ? m.site_name ?? m.site : m.site, m.deal_number && `сделка ${m.deal_number}`, m.commissioned_on && `ввод ${fmtDate(m.commissioned_on)}`,
-        nu && m.origin && m.origin !== "unknown" && m.origin_title, nu && m.warranty_until && `гарантия до ${fmtDate(m.warranty_until)}`].filter(Boolean).join(" · ")}{m.comment && ` · ${m.comment}`}</p>
+      <p className="muted" style={{ marginTop: 4 }}>{[m.client_name, m.site_name ?? m.site, m.deal_number && `сделка ${m.deal_number}`, m.commissioned_on && `ввод ${fmtDate(m.commissioned_on)}`,
+        m.origin && m.origin !== "unknown" && m.origin_title, m.warranty_until && `гарантия до ${fmtDate(m.warranty_until)}`].filter(Boolean).join(" · ")}{m.comment && ` · ${m.comment}`}</p>
       <div className="grid cols-3">
         <div>Наработка сейчас: <b>{fc.hours_now != null ? `≈ ${fc.hours_now} м·ч` : "нет замеров"}</b>{fc.last_reading && <div className="muted" style={{ fontSize: 12 }}>замер {fc.last_reading.hours} м·ч на {fmtDate(fc.last_reading.on)}</div>}</div>
         <div>В среднем: <b>{fc.per_day != null ? `${fc.per_day} м·ч/день` : "—"}</b></div>
@@ -176,7 +174,7 @@ function MachineCard({ m, edit, act, nu, clients, onEdit, onKit }: { m: Machine;
       </div>
       {edit && fc.next && <button className="btn" style={{ marginTop: 6 }} onClick={onKit}>Заявка на ТО-комплект</button>}
 
-      {nu && m.parties && <Parties m={m} edit={edit} act={act} clients={clients || []} />}
+      {m.parties && <Parties m={m} edit={edit} act={act} clients={clients || []} />}
       <h3>Наработка</h3>
       {edit && <div className="row" style={{ flexWrap: "wrap" }}>
         <input type="date" value={hrs.on} onChange={(e) => setHrs({ ...hrs, on: e.target.value })} />

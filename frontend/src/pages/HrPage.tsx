@@ -7,7 +7,6 @@ import { Empty, ErrorState, Loading } from "../components/States";
 import OffboardDialog from "../components/OffboardDialog";
 import PeoplePick from "../components/PeoplePick";
 import { can, type Me } from "../types";
-import { setNewUi, useNewUiFlag } from "../uiMode";
 import { useFormGuard, useUnsaved } from "../unsaved";
 import { notifySaved } from "../toast";
 
@@ -39,17 +38,12 @@ const mainEmployer = (es: Employer[]) => (es.find((e) => e.code === "ru") || es[
 const rate = (v: unknown) => (v == null ? "" : `${String(v).replace(".", ",")} ст.`);
 
 export default function HrPage({ me }: { me: Me }) {
-  const nv = useNewUiFlag();
   const [tab, setTab] = useQueryParam("tab");
   const [employers, setEmployers] = useState<Employer[] | null>(null);
   const [err, setErr] = useState("");
   const isAdmin = can(me, "access_admin", 2);
   const loadEmployers = () => api.get<Employer[]>("/api/hr/employers").then(setEmployers).catch((e) => setErr((e as Error).message));
-  useEffect(() => { if (nv && can(me, "hr_core")) loadEmployers(); }, [nv, me]);
-  if (!nv) return (
-    <div><Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "Персонал" }]} />
-      <Empty title="Раздел «Персонал» — в новом виде интерфейса" hint="Сотрудники, оргструктура и штатное расписание открываются только в новом виде."
-        action={<button className="btn" onClick={() => setNewUi(true)}>Включить новый вид</button>} /></div>);
+  useEffect(() => { if (can(me, "hr_core")) loadEmployers(); }, [me]);
   if (!can(me, "hr_core")) return <div><h1>Персонал</h1><Empty title="Нет доступа к разделу «Персонал»" hint="Доступ выдаёт ЗГД: группа «Персонал» в «Уровнях доступа» и юрлица во вкладке «Доступ»." /></div>;
   if (!employers) return err ? <ErrorState hint={err} /> : <Loading />;
   const tabs: [string, string][] = [["people", "Сотрудники"], ["summary", "Сводка"], ["org", "Оргструктура"], ["slots", "Штатное расписание"], ["adm", "Допуски"], ...(isAdmin ? [["access", "Доступ"] as [string, string]] : [])];

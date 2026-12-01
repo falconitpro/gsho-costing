@@ -12,7 +12,6 @@ import FinanceIntragroup from "../components/FinanceIntragroup";
 import FinanceExportButton from "../components/FinanceExportButton";
 import { askPrompt } from "../components/Dialogs";
 import { Loading } from "../components/States";
-import { useNewUiFlag, isNewUi } from "../uiMode";
 import { useTableLabels } from "../components/useTableLabels";
 import FinancePlanFact from "../components/FinancePlanFact";
 
@@ -70,7 +69,7 @@ function StatusBadge({ o }: { o: Pick<Obligation, "status" | "status_title" | "d
 }
 
 function Kpi({ label, children, bad }: { label: string; children: ReactNode; bad?: boolean }) {
-  if (isNewUi()) return <div className={"card kpi fin-kpi" + (bad ? " bad" : "")}><div className="l">{label}</div><div className="v">{children}</div></div>;   // D-226: подпись — сверху, как на пульте
+  return <div className={"card kpi fin-kpi" + (bad ? " bad" : "")}><div className="l">{label}</div><div className="v">{children}</div></div>;   // D-226: подпись — сверху, как на пульте
   return <div className="card kpi" style={{ flex: "1 1 200px", margin: 0, borderLeft: bad ? "4px solid var(--bad)" : undefined }}><div className="v" style={{ fontSize: 17 }}>{children}</div><div className="l">{label}</div></div>;
 }
 
@@ -170,7 +169,7 @@ function Overview({ stamp, go, tabs }: { stamp: number; go: (p: Record<string, s
           {rec.transactions_needs_reconciliation > 0 && <button className="btn ghost fin-mini" style={{ padding: "2px 8px", marginTop: 4, fontSize: 12 }} onClick={() => go({ tab: "liquidity", tx_status: "needs_reconciliation" })}>Открыть записи на сверке</button>}
         </Kpi>
       </div>
-      {isNewUi() && <FinancePlanFact stamp={stamp} />}
+      {<FinancePlanFact stamp={stamp} />}
       {<EntryGrid entries={tabs.filter(([k]) => k !== "overview").map(([k, t]): Entry => {
         const stats: NonNullable<Entry["stats"]> = [];
         if (k === "calendar") stats.push({ value: d.upcoming.count, label: `платежей за ${d.horizon_days} дн.`, to: "/finance?tab=calendar&status=open" },
@@ -180,7 +179,7 @@ function Overview({ stamp, go, tabs }: { stamp: number; go: (p: Record<string, s
           { value: d.unallocated.reduce((a, u) => a + u.count, 0), label: "неразнесённых операций", tone: d.unallocated.length ? "warn" : "", to: "/finance?tab=liquidity&unallocated=1" });
         if (k === "reconciliation") stats.push({ value: recCount, label: "требует сверки", tone: recCount ? "bad" : "" });
         return { key: k, title: t, to: `/finance?tab=${k}`, hint: FIN_HINTS[k], stats, attention: k === "calendar" && d.overdue.count ? `${d.overdue.count} просрочено` : undefined,
-          ...(isNewUi() ? { icon: FIN_ICONS[k] } : {}) };
+          ...{ icon: FIN_ICONS[k] } };
       })} />}
       {<details className="card" style={{ padding: "10px 16px" }}>
         <summary style={{ cursor: "pointer", fontWeight: 600 }}>Списки: ближайшие платежи ({d.upcoming.count}), просрочено ({d.overdue.count}), неразнесённые операции, без согласованной даты ({d.no_date_count})</summary>
@@ -267,10 +266,9 @@ function Calendar({ meta, sp, go, stamp, onChanged }: { meta: Meta; sp: URLSearc
   const [data, setData] = useState<List<Obligation> | null>(null);
   const [err, setErr] = useState("");
   const [q, setQ] = useState(f.search);
-  const nv = useNewUiFlag();
   const [fOpen, setFOpen] = useState(false);          // новый вид, телефон: фильтры свёрнуты
   const calRef = useRef<HTMLTableElement>(null);
-  useTableLabels(calRef, nv);
+  useTableLabels(calRef, true);
   const qs = useMemo(() => {
     const p = new URLSearchParams({ limit: "500" });
     Object.entries(f).forEach(([k, v]) => { if (v === true) p.set(k, "true"); else if (v) p.set(k, String(v)); });
@@ -281,8 +279,8 @@ function Calendar({ meta, sp, go, stamp, onChanged }: { meta: Meta; sp: URLSearc
   const active = [f.direction, f.status, f.currency, f.legal_entity_id, f.search, f.contract_id, f.deal_id, f.date_from, f.date_to, f.reconciliation, f.include_inactive, f.source_type].filter(Boolean).length;
   return (
     <>
-      <div className={"card" + (nv ? " fin-filters" + (fOpen ? " open" : "") : "")} style={{ padding: 10 }}>
-        {nv && <button type="button" className="btn ghost fin-ftoggle" aria-expanded={fOpen} onClick={() => setFOpen(!fOpen)}>Фильтры{active ? ` · ${active}` : ""} {fOpen ? "▴" : "▾"}</button>}
+      <div className={"card" + (" fin-filters" + (fOpen ? " open" : ""))} style={{ padding: 10 }}>
+        {<button type="button" className="btn ghost fin-ftoggle" aria-expanded={fOpen} onClick={() => setFOpen(!fOpen)}>Фильтры{active ? ` · ${active}` : ""} {fOpen ? "▴" : "▾"}</button>}
         <div className="row fin-frow">
           <select value={f.direction} onChange={(e) => go({ direction: e.target.value })} aria-label="Направление">
             <option value="">все направления</option><option value="in">нам платят</option><option value="out">мы платим</option></select>
@@ -315,7 +313,7 @@ function Calendar({ meta, sp, go, stamp, onChanged }: { meta: Meta; sp: URLSearc
         <div className="row" style={{ gap: 10, marginBottom: 10 }}>{Object.entries(data.totals).map(([c, t]) => (
           <div key={c} className="card" style={{ margin: 0, padding: "8px 12px", fontSize: 13 }}><b>{c}</b> · к получению <b>{fmtMoney(t.in_remaining, c)}</b> из {fmtMoney(t.in)} · к оплате <b>{fmtMoney(t.out_remaining, c)}</b> из {fmtMoney(t.out)}</div>))}</div>)}
       {data && (
-        <div className={"card" + (nv ? " fin-cal-wrap" : "")} style={{ padding: 0, overflowX: "auto" }}>
+        <div className="card fin-cal-wrap" style={{ padding: 0, overflowX: "auto" }}>
           <table className="fin-cal" ref={calRef}>
             <thead><tr><th>Срок по договору</th><th className="sec">Ожидаемая дата</th><th className="sec">Сделка / документ</th><th>Контрагент</th><th className="sec">Строка графика</th><th className="sec">Направление</th>
               <th className="num sec">Сумма</th><th className="num sec">Оплачено</th><th className="num">Остаток</th><th>Статус</th><th className="sec">Источник</th><th></th></tr></thead>

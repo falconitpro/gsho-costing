@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { Me } from "../types";
-import { useNewUiFlag } from "../uiMode";
 import { Loading } from "../components/States";
 
 type Matrix = {
@@ -13,7 +12,6 @@ type Matrix = {
 
 /** Задача 11: уровни доступа как данные — матрица «роль × группа полей», исключения для сотрудников, предпросмотр. Меняют администратор и ЗГД. */
 export default function AccessPage({ me, embedded = false }: { me: Me; embedded?: boolean }) {
-  const nv = useNewUiFlag();
   const [mRole, setMRole] = useState("");
   const [m, setM] = useState<Matrix | null>(null);
   const [tab, setTab] = useState<"roles" | "overrides" | "preview" | "history" | "actions">("roles");
@@ -28,7 +26,7 @@ export default function AccessPage({ me, embedded = false }: { me: Me; embedded?
   useEffect(() => { load(); }, []);
   if (!m) return <Loading msg={msg} />;
   // новый вид: 0 — нейтрально, 1 — «видит» (голубой), 2 — «редактирует» (зелёный); значения уровней — из сервера, как и раньше
-  const colors = nv ? ["var(--bg)", "var(--info-bg)", "var(--ok-bg)"] : ["#ffe3e3", "#f4f4f4", "#ededed"];
+  const colors = ["var(--bg)", "var(--info-bg)", "var(--ok-bg)"];
   async function setLevel(role: string, group: string, level: number) {
     try { await api.put(`/api/admin/access/${role}/${group}`, { level }); setMsg(""); load(); } catch (e) { setMsg((e as Error).message); }
   }
@@ -81,7 +79,7 @@ export default function AccessPage({ me, embedded = false }: { me: Me; embedded?
                       {m.levels.map((l) => <option key={l.level} value={l.level}>{l.level} — {l.title}</option>)}</select></td>);
                 })}</tr>))}</tbody>
           </table>
-          {nv && <div className="acc-mobile">
+          {<div className="acc-mobile">
             <label className="f">Роль<select value={mRole || m.roles[0]?.role || ""} onChange={(e) => setMRole(e.target.value)}>
               {m.roles.map((r) => <option key={r.role} value={r.role}>{r.title}</option>)}</select></label>
             {(() => {

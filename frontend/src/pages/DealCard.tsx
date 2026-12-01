@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { useAutoTableCards } from "../components/useTableLabels";
-import { useNewUiFlag } from "../uiMode";
 import { notifySaved, toast } from "../toast";
 import MachineArt, { machineKind } from "../components/MachineArt";
 import { ActionMenu, Crumbs, EntryGrid, type Entry } from "../components/Levels";
@@ -66,25 +65,23 @@ const TAB_HINTS: Partial<Record<Tab, string>> = { main: "клиент, конт�
 export default function DealCard({ me }: { me: Me }) {
   const { id } = useParams();
   const nav = useNavigate();
-  const nv = useNewUiFlag();
   // D-176 (B-04, B-08): в новом виде таблицы всех вкладок карточки — единый стиль; на телефоне — карточками с подписями полей
   const bodyRef = useRef<HTMLDivElement>(null);
   const wantTab = new URLSearchParams(useLocation().search).get("tab") as Tab | null;   // /deals/:id?tab=execution — из задач и уведомлений
   const [deal, setDeal] = useState<Deal | null>(null);
   const [tab, setTabState] = useState<Tab>("main");
-  useAutoTableCards(bodyRef, nv, deal ? `${deal.id}|${tab}` : "", "table.acc-matrix, table.adm-roles, table.no-cards");
+  useAutoTableCards(bodyRef, true, deal ? `${deal.id}|${tab}` : "", "table.acc-matrix, table.adm-roles, table.no-cards");
   // на телефоне группы и вкладки — строкой с прокруткой: выбранная всегда в поле зрения
   useEffect(() => {
-    if (!nv || !deal) return;
+    if (!deal) return;
     document.querySelectorAll<HTMLElement>(".dc-groups button.on, .dc-tabs button.active").forEach((b) => {
       const p = b.parentElement;   // только по горизонтали: страница не прокручивается
       if (p && p.scrollWidth > p.clientWidth) p.scrollLeft = b.offsetLeft - p.offsetLeft - (p.clientWidth - b.offsetWidth) / 2;
     });
-  }, [nv, tab, deal ? deal.id : ""]);   // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tab, deal ? deal.id : ""]);   // eslint-disable-line react-hooks/exhaustive-deps
   const [phase, setPhaseState] = useState<Phase>("sale");
   // вкладка задаёт фазу: «Продажа» (до выигрыша) или «Контракт и исполнение» (после)
   const setTab = (t: Tab) => { setTabState(t); if (SALE_TABS.includes(t)) setPhaseState("sale"); else if (CONTRACT_TABS.includes(t)) setPhaseState("contract"); };
-  const setPhase = (p: Phase) => { setPhaseState(p); setTabState(p === "sale" ? "main" : "execution"); };
   const [err, setErr] = useState("");
   const [rfqPreview, setRfqPreview] = useState<Record<string, unknown> | null>(null);
   const [rfqFile, setRfqFile] = useState<File | null>(null);
@@ -188,7 +185,7 @@ export default function DealCard({ me }: { me: Me }) {
     try {
       await api.post(`/api/deals/${deal!.id}/delete`, { reason });
       if (draft) nav("/deals");
-      else if (nv && has("cd", "gd")) { const id = deal!.id; toast("Сделка перенесена в архив", { undo: () => api.post(`/api/deals/${id}/unarchive`).then(load) }); load(); }   // D-225: отмена = «Вернуть из архива»
+      else if (has("cd", "gd")) { const id = deal!.id; toast("Сделка перенесена в архив", { undo: () => api.post(`/api/deals/${id}/unarchive`).then(load) }); load(); }   // D-225: отмена = «Вернуть из архива»
       else { setErr("Сделка перенесена в архив"); load(); }
     } catch (e) { setErr((e as Error).message); }
   }
@@ -270,9 +267,9 @@ export default function DealCard({ me }: { me: Me }) {
               ...(can(me, "finance_section") ? [{ title: "Финансы по сделке", url: `/finance?tab=calendar&deal_id=${deal.id}` }] : []),
               ...(can(me, "legal_docs") ? [POST_WIN_STATUSES.includes(deal.status) ? { title: "Договоры и юридические документы", url: `/deals/${deal.id}?tab=legal` } : { title: "Документы клиента и юридические", url: `/deals/${deal.id}?tab=documents` }] : []),
               { title: "Реестр договоров", url: "/legal?tab=contracts" }, { title: "Мои задачи", url: "/tasks" }]} />
-            {!nv && <a href="#" style={{ fontSize: 12, fontWeight: tab === "feed" ? 700 : 400 }} onClick={(e) => { e.preventDefault(); setTabState("feed"); }}>Лента</a>}
-            {!nv && <a href="#" style={{ fontSize: 12, fontWeight: tab === "versions" ? 700 : 400 }} onClick={(e) => { e.preventDefault(); setTabState("versions"); }}>Версии и файлы</a>}
-            {!nv && phase === "sale" && can(me, "legal_docs") && <a href="#" style={{ fontSize: 12, fontWeight: tab === "documents" ? 700 : 400 }} onClick={(e) => { e.preventDefault(); setTabState("documents"); }}>Документы</a>}
+            
+            
+            
           </div>
         </div>
       </div>
@@ -298,20 +295,10 @@ export default function DealCard({ me }: { me: Me }) {
         <ChecksPanel items={deal.check_items!} onGo={(it) => { setTab(it.tab as Tab); if (it.position_id) openPos(it.position_id); }} />}
       <RelatedDeals dealId={deal.id} me={me} />
 
-      {nv && POST_WIN_STATUSES.includes(deal.status) && <div className="dc-sale-sum"><SaleSummary now={deal.now} />
+      {POST_WIN_STATUSES.includes(deal.status) && <div className="dc-sale-sum"><SaleSummary now={deal.now} />
         {SALE_TABS.includes(tab) && <span className="badge">продажа закрыта — раздел только для чтения</span>}</div>}
-      {!nv && (POST_WIN_STATUSES.includes(deal.status)) && (
-        <div className="row" style={{ marginTop: 10, gap: 12, alignItems: "flex-end", flexWrap: "wrap" }}>
-          <div className="dc-phase" role="group" aria-label="Фаза сделки" style={{ display: "flex", background: "#e1e4e8", borderRadius: 8, padding: 3 }}>
-            {(["sale", "contract"] as Phase[]).map((p) => (
-              <button key={p} aria-pressed={phase === p} onClick={() => setPhase(p)} style={{ border: 0, cursor: "pointer", padding: "6px 16px", borderRadius: 6, fontSize: 13,
-                background: phase === p ? "#fff" : "transparent", color: phase === p ? "inherit" : "var(--muted)", fontWeight: phase === p ? 700 : 400, boxShadow: phase === p ? "0 1px 2px rgba(0,0,0,.08)" : "none" }}>
-                {p === "sale" ? "Продажа" : "Контракт и исполнение"}</button>))}
-          </div>
-          {phase === "contract" && <SaleSummary now={deal.now} />}
-          {phase === "sale" && <span className="muted" style={{ fontSize: 12 }}>фаза продажи закрыта — данные только для чтения</span>}
-        </div>)}
-      {nv ? <nav className="dc-nav" aria-label="Разделы сделки">
+      
+      {<nav className="dc-nav" aria-label="Разделы сделки">
         <div className="dc-groups">
           <button type="button" className={tab === "overview" ? "on" : ""} aria-current={tab === "overview" ? "page" : undefined} onClick={() => setTabState("overview")}>Обзор</button>
           {nvGroups.map(([k, t, l]) => <button key={k} type="button" className={nvGroup?.[0] === k ? "on" : ""} aria-current={nvGroup?.[0] === k && l.length === 1 ? "page" : undefined}
@@ -320,11 +307,7 @@ export default function DealCard({ me }: { me: Me }) {
         {nvGroup && nvGroup[2].length > 1 && <div className="tabs dc-tabs">
           {nvGroup[2].map((t) => <button key={t} className={tab === t ? "active" : ""} aria-current={tab === t ? "page" : undefined} onClick={() => nvPick(t)}>{TAB_TITLES[t]}</button>)}
         </div>}
-      </nav> :
-      <div className="tabs dc-tabs">
-        {<button className={tab === "overview" ? "active" : ""} onClick={() => setTabState("overview")}>Обзор</button>}
-        {(phase === "sale" ? saleTabs : contractTabs).map((t) => <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>{TAB_TITLES[t]}</button>)}
-      </div>}
+      </nav>}
       <div className="dc-body" ref={bodyRef}>
       {tab === "overview" && (
         <>
@@ -395,7 +378,7 @@ export default function DealCard({ me }: { me: Me }) {
               <tbody>{(deal.positions || []).map((p) => {
                 const pr = (p.price_reference || {}) as { last_price?: number; deviation_pct?: number; comment?: string };
                 const dt = p.delivery_term || {};
-                return (<tr key={p.id} style={multi && shownPos?.id === p.id ? { background: "var(--accent-soft)" } : undefined}><td>{p.factory_id ? factories[p.factory_id] || p.factory_id.slice(0, 8) : <span className="muted">не выбран</span>}</td><td>{nv && machineKind(p.machine_type) ? <span className="pos-type"><MachineArt type={p.machine_type} width={48} />{p.machine_type}</span> : p.machine_type}</td><td>{multi ? <a href={"#pos-" + p.id} title="открыть технические характеристики позиции" onClick={(e) => { e.preventDefault(); openPos(p.id); }}
+                return (<tr key={p.id} style={multi && shownPos?.id === p.id ? { background: "var(--accent-soft)" } : undefined}><td>{p.factory_id ? factories[p.factory_id] || p.factory_id.slice(0, 8) : <span className="muted">не выбран</span>}</td><td>{machineKind(p.machine_type) ? <span className="pos-type"><MachineArt type={p.machine_type} width={48} />{p.machine_type}</span> : p.machine_type}</td><td>{multi ? <a href={"#pos-" + p.id} title="открыть технические характеристики позиции" onClick={(e) => { e.preventDefault(); openPos(p.id); }}
                     style={{ fontWeight: shownPos?.id === p.id ? 700 : 400 }}><b>{designation(p) || "модель — из ответа завода"}</b></a> : designation(p) ? <b>{designation(p)}</b> : <span className="muted">из ответа завода</span>}{p.execution_id && <span className="badge" title="из каталога"> каталог</span>}</td><td className="num">{p.qty}</td>
                   <td className="num">{p.unit_price ? fmtRub(p.unit_price) : <span className="muted">—</span>}</td><td>{p.currency}</td><td className="num">{fmtRub(p.options_price)}</td><td>{p.basis}</td><td>{posTerm(p)}</td>
                   <td className="muted">{TERM_UNITS[dt.unit || "calendar_days"]} {DELIVERY_START[dt.start_event || "client_contract"]} (+10 %, до недели)</td>
@@ -426,7 +409,7 @@ export default function DealCard({ me }: { me: Me }) {
           {(deal.positions || []).filter((p) => !multi || p.id === shownPos?.id).map((p) => (
             <div className="card" key={"q" + p.id} id={"pos-" + p.id} style={{ scrollMarginTop: 80 }}>
               <div className="row" style={{ justifyContent: "space-between" }}>
-                <h2 style={{ marginTop: 0 }} className={nv ? "pos-title" : undefined}>{nv && <MachineArt type={p.machine_type} width={80} />}<span>{p.machine_type} {designation(p)} × {p.qty}</span></h2>
+                <h2 style={{ marginTop: 0 }} className={"pos-title"}>{<MachineArt type={p.machine_type} width={80} />}<span>{p.machine_type} {designation(p)} × {p.qty}</span></h2>
                 {multi && <div className="row">
                   <span className="muted">позиция {(deal.positions || []).findIndex((x) => x.id === p.id) + 1} из {(deal.positions || []).length}:</span>
                   <select value={p.id} onChange={(e) => openPos(e.target.value)}>
