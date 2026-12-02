@@ -46,7 +46,7 @@ export default function HrPage({ me }: { me: Me }) {
   useEffect(() => { if (can(me, "hr_core")) loadEmployers(); }, [me]);
   if (!can(me, "hr_core")) return <div><h1>Персонал</h1><Empty title="Нет доступа к разделу «Персонал»" hint="Доступ выдаёт ЗГД: группа «Персонал» в «Уровнях доступа» и юрлица во вкладке «Доступ»." /></div>;
   if (!employers) return err ? <ErrorState hint={err} /> : <Loading />;
-  const tabs: [string, string][] = [["people", "Сотрудники"], ["summary", "Сводка"], ["org", "Оргструктура"], ["slots", "Штатное расписание"], ["adm", "Допуски"], ...(isAdmin ? [["access", "Доступ"] as [string, string]] : [])];
+  const tabs: [string, string][] = [["people", "Сотрудники"], ["summary", "Сводка"], ["org", "Оргструктура"], ["slots", "Штатное расписание"], ["adm", "Допуски"], ...(can(me, "hr_core", 2) ? [["zup", "Загрузка из 1С ЗУП"] as [string, string]] : []), ...(isAdmin ? [["access", "Доступ"] as [string, string]] : [])];
   const cur = tabs.some(([k]) => k === tab) ? tab! : "people";
   return (
     <div className="hr-page">
@@ -57,7 +57,78 @@ export default function HrPage({ me }: { me: Me }) {
       {employers.length === 0 && cur !== "access"
         ? <Empty title="Нет работодателей в вашей области" hint={isAdmin ? "Отметьте компании группы работодателями во вкладке «Доступ»." : "Попросите ЗГД добавить юрлица в вашу область доступа."} />
         : cur === "people" ? <People me={me} employers={employers} /> : cur === "org" ? <Org me={me} employers={employers} />
-          : cur === "slots" ? <Slots me={me} employers={employers} /> : cur === "summary" ? <Summary /> : cur === "adm" ? <AdmOverview me={me} /> : <Access onChange={loadEmployers} />}
+          : cur === "slots" ? <Slots me={me} employers={employers} /> : cur === "summary" ? <Summary /> : cur === "adm" ? <AdmOverview me={me} /> : cur === "zup" ? <ZupImport me={me} employers={employers} /> : <Access onChange={loadEmployers} />}
+    </div>);
+}
+
+/* ───────── D-241: загрузка из 1С ЗУП */
+
+type ZupRow = { row: number; name: string; tab_no: string; action: string; changes: string[]; warnings: string[]; error?: string };
+type ZupRes = { rows: ZupRow[]; counts: Record<string, number>; created: { departments: number; positions: number }; dry_run: boolean;
+  parse_errors: { row: number; name?: string; error: string }[]; columns: string[]; orgs: string[]; on: string; skipped_personal: boolean; skipped_salary: boolean };
+const ZUP_ACT: Record<string, [string, string]> = { create: ["новый", "info"], update: ["изменится", "warn"], none: ["без изменений", ""], error: ["ошибка", "bad"] };
+
+function ZupImport({ me, employers }: { me: Me; employers: Employer[] }) {
+  const [emp, setEmp] = useState(mainEmployer(employers));
+  const [file, setFile] = useState<File | null>(null);
+  const [on, setOn] = useState(today());
+  const [res, setRes] = useState<ZupRes | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [only, setOnly] = useState(true);
+  const run = async (dry: boolean) => {
+    if (!file) return;
+    setBusy(true); setErr("");
+    try {
+      const r = await api.upload<ZupRes>("/api/hr/import/zup", file, { employer_id: emp, on, dry_run: dry ? "true" : "false" });
+      setRes(r);
+      if (!dry) notifySaved(() => undefined, `Загружено: новых ${r.counts.create}, изменено ${r.counts.update}`);
+    } catch (e) { setErr((e as Error).message); setRes(null); } finally { setBusy(false); }
+  };
+  const reset = (f: File | null) => { setFile(f); setRes(null); setErr(""); };
+  const rows = res ? res.rows.filter((r) => !only || r.action !== "none") : [];
+  const empName = employers.find((e) => e.id === emp)?.name || "";
+  return (
+    <div className="hr-zup">
+      <p className="muted">Выгрузите в 1С ЗУП отчёт «Кадровые данные сотрудников» в Excel (.xlsx) и загрузите его сюда. Сначала нажмите «Проверить» — CRM покажет,
+        кого добавит и что изменит, ничего не записывая. Повторная загрузка того же файла дублей не создаёт: сотрудник находится по табельному номеру ЗУП,
+        а если его нет — по ФИО и дате приёма. ИИ не используется, файл после разбора не хранится.</p>
+      <div className="row hr-filters">
+        <EmployerPick employers={employers} value={emp} onChange={(v) => { setEmp(v); setRes(null); }} />
+        <label className="f">Файл из 1С (.xlsx или .csv)<input type="file" accept=".xlsx,.xlsm,.csv" onChange={(e) => reset(e.target.files?.[0] || null)} /></label>
+        <label className="f">Изменения действуют с<input type="date" value={on} onChange={(e) => { setOn(e.target.value); setRes(null); }} /></label>
+        <button className="btn" disabled={!file || busy} onClick={() => run(true)}>{busy && !res ? "Проверяю…" : "Проверить"}</button>
+        {res?.dry_run && (res.counts.create + res.counts.update) > 0 &&
+          <button className="btn primary" disabled={busy} onClick={() => run(false)}>Загрузить в CRM ({res.counts.create + res.counts.update})</button>}
+      </div>
+      {!can(me, "hr_personal", 2) && <p className="muted">Личные данные (паспорт, СНИЛС, адреса) из файла не загрузятся: нужно право «Личные данные: правка».</p>}
+      {!can(me, "hr_payroll", 2) && <p className="muted">Оклады из файла не загрузятся: нужно право «Оплата труда: правка».</p>}
+      {err && <ErrorState hint={err} />}
+      {res && <>
+        <div className={`hr-zup-sum ${res.dry_run ? "" : "done"}`}>
+          <b>{res.dry_run ? "Проверка (ничего не записано)" : "Загружено"}</b> · {empName} · с {fmtDate(res.on)}:
+          новых {res.counts.create}, изменится {res.counts.update}, без изменений {res.counts.none}, ошибок {res.counts.error + res.parse_errors.length}
+          {(res.created.departments + res.created.positions) > 0 && <> · {res.dry_run ? "будут созданы" : "созданы"} {[res.created.departments ? `подразделений: ${res.created.departments}` : "", res.created.positions ? `должностей: ${res.created.positions}` : ""].filter(Boolean).join(", ")}</>}
+          <div className="pc-sub">Найдены колонки: {res.columns.join(", ")}</div>
+          {res.orgs.length > 1 && <div className="pc-sub warn">В файле несколько организаций ({res.orgs.join(", ")}) — все строки будут загружены в «{empName}». Отберите в 1С одну организацию.</div>}
+        </div>
+        {res.parse_errors.length > 0 && <ul className="hr-zup-errs">{res.parse_errors.map((e) => <li key={e.row}>Строка {e.row}{e.name ? ` (${e.name})` : ""}: {e.error}</li>)}</ul>}
+        <label className="hr-zup-only"><input type="checkbox" checked={only} onChange={(e) => setOnly(e.target.checked)} /> только изменения и ошибки</label>
+        {rows.length === 0 ? <Empty title="Изменений нет" hint="Данные в CRM совпадают с файлом." /> : (
+          <table className="pc-table nv-cards hr-table">
+            <thead><tr><th>Строка</th><th>Сотрудник</th><th>Что произойдёт</th></tr></thead>
+            <tbody>{rows.map((r) => {
+              const [t, tone] = ZUP_ACT[r.action] || [r.action, ""];
+              return (
+                <tr key={r.row}>
+                  <td data-label="Строка">{r.row}</td>
+                  <td className="pc-name">{r.name}<div className="pc-sub">{r.tab_no ? `таб. № ${r.tab_no}` : "без табельного номера"}</div></td>
+                  <td data-label="Что произойдёт"><span className={`badge ${tone}`}>{t}</span> {r.error || r.changes.join("; ")}
+                    {r.warnings.map((w) => <div key={w} className="pc-sub warn">{w}</div>)}</td>
+                </tr>);
+            })}</tbody>
+          </table>)}
+      </>}
     </div>);
 }
 
