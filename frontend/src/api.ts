@@ -61,9 +61,9 @@ export const api = {
   postIdem: <T>(url: string, body: unknown, key: string) => request<T>("POST", url, body, undefined, { "Idempotency-Key": key }),
   /** multipart с несколькими файлами и необязательными заголовками (поддержка: Idempotency-Key). */
   form: <T>(url: string, fd: FormData, headers?: Record<string, string>) => request<T>("POST", url, undefined, fd, headers),
-  upload: <T>(url: string, file: File, extra?: Record<string, string>) => {
+  upload: <T>(url: string, file: File | null, extra?: Record<string, string>) => {
     const fd = new FormData();
-    fd.append("file", file);
+    if (file) fd.append("file", file);   // D-239: без файла — только поля формы
     Object.entries(extra || {}).forEach(([k, v]) => fd.append(k, v));
     return request<T>("POST", url, undefined, fd);
   },

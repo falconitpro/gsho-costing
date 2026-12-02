@@ -56,7 +56,7 @@ CLASS_MODELS = {1: "yandexgpt-lite/latest", 2: "yandexgpt/rc", 3: "deepseek-v32/
 # Модель задачи по умолчанию, если она отличается от модели класса (Канцелярия — из OFFICE_AI_MODEL*, см. default_model).
 # D-236: провайдер задачи по умолчанию, если он подключён (ключ на сервере); иначе — Yandex AI Studio
 TASK_PROVIDERS = {"office_translate_zh": "kimi"}
-TASK_MODELS = {"office_translate": "qwen3.6-35b-a3b/latest", "office_translate_zh": "qwen3.6-35b-a3b/latest", "office_ocr": "qwen3.6-35b-a3b/latest", "legal_ocr": "qwen3.6-35b-a3b/latest"}
+TASK_MODELS = {"office_translate": "qwen3.6-35b-a3b/latest", "office_translate_zh": "qwen3.6-35b-a3b/latest", "office_ocr": "qwen3.6-35b-a3b/latest", "legal_ocr": "qwen3.6-35b-a3b/latest", "deal_ocr": "qwen3.6-35b-a3b/latest"}
 
 # key: (название, класс, где используется, работает ли уже)
 TASKS: dict[str, tuple[str, int, str, bool]] = {
@@ -70,6 +70,8 @@ TASKS: dict[str, tuple[str, int, str, bool]] = {
     "legal_review":     ("Оценка рисков договора со всех ролей", 3, "Юридический блок", True),
     "legal_extract":    ("Распознавание договора и заполнение карточки", 3, "Юридический блок", True),
     "legal_ocr":        ("Распознавание сканов договоров", 2, "Юридический блок", True),
+    "deal_spec":        ("Распознавание ТЗ клиента: заявка и требования к машине", 2, "Сделки", True),   # D-239
+    "deal_ocr":         ("Распознавание сканов ТЗ клиента", 2, "Сделки", True),
     "tender_screen":    ("Отбор новых тендеров по направлениям", 1, "Тендеры", False),
     "briefing":         ("Утренняя сводка руководителя", 2, "Пульт ЗГД", False),
     "hr":               ("Кадровые документы и данные сотрудников", 4, "Персонал", False),
@@ -100,7 +102,7 @@ DEFAULTS: dict[str, Any] = {
     "assistant_on": False,       # ИИ в помощнике CRM (переформулирование ответа и общий режим)
     "ocr_engine": "auto",        # D-237: сканы — auto (Vision OCR, если подключён, иначе модель задачи) | vision | llm
 }
-OCR_TASKS = ("office_ocr", "legal_ocr")
+OCR_TASKS = ("office_ocr", "legal_ocr", "deal_ocr")
 
 
 def ocr_engine(cfg: dict) -> str:
