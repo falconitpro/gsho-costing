@@ -2630,6 +2630,26 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .cr-text { max-height: 260px; overflow: auto; white-space: pre-wrap; font-size: 12px; }
 
 /* D-233: поля формы регистрации, заполненные ИИ по скану — проверить */
+.office-ai-filled input, .office-ai-filled textarea { background: #fff8e6; border-color: #e0b44c; }
+
+/* D-238: боковая панель на ноутбуке.
+   1) элементы панели не сжимаются по высоте — иначе на невысоком экране логотип наезжал на пункты меню (Safari, Chrome);
+   2) свёрнутая панель временно раскрывается при наведении мыши (и при переходе Tab) поверх рабочей области, не сдвигая её;
+   3) на невысоких экранах логотип в панели меньше. */
+.app-sidebar > * { flex-shrink: 0; }
+.app-shell.collapsed .app-nav-more { justify-content: center; padding-inline: 0; }
+@media (max-height: 820px) { :root { --brand-side-w: 140px; } }
+@media (min-width: 1025px) and (hover: hover) {
+  .app-shell.collapsed .app-sidebar { width: var(--nv-side-w-collapsed); transition: width .16s ease, box-shadow .16s ease; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) { width: var(--nv-side-w); box-shadow: 10px 0 28px rgba(15, 18, 23, .28); transition-delay: .15s; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) .app-nav-label { display: inline; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) :is(.app-nav a, .app-side-btn, .app-nav-more) { justify-content: flex-start; padding-inline: 10px; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) .app-count { position: static; min-width: 20px; height: auto; font-size: inherit; padding: 0 6px; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) .brand-sidebar { padding: 6px 8px; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) .brand-sidebar .brand-img-full-dark { display: block; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) .brand-sidebar .brand-img-mark { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .app-shell.collapsed .app-sidebar { transition: none; } }
 .office-ai-filled input, .office-ai-filled textarea, .office-ai-filled select { background: #fff8e6; border-color: #e0b44c; }
 
 /* D-239: новая сделка — сначала файлы клиента, ИИ заполняет поля заявки */
