@@ -83,8 +83,8 @@ export default function SideNav({ me, collapsed, onCollapse, onNavigate }: { me:
         </>}
       </nav>
       <div className="app-side-foot">
-        <button type="button" className="app-side-btn app-collapse" onClick={() => onCollapse(!collapsed)} aria-pressed={collapsed} title={collapsed ? "Развернуть панель" : "Свернуть панель"}>
-          <Icon k={collapsed ? "expand" : "collapse"} /><span className="app-nav-label">Свернуть панель</span></button>
+        <button type="button" className="app-side-btn app-collapse" onClick={() => onCollapse(!collapsed)} aria-pressed={collapsed} title={collapsed ? "Закрепить панель открытой (сейчас раскрывается при наведении)" : "Свернуть панель: раскрывается при наведении мыши"}>
+          <Icon k={collapsed ? "expand" : "collapse"} /><span className="app-nav-label">{collapsed ? "Закрепить панель открытой" : "Свернуть панель"}</span></button>
       </div>
     </>);
 }
