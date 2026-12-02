@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..core.auth import CurrentUser, get_current_user
+from ..core.files import safe_filename
 from ..core.roles import Role, filter_payload
 from ..db import get_db
 from ..models import Client, Factory, LegalEntity, Part, PartKp, PartRequest, PartRequestLine, User
@@ -554,6 +555,60 @@ def Role_all():   # noqa: N802 — полный набор прав для вн�
 
 
 # ------------------------------------------------------------------ удобное заведение заявки: файл заказа, предпросмотр подбора (D-171, D-172)
+
+@router.post("/ai-file")
+async def ai_file(file: UploadFile = File(...), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """D-240: заявка клиента из любого файла (Word, PDF, скан, фото, письмо .eml, Excel) → строки с подбором по каталогу и шапка.
+    Excel/CSV с понятными колонками разбирается без ИИ (как «Из файла заказа»); остальное — ИИ. Ничего не сохраняет."""
+    import shutil
+    from ..adapters.llm import LLMNotConfigured, LLMProviderError
+    from ..services import ai_gateway as gw
+    from ..services import deal_spec as ds
+    from ..services import parts_ai
+    from ..services.parts_requests import parse_order_file, preview_lines
+    if not user.has(*EDIT_ROLES):
+        raise HTTPException(403, "Заявки на запчасти заводят менеджеры, закупки, КД и ЗГД")
+    name = safe_filename(file.filename, "zayavka").replace("/", "-")[:200] or "zayavka"
+    ext = os.path.splitext(name)[1].lower()
+    if ext == ".doc":
+        raise HTTPException(422, "Старый формат Word (.doc) — сохраните файл как .docx или PDF")
+    if not ds.is_spec(name):
+        raise HTTPException(422, "Файл заявки: Word (.docx), PDF, Excel, CSV, письмо .eml, скан или фото")
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, name)
+    try:
+        with open(path, "wb") as fh:
+            shutil.copyfileobj(file.file, fh)
+        if ext in (".xlsx", ".xlsm", ".csv"):
+            try:
+                res = parse_order_file(path, name)
+                if res.get("lines"):
+                    res["lines"] = preview_lines(db, res["lines"])
+                    return {**res, "ai": None}
+            except Exception:   # noqa: BLE001 — колонки не найдены: читает ИИ
+                pass
+        try:
+            text, pages = ds.read_text(db, user.id, path)
+            if len(text.strip()) < 20:
+                raise HTTPException(422, "Текст файла не прочитан — добавьте строки вручную или вставкой")
+            ai = parts_ai.extract(db, user.id, text)
+        except gw.AiBlocked as e:
+            raise HTTPException(409, str(e))
+        except LLMNotConfigured as e:
+            raise HTTPException(409, f"ИИ не подключён: {e}")
+        except LLMProviderError as e:
+            raise HTTPException(502, f"Модель не ответила: {str(e)[:300]}")
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    lines = preview_lines(db, ai["lines"])
+    audit(db, user.id, None, "parts_ai", "file", "recognize", after={"file": name, "pages": pages, "lines": len(lines)})
+    db.commit()
+    return {"lines": lines, "columns": {}, "header_row": None, "skipped": [],
+            "ai": {**ai["head"], "model": ai["model"], "recognized_pages": pages, "unverified": sum(1 for x in lines if not x.get("ai_verified", True))}}
+
+
 
 @router.post("/parse-file")
 def parse_file(file: UploadFile = File(...), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):

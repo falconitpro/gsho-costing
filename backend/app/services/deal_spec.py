@@ -16,7 +16,7 @@ from typing import Any, Optional
 from .contract_recognize import OCR_MAX_PAGES, _nums, _quote_ok, file_text, page_images
 
 MAX_CHARS = 60000
-SPEC_EXT = (".docx", ".pdf", ".xlsx", ".xls", ".csv", ".txt", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp")
+SPEC_EXT = (".docx", ".pdf", ".xlsx", ".xlsm", ".xls", ".csv", ".txt", ".eml", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp")
 
 
 def is_spec(name: str) -> bool:
@@ -38,10 +38,32 @@ def _table_text(path: str) -> str:
     return "\n".join(out)
 
 
+def _eml_text(path: str) -> str:
+    """Письмо .eml: тема и текст (HTML — без разметки). Вложения не читаются — их загружают отдельными файлами."""
+    from email import policy
+    from email.parser import BytesParser
+    try:
+        with open(path, "rb") as f:
+            msg = BytesParser(policy=policy.default).parse(f)
+    except Exception:   # noqa: BLE001
+        return ""
+    parts = [f"Тема: {msg.get('subject', '')}", f"От: {msg.get('from', '')}"]
+    body = msg.get_body(preferencelist=("plain", "html"))
+    if body is not None:
+        t = body.get_content()
+        if body.get_content_subtype() == "html":
+            t = re.sub(r"<[^>]+>", " ", re.sub(r"(?is)<(script|style).*?</\1>", " ", t))
+            t = re.sub(r"[ \t]+", " ", re.sub(r"&nbsp;", " ", t))
+        parts.append(t)
+    return "\n".join(parts)
+
+
 def read_text(db, user_id: Optional[str], path: str) -> tuple[str, int]:
-    """Текст файла клиента: DOCX/PDF/таблица напрямую, скан или фото — распознаванием. → (текст, страниц распознано)."""
+    """Текст файла клиента: DOCX/PDF/таблица/письмо напрямую, скан или фото — распознаванием. → (текст, страниц распознано)."""
     ext = os.path.splitext(path)[1].lower()
-    text = _table_text(path) if ext in (".xlsx", ".xls", ".csv") else file_text(path)
+    if ext == ".doc":
+        raise ValueError("Старый формат Word (.doc) — сохраните файл как .docx или PDF")
+    text = (_table_text(path) if ext in (".xlsx", ".xlsm", ".xls", ".csv") else _eml_text(path) if ext == ".eml" else file_text(path))
     if len(text.strip()) >= 200:
         return text, 0
     imgs = page_images(path, OCR_MAX_PAGES)
