@@ -9,12 +9,13 @@ type Ref = { id: string; name: string };
 type Wh = { warehouse_id: string; warehouse: string; available: number; reserved: number };
 type PartInfo = { id: string; article: string; name_ru: string; unit: string; manufacturer: string; available: number | null; warehouses: Wh[] };
 type Draft = { key: string; raw_article: string; raw_name: string; qty: number; unit: string; part_id?: string | null; part: PartInfo | null; match_kind: string;
-  candidates: string[]; source: "catalog" | "file" | "text" };
+  candidates: string[]; source: "catalog" | "file" | "text" | "ai"; ai_verified?: boolean; ai_note?: string };
+type AiHead = { machine: string; urgent: boolean; warranty: boolean; client_name: string; contact: string; comment: string; model: string; recognized_pages: number; unverified: number };
 type CatalogItem = { id: string; article: string; name_ru: string; unit: string; manufacturer: string; oem_number: string; stock_total: number };
 type Machine = { id: string; manufacturer: string; model: string; serial: string };
 
 const plural = (n: number, one: string, few: string, many: string) => (n % 10 === 1 && n % 100 !== 11 ? one : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? few : many);
-const SRC: Record<Draft["source"], string> = { catalog: "каталог", file: "файл", text: "вставка" };
+const SRC: Record<Draft["source"], string> = { catalog: "каталог", file: "файл", text: "вставка", ai: "ИИ" };
 let seq = 0;
 const key = () => `l${++seq}`;
 const errText = (e: unknown) => (e instanceof ApiError && typeof e.detail === "string" ? e.detail : (e as Error).message);
@@ -70,15 +71,38 @@ export default function PartsRequestCreate({ meta, clients, onCreated, onCancel 
     try { addMerged(await preview([{ part_id: it.id, qty: 1 }], "catalog")); setMsg(`Добавлено: ${it.article} ${it.name_ru}`); }
     catch (e) { setMsg(errText(e)); }
   }
+  // D-240: любой файл клиента — Excel/CSV с колонками разбирается как раньше, Word, PDF, скан, фото и письмо .eml читает ИИ;
+  // строки и шапка попадают в форму (заполняются только пустые поля), заявку создаёт человек
+  const [aiFilled, setAiFilled] = useState<string[]>([]);
   async function addFromFile(file: File) {
     setBusy(true);
     try {
-      const r = await api.upload<{ lines: Omit<Draft, "key" | "source">[]; columns: Record<string, string | null>; header_row: number | null; skipped: { row: number; reason: string }[] }>("/api/parts/requests/parse-file", file);
-      addMerged(r.lines.map((l) => ({ ...l, qty: Number(l.qty) || 1, unit: l.unit || "шт", key: key(), source: "file" }) as Draft));
-      const cols = Object.entries(r.columns).filter(([, v]) => v).map(([k, v]) => `${({ article: "номер", name: "наименование", qty: "количество", unit: "ед." } as Record<string, string>)[k]} — «${v}»`).join(", ");
-      setMsg(`Из файла «${file.name}»: строк ${r.lines.length}${cols ? `; колонки: ${cols}` : ""}${r.skipped.length ? `; без количества (поставлено 1): строки ${r.skipped.map((x) => x.row).join(", ")}` : ""}. Проверьте строки ниже.`);
+      const r = await api.upload<{ lines: Omit<Draft, "key" | "source">[]; columns: Record<string, string | null>; header_row: number | null; skipped: { row: number; reason: string }[]; ai: AiHead | null }>("/api/parts/requests/ai-file", file);
+      const src: Draft["source"] = r.ai ? "ai" : "file";
+      addMerged(r.lines.map((l) => ({ ...l, qty: Number(l.qty) || 1, unit: l.unit || "шт", key: key(), source: src }) as Draft));
+      if (r.ai) {
+        const h = r.ai; const filled: string[] = []; const patch: Partial<typeof f> = {};
+        if (!f.client_id && h.client_name) {
+          const n = h.client_name.toLowerCase().replace(/[«»"']/g, "");
+          const c = clients.find((x) => { const m = x.name.toLowerCase().replace(/[«»"']/g, ""); return m === n || m.includes(n) || n.includes(m); });
+          if (c) { patch.client_id = c.id; filled.push("клиент"); }
+        }
+        if (!f.machine && !f.machine_id && h.machine) { patch.machine = h.machine; filled.push("машина"); }
+        if (!f.contact && h.contact) { patch.contact = h.contact; filled.push("контакт"); }
+        if (!f.urgent && h.urgent) { patch.urgent = true; filled.push("срочность"); }
+        if (!f.warranty && h.warranty) { patch.warranty = true; filled.push("гарантия"); }
+        if (!f.comment && h.comment) { patch.comment = h.comment; filled.push("комментарий"); }
+        setF({ ...f, ...patch }); setAiFilled(filled);
+        setMsg(`ИИ прочитал «${file.name}»${h.recognized_pages ? ` (скан, ${h.recognized_pages} стр.)` : ""}: строк ${r.lines.length}` +
+          (h.unverified ? `, из них ${h.unverified} не подтверждены (номера или количества нет в файле — подсвечены)` : "") +
+          (filled.length ? `; заполнено: ${filled.join(", ")}` : "") + (h.client_name && !patch.client_id && !f.client_id ? `; клиент «${h.client_name}» в списке не найден — выберите` : "") + ". Проверьте перед созданием.");
+      } else {
+        const cols = Object.entries(r.columns).filter(([, v]) => v).map(([k, v]) => `${({ article: "номер", name: "наименование", qty: "количество", unit: "ед." } as Record<string, string>)[k]} — «${v}»`).join(", ");
+        setMsg(`Из файла «${file.name}»: строк ${r.lines.length}${cols ? `; колонки: ${cols}` : ""}${r.skipped.length ? `; без количества (поставлено 1): строки ${r.skipped.map((x) => x.row).join(", ")}` : ""}`);
+      }
     } catch (e) { setMsg(errText(e)); } finally { setBusy(false); if (fileRef.current) fileRef.current.value = ""; }
   }
+  const aiMark = (k: string) => (aiFilled.includes(k) ? " office-ai-filled" : "");
   async function addFromText() {
     try { const add = await preview([], "text", text); addMerged(add); setText(""); setMsg(`Разобрано строк: ${add.length}`); }
     catch (e) { setMsg(errText(e)); }
@@ -106,22 +130,22 @@ export default function PartsRequestCreate({ meta, clients, onCreated, onCancel 
 
       <h3 style={{ margin: "6px 0" }}>1. Клиент и машина</h3>
       <div className="grid cols-3">
-        <label className="f">Клиент *<select value={f.client_id} onChange={(e) => setF({ ...f, client_id: e.target.value, machine_id: "" })}>
+        <label className={"f" + aiMark("клиент")}>Клиент *<select value={f.client_id} onChange={(e) => setF({ ...f, client_id: e.target.value, machine_id: "" })}>
           <option value="">— выберите —</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
-        <label className="f">Машина клиента{machines.length > 0 ? " — из парка" : ""}
+        <label className={"f" + aiMark("машина")}>Машина клиента{machines.length > 0 ? " — из парка" : ""}
           {machines.length > 0 ? <select value={f.machine_id} onChange={(e) => setF({ ...f, machine_id: e.target.value })}>
             <option value="">— не из парка / не указана —</option>{machines.map((m) => <option key={m.id} value={m.id}>{[m.manufacturer, m.model, m.serial && `зав. № ${m.serial}`].filter(Boolean).join(" ")}</option>)}</select>
             : <input value={f.machine} onChange={(e) => setF({ ...f, machine: e.target.value })} placeholder="напр. Sandvik LH410, зав. № …" />}</label>
-        <label className="f">Контакт клиента<input value={f.contact} onChange={(e) => setF({ ...f, contact: e.target.value })} placeholder="ФИО, телефон" /></label>
+        <label className={"f" + aiMark("контакт")}>Контакт клиента<input value={f.contact} onChange={(e) => setF({ ...f, contact: e.target.value })} placeholder="ФИО, телефон" /></label>
         <label className="f">Откуда заявка<select value={f.channel} onChange={(e) => setF({ ...f, channel: e.target.value })}>{Object.entries(meta.channels).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
-        <label className="f">Срочность<div className="row"><input type="checkbox" checked={f.urgent} onChange={(e) => setF({ ...f, urgent: e.target.checked })} /> машина стоит — аварийная заявка</div></label>
-        <label className="f">Гарантия<div className="row"><input type="checkbox" checked={f.warranty} onChange={(e) => setF({ ...f, warranty: e.target.checked })} /> гарантийная замена</div></label>
+        <label className={"f" + aiMark("срочность")}>Срочность<div className="row"><input type="checkbox" checked={f.urgent} onChange={(e) => setF({ ...f, urgent: e.target.checked })} /> машина стоит — аварийная заявка</div></label>
+        <label className={"f" + aiMark("гарантия")}>Гарантия<div className="row"><input type="checkbox" checked={f.warranty} onChange={(e) => setF({ ...f, warranty: e.target.checked })} /> гарантийная замена</div></label>
       </div>
 
       <h3 style={{ margin: "14px 0 6px" }}>2. Позиции</h3>
       <div className="tabs" style={{ margin: 0 }}>
         <button className={mode === "catalog" ? "active" : ""} onClick={() => setMode("catalog")}>Из каталога</button>
-        <button className={mode === "file" ? "active" : ""} onClick={() => setMode("file")}>Из файла заказа клиента</button>
+        <button className={mode === "file" ? "active" : ""} onClick={() => setMode("file")}>Из файла клиента (Excel, Word, PDF, скан)</button>
         <button className={mode === "text" ? "active" : ""} onClick={() => setMode("text")}>Вставить из письма / Excel</button>
       </div>
       <div style={{ border: "1px solid var(--line)", borderTop: 0, padding: 10, borderRadius: "0 0 8px 8px", marginBottom: 8 }}>
@@ -134,10 +158,11 @@ export default function PartsRequestCreate({ meta, clients, onCreated, onCancel 
           {q.trim().length >= 2 && found.length === 0 && <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>В каталоге не найдено — добавьте строку вставкой: она попадёт в заявку, карточку подберут позже.</div>}
         </>}
         {mode === "file" && <div>
-          <div className="row" style={{ gap: 8 }}><input ref={fileRef} type="file" accept=".xlsx,.xlsm,.csv,.txt" disabled={busy} onChange={(e) => { const x = e.target.files?.[0]; if (x) addFromFile(x); }} />
-            {busy && <span className="muted">разбираю файл…</span>}</div>
-          <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>Excel (.xlsx) или CSV. Колонки находятся сами по заголовкам «Артикул / каталожный номер», «Наименование», «Количество», «Ед.»;
-            без заголовка — первая колонка номер, последняя числовая — количество. Старый .xls сохраните как .xlsx; PDF и скан — вставьте строки текстом.</div>
+          <div className="row" style={{ gap: 8 }}><input ref={fileRef} type="file" accept=".xlsx,.xlsm,.csv,.txt,.docx,.pdf,.eml,.jpg,.jpeg,.png,.tif,.tiff,.webp" disabled={busy} onChange={(e) => { const x = e.target.files?.[0]; if (x) addFromFile(x); }} />
+            {busy && <span className="muted">читаю файл…</span>}</div>
+          <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>Excel и CSV с колонками «номер / наименование / количество» разбираются сразу.
+            Word (.docx), PDF, скан или фото, письмо (.eml) и таблицы без понятных колонок читает ИИ: строки заявки, машина, срочность, контакт —
+            номера и количества сверяются с текстом файла, неподтверждённые строки подсвечены. Старый .doc сохраните как .docx или PDF.</div>
         </div>}
         {mode === "text" && <div>
           <textarea rows={6} value={text} onChange={(e) => setText(e.target.value)} style={{ width: "100%" }} placeholder={"554831\tВедущий мост\t1\n522608; Топливный фильтр; 12"} />
@@ -151,8 +176,8 @@ export default function PartsRequestCreate({ meta, clients, onCreated, onCancel 
         <table>
           <thead><tr><th>№</th><th>Номер</th><th>Наименование</th><th className="num">Кол-во</th><th>Ед.</th><th>Каталог</th><th>Наличие на складах</th><th></th></tr></thead>
           <tbody>{lines.map((l, i) => (
-            <tr key={l.key}>
-              <td>{i + 1}<div className="muted" style={{ fontSize: 10 }}>{SRC[l.source]}</div></td>
+            <tr key={l.key} className={l.ai_verified === false ? "cr-unverified" : undefined} title={l.ai_note || undefined}>
+              <td>{i + 1}<div className="muted" style={{ fontSize: 10 }}>{SRC[l.source]}{l.ai_verified === false ? " · проверить" : ""}</div></td>
               <td><input value={l.raw_article} style={{ width: 130 }} disabled={!!l.part && l.source === "catalog"} onChange={(e) => set(l.key, { raw_article: e.target.value })} /></td>
               <td><input value={l.raw_name} style={{ width: "100%", minWidth: 160 }} onChange={(e) => set(l.key, { raw_name: e.target.value })} /></td>
               <td className="num"><input type="number" min={0} step="any" value={l.qty} style={{ width: 70 }} onChange={(e) => set(l.key, { qty: Number(e.target.value) })} /></td>
@@ -169,7 +194,7 @@ export default function PartsRequestCreate({ meta, clients, onCreated, onCancel 
         <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>Строк: {lines.length} · найдено в каталоге: {matched} · есть на складах в нужном количестве: {inStock}. Строки без карточки попадут в заявку — их подберут в заявке или запросят у поставщиков.</div>
       </div>}
 
-      <label className="f" style={{ marginTop: 8 }}>Комментарий<input value={f.comment} onChange={(e) => setF({ ...f, comment: e.target.value })} /></label>
+      <label className={"f" + aiMark("комментарий")} style={{ marginTop: 8 }}>Комментарий<input value={f.comment} onChange={(e) => setF({ ...f, comment: e.target.value })} /></label>
       <div className="row" style={{ marginTop: 8 }}>
         <button className="btn" onClick={save} disabled={busy || !f.client_id || lines.length === 0 || lines.some((l) => !(l.qty > 0))}>3. Создать заявку{lines.length ? ` (${lines.length} ${plural(lines.length, "строка", "строки", "строк")})` : ""}</button>
         <button className="btn ghost" onClick={onCancel}>отмена</button>
