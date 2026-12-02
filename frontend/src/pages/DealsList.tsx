@@ -143,7 +143,7 @@ export default function DealsList({ me }: { me: Me }) {
   const partsCreator = me.roles.some((r) => ["manager", "cd", "gd", "purchasing"].includes(r.code));
   const [partsMeta, setPartsMeta] = useState<{ channels: Record<string, string>; line_status: Record<string, string>; close_kinds: Record<string, string>; can_create: boolean } | null>(null);
   useEffect(() => { if (partsCreator) api.get<typeof partsMeta>("/api/parts/requests/meta").then(setPartsMeta).catch(() => setPartsMeta(null)); }, [partsCreator]);
-  const [form, setForm] = useState({ client_id: "", contact: "", kp_due: "", priority: "normal", service_flag: false, target_hours: "" });
+  const [form, setForm] = useState({ client_id: "", contact: "", kp_due: "", priority: "normal", service_flag: false, target_hours: "", site: "", region: "" });
   // D-071: тип техники при заведении сделки — после создания сразу открывается заявка по шаблону этого типа
   const [mtypes, setMtypes] = useState<{ id: string; name: string; status?: string }[]>([]);
   const [eq, setEq] = useState({ type: "", qty: "1", adding: false, newName: "" });
@@ -251,12 +251,39 @@ export default function DealsList({ me }: { me: Me }) {
   useEffect(() => { api.get<typeof clients>("/api/refs/clients").then(setClients); api.get<typeof mtypes>("/api/refs/machine-types").then(setMtypes).catch(() => setMtypes([])); }, []);
 
   const [docs, setDocs] = useState<{ file: File; category: string }[]>([]);   // файлы от клиента — хранятся в сделке
+  // D-239: ИИ читает ТЗ клиента и предлагает тип техники, количество, объект, регион, срок КП — заполняются только пустые поля
+  const [pre, setPre] = useState<{ busy: boolean; msg: string; filled: string[]; summary: string }>({ busy: false, msg: "", filled: [], summary: "" });
+  const SPEC = /\.(pdf|docx|xlsx|xls|csv|jpe?g|png|tiff?)$/i;
+  const recognize = async (file: File) => {
+    setPre({ busy: true, msg: "", filled: [], summary: "" });
+    try {
+      const r = await api.upload<{ machine_type: string; machine_type_text: string; qty: number | null; site: string; region: string; kp_due: string; summary: string; recognized_pages: number }>("/api/deal-spec/prefill", file, {});
+      const filled: string[] = [];
+      if (r.machine_type && !eq.type && !eq.adding) { setEq((s) => ({ ...s, type: r.machine_type })); filled.push("тип техники"); }
+      if (r.qty && (eq.qty === "1" || !eq.qty) && r.qty !== 1) { setEq((s) => ({ ...s, qty: String(r.qty) })); filled.push("количество"); }
+      const patch: Record<string, string> = {};
+      if (r.site && !form.site) { patch.site = r.site; filled.push("объект"); }
+      if (r.region && !form.region) { patch.region = r.region; filled.push("регион"); }
+      if (r.kp_due && !form.kp_due) { patch.kp_due = r.kp_due; filled.push("срок КП"); }
+      if (Object.keys(patch).length) setForm((s) => ({ ...s, ...patch }));
+      const miss = !r.machine_type && r.machine_type_text ? ` Тип «${r.machine_type_text}» в списке не найден — выберите или добавьте.` : "";
+      setPre({ busy: false, filled, summary: r.summary, msg: (filled.length ? `ИИ заполнил: ${filled.join(", ")}${r.recognized_pages ? ` (скан, ${r.recognized_pages} стр.)` : ""} — проверьте.` : "ИИ не нашёл в файле новых данных для заявки.") + miss });
+    } catch (e) { setPre({ busy: false, filled: [], summary: "", msg: `ИИ: ${(e as Error).message}` }); }
+  };
+  const addDocs = (list: File[]) => {
+    const add = list.map((file) => ({ file, category: /догов|contract/i.test(file.name) ? "contract_form" : /тендер|tender|документац/i.test(file.name) ? "tender" : /тз|техническ|spec/i.test(file.name) ? "client_spec" : "client_other" }));
+    setDocs([...docs, ...add]);
+    const first = add.find((x) => x.category === "client_spec") || (docs.length === 0 && add.length === 1 && add[0].category !== "contract_form" ? add[0] : undefined);
+    if (first && SPEC.test(first.file.name) && newKind === "gsho") void recognize(first.file);
+  };
+  const aiMark = (k: string) => (pre.filled.includes(k) ? " office-ai-filled" : "");
   async function create() {
     try {
       const d = await api.post<Deal & { warning?: string }>("/api/deals", { ...form, manager_id: managerId || undefined, kp_due: form.kp_due || null, target_hours: form.target_hours ? Number(form.target_hours) : null });
       if (d.warning) void askAlert(d.warning);
       for (const x of docs) await api.upload(`/api/deals/${d.id}/documents`, x.file, { category: x.category, comment: "загружено при заведении сделки" });
-      nav(eq.type && newKind === "gsho" ? `/deals/${d.id}?tab=positions&newpos=1&type=${encodeURIComponent(eq.type)}&qty=${Number(eq.qty) || 1}` : `/deals/${d.id}`);
+      const hasSpec = docs.some((x) => x.category === "client_spec" || x.category === "tender") && pre.msg && !pre.msg.startsWith("ИИ:");   // ИИ подключён и ТЗ есть
+      nav(eq.type && newKind === "gsho" ? `/deals/${d.id}?tab=positions&newpos=1&type=${encodeURIComponent(eq.type)}&qty=${Number(eq.qty) || 1}${hasSpec ? "&aitz=1" : ""}` : `/deals/${d.id}`);
     } catch (e) { setErr((e as Error).message); }
   }
 
@@ -295,6 +322,22 @@ export default function DealsList({ me }: { me: Me }) {
         <PartsCreateForm meta={partsMeta} clients={clients} onCreated={(r) => nav(`/deals/parts/${r.id}`)} onCancel={() => setShowNew(false)} />)}
       {showNew && newKind === "gsho" && isManager && (
         <div className="card">
+          <div className="nd-files">
+            <b>Файлы от клиента</b> <span className="muted">(начните с них: ИИ прочитает ТЗ и заполнит поля заявки ниже; если есть: тендерная документация, типовая форма договора, ТЗ — сохраняются в сделке; тендер и форму договора проверит юрист)</span>
+            <div className="row" style={{ marginTop: 4 }}><input type="file" multiple onChange={(e) => { addDocs(Array.from(e.target.files || []) as File[]); e.target.value = ""; }} />
+              {pre.busy ? <span className="muted">ИИ читает файл…</span> : pre.msg && <span className="muted">{pre.msg}</span>}</div>
+            {pre.summary && <div className="muted">Что нужно клиенту (по файлу): {pre.summary}</div>}
+            {docs.map((x, i) => (
+              <div key={i} className="row" style={{ marginTop: 4 }}>
+                <span>{x.file.name}</span>
+                <select value={x.category} onChange={(e) => setDocs(docs.map((y, j) => (j === i ? { ...y, category: e.target.value } : y)))}>
+                  <option value="tender">Тендерная документация</option><option value="contract_form">Типовая форма договора клиента</option>
+                  <option value="client_spec">Техническое задание клиента</option><option value="client_other">Прочие файлы клиента</option>
+                </select>
+                {SPEC.test(x.file.name) && x.category !== "contract_form" && <button type="button" className="btn ghost" disabled={pre.busy} onClick={() => recognize(x.file)}>Распознать (ИИ)</button>}
+                <button className="btn ghost" style={{ padding: "0 6px" }} onClick={() => setDocs(docs.filter((_, j) => j !== i))}>×</button>
+              </div>))}
+          </div>
           <div className="grid cols-3">
             <label className="f">Клиент
               <select value={form.client_id} onChange={(e) => setForm({ ...form, client_id: e.target.value })}>
@@ -309,8 +352,10 @@ export default function DealsList({ me }: { me: Me }) {
                   {managers.map((m) => <option key={m.id} value={m.id}>{m.display_name}</option>)}
                 </select></label>)}
             <label className="f">Контактное лицо<input value={form.contact} onChange={(e) => setForm({ ...form, contact: e.target.value })} /></label>
-            <label className="f">Срок КП<input type="date" value={form.kp_due} onChange={(e) => setForm({ ...form, kp_due: e.target.value })} /></label>
-            <label className="f">Тип техники
+            <label className={"f" + aiMark("объект")}>Объект / месторождение<input value={form.site} onChange={(e) => setForm({ ...form, site: e.target.value })} /></label>
+            <label className={"f" + aiMark("регион")}>Регион<input value={form.region} onChange={(e) => setForm({ ...form, region: e.target.value })} /></label>
+            <label className={"f" + aiMark("срок КП")}>Срок КП<input type="date" value={form.kp_due} onChange={(e) => setForm({ ...form, kp_due: e.target.value })} /></label>
+            <label className={"f" + aiMark("тип техники")}>Тип техники
               {!eq.adding ? (
                 <select value={eq.type} onChange={(e) => e.target.value === "__new" ? setEq({ ...eq, adding: true }) : setEq({ ...eq, type: e.target.value })}>
                   <option value="">— выберите (откроется заявка по шаблону типа) —</option>
@@ -321,7 +366,7 @@ export default function DealsList({ me }: { me: Me }) {
                   onChange={(e) => setEq({ ...eq, newName: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addMType(); } }} />
                   <button className="btn" disabled={!eq.newName.trim()} onClick={addMType}>Добавить</button><button className="btn ghost" onClick={() => setEq({ ...eq, adding: false })}>×</button></div>)}
             </label>
-            <label className="f">Количество, шт.<input type="number" min="1" value={eq.qty} onChange={(e) => setEq({ ...eq, qty: e.target.value })} /></label>
+            <label className={"f" + aiMark("количество")}>Количество, шт.<input type="number" min="1" value={eq.qty} onChange={(e) => setEq({ ...eq, qty: e.target.value })} /></label>
             <label className="f">Приоритет
               <select value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })}>
                 <option value="low">низкий</option><option value="normal">обычный</option><option value="high">высокий</option>
@@ -331,19 +376,6 @@ export default function DealsList({ me }: { me: Me }) {
               <div className="row"><input type="checkbox" checked={form.service_flag} onChange={(e) => setForm({ ...form, service_flag: e.target.checked })} />
                 <input type="number" value={form.target_hours} placeholder="10000" disabled={!form.service_flag} onChange={(e) => setForm({ ...form, target_hours: e.target.value })} /></div>
             </label>
-          </div>
-          <div style={{ marginTop: 10 }}>
-            <b>Файлы от клиента</b> <span className="muted">(если есть: тендерная документация, типовая форма договора, ТЗ — сохраняются в сделке; тендер и форму договора проверит юрист)</span>
-            <div className="row" style={{ marginTop: 4 }}><input type="file" multiple onChange={(e) => { setDocs([...docs, ...(Array.from(e.target.files || []) as File[]).map((file) => ({ file, category: /догов|contract/i.test(file.name) ? "contract_form" : /тендер|tender|документац/i.test(file.name) ? "tender" : /тз|техническ|spec/i.test(file.name) ? "client_spec" : "client_other" }))]); e.target.value = ""; }} /></div>
-            {docs.map((x, i) => (
-              <div key={i} className="row" style={{ marginTop: 4 }}>
-                <span>{x.file.name}</span>
-                <select value={x.category} onChange={(e) => setDocs(docs.map((y, j) => (j === i ? { ...y, category: e.target.value } : y)))}>
-                  <option value="tender">Тендерная документация</option><option value="contract_form">Типовая форма договора клиента</option>
-                  <option value="client_spec">Техническое задание клиента</option><option value="client_other">Прочие файлы клиента</option>
-                </select>
-                <button className="btn ghost" style={{ padding: "0 6px" }} onClick={() => setDocs(docs.filter((_, j) => j !== i))}>×</button>
-              </div>))}
           </div>
           {err && <div className="alert error">{err}</div>}
           <div className="row" style={{ marginTop: 10 }}><button className="btn" onClick={create} disabled={!form.client_id}>Создать</button></div>

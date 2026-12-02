@@ -2650,3 +2650,7 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
   .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) .brand-sidebar .brand-img-mark { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .app-shell.collapsed .app-sidebar { transition: none; } }
+.office-ai-filled input, .office-ai-filled textarea, .office-ai-filled select { background: #fff8e6; border-color: #e0b44c; }
+
+/* D-239: новая сделка — сначала файлы клиента, ИИ заполняет поля заявки */
+.nd-files { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); display: grid; gap: 4px; }

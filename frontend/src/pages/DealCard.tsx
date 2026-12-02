@@ -88,7 +88,7 @@ export default function DealCard({ me }: { me: Me }) {
   const [priceComment, setPriceComment] = useState("");
   const [variantName, setVariantName] = useState("");
   // D-071: из формы новой сделки — сразу заявка по выбранному типу техники
-  const startPos = (() => { const q = new URLSearchParams(window.location.search); return q.get("newpos") === "1" ? { type: q.get("type") || "", qty: q.get("qty") || "1" } : null; })();
+  const startPos = (() => { const q = new URLSearchParams(window.location.search); return q.get("newpos") === "1" ? { type: q.get("type") || "", qty: q.get("qty") || "1", aitz: q.get("aitz") === "1" } : null; })();
   const [posForm, setPosForm] = useState<"new" | Position | null>(startPos ? "new" : null);
   // несколько позиций: наименование в перечне открывает таблицу технических характеристик этой позиции ниже
   const [activePos, setActivePos] = useState<string>("");

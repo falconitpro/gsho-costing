@@ -4,6 +4,7 @@ import { DELIVERY_START, PRODUCTION_START, TERM_UNITS, type Position } from "../
 import { collectFields, cmpCode, type RfqFieldData } from "../components/Questionnaire";
 import { UndoButton, useUndoHistory } from "../undo";
 import { askPrompt } from "../components/Dialogs";
+import SpecAi, { type SpecRow } from "../components/SpecAi";
 import { ErrorState, Loading } from "../components/States";
 
 type Factory = { id: string; name: string; trademarks?: string[] };
@@ -34,7 +35,7 @@ const newKey = () => `x${++xSeq}`;
 const CURRENCIES = ["CNY", "USD", "EUR", "RUB"];
 
 /** Ручной ввод позиции по всем полям опросника RFQ (не все обязательные) или правка импортированной. */
-export default function PositionForm({ dealId, position, initial, onDone, onCancel }: { dealId: string; position?: Position; initial?: { type: string; qty: string }; onDone: () => void; onCancel?: () => void }) {
+export default function PositionForm({ dealId, position, initial, onDone, onCancel }: { dealId: string; position?: Position; initial?: { type: string; qty: string; aitz?: boolean }; onDone: () => void; onCancel?: () => void }) {
   const [schema, setSchema] = useState<Schema | null>(null);
   const [schemaErr, setSchemaErr] = useState("");
   const loadSchema = () => { setSchemaErr(""); api.get<Schema>("/api/deals/rfq/template").then(setSchema).catch((e) => setSchemaErr((e as Error).message)); };
@@ -307,6 +308,23 @@ export default function PositionForm({ dealId, position, initial, onDone, onCanc
     return <input value={v} type="text" inputMode={schema.numeric.includes(code) ? "decimal" : undefined} onChange={(e) => set(code, e.target.value)} />;
   };
   const hBlocks = blocks.filter((b) => b.area === "h" && b.toks.length), tBlocks = blocks.filter((b) => b.area === "t" && b.toks.length);
+  // D-239: строки таблицы для ИИ — «Требования заказчика» из ТЗ клиента
+  const specRows: SpecRow[] = tBlocks.flatMap((b) => b.toks.map((t): SpecRow | null => {
+    if (t.startsWith("x:")) { const x = extras[t.slice(2)]; return x && x.name.trim() ? { key: t, name: x.name, unit: x.unit, current: x.req } : null; }
+    const f = fieldByCode.get(t.slice(2)); return f ? { key: t, name: f.name, unit: f.unit || "", current: reqs[f.code] || "" } : null;
+  })).filter((r): r is SpecRow => !!r);
+  const applySpec = (rq: { key: string; value: string }[], extra: { name: string; unit: string; value: string }[]) => {
+    const byCode: Record<string, string> = {};
+    for (const r of rq) { if (r.key.startsWith("x:")) updX(r.key.slice(2), { req: r.value }); else byCode[r.key.slice(2)] = r.value; }
+    if (Object.keys(byCode).length) setReqs((s) => ({ ...s, ...byCode }));
+    if (extra.length) {
+      const id = "t:Дополнительные параметры"; const add: Record<string, Extra> = {}; const toks: string[] = [];
+      for (const x of extra) { const k = newKey(); add[k] = { name: x.name, unit: x.unit, req: x.value, val: "", comm: "" }; toks.push("x:" + k); }
+      setExtras((e) => ({ ...e, ...add }));
+      setBlocks((bs) => bs.some((b) => b.id === id) ? bs.map((b) => (b.id === id ? { ...b, toks: [...b.toks, ...toks] } : b)) : [...bs, { id, area: "t", title: "Дополнительные параметры", toks }]);
+      setOpen((o) => ({ ...o, [id]: true }));
+    }
+  };
 
   // таблица строк по блокам: шапка (только значения) и шаблон типа (порядок, свои строки)
   const table = (bl: Blk[], editable: boolean) => (
@@ -434,6 +452,7 @@ export default function PositionForm({ dealId, position, initial, onDone, onCanc
         {!typeName ? <p className="muted pf-hint">Выберите тип техники в шапке — здесь откроется таблица характеристик по шаблону этого типа из каталога.</p> : (<>
           <p className="muted pf-hint">{tpl?.inherited ? "У этого типа пока нет своего шаблона — таблица по типовому. " : "Шаблон типа из каталога. "}
             Требования клиента — в колонку «Требование клиента», значения завода — из ответа завода (можно позже или импортом файла). Стрелки ↑ ↓ меняют порядок, «+» — своя строка ниже.</p>
+          {tpl !== null && <SpecAi dealId={dealId} rows={specRows} auto={!position && !!initial?.aitz} onApply={applySpec} />}
           {tpl === null ? <Loading p text="Загрузка шаблона…" /> : table(tBlocks, true)}
         </>)}
       </section>
