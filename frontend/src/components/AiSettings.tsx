@@ -12,7 +12,7 @@ type Task = { key: string; title: string; class: number; class_title: string; wh
 type Prov = { key: string; title: string; configured: boolean; enabled?: boolean; ru: boolean; note: string; model?: string };
 type D = { stopped: boolean; user_daily_limit: number; month_budget_rub: number; month_spent_rub: number; tasks: Task[]; class_models: Record<string, string>;
   prices: { model: string; in: number | null; out: number | null }[]; providers: Prov[]; provider_titles: Record<string, string>; provider_models?: Record<string, string>;
-  mask: "foreign" | "always"; assistant_on: boolean; assistant_ready: boolean };
+  mask: "foreign" | "always"; assistant_on: boolean; assistant_ready: boolean; ocr_engine?: "auto" | "vision" | "llm"; ocr_active?: "vision" | "llm" };
 type Agg = { key: string; calls: number; tokens: number; cost_rub: number; errors: number; unpriced: number; title?: string; name?: string };
 type U = { days: number; month_spent_rub: number; by_task: Agg[]; by_model: Agg[]; by_user: Agg[]; by_day: Agg[] };
 
@@ -80,6 +80,9 @@ export default function AiSettings() {
             <span><b>ИИ в помощнике CRM</b><small className="muted">помощник переформулирует ответы из данных CRM (модели уходит только готовый текст ответа) и отвечает на общие вопросы{d.assistant_on && !d.assistant_ready ? " — провайдер задачи не подключён" : ""}</small></span></label>
           <label className="ai-tg"><input type="checkbox" checked={d.mask === "always"} onChange={(e) => put({ mask: e.target.checked ? "always" : "foreign" })} />
             <span><b>Заменять личные данные метками и для российских моделей</b><small className="muted">ФИО, телефоны, почта, паспорт, СНИЛС, ИНН физлица → метки до отправки, в ответе — обратно. Для зарубежных провайдеров — всегда</small></span></label>
+          <label className="ai-tg"><input type="checkbox" checked={d.ocr_engine !== "llm"} onChange={(e) => put({ ocr_engine: e.target.checked ? "auto" : "llm" }, e.target.checked ? "Сканы — Vision OCR" : "Сканы — модель задачи")} />
+            <span><b>Сканы и фото распознавать Yandex Vision OCR</b><small className="muted">специализированный сервис: дешевле (≈0,11 ₽ за страницу) и не «додумывает» текст; страницу, которую он не прочитал, распознаёт модель задачи.{" "}
+              {d.ocr_active === "vision" ? "Сейчас: Vision OCR" : d.ocr_engine !== "llm" ? "Vision OCR не подключён — сейчас модель задачи" : "Сейчас: модель задачи"}</small></span></label>
         </div>
       </div>
 

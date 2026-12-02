@@ -28,6 +28,9 @@ def _providers() -> list[dict]:
                      "openai": "зарубежный провайдер по официальному договору; личные данные уходят только метками; ключ — LLM_OPENAI_API_KEY, адрес — LLM_OPENAI_BASE_URL",
                      "kimi": "Kimi K3 (Китай): китайский язык, документы до 1 млн токенов; личные данные — метками; ключ с platform.kimi.ai — deploy/production/ai-setup-kimi.sh"}[k],
             "model": gw.provider_model(k)} for k, p in gw.PROVIDERS.items()]
+    from ..adapters import vision_ocr
+    out.append({"key": "vision", "title": "Yandex Vision OCR", "configured": vision_ocr.configured(), "ru": True,
+                "note": "распознавание сканов и фото: ≈0,11 ₽ за страницу, данные в РФ; ключ с областью yc.ai.vision.execute — deploy/production/ai-setup-vision.sh"})
     out.append({"key": "office", "title": "Канцелярия", "configured": ys["configured"], "enabled": ys["enabled"], "ru": True, "note": "включается OFFICE_AI=on"})
     return out
 
@@ -45,6 +48,7 @@ def _dto(db: Session) -> dict:
     return {"stopped": bool(cfg["stopped"]), "user_daily_limit": int(cfg["user_daily_limit"]), "month_budget_rub": float(cfg["month_budget_rub"]),
             "month_spent_rub": round(gw.spent_month(db), 2), "tasks": tasks, "classes": gw.CLASSES, "class_models": gw.CLASS_MODELS,
             "mask": cfg.get("mask", "foreign"), "assistant_on": bool(cfg.get("assistant_on")), "assistant_ready": gw.assistant_on(db),
+            "ocr_engine": cfg.get("ocr_engine", "auto"), "ocr_active": gw.ocr_engine(cfg),
             "prices": [{"model": k, "in": (v or {}).get("in"), "out": (v or {}).get("out")} for k, v in sorted(pr.items())],
             "providers": _providers(), "provider_titles": {k: p["title"] for k, p in gw.PROVIDERS.items()},
             "provider_models": {k: gw.provider_model(k) for k in gw.PROVIDERS}}
@@ -73,6 +77,7 @@ class SettingsIn(BaseModel):
     prices: Optional[dict[str, Optional[PriceIn | float]]] = None
     mask: Optional[str] = None
     assistant_on: Optional[bool] = None
+    ocr_engine: Optional[str] = None
     comment: str = ""
 
 
@@ -82,6 +87,10 @@ def put_settings(body: SettingsIn, db: Session = Depends(get_db), user: CurrentU
     for k in ("stopped", "user_daily_limit", "month_budget_rub", "assistant_on"):
         if getattr(body, k) is not None:
             cur[k] = getattr(body, k)
+    if body.ocr_engine is not None:
+        if body.ocr_engine not in ("auto", "vision", "llm"):
+            raise HTTPException(422, "Распознавание сканов: auto, vision или llm")
+        cur["ocr_engine"] = body.ocr_engine
     if body.mask is not None:
         if body.mask not in ("foreign", "always"):
             raise HTTPException(422, "Маскирование: foreign или always")
@@ -121,12 +130,33 @@ def usage(days: int = 30, db: Session = Depends(get_db), _: CurrentUser = Depend
     return gw.summary(db, max(1, min(days, 366)))
 
 
+def _test_vision() -> dict:
+    """D-237: проверка Vision OCR на сгенерированной картинке (без личных данных); учёт расходов не ведётся — 1 страница ≈0,11 ₽."""
+    import io
+    from PIL import Image, ImageDraw
+    from ..adapters import vision_ocr
+    img = Image.new("RGB", (900, 220), "white")
+    ImageDraw.Draw(img).text((40, 80), "BERGHAUS CRM 2026 OCR TEST 4815", fill="black", font_size=48)
+    b = io.BytesIO()
+    img.save(b, "JPEG", quality=90)
+    started = time.monotonic()
+    try:
+        text = vision_ocr.recognize(b.getvalue(), "image/jpeg", langs=["en"])
+    except vision_ocr.VisionOcrError as ex:
+        return {"ok": False, "message": str(ex)[:400]}
+    ok = "4815" in text.replace(" ", "")
+    return {"ok": ok, "provider": "vision", "model": "vision-ocr", "answer": text[:60], "ms": int((time.monotonic() - started) * 1000),
+            **({} if ok else {"message": f"Vision OCR ответил, но текст не распознан: «{text[:60]}»"})}
+
+
 @router.post("/test")
 def test(task: str = "check", provider: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(MANAGE)):
     """Короткий запрос моделью задачи (по умолчанию — «Проверка подключения») или моделью провайдера по умолчанию (D-235: ?provider=kimi):
     ключ, каталог, права, доступ к модели. Учитывается в расходах."""
     if task not in gw.TASKS or gw.TASKS[task][1] == 4:
         raise HTTPException(422, "Неизвестная задача")
+    if provider == "vision":
+        return _test_vision()
     if provider and provider not in gw.PROVIDERS:
         raise HTTPException(422, "Неизвестный провайдер")
     started = time.monotonic()

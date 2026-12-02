@@ -11,7 +11,7 @@ CLERK = "office@example.com"
 
 def _reset(client):
     _ok(client.put("/api/ai/settings", headers=H(GD), json={"stopped": False, "routing": {}, "prices": {}, "mask": "foreign", "assistant_on": False,
-                                                            "user_daily_limit": 150, "month_budget_rub": 10000}))
+                                                            "user_daily_limit": 150, "month_budget_rub": 10000, "ocr_engine": "auto"}))
 
 
 def test_mask_roundtrip():
@@ -87,6 +87,7 @@ def test_office_scan_ocr(client, monkeypatch, tmp_path):  # noqa: F811
     from app.adapters import llm as llm_mod
     from app.services import office_ai
     from PIL import Image
+    _ok(client.put("/api/ai/settings", headers=H(GD), json={"ocr_engine": "llm"}))   # D-237: здесь проверяется модель задачи, не Vision OCR
     m = _ok(client.get("/api/office/meta", headers=H(CLERK)))
     ent = next(e for e in m["entities"] if e["code"] != "ru")   # не трогаем нумерацию РФ: test_office ждёт первый номер РФ-ВХ
     d = _ok(client.post("/api/office/docs", headers=H(CLERK), json={"entity_id": ent["id"], "kind": "in", "letter_type": "other", "channel": "edo",
