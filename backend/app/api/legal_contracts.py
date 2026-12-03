@@ -193,7 +193,8 @@ def contracts_registry(kind: str = "", status: str = "", direction: str = "", en
            "no_terms": lambda x: x["direction"] in ("income", "expense") and not x["terms_text"]}.get(flag)
     if flt:   # D-150: сводка — по всему реестру, список — по отметке
         items = [x for x in items if flt(x)]
-    return {"items": items, "summary": summary, "entities": [{"id": k, "name": v} for k, v in ents.items()],
+    de = svc.default_entity(db)
+    return {"items": items, "summary": summary, "entities": [{"id": k, "name": v} for k, v in ents.items()], "default_entity_id": de.id if de else None,
             "can_create": True, "can_manage": user.has(*EDIT_ROLES)}
 
 
@@ -265,6 +266,10 @@ def create_contract(body: ContractIn, db: Session = Depends(get_db), user: Curre
         if d is None or not can_see_deal(user, d):
             raise HTTPException(404, "Сделка не найдена")
         data.setdefault("deal_ids", [d.id])
+    if "own_entity_id" not in body.model_fields_set and not parent:   # D-244: компания не передана — Берг-Хаус (явный null — без компании, как раньше)
+        de = svc.default_entity(db)
+        if de is not None:
+            data["own_entity_id"] = de.id
     ent = db.get(LegalEntity, data["own_entity_id"]) if data.get("own_entity_id") else None
     num, seq = svc.next_number(db, ent, direction, msk_today())
     if parent:

@@ -159,6 +159,9 @@ class Factory(TimestampMixin, Base):
     city: Mapped[str] = mapped_column(String(128), default="")
     website: Mapped[str] = mapped_column(String(255), default="")
     uscc: Mapped[str] = mapped_column(String(32), default="")                # 统一社会信用代码 — единый код юрлица КНР
+    inn: Mapped[str] = mapped_column(String(12), default="")                 # D-244: российский поставщик — ИНН, КПП, ОГРН
+    kpp: Mapped[str] = mapped_column(String(9), default="")
+    ogrn: Mapped[str] = mapped_column(String(15), default="")
     supplier_status: Mapped[str] = mapped_column(String(32), default="")     # manufacturer | official_dealer | trader
     bank_details: Mapped[dict] = mapped_column(JSONType, default=dict)       # {beneficiary, bank, swift, account, bank_address}
     default_currency: Mapped[str] = mapped_column(String(3), default="CNY")
