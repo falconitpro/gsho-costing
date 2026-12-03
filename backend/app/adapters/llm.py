@@ -28,6 +28,30 @@ class LLMResult:
     provider: str
     model: str
     usage: dict[str, Any]
+    finish: str = ""          # D-243: причина окончания ответа (length — обрезан по лимиту)
+
+
+class LLMBadAnswer(ValueError):
+    """D-243: модель ответила, но ответ не разобрать (пустой, не JSON)."""
+
+
+def parse_json(text: str) -> Any:
+    """JSON из ответа модели: без ```-обёрток и рассуждений; ValueError — если JSON нет."""
+    txt = (text or "").strip()
+    m = re.search(r"```(?:json)?\s*(.*?)```", txt, re.S)
+    if m:
+        txt = m.group(1).strip()
+    starts = [i for i in (txt.find("{"), txt.find("[")) if i >= 0]
+    if not starts:
+        raise ValueError("в ответе нет JSON")
+    start = min(starts)
+    end = max(txt.rfind("}"), txt.rfind("]"))
+    if end <= start:
+        raise ValueError("JSON в ответе не закрыт")
+    try:
+        return json.loads(txt[start:end + 1])
+    except json.JSONDecodeError as e:
+        raise ValueError(f"JSON не разобран: {e.msg}") from None
 
 
 class LLMAdapter:
@@ -38,17 +62,25 @@ class LLMAdapter:
         raise LLMNotConfigured("ИИ-провайдер не настроен")
 
     def complete_json(self, system: str, user: str, **kw) -> Any:
-        """Ответ модели как JSON (модели иногда оборачивают в ```json … ``` — вырезаем)."""
-        r = self.complete(system + "\nОтвечай строго одним JSON без пояснений.", user, **kw)
-        txt = r.text.strip()
-        m = re.search(r"```(?:json)?\s*(.*?)```", txt, re.S)
-        if m:
-            txt = m.group(1).strip()
-        start = txt.find("{") if txt.find("{") >= 0 else txt.find("[")
-        end = max(txt.rfind("}"), txt.rfind("]"))
-        if start >= 0 and end > start:
-            txt = txt[start:end + 1]
-        return json.loads(txt)
+        """Ответ модели как JSON (модели иногда оборачивают в ```json … ``` — вырезаем).
+        D-243: пустой ответ или не-JSON (рассуждающая модель израсходовала лимит на рассуждения, ответ обрезан) — один повтор
+        с бо́льшим лимитом и требованием сразу выдать JSON; не вышло — понятная ошибка вместо «Expecting value…»."""
+        sys_ = system + "\nОтвечай строго одним JSON без пояснений."
+        r = self.complete(sys_, user, **kw)
+        try:
+            return parse_json(r.text)
+        except ValueError:
+            pass
+        kw2 = dict(kw)
+        kw2["max_tokens"] = min(max(int(kw.get("max_tokens") or 4000) * 2, 8000), 16000)
+        r2 = self.complete(sys_ + "\nНе рассуждай и не пиши ничего, кроме JSON: первый символ ответа — «{».", user, **kw2)
+        try:
+            return parse_json(r2.text)
+        except ValueError:
+            cut = "length" in (r.finish, r2.finish)
+            raise LLMBadAnswer("Модель вернула " + ("пустой ответ" if not r2.text.strip() else "ответ не в формате JSON")
+                               + (" — ответ обрезан по лимиту длины (документ большой)" if cut else "")
+                               + ". Повторите; если повторяется — выберите для этой задачи другую модель в «Настройки → ИИ»") from None
 
 
 class LLMProviderError(RuntimeError):
@@ -145,10 +177,12 @@ class OpenAIChat(LLMAdapter):
                              "messages": messages, **self.extra})
         _raise_for(r, self.title, self.hint)
         data = r.json()
-        text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "") or ""
-        text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()   # рассуждения Qwen — не показываем
+        ch = (data.get("choices") or [{}])[0]
+        text = (ch.get("message") or {}).get("content", "") or ""
+        text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)       # рассуждения Qwen / DeepSeek — не показываем
+        text = re.sub(r"^\s*<think>.*\Z", "", text, flags=re.S).strip()   # D-243: рассуждения не закончились (обрезаны) — ответа нет
         self._last_usage = data.get("usage") or {}
-        return LLMResult(text=text, provider=self.name, model=self.model, usage=self._last_usage)
+        return LLMResult(text=text, provider=self.name, model=self.model, usage=self._last_usage, finish=str(ch.get("finish_reason") or ""))
 
     def complete(self, system: str, user: str, temperature: float = 0.1, max_tokens: int = 4000) -> LLMResult:
         return self.chat([{"role": "system", "content": system}, {"role": "user", "content": user}], temperature, max_tokens)

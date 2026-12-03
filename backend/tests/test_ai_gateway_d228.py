@@ -64,7 +64,7 @@ def test_ai_gateway_guard_record_and_budget(client):  # noqa: F811
         # complete_json идёт через обёртку (и учитывается)
         with pytest.raises(Exception):
             m.complete_json("s", "u")       # «готов» — не JSON, но вызов прошёл через шлюз
-        assert db.query(AiUsage).count() == 2
+        assert db.query(AiUsage).count() == 3   # D-243: не-JSON — один повтор, оба вызова учтены
         # ошибка провайдера учитывается как неудачная
         with pytest.raises(RuntimeError):
             gw.metered(_Fake(fail=True), db, uid, "assistant").complete("s", "u")
@@ -92,7 +92,7 @@ def test_ai_gateway_guard_record_and_budget(client):  # noqa: F811
     # сводка «Настройки → ИИ»
     u = _ok(client.get("/api/ai/usage", headers=H(GD)))
     assert u["month_spent_rub"] >= 1.0
-    assert any(x["key"] == "legal_review" and x["calls"] == 2 for x in u["by_task"])
+    assert any(x["key"] == "legal_review" and x["calls"] == 3 for x in u["by_task"])
     assert any(x["name"] and x["calls"] >= 3 for x in u["by_user"])
     assert client.get("/api/ai/usage", headers=H(MGR)).status_code == 403
     # проверка подключения без ключа — понятный ответ, без вызова
