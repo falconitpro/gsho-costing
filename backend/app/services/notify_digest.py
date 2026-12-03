@@ -1,7 +1,8 @@
 """D-217: дневная сводка уведомлений на почту.
 
-Включает сам сотрудник (уведомления → «Сводка на почту», по умолчанию выключена). Раз в день, с 9:00 по Москве,
-в ближайший цикл заданий: непрочитанные уведомления «в системе» за 30 дней, которые требуют действия, — сначала срочные.
+D-253 (решение владельца 03.12): сводка включена у всех по умолчанию, уходит в 9:15 по Москве (проверка каждые 5 минут,
+окно до 12:00 — позже утренняя сводка уже не отправляется); сотрудник может отключить её сам (колокольчик → «Сводка на почту»).
+Содержимое: непрочитанные уведомления «в системе» за 30 дней, которые требуют действия, — сначала срочные.
 Сведения в сводку не входят. Нечего сообщить — письмо не отправляется. Повтор в тот же день не отправляет второе письмо
 (отметка в prefs.notify.digest_sent). В письме — только тексты уведомлений, как в колокольчике, и ссылки в CRM.
 """
@@ -19,6 +20,8 @@ from ..models import NotificationLog, User
 from .notification_kinds import INFO_EVENTS, level
 
 DIGEST_HOUR = 9
+DIGEST_MINUTE = 15
+DIGEST_UNTIL_HOUR = 12   # позже — не «утренняя» сводка: день пропускается
 MAX_ITEMS = 40
 
 
@@ -63,10 +66,15 @@ def build(db: Session, user: User) -> Optional[tuple[str, str]]:
     return subject, "".join(parts)
 
 
+def enabled(u: User) -> bool:
+    """D-253: по умолчанию включена; выключена только если сотрудник сам снял отметку."""
+    return bool(((u.prefs or {}).get("notify") or {}).get("digest", True))
+
+
 def send_all(db: Session, now: Optional[datetime] = None) -> int:
-    """Ежечасно; письма уходят в первый цикл после 9:00 МСК, один раз в день."""
+    """Каждые 5 минут (jobs.run_frequent); письма уходят с 9:15 МСК, один раз в день, не позже 12:00."""
     now = now or clock.now()
-    if now.hour < DIGEST_HOUR:
+    if (now.hour, now.minute) < (DIGEST_HOUR, DIGEST_MINUTE) or now.hour >= DIGEST_UNTIL_HOUR:
         return 0
     today = now.date().isoformat()
     from .. import adapters
@@ -74,7 +82,7 @@ def send_all(db: Session, now: Optional[datetime] = None) -> int:
     sent = 0
     for u in db.scalars(select(User).where(User.is_active.is_(True))).all():
         n = dict(((u.prefs or {}).get("notify") or {}))
-        if not n.get("digest") or n.get("digest_sent") == today or not u.email:
+        if not enabled(u) or n.get("digest_sent") == today or not u.email:
             continue
         msg = build(db, u)
         if msg:
