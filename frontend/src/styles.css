@@ -874,7 +874,7 @@ a.lv-stat:hover { background: var(--accent-soft); }
 .lv-alert { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 14px; border: 1px solid #f3b4b4; border-left: 6px solid var(--accent); border-radius: 8px; background: #fff; margin-bottom: 14px; }
 .lv-alert .t { font-weight: 700; }
 .lv-menu { position: relative; }
-.lv-menu > ul { position: absolute; right: 0; top: calc(100% + 4px); z-index: 6; list-style: none; margin: 0; padding: 6px; background: #fff; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,.08); min-width: 220px; }
+.lv-menu > ul { position: absolute; right: 0; top: calc(100% + 4px); z-index: 40; list-style: none; margin: 0; padding: 6px; background: #fff; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,.08); min-width: 220px; }
 .lv-menu > ul button { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 8px 10px; border-radius: 6px; cursor: pointer; font-family: inherit; font-size: 14px; }
 .lv-menu > ul button:hover, .lv-menu > ul button:focus-visible { background: var(--accent-soft); color: var(--accent); outline: none; }
 .lv-views { display: flex; gap: 4px 14px; flex-wrap: wrap; font-size: 13px; margin: -4px 0 12px; }
@@ -2717,3 +2717,18 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .dq-owner { font-size: 12px; color: var(--muted); margin-top: 4px; }
 .dq-go { align-self: center; white-space: nowrap; }
 @media (max-width: 640px) { .dq-item { flex-wrap: wrap; } .dq-go { width: 100%; text-align: center; } }
+
+/* D-250: компактная шапка сделки */
+.lv-menu > ul li.lv-sep { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; }
+.dc-kp { margin: 6px 0; }
+.dh-passed { display: none; font-size: 12px; color: var(--ok); white-space: nowrap; }
+@media (max-width: 640px) {
+  .dh-strip .dh-step.done, .dh-strip .dh-step.todo, .dh-strip .dh-after, .dh-strip .dh-arrow { display: none; }
+  .dh-strip .dh-step.cur > span + span { display: none; }
+  .dh-passed { display: inline; }
+  .dc-kp .row { gap: 6px; }
+  .dc-kp .btn { padding: 6px 10px; font-size: 13px; }
+  .ui-new .dc-acts { width: 100%; justify-content: flex-start !important; }
+}
+.dh-box .dh-now { flex-basis: 100%; }
+@media (min-width: 761px) { .dh-box .dh-now { flex-wrap: nowrap; align-items: baseline; } .dh-box .dh-now > b:first-child, .dh-box .dh-now > a { white-space: nowrap; } }

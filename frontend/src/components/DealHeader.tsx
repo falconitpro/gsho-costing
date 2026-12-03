@@ -45,13 +45,15 @@ export function StageStrip({ deal, now }: { deal: Deal; now?: Now }) {
     <div className="row dh-strip" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
       {post
         ? <span style={{ ...note, color: "var(--ok)" }} title={PRE.map((p) => p.title).join(" → ")}>Продажа ✓ выиграна{now?.sale?.won_on ? " " + fmtDate(now.sale.won_on) : ""}</span>
-        : PRE.map((p, i) => <span key={p.key} className="row" style={{ gap: 6 }}>
+        : PRE.map((p, i) => <span key={p.key} className={"row dh-step " + (lost || preIdx > i ? "done" : preIdx === i ? "cur" : "todo")} style={{ gap: 6 }}>
             <Chip title={p.title} state={lost || preIdx > i ? "done" : preIdx === i ? "current" : "todo"} />{i < PRE.length - 1 && sep}</span>)}
-      <span style={{ color: "#c9ced3" }}>→</span>
+      {!post && !lost && preIdx > 0 && <span className="dh-passed">пройдено {preIdx} из {PRE.length}</span>}
+      <span className="dh-arrow" style={{ color: "#c9ced3" }}>→</span>
       {lost ? <span style={{ ...note, color: "var(--bad)" }}>{deal.status === "lost" ? "Проиграна" : "Отменена"}</span>
-        : !post ? <span className="muted" style={{ fontSize: 12, whiteSpace: "nowrap" }} title={POST.map((p) => p.title).join(" → ")}>после выигрыша: контракт и исполнение · {POST.length} этапов</span>
-        : POST.map((p, i) => <span key={p.key} className="row" style={{ gap: 6 }}>
+        : !post ? <span className="muted dh-after" style={{ fontSize: 12, whiteSpace: "nowrap" }} title={POST.map((p) => p.title).join(" → ")}>после выигрыша: контракт и исполнение · {POST.length} этапов</span>
+        : POST.map((p, i) => <span key={p.key} className={"row dh-step " + (deal.status === "closed" || postIdx > i ? "done" : postIdx === i ? "cur" : "todo")} style={{ gap: 6 }}>
             <Chip title={p.title} state={deal.status === "closed" ? "done" : postIdx > i ? "done" : postIdx === i ? "current" : "todo"} />{i < POST.length - 1 && sep}</span>)}
+      {post && deal.status !== "closed" && postIdx > 0 && <span className="dh-passed">пройдено {postIdx} из {POST.length}</span>}
     </div>
   );
 }
