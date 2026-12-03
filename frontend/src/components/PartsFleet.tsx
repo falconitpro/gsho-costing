@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { api, fmtDate } from "../api";
 import type { Me } from "../types";
 import MachineArt, { machineKind } from "./MachineArt";
+import { DOC_KINDS, LANGS } from "./PositionExtras";
+import { askConfirm } from "./Dialogs";
 
 // Парк машин клиентов: машины из сделок ГШО и других производителей, наработка, ТО-комплекты, напоминания и заявка на комплект (ТЗ запчастей, раздел 9).
 
@@ -200,7 +202,7 @@ function MachineCard({ m, edit, act, clients, onEdit, onKit }: { m: Machine; edi
           <div className="row"><button className="btn" disabled={!kit.name || !Number(kit.interval_hours)} onClick={saveKit}>Сохранить комплект</button><button className="btn ghost" onClick={() => setKit(null)}>отмена</button></div>
         </div>)}
 
-      <MachineDocs id={m.id} />
+      <MachineDocs id={m.id} serial={m.serial} edit={edit} />
 
       <h3>Запчасти для этой машины</h3>
       {parts === null ? <button className="btn ghost" onClick={() => api.get<typeof parts>(`/api/parts/fleet/machines/${m.id}/parts`).then(setParts)}>показать применимые</button>
@@ -212,23 +214,55 @@ function MachineCard({ m, edit, act, clients, onEdit, onKit }: { m: Machine; edi
   );
 }
 
-type MDoc = { name: string; kind: string; kind_title: string; title: string; at: string | null; url: string; round_no?: number; language?: string; version?: string };
-/** Документы машины: из приёмки (паспорт, руководство, сертификаты, протоколы, акт), фото / видео осмотра и документы модели из каталога. */
-function MachineDocs({ id }: { id: string }) {
-  const [d, setD] = useState<{ documents: MDoc[]; media: MDoc[]; model_documents: MDoc[] } | null>(null);
+type MDoc = { id?: string; name: string; kind: string; kind_title: string; title: string; at: string | null; url: string; round_no?: number; language?: string; version?: string;
+  serial?: string; by?: string; serial_from?: string; serial_to?: string; check_serial?: boolean };
+type MDocs = { machine_documents: MDoc[]; documents: MDoc[]; media: MDoc[]; model_documents: MDoc[]; has_parts_catalog: boolean };
+/** Документы машины (D-242): свои документы по заводскому номеру (каталог запчастей, паспорт…), из приёмки и документы модели,
+ *  подходящие этому номеру. */
+function MachineDocs({ id, serial, edit }: { id: string; serial: string; edit: boolean }) {
+  const [d, setD] = useState<MDocs | null>(null);
   const [err, setErr] = useState("");
-  useEffect(() => { setD(null); api.get<typeof d>(`/api/parts/fleet/machines/${id}/documents`).then(setD).catch((e) => setErr((e as Error).message)); }, [id]);
+  const [f, setF] = useState({ kind: "parts_catalog", language: "ru", version: "", title: "" });
+  const [file, setFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => api.get<MDocs>(`/api/parts/fleet/machines/${id}/documents`).then(setD).catch((e) => setErr((e as Error).message));
+  useEffect(() => { setD(null); load(); }, [id]);
   if (!d) return err ? <div className="muted">{err}</div> : null;
+  const upload = async () => {
+    if (!file) return;
+    setBusy(true); setErr("");
+    try { await api.upload(`/api/parts/fleet/machines/${id}/own-documents`, file, f); setFile(null); setF({ ...f, version: "", title: "" }); load(); }
+    catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  };
+  const remove = async (x: MDoc) => {
+    if (!(await askConfirm(`Убрать «${x.name}» из документов машины?`))) return;
+    api.del(`/api/parts/fleet/machines/${id}/own-documents/${x.id}`).then(load).catch((e) => setErr((e as Error).message));
+  };
   const row = (x: MDoc, i: number) => (
-    <div key={i} style={{ fontSize: 13 }}>📄 <b>{x.kind_title}</b>{x.title && x.title !== x.kind_title && ` — ${x.title}`}: <a href={x.url} target="_blank" rel="noreferrer">{x.name}</a>
-      <span className="muted" style={{ fontSize: 11 }}>{x.language && ` · ${x.language.toUpperCase()}`}{x.version && ` · версия ${x.version}`}{x.at && ` · ${fmtDate(x.at)}`}</span></div>);
+    <div key={i} className="md-row">📄 <b>{x.kind_title}</b>{x.title && x.title !== x.kind_title && ` — ${x.title}`}: <a href={x.url} target="_blank" rel="noreferrer">{x.name}</a>
+      <span className="muted md-meta">{x.language && ` · ${LANGS[x.language] || x.language.toUpperCase()}`}{x.version && ` · версия ${x.version}`}{x.at && ` · ${fmtDate(x.at)}`}{x.by && ` · ${x.by}`}</span>
+      {(x.serial_from || x.serial_to) && <span className={`badge ${x.check_serial ? "warn" : "info"}`}>зав. № {x.serial_from || "…"} — {x.serial_to || "…"}{x.check_serial ? " · проверьте номер машины" : ""}</span>}
+      {edit && x.id && <a href="#" className="md-meta md-gap" onClick={(e) => { e.preventDefault(); remove(x); }}>убрать</a>}</div>);
+  const none = d.machine_documents.length + d.documents.length + d.model_documents.length === 0;
   return (<>
-    <h3>Документы машины</h3>
-    {d.documents.length === 0 && d.model_documents.length === 0 && <div className="muted">Документов нет — их прикладывают при приёмке на заводе (сделка → «Приёмка на заводе»).</div>}
-    {d.documents.map(row)}
-    {d.model_documents.length > 0 && <><div className="muted" style={{ marginTop: 4, fontSize: 12 }}>Документы модели (каталог):</div>{d.model_documents.map(row)}</>}
-    {d.media.length > 0 && <div className="row" style={{ flexWrap: "wrap", gap: 6, marginTop: 4, fontSize: 12 }}>Фото / видео приёмки:
+    <h3>Документы машины{serial && <span className="muted md-plain"> — зав. № {serial}</span>}</h3>
+    {err && <div className="muted">{err}</div>}
+    {!d.has_parts_catalog && <div className="muted md-sub">Каталог запасных частей для этой машины не загружен{edit ? " — загрузите его ниже (вид «Каталог запасных частей»)" : ""}.</div>}
+    {none && <div className="muted">Документов нет.</div>}
+    {d.machine_documents.map(row)}
+    {d.documents.length > 0 && <><div className="muted md-sub">Из приёмки на заводе:</div>{d.documents.map(row)}</>}
+    {d.model_documents.length > 0 && <><div className="muted md-sub">Документы модели (каталог), подходящие этому заводскому номеру:</div>{d.model_documents.map(row)}</>}
+    {d.media.length > 0 && <div className="row md-wrap md-sub">Фото / видео приёмки:
       {d.media.map((x, i) => <a key={i} href={x.url} target="_blank" rel="noreferrer">{x.kind === "video" ? "🎬" : "📷"} {x.name}</a>)}</div>}
+    {edit && (
+      <div className="row md-wrap md-form">
+        <select aria-label="Вид документа" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}>{Object.entries(DOC_KINDS).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select>
+        <select aria-label="Язык" value={f.language} onChange={(e) => setF({ ...f, language: e.target.value })}>{Object.entries(LANGS).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select>
+        <input placeholder="версия / редакция" className="md-w120" value={f.version} onChange={(e) => setF({ ...f, version: e.target.value })} />
+        <input placeholder="название (необязательно)" className="md-w170" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} />
+        <input type="file" aria-label="Файл документа машины" onChange={(e) => setFile(e.target.files?.[0] || null)} />
+        <button className="btn secondary" disabled={!file || busy} onClick={upload}>{busy ? "Загружаю…" : "Загрузить для этой машины"}</button>
+      </div>)}
   </>);
 }
 
