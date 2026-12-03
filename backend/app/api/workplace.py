@@ -571,12 +571,14 @@ def build(db: Session, user: CurrentUser, executive: bool = False) -> tuple[dict
     return out, ctx
 
 
-# D-248: рабочее место собирается 2–4 с (пульт ЗГД — дольше): готовый ответ хранится 60 с для сотрудника и его ролей.
-# Повторный заход (вернулся со сделки, обновил страницу) — мгновенно; «Обновить» и любое действие на рабочем месте — fresh=1.
+# D-248: рабочее место собирается 2–4 с (пульт ЗГД — дольше): готовый ответ хранится до 60 с для сотрудника и его ролей.
+# Любая успешная запись в API (POST/PUT/PATCH/DELETE, middleware в main.py) сбрасывает кэш целиком — данные не отстают
+# от изменений, сделанных через систему; кэш выручает при повторных заходах и обновлениях страницы без изменений. «Обновить» — fresh=1.
 import os as _os
 import sys as _sys
 CACHE_TTL = float(_os.environ.get("WORKPLACE_CACHE_SECONDS") or (0 if "pytest" in _sys.modules else 60))   # в тестах — без кэша
 _cache: dict[tuple, tuple[float, dict]] = {}
+_gen = [0]   # поколение данных: запись, случившаяся во время сборки ответа, не даст сохранить устаревший ответ
 
 
 def _cached(kind: str, user: CurrentUser, fresh: bool, make):
@@ -589,7 +591,10 @@ def _cached(kind: str, user: CurrentUser, fresh: bool, make):
     hit = _cache.get(key)
     if hit and not fresh and hit[0] > now:
         return {**copy.deepcopy(hit[1]), "cached": True}
+    gen = _gen[0]
     out = make()
+    if gen != _gen[0]:
+        return {**out, "cached": False}
     if len(_cache) > 500:   # сотрудников десятки; защита от разрастания
         _cache.clear()
     _cache[key] = (now + CACHE_TTL, copy.deepcopy(out))
@@ -597,6 +602,8 @@ def _cached(kind: str, user: CurrentUser, fresh: bool, make):
 
 
 def drop_cache(user_id: Optional[str] = None) -> None:
+    if user_id is None:
+        _gen[0] += 1
     for k in [k for k in _cache if user_id is None or k[1] == user_id]:
         _cache.pop(k, None)
 

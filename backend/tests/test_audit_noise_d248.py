@@ -151,3 +151,6 @@ def test_workplace_cache(client, monkeypatch):
     assert e1["cached"] is False and e2["cached"] is True
     wp.drop_cache()
     assert _ok(client.get("/api/workplace", headers=H(GD)))["cached"] is False
+    assert _ok(client.get("/api/workplace", headers=H(GD)))["cached"] is True
+    _ok(client.put("/api/notifications/settings", headers=H(MGR), json={"digest": False}))   # любая успешная запись в API сбрасывает кэш
+    assert _ok(client.get("/api/workplace", headers=H(GD)))["cached"] is False
