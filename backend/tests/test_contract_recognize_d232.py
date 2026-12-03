@@ -85,7 +85,7 @@ def test_contract_recognize(monkeypatch):
         r = c.post(url, headers=H(LOG), json={})
         assert r.status_code == 200, r.text
         res = r.json()
-        assert seen["model"] == "gpt://b1gtest/deepseek-v32/latest" and "45-ТЛ/26" in seen["prompt"]    # сложная задача — DeepSeek
+        assert seen["model"] == "gpt://b1gtest/yandexgpt/rc" and "45-ТЛ/26" in seen["prompt"]    # D-245: распознавание договора — YandexGPT Pro
         p = {x["field"]: x for x in res["proposals"]}
         assert "foo" not in p and "warranty" not in p and res["ocr_pages"] == 0
         assert p["cp_number"]["verified"] and p["signed_on"]["verified"] and p["valid_to"]["value"] == "2026-12-31" and p["valid_to"]["verified"]

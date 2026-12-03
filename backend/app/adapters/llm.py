@@ -72,7 +72,7 @@ class LLMAdapter:
         except ValueError:
             pass
         kw2 = dict(kw)
-        kw2["max_tokens"] = min(max(int(kw.get("max_tokens") or 4000) * 2, 8000), 16000)
+        kw2["max_tokens"] = min(max(int(kw.get("max_tokens") or 4000) * 2, 8000), 12000)   # D-245: не больше 12000 — иначе не успевает за время ожидания
         r2 = self.complete(sys_ + "\nНе рассуждай и не пиши ничего, кроме JSON: первый символ ответа — «{».", user, **kw2)
         try:
             return parse_json(r2.text)
@@ -104,14 +104,34 @@ def _raise_for(r, name: str, hint_403: str = "") -> None:
     raise LLMProviderError(f"{name}: HTTP {r.status_code}" + (f" — {msg}" if msg else "") + (f". Что проверить: {hint}" if hint else ""))
 
 
+def _timeout(default: float) -> float:
+    """D-245: время ожидания ответа модели — LLM_TIMEOUT_SECONDS в backend/.env (по умолчанию 180 с)."""
+    try:
+        return float(os.environ.get("LLM_TIMEOUT_SECONDS") or default)
+    except ValueError:
+        return default
+
+
+def _post(url: str, **kw):
+    """POST к модели; истекло время ожидания или нет связи — понятная ошибка провайдера вместо «внутренней ошибки сервера»."""
+    import httpx
+    try:
+        return httpx.post(url, **kw)
+    except httpx.TimeoutException:
+        raise LLMProviderError(f"модель не ответила за {int(kw.get('timeout') or 0)} с. Что проверить: длинный документ или модель с рассуждениями "
+                               "(DeepSeek) — выберите для этой задачи более быструю модель (YandexGPT Pro) в «Настройки → ИИ» и повторите") from None
+    except httpx.TransportError as e:
+        raise LLMProviderError(f"нет связи с сервисом модели ({type(e).__name__}) — повторите через минуту") from None
+
+
 class YandexGPT(LLMAdapter):
     name = "yandexgpt"
     URL = "https://llm.api.cloud.yandex.net/foundationModels/v1/completion"
 
-    def __init__(self, api_key: str, folder_id: str, model: str = "", timeout: float = 90.0, key_source: str = "LLM_YANDEX_API_KEY"):
+    def __init__(self, api_key: str, folder_id: str, model: str = "", timeout: float = 0.0, key_source: str = "LLM_YANDEX_API_KEY"):
         if not api_key or not folder_id:
             raise LLMNotConfigured("YandexGPT: задайте LLM_YANDEX_API_KEY (или YANDEX_TRANSLATE_API_KEY) и YANDEX_FOLDER_ID в backend/.env")
-        self.api_key, self.folder_id, self.model, self.timeout = api_key, folder_id, model or DEFAULT_MODELS["yandexgpt"], timeout
+        self.api_key, self.folder_id, self.model, self.timeout = api_key, folder_id, model or DEFAULT_MODELS["yandexgpt"], timeout or _timeout(180.0)
         self.key_source = key_source
 
     def hint_403(self) -> str:
@@ -129,7 +149,7 @@ class YandexGPT(LLMAdapter):
         uri = self.model if self.model.startswith("gpt://") else f"gpt://{self.folder_id}/{self.model}"
         body = {"modelUri": uri, "completionOptions": {"stream": False, "temperature": temperature, "maxTokens": str(max_tokens)},
                 "messages": [{"role": "system", "text": system}, {"role": "user", "text": user}]}
-        r = httpx.post(self.URL, json=body, timeout=self.timeout, headers={"Authorization": f"Api-Key {self.api_key}", "x-folder-id": self.folder_id})
+        r = _post(self.URL, json=body, timeout=self.timeout, headers={"Authorization": f"Api-Key {self.api_key}", "x-folder-id": self.folder_id})
         _raise_for(r, "YandexGPT", self.hint_403())
         res = r.json().get("result") or {}
         alt = (res.get("alternatives") or [{}])[0]
@@ -139,15 +159,15 @@ class YandexGPT(LLMAdapter):
 class OpenAICompatible(LLMAdapter):
     name = "openai"
 
-    def __init__(self, api_key: str, base_url: str, model: str, name: str = "openai", timeout: float = 90.0):
+    def __init__(self, api_key: str, base_url: str, model: str, name: str = "openai", timeout: float = 0.0):
         if not api_key:
             raise LLMNotConfigured(f"{PROVIDERS.get(name, name)}: задайте ключ API в backend/.env")
-        self.api_key, self.base_url, self.model, self.name, self.timeout = api_key, (base_url or "https://api.openai.com/v1").rstrip("/"), model, name, timeout
+        self.api_key, self.base_url, self.model, self.name, self.timeout = api_key, (base_url or "https://api.openai.com/v1").rstrip("/"), model, name, timeout or _timeout(180.0)
 
     def complete(self, system: str, user: str, temperature: float = 0.1, max_tokens: int = 4000) -> LLMResult:
         import httpx
         body = {"model": self.model, "temperature": temperature, "max_tokens": max_tokens, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
-        r = httpx.post(f"{self.base_url}/chat/completions", json=body, timeout=self.timeout, headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"})
+        r = _post(f"{self.base_url}/chat/completions", json=body, timeout=self.timeout, headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"})
         _raise_for(r, PROVIDERS.get(self.name, self.name))
         data = r.json()
         text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "")
@@ -158,11 +178,11 @@ class OpenAIChat(LLMAdapter):
     """D-230: OpenAI-совместимый чат для шлюза ИИ — текст и изображения (распознавание сканов).
     Yandex AI Studio: ключ — Bearer, каталог — заголовок OpenAI-Project, модель — gpt://<каталог>/<модель>."""
 
-    def __init__(self, name: str, title: str, api_key: str, base_url: str, model: str, project: str = "", timeout: float = 120.0, hint_403: str = "",
+    def __init__(self, name: str, title: str, api_key: str, base_url: str, model: str, project: str = "", timeout: float = 0.0, hint_403: str = "",
                  extra: Optional[dict] = None, temperature: bool = True):
         if not api_key:
             raise LLMNotConfigured(f"{title}: ключ не задан в backend/.env (вводит владелец)")
-        self.name, self.title, self.api_key, self.base_url, self.project, self.timeout, self.hint = name, title, api_key, base_url.rstrip("/"), project, timeout, hint_403
+        self.name, self.title, self.api_key, self.base_url, self.project, self.timeout, self.hint = name, title, api_key, base_url.rstrip("/"), project, timeout or _timeout(180.0), hint_403
         self.model = f"gpt://{project}/{model}" if (project and not model.startswith("gpt://")) else model
         self._last_usage: dict = {}
         self.extra, self.send_temperature = dict(extra or {}), temperature   # D-235: параметры провайдера (Kimi: reasoning_effort, без temperature)
@@ -172,7 +192,7 @@ class OpenAIChat(LLMAdapter):
         h = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         if self.project:
             h["OpenAI-Project"] = self.project
-        r = httpx.post(f"{self.base_url}/chat/completions", timeout=self.timeout, headers=h,
+        r = _post(f"{self.base_url}/chat/completions", timeout=self.timeout, headers=h,
                        json={"model": self.model, **({"temperature": temperature} if self.send_temperature else {}), "max_tokens": max_tokens,
                              "messages": messages, **self.extra})
         _raise_for(r, self.title, self.hint)

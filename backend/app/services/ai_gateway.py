@@ -56,7 +56,9 @@ CLASS_MODELS = {1: "yandexgpt-lite/latest", 2: "yandexgpt/rc", 3: "deepseek-v32/
 # Модель задачи по умолчанию, если она отличается от модели класса (Канцелярия — из OFFICE_AI_MODEL*, см. default_model).
 # D-236: провайдер задачи по умолчанию, если он подключён (ключ на сервере); иначе — Yandex AI Studio
 TASK_PROVIDERS = {"office_translate_zh": "kimi"}
-TASK_MODELS = {"office_translate": "qwen3.6-35b-a3b/latest", "office_translate_zh": "qwen3.6-35b-a3b/latest", "office_ocr": "qwen3.6-35b-a3b/latest", "legal_ocr": "qwen3.6-35b-a3b/latest", "deal_ocr": "qwen3.6-35b-a3b/latest"}
+# D-245: распознавание и оценка рисков договора — YandexGPT Pro: DeepSeek V3.2 (V4 Flash) рассуждает долго и на длинном договоре
+# не укладывается во время ожидания или тратит весь лимит ответа на рассуждения. DeepSeek можно выбрать в «Настройки → ИИ».
+TASK_MODELS = {"legal_extract": "yandexgpt/rc", "legal_review": "yandexgpt/rc", "office_translate": "qwen3.6-35b-a3b/latest", "office_translate_zh": "qwen3.6-35b-a3b/latest", "office_ocr": "qwen3.6-35b-a3b/latest", "legal_ocr": "qwen3.6-35b-a3b/latest", "deal_ocr": "qwen3.6-35b-a3b/latest"}
 
 # key: (название, класс, где используется, работает ли уже)
 TASKS: dict[str, tuple[str, int, str, bool]] = {
