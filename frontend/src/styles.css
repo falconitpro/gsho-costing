@@ -2654,3 +2654,9 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 
 /* D-239: новая сделка — сначала файлы клиента, ИИ заполняет поля заявки */
 .nd-files { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); display: grid; gap: 4px; }
+/* D-241: загрузка из 1С ЗУП */
+.hr-zup-sum { margin: 12px 0; padding: 10px 12px; border-radius: 8px; background: var(--warn-bg); }
+.hr-zup-sum.done { background: var(--ok-bg); }
+.hr-zup .pc-sub.warn { color: var(--warn); }
+.hr-zup-errs { margin: 6px 0 10px; color: var(--bad); }
+.hr-zup-only { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
