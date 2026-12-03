@@ -377,6 +377,9 @@ def can_set(user, stage: ExecutionStage) -> bool:
         return True
     kind = STAGE_DEFS[stage.code]["kind"]
     if kind in ("payment_in", "payment_out") or stage.code == "lc_opened":
+        from .china_scope import china_only
+        if china_only(user) and (kind == "payment_in" or stage.code == "lc_opened"):
+            return False   # D-246: поступления от клиента и аккредитив отмечает ФД; китайское направление — оплаты заводам
         return user.can("execution_payments", 2)
     if stage.code == "closing":
         return user.can("execution_close", 2)

@@ -65,7 +65,7 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 90, group_by: str =
     now = datetime.now(timezone.utc)
     at = min(now, datetime.combine(as_of, time.max, tzinfo=timezone.utc))
     # --- входящий остаток по валютам
-    accounts = db.scalars(select(FinanceAccount).where(FinanceAccount.status == "active")).all()
+    accounts = [a for a in db.scalars(select(FinanceAccount).where(FinanceAccount.status == "active")).all() if vis.account(a)]   # D-246
     if legal_entity_id:
         accounts = [a for a in accounts if a.legal_entity_id == legal_entity_id]
     if account_id:
@@ -120,6 +120,8 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 90, group_by: str =
     txs = db.scalars(select(FinanceTransaction).where(FinanceTransaction.withdrawn_at.is_(None), FinanceTransaction.origin_type != "reversal",
                                                       FinanceTransaction.status.in_(("needs_reconciliation", "draft", "posted")))).all()
     from .transactions import allocated
+    if vis.entities is not None:
+        txs = [t for t in txs if vis.transaction(t)]
     used = allocated(db, [t.id for t in txs])
     from .fx import leg_ids
     legs = leg_ids(db, [t.id for t in txs])

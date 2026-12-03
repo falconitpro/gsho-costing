@@ -29,6 +29,7 @@ class Role(str, Enum):
     CLERK = "clerk"                # делопроизводитель (офис-менеджер): Канцелярия — регистрация писем и документов, исполнители, сроки (D-128)
     ENGINEER = "engineer"          # инженер сервиса (D-180, D-181): свои наряды, машины и площадки по ним; сделок, цен и себестоимости не видит
     PAYROLL = "payroll"            # бухгалтер по заработной плате (D-205): блок «Персонал» — кадры, личные данные, оплата труда; сделок не видит
+    INTL_CN = "intl_cn"            # руководитель международных проектов (Китай) (D-246): сделки, деньги и договоры китайского направления
 
 
 ROLE_TITLES = {
@@ -45,6 +46,7 @@ ROLE_TITLES = {
     Role.CLERK: "Делопроизводитель (офис-менеджер)",
     Role.ENGINEER: "Инженер сервиса",
     Role.PAYROLL: "Бухгалтер по заработной плате",
+    Role.INTL_CN: "Руководитель международных проектов (Китай)",
 }
 
 NONE, READ, EDIT = 0, 1, 2
@@ -173,6 +175,15 @@ for _r in (Role.GD, Role.FD, Role.PAYROLL):
         DEFAULT_MATRIX.setdefault(_r, {})[_g] = EDIT
 DEFAULT_MATRIX[Role.PAYROLL]["office_hr"] = READ   # D-209: Канцелярия — кадровые приказы (приказы с оплатой труда ведёт по праву hr_payroll)
 DEFAULT_MATRIX[Role.PAYROLL]["file_download"] = NONE   # файлы сделок бухгалтеру по зарплате не нужны (сканы «Персонала» — по своим группам)
+# D-246: руководитель международных проектов (Китай) — решение владельца 03.12.2026: видит всё по сделкам китайского направления
+# (себестоимость, цены, маржа, платежи и сроки), правит китайскую часть (заводы, их цены и условия, цепочку через компанию группы,
+# запрос заводу, платежи заводам и операции китайской компании). Область — services/china_scope.py; визы КД/ФД/ЗГД не ставит.
+DEFAULT_MATRIX[Role.INTL_CN] = {
+    "cost": READ, "price": READ, "logistics_input": READ, "service_input": READ, "factory_price_history": EDIT, "client_price_history": READ,
+    "finance_analytics": READ, "finance_section": READ, "payment_terms": READ, "local_options": READ, "tech_params": EDIT, "images": READ,
+    "file_download": READ, "factory_offers": EDIT, "intragroup_chain": EDIT, "cost_files": READ, "execution": READ, "execution_payments": EDIT,
+    "legal_docs": READ, "legal_profiles": EDIT, "client_contacts": READ, "client_sites": READ, "client_fleet": READ, "assistant_use": READ,
+}
 HR_ALL_EMPLOYERS = {Role.GD, Role.FD, Role.PAYROLL}   # без записей в области — видят всех работодателей
 # Приёмка на склад (D-150, решение владельца 22.11.2026): менеджер и логист; закупки, КД и ЗГД — как раньше
 for _r in (Role.MANAGER, Role.LOGISTICIAN, Role.PURCHASING, Role.CD, Role.GD):

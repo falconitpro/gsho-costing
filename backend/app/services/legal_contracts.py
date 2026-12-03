@@ -963,6 +963,10 @@ def can_see(db: Session, user, c: Contract) -> bool:
         return False
     if user.has(*(Role(r) for r in CONTRACT_ALL_SEE)) or c.curator_id == user.id or c.created_by == user.id:
         return True
+    if user.has(Role.INTL_CN):   # D-246: договоры китайской компании группы, с заводами КНР и по сделкам китайского направления
+        from .china_scope import china_contract
+        if china_contract(db, c):
+            return True
     if c.deal_id:
         d = db.get(Deal, c.deal_id)
         return bool(d and can_see_deal(user, d))

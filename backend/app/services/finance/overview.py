@@ -21,6 +21,8 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 30) -> dict:
     available: dict[str, dict] = {}
     stale = []
     for a in db.scalars(select(FinanceAccount).where(FinanceAccount.status == "active")).all():
+        if not vis.account(a):   # D-246: остатки только по счетам своей области
+            continue
         b = acc.balance(db, a)
         cur = available.setdefault(a.currency, {"currency": a.currency, "value": ZERO, "accounts": 0, "unknown": 0})
         cur["accounts"] += 1
@@ -49,6 +51,8 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 30) -> dict:
             upcoming.append(r)
     txs = db.scalars(select(FinanceTransaction).where(FinanceTransaction.status.in_(("posted", "draft", "needs_reconciliation")),
                                                       FinanceTransaction.origin_type != "reversal", FinanceTransaction.withdrawn_at.is_(None))).all()
+    if vis.entities is not None:
+        txs = [t for t in txs if vis.transaction(t)]
     used = allocated(db, [t.id for t in txs])
     from .fx import leg_ids
     legs = leg_ids(db, [t.id for t in txs])
@@ -63,7 +67,8 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 30) -> dict:
             u = unalloc.setdefault(t.currency, {"currency": t.currency, "count": 0, "amount": ZERO})
             u["count"] += 1
             u["amount"] += left
-    conflicts = db.query(FinanceObligation).filter(FinanceObligation.sync_status == "conflict").count()
+    conflicts = sum(1 for o in db.query(FinanceObligation).filter(FinanceObligation.sync_status == "conflict").all() if vis.obligation(o)) \
+        if vis.entities is not None else db.query(FinanceObligation).filter(FinanceObligation.sync_status == "conflict").count()
     provisional = sum(1 for r in reg["items"] if "needs_reconciliation" in r["flags"])
     return {
         "as_of": as_of.isoformat(), "horizon_days": horizon_days,

@@ -233,7 +233,7 @@ async def import_preview(account_id: str = Form(...), file: UploadFile = File(..
         m = json.loads(mapping) if mapping.strip() else None
     except ValueError:
         raise HTTPException(422, "Сопоставление колонок — JSON")
-    b = imp.preview(db, user, _account(db, account_id), file.filename or "", await file.read(), m)
+    b = imp.preview(db, user, _account(db, account_id, user), file.filename or "", await file.read(), m)
     _commit(db)
     return imp.dto(b)
 
@@ -242,10 +242,10 @@ class ImportConfirmIn(BaseModel):
     rows: Optional[list[int]] = None   # номера строк файла; пусто — все валидные
 
 
-def _import(db: Session, iid: str):
+def _import(db: Session, iid: str, user: Optional[CurrentUser] = None):
     from ..models import FinanceImportBatch
     b = db.get(FinanceImportBatch, iid)
-    if b is None:
+    if b is None or (user is not None and not access.Visibility(db, user).account_id(getattr(b, "account_id", None))):
         raise HTTPException(404, "Импорт не найден")
     return b
 
@@ -254,7 +254,7 @@ def _import(db: Session, iid: str):
 def import_get(iid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     access.require_edit(user)
     from ..services.finance import imports as imp
-    return imp.dto(_import(db, iid))
+    return imp.dto(_import(db, iid, user))
 
 
 @router.post("/imports/{iid}/confirm")
@@ -262,7 +262,7 @@ def import_confirm(iid: str, body: ImportConfirmIn, idem: Optional[str] = Header
                    db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     access.require_edit(user)
     from ..services.finance import imports as imp
-    b = imp.confirm(db, user, _import(db, iid), body.rows, _key(idem))
+    b = imp.confirm(db, user, _import(db, iid, user), body.rows, _key(idem))
     _commit(db)
     return imp.dto(b)
 
@@ -290,7 +290,9 @@ def fx_list(account_id: Optional[str] = None, currency: Optional[str] = None, db
     from ..models import FinanceFxOperation
     from ..services.finance import fx
     stmt = select(FinanceFxOperation).order_by(FinanceFxOperation.executed_at.desc())
-    rows = [o for o in db.scalars(stmt).all() if (not account_id or account_id in (o.sell_account_id, o.buy_account_id))
+    vis = access.Visibility(db, user)
+    rows = [o for o in db.scalars(stmt).all() if (vis.account_id(o.sell_account_id) or vis.account_id(o.buy_account_id))
+            and (not account_id or account_id in (o.sell_account_id, o.buy_account_id))
             and (not currency or currency.upper() in (o.sell_currency, o.buy_currency))]
     return {"items": [fx.dto(db, o) for o in rows], "can_edit": access.can_edit(user)}
 
@@ -299,6 +301,8 @@ def fx_list(account_id: Optional[str] = None, currency: Optional[str] = None, db
 def fx_create(body: FxIn, idem: Optional[str] = Header(None, alias="Idempotency-Key"), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Конвертация: две ноги (списание проданной, зачисление купленной валюты) — новые или уже проведённые; не выручка и не расход."""
     access.require_edit(user)
+    _account(db, body.sell_account_id, user)   # D-246: оба счёта — в области пользователя
+    _account(db, body.buy_account_id, user)
     from ..services.finance import fx
     from ..services.finance.money import rate as to_rate
     try:
@@ -316,7 +320,11 @@ def fx_create(body: FxIn, idem: Optional[str] = Header(None, alias="Idempotency-
 @router.post("/fx-operations/{fid}/reverse")
 def fx_reverse(fid: str, body: ReasonIn, idem: Optional[str] = Header(None, alias="Idempotency-Key"), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     access.require_edit(user)
+    from ..models import FinanceFxOperation
     from ..services.finance import fx
+    o = db.get(FinanceFxOperation, fid)
+    if o is not None and not access.Visibility(db, user).account_id(o.sell_account_id):
+        raise HTTPException(404, "Конвертация не найдена")
     op = fx.reverse(db, user, fid, body.reason, _key(idem))
     _commit(db)
     return fx.dto(db, op)
@@ -344,11 +352,19 @@ class SnapshotIn(BaseModel):
     note: str = ""
 
 
-def _account(db: Session, aid: str) -> FinanceAccount:
+def _account(db: Session, aid: str, user: Optional[CurrentUser] = None, edit: bool = False) -> FinanceAccount:
     a = db.get(FinanceAccount, aid)
-    if a is None:
-        raise HTTPException(404, "Счёт не найден")
+    if a is None or (user is not None and not access.Visibility(db, user).account(a)):
+        raise HTTPException(404, "Счёт не найден")   # D-246: счёт другой компании для области «Китай» не раскрывается
     return a
+
+
+def _tx_scoped(db: Session, user: CurrentUser, tid: str) -> FinanceTransaction:
+    """D-246: операция по счёту вне области пользователя — 404."""
+    tx = db.get(FinanceTransaction, tid)
+    if tx is None or not access.Visibility(db, user).transaction(tx):
+        raise HTTPException(404, "Операция не найдена")
+    return tx
 
 
 @router.get("/accounts")
@@ -358,18 +374,22 @@ def accounts_list(include_archived: bool = False, db: Session = Depends(get_db),
     if not include_archived:
         stmt = stmt.where(FinanceAccount.status == "active")
     ents = {e.id: e for e in db.scalars(select(LegalEntity)).all()}
-    return {"items": [acc.dto(db, a, ents) for a in db.scalars(stmt).all()], "can_edit": access.can_edit(user)}
+    vis = access.Visibility(db, user)
+    return {"items": [acc.dto(db, a, ents) for a in db.scalars(stmt).all() if vis.account(a)], "can_edit": access.can_edit(user)}
 
 
 @router.get("/accounts/options")
 def account_options(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     access.require_edit(user)
-    return {"items": acc.own_banks(db)}
+    vis = access.Visibility(db, user)
+    return {"items": [x for x in acc.own_banks(db) if vis.entity(x.get("legal_entity_id"))]}
 
 
 @router.post("/accounts", status_code=201)
 def account_create(body: AccountIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     access.require_edit(user)
+    if not access.Visibility(db, user).entity(body.legal_entity_id):
+        raise HTTPException(403, "Счета этой компании заводит финансовый директор")
     a = acc.create(db, user, body.legal_entity_id, body.bank_profile_id, body.title, body.currency, body.note)
     _commit(db)
     return acc.dto(db, a)
@@ -378,7 +398,7 @@ def account_create(body: AccountIn, db: Session = Depends(get_db), user: Current
 @router.post("/accounts/{aid}/archive")
 def account_archive(aid: str, body: ReasonIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     access.require_edit(user)
-    a = acc.archive(db, user, _account(db, aid), body.reason)
+    a = acc.archive(db, user, _account(db, aid, user), body.reason)
     _commit(db)
     return acc.dto(db, a)
 
@@ -386,7 +406,7 @@ def account_archive(aid: str, body: ReasonIn, db: Session = Depends(get_db), use
 @router.get("/accounts/{aid}/balance-snapshots")
 def snapshots(aid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     access.require_read(user)
-    a = _account(db, aid)
+    a = _account(db, aid, user)
     rows = db.scalars(select(FinanceBalanceSnapshot).where(FinanceBalanceSnapshot.account_id == a.id).order_by(FinanceBalanceSnapshot.as_of.desc())).all()
     return {"account": acc.dto(db, a), "items": [acc.snapshot_dto(x) for x in rows]}
 
@@ -395,7 +415,7 @@ def snapshots(aid: str, db: Session = Depends(get_db), user: CurrentUser = Depen
 def snapshot_add(aid: str, body: SnapshotIn, idem: Optional[str] = Header(None, alias="Idempotency-Key"),
                  db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     access.require_edit(user)
-    a = _account(db, aid)
+    a = _account(db, aid, user)
     snap = acc.add_snapshot(db, user, a, body.as_of, _money(body.amount), body.source, body.external_ref, body.note, _key(idem))
     _commit(db)
     return {**acc.snapshot_dto(snap), "account": acc.dto(db, a)}
@@ -471,6 +491,9 @@ def transactions_list(account_id: Optional[str] = None, status: Optional[str] = 
     if date_to:
         stmt = stmt.where(FinanceTransaction.booked_at <= datetime.combine(date_to, datetime.max.time()).astimezone())
     rows = db.scalars(stmt.order_by(FinanceTransaction.booked_at.desc(), FinanceTransaction.created_at.desc())).all()
+    vis = access.Visibility(db, user)
+    if vis.entities is not None:
+        rows = [t for t in rows if vis.transaction(t)]   # D-246: только операции по счетам китайской компании
     if search.strip():
         q = search.strip().lower()
         rows = [t for t in rows if q in " ".join([t.counterparty_name, t.purpose, t.external_ref, t.note]).lower()]
@@ -487,9 +510,7 @@ def transactions_list(account_id: Optional[str] = None, status: Optional[str] = 
 @router.get("/transactions/{tid}")
 def transaction_card(tid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     access.require_read(user)
-    tx = db.get(FinanceTransaction, tid)
-    if tx is None:
-        raise HTTPException(404, "Операция не найдена")
+    tx = _tx_scoped(db, user, tid)
     return _tx_out(db, access.Visibility(db, user), tx)
 
 
@@ -498,6 +519,10 @@ def transaction_create(body: TransactionIn, idem: Optional[str] = Header(None, a
                        db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Ручная запись: draft (со счётом) или «требует сверки» (без счёта). Проведение — отдельным действием."""
     access.require_edit(user)
+    if access.Visibility(db, user).entities is not None:
+        if not body.account_id:
+            raise HTTPException(422, "Укажите счёт китайской компании")
+        _account(db, body.account_id, user)
     tx, _ = txs.create(db, user, account_id=body.account_id, direction=body.direction, amount=_money(body.amount), currency=_ccy(body.currency),
                        booked_at=body.booked_at, value_date=body.value_date, counterparty_name=body.counterparty_name, purpose=body.purpose,
                        external_ref=body.external_ref, note=body.note, key=_key(idem, required=False))
@@ -509,6 +534,7 @@ def transaction_create(body: TransactionIn, idem: Optional[str] = Header(None, a
 def transaction_post(tid: str, idem: Optional[str] = Header(None, alias="Idempotency-Key"),
                      db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     access.require_edit(user)
+    _tx_scoped(db, user, tid)
     tx = txs.post(db, user, tid, _key(idem))
     _commit(db)
     return _tx_out(db, access.Visibility(db, user), tx)
@@ -518,6 +544,7 @@ def transaction_post(tid: str, idem: Optional[str] = Header(None, alias="Idempot
 def transaction_reverse(tid: str, body: ReverseIn, idem: Optional[str] = Header(None, alias="Idempotency-Key"),
                         db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     access.require_edit(user)
+    _tx_scoped(db, user, tid)
     rev = txs.reverse(db, user, tid, body.reason, body.booked_at, _key(idem))
     _commit(db)
     vis = access.Visibility(db, user)
@@ -533,6 +560,9 @@ class AssignIn(BaseModel):
 def transaction_assign_account(tid: str, body: AssignIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Сверка: указать реальный счёт (и банковский номер) для записи «требует сверки». Проведение — отдельно."""
     access.require_edit(user)
+    if access.Visibility(db, user).entities is not None:   # D-246: «требует сверки» без счёта — сверяет ФД
+        _tx_scoped(db, user, tid)
+        _account(db, body.account_id, user)
     tx = txs.assign_account(db, user, tid, body.account_id, body.external_ref)
     _commit(db)
     return _tx_out(db, access.Visibility(db, user), tx)
@@ -542,6 +572,7 @@ def transaction_assign_account(tid: str, body: AssignIn, db: Session = Depends(g
 def transaction_withdraw(tid: str, body: ReasonIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Отозвать непроведённую запись (дубль, не платёж). Запись и история остаются."""
     access.require_edit(user)
+    _tx_scoped(db, user, tid)
     tx = txs.withdraw(db, user, tid, body.reason)
     _commit(db)
     return _tx_out(db, access.Visibility(db, user), tx)
@@ -551,6 +582,7 @@ def transaction_withdraw(tid: str, body: ReasonIn, db: Session = Depends(get_db)
 def transaction_allocate(tid: str, body: AllocIn, idem: Optional[str] = Header(None, alias="Idempotency-Key"),
                          db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     access.require_edit(user)
+    _tx_scoped(db, user, tid)
     vis = access.Visibility(db, user)
     items = [i.model_dump() for i in body.items]
     txs.allocate(db, user, vis, tid, items, body.status, _key(idem))
@@ -562,6 +594,9 @@ def transaction_allocate(tid: str, body: AllocIn, idem: Optional[str] = Header(N
 def allocation_confirm(alid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     access.require_edit(user)
     vis = access.Visibility(db, user)
+    _al = db.get(FinanceAllocation, alid)
+    if _al is not None:
+        _tx_scoped(db, user, _al.transaction_id)
     al = txs.confirm_allocation(db, user, vis, alid)
     _commit(db)
     return txs.alloc_dto(al)
@@ -571,6 +606,9 @@ def allocation_confirm(alid: str, db: Session = Depends(get_db), user: CurrentUs
 def allocation_reverse(alid: str, body: ReasonIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     access.require_edit(user)
     vis = access.Visibility(db, user)
+    _al = db.get(FinanceAllocation, alid)
+    if _al is not None:
+        _tx_scoped(db, user, _al.transaction_id)
     al = txs.reverse_allocation(db, user, vis, alid, body.reason)
     _commit(db)
     return txs.alloc_dto(al)

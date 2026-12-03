@@ -114,7 +114,7 @@ def test_fleet_rights_by_group(client):  # noqa: F811
     from app.core.roles import DEFAULT_MATRIX, Role
     # стартовые уровни = прежний список ролей парка
     assert {r.value for r in Role if DEFAULT_MATRIX[r].get("client_fleet") == 2} == {"manager", "service_head", "cd", "gd", "admin"}
-    assert {r.value for r in Role if DEFAULT_MATRIX[r].get("client_fleet") == 1} == {"fd", "logistician", "purchasing", "engineer"}
+    assert {r.value for r in Role if DEFAULT_MATRIX[r].get("client_fleet") == 1} == {"fd", "logistician", "purchasing", "engineer", "intl_cn"}   # D-246
     a, _, _ = _two_clients(client)
     assert client.get("/api/parts/fleet/machines", headers=H(LOG)).status_code == 200
     assert client.post("/api/parts/fleet/machines", headers=H(LOG), json={"client_id": a["id"], "other_manufacturer": "X", "other_model": "Y"}).status_code == 403

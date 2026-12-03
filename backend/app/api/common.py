@@ -58,6 +58,10 @@ def can_see_deal(user: CurrentUser, deal: Deal) -> bool:
         return True   # задача 6: опции РФ оценивает сервис, в будущем — закупки; сервису задача «оценить установку» ставится уже в черновике (D-147)
     if user.has(Role.LAWYER):   # юрист проверяет документы любой сделки (тендер, договор, протокол разногласий)
         return True
+    if user.has(Role.INTL_CN):   # D-246: сделки китайского направления
+        from ..services.china_scope import china_deal
+        if china_deal(deal):
+            return True
     if user.has(Role.OBSERVER):
         return observer_sees(user.observer_scope or {}, deal)
     return False
