@@ -75,7 +75,7 @@ visited = 0
 VIEWS = ["new"]   # D-234: прежнего вида нет — проверяется только новый вид
 MENUS: dict = {}
 MIN_SCREENS = int(os.environ.get("UI_SMOKE_MIN", str(120 * len(VIEWS))))   # 23.11.2026: 132 экрана на вид
-MIN_MOBILE = int(os.environ.get("UI_SMOKE_MIN_MOBILE", "90"))            # D-254: телефон — рабочее место, меню и сделка всех ролей
+MIN_MOBILE = int(os.environ.get("UI_SMOKE_MIN_MOBILE", "130"))           # D-254: телефон — рабочее место, меню и сделка всех ролей (03.12: 158)
 mobile_visited = 0
 
 
