@@ -91,11 +91,12 @@ class SettingsIn(BaseModel):
 
 @router.get("/settings")
 def get_settings_(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    """D-217: дневная сводка на почту — включает сам сотрудник (по умолчанию выключена)."""
+    """D-217, D-253: утренняя сводка на почту в 9:15 МСК — по умолчанию включена, сотрудник может отключить."""
     from ..models import User
     u = db.get(User, user.id)
     n = ((u.prefs if u else None) or {}).get("notify", {})
-    return {"digest": bool(n.get("digest")), "digest_hour": DIGEST_HOUR, "email": (u.email if u else "")}
+    return {"digest": bool(n.get("digest", True)), "digest_hour": DIGEST_HOUR, "digest_time": f"{DIGEST_HOUR}:{DIGEST_MINUTE:02d}",
+            "email": (u.email if u else "")}
 
 
 @router.put("/settings")
@@ -111,4 +112,4 @@ def put_settings(body: SettingsIn, db: Session = Depends(get_db), user: CurrentU
     return get_settings_(db, user)
 
 
-from ..services.notify_digest import DIGEST_HOUR  # noqa: E402
+from ..services.notify_digest import DIGEST_HOUR, DIGEST_MINUTE  # noqa: E402

@@ -153,7 +153,6 @@ def _jobs(first: bool) -> list[tuple[str, Callable[[], None]]]:
     from .services.assignments import check as check_assignments
     from .services.office_watch import check as check_office
     from .services.hr_watch import check as check_hr
-    from .services.notify_digest import send_all as send_digests
     from .services.signals import refresh as refresh_signals
     from .services.parts_sla import check as check_parts_sla
     from .services.visa_watch import escalate_fd
@@ -166,7 +165,6 @@ def _jobs(first: bool) -> list[tuple[str, Callable[[], None]]]:
         ("office due watch", _commit_if(check_office)),              # D-133, D-140: сроки писем, ознакомление
         ("assignments due watch", _commit_if(check_assignments)),    # D-155: сроки поручений ЗГД
         ("hr watch", _commit_if(check_hr)),                          # D-207: уволен — вход не отключён; сроки допусков
-        ("notification digest", _commit_if(send_digests)),           # D-217: дневная сводка на почту (по желанию сотрудника)
         ("signals refresh", _commit_if(refresh_signals)),            # D-155: история сигналов «Требует вмешательства»
         ("fd visa escalation", _commit_if(escalate_fd)),             # D-112
         ("draft watch", _commit_if(check_drafts)),                   # черновики без движения
@@ -187,6 +185,12 @@ def _jobs(first: bool) -> list[tuple[str, Callable[[], None]]]:
 _first_done = False
 
 
+def _frequent() -> None:
+    """Задания с точным временем — на каждом тике (раз в 5 минут), под той же блокировкой, что и цикл."""
+    from .services.notify_digest import send_all as send_digests
+    _run("notification digest", _commit_if(send_digests))   # D-253: утренняя сводка в 9:15 МСК
+
+
 def run_cycle(runner: str, force: bool = False) -> str:
     """Один цикл заданий. Возвращает: done | busy (идёт в другом процессе) | early (с прошлого цикла меньше 55 мин)."""
     global _first_done
@@ -204,11 +208,13 @@ def run_cycle(runner: str, force: bool = False) -> str:
                 if not _first_done:   # процесс только что запущен, а цикл недавно прошёл в другом — разовые исправления всё равно один раз
                     _run("one-time data repairs", _one_time_repairs)
                     _first_done = True
+                _frequent()
                 return "early"
             _mark("cycle", start=True)
             t0 = time.monotonic()
             for name, fn in _jobs(first=not _first_done):
                 _run(name, fn)
+            _frequent()
             _first_done = True
             _mark("cycle", ok=True, ms=int((time.monotonic() - t0) * 1000))
             _mark(f"runner:{runner}", start=True, ok=True)
