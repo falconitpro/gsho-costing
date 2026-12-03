@@ -2546,6 +2546,27 @@ class ModelDocument(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     uploaded_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    serial_from: Mapped[str] = mapped_column(String(64), default="")                 # D-242: для заводских номеров с … по … (пусто — для всех)
+    serial_to: Mapped[str] = mapped_column(String(64), default="")
+
+
+class MachineDocument(Base):
+    """D-242: документ конкретной машины по заводскому номеру — каталог запчастей, паспорт, руководство, схемы."""
+    __tablename__ = "machine_documents"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    machine_id: Mapped[str] = mapped_column(ForeignKey("client_machines.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(24))
+    title: Mapped[str] = mapped_column(String(255), default="")
+    language: Mapped[str] = mapped_column(String(8), default="ru")
+    version: Mapped[str] = mapped_column(String(64), default="")
+    serial: Mapped[str] = mapped_column(String(128), default="")                     # заводской номер машины на момент загрузки
+    file_name: Mapped[str] = mapped_column(String(255))
+    storage_path: Mapped[str] = mapped_column(String(1024))
+    size: Mapped[int] = mapped_column(Integer, default=0)
+    comment: Mapped[str] = mapped_column(Text, default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    uploaded_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class AcceptanceUnit(TimestampMixin, Base):
