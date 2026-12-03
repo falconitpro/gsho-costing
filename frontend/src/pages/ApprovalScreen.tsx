@@ -1,3 +1,4 @@
+import KpRevisions from "../components/KpRevisions";
 import { useEffect, useMemo, useState } from "react";
 import { lbl, FX_SOURCE, IMAGE_KIND, IMAGE_SOURCE, OUTCOME, STATUS } from "../labels";
 import { api, fmtDate, fmtPct, fmtCur, fmtRub, designation } from "../api";
@@ -344,6 +345,7 @@ export default function ApprovalScreen({ deal, me, reload }: { deal: Deal; me: M
             </details>);
         })()}
         
+        {tab === "kp" && ["approved", "kp_sent"].includes(deal.status) && <KpRevisions dealId={deal.id} status={deal.status} onDone={() => { reload(); }} readonly collapsible />}
         {tab === "kp" && (
           <div className="grid cols-2">
             <div className="card"><h2 style={{ marginTop: 0 }}>Комментарии логиста и менеджера</h2>
