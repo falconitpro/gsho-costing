@@ -37,6 +37,10 @@ def _can_see(db: Session, user: CurrentUser, c: Contract) -> bool:
 def _can_edit(user: CurrentUser, c: Contract) -> bool:
     if c.status in svc.LOCKED:
         return user.has(Role.LAWYER, Role.GD)          # подписанный: только служебные поля (файлы, оригинал, примечание); условия — доп. соглашением
+    if user.has(Role.INTL_CN):   # D-246: проект договора китайской стороны — правит руководитель международных проектов (Китай)
+        from ..services.china_scope import china_side_contract
+        if china_side_contract(c):
+            return True
     return user.has(*EDIT_ROLES) or c.curator_id == user.id or c.created_by == user.id
 
 

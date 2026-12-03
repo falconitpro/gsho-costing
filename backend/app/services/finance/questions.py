@@ -60,7 +60,7 @@ def subject(db: Session, user, vis, subject_type: str, subject_id: str) -> dict:
     if subject_type == "transaction":
         from .access import can_read
         t = db.get(FinanceTransaction, subject_id)
-        if t is None or not can_read(user):
+        if t is None or not can_read(user) or not vis.transaction(t):
             raise nf
         ctx = {"Операция": "поступление" if t.direction == "in" else "списание", "Дата": ru_date(msk_date(t.booked_at)), "Сумма": ru(t.amount, t.currency),
                "Контрагент": t.counterparty_name or "—", "Назначение платежа": t.purpose or "—", "Номер документа банка": t.external_ref or "—"}
@@ -80,7 +80,7 @@ def subject(db: Session, user, vis, subject_type: str, subject_id: str) -> dict:
     if subject_type == "account":
         from .access import can_read
         a = db.get(FinanceAccount, subject_id)
-        if a is None or not can_read(user):
+        if a is None or not can_read(user) or not vis.account(a):
             raise nf
         return {"deal_id": None, "context": {"Счёт": a.title, "Валюта": a.currency}, "url": f"/finance?tab=liquidity&account={a.id}", "title": f"счёт «{a.title}»"}
     # deal_metric: {deal_id}:{metric}

@@ -43,6 +43,7 @@ ROLE_BLOCKS: dict[str, list[str]] = {
     "observer":     ["kpis", "briefing", "deals", "funnel", "notifications"],
     "engineer":     ["kpis", "todo", "today", "tasks", "notifications", "quick"],   # D-181: без сделок и денег
     "payroll":      ["kpis", "todo", "today", "tasks", "notifications", "quick"],   # D-205: бухгалтер по зарплате — без сделок
+    "intl_cn":      ["kpis", "todo", "focus", "briefing", "money", "today", "tasks", "deals", "attention", "notifications", "deadlines", "quick"],   # D-246
 }
 # D-097: по умолчанию на рабочем месте — «Что сделать», показатели и 1–3 блока роли; остальные скрыты (включаются в «Главная страница — блоки»).
 # Раскладка версии 2: прежние личные раскладки (до D-097) один раз сбрасываются на новую.
@@ -54,6 +55,7 @@ DEFAULT_SHOWN: dict[str, list[str]] = {
     "purchasing": ["kpis", "todo", "deals"], "admin": ["kpis", "todo", "approvals"], "observer": ["kpis", "deals", "funnel"],
     "engineer": ["kpis", "todo", "tasks"],
     "payroll": ["kpis", "todo", "tasks"],
+    "intl_cn": ["kpis", "todo", "deals", "money"],
 }
 DRAFT_STALE_DAYS = 3          # черновик без движения — напомнить менеджеру
 DRAFT_STALE_LEAD_DAYS = 7     # руководителю — сводно по черновикам старше недели
@@ -63,7 +65,7 @@ MONTHS = ["января", "февраля", "марта", "апреля", "ма�
 
 
 def _primary_role(user: CurrentUser) -> str:
-    for r in (Role.GD, Role.CD, Role.FD, Role.LAWYER, Role.MANAGER, Role.LOGISTICIAN, Role.SERVICE_HEAD, Role.PURCHASING, Role.ADMIN, Role.OBSERVER, Role.ENGINEER, Role.PAYROLL):
+    for r in (Role.GD, Role.CD, Role.FD, Role.LAWYER, Role.MANAGER, Role.LOGISTICIAN, Role.SERVICE_HEAD, Role.PURCHASING, Role.ADMIN, Role.OBSERVER, Role.ENGINEER, Role.PAYROLL, Role.INTL_CN):
         if r in user.roles:
             return r.value
     return "observer"

@@ -454,6 +454,10 @@ def add_fact(deal_id: str, body: FactIn, db: Session = Depends(get_db), user: Cu
             raise HTTPException(403, f"Статью «{next((t for _, k, t in COST_ITEMS if k == body.cost_item_code), body.cost_item_code)}» вносит другая роль")
     elif body.kind in ("payment_in", "payment_out", "fx") and not user.can("execution_payments", 2):
         raise HTTPException(403, "Фактические платежи вносит финансовый директор")
+    elif body.kind == "payment_in":
+        from ..services.china_scope import china_only
+        if china_only(user):   # D-246
+            raise HTTPException(403, "Поступления от клиента вносит финансовый директор")
     thr = settings_service.get(db, "plan_fact_deviation_pct")
     e = PlanFactEntry(deal_id=deal.id, entered_by=user.id, **body.model_dump())
     db.add(e)

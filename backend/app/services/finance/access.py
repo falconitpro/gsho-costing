@@ -30,6 +30,12 @@ def require_read(user) -> None:
         raise HTTPException(403, "Нет доступа к разделу «Финансы» (право «Раздел «Финансы»» в настройках доступа)")
 
 
+def require_account_edit(vis: "Visibility", account) -> None:
+    """D-246: правка счетов, остатков, операций и обменов — только по счетам своей области (китайская компания)."""
+    if not vis.account(account):
+        raise HTTPException(403, "Операции по счетам этой компании вносит финансовый директор")
+
+
 def require_edit(user) -> None:
     require_read(user)
     if not user.can("execution_payments", EDIT):
@@ -43,6 +49,29 @@ class Visibility:
         self.db, self.user = db, user
         self._deals: dict[str, bool] = {}
         self._contracts: dict[str, bool] = {}
+        from ..china_scope import finance_entities
+        self.entities: Optional[set[str]] = finance_entities(db, user)   # D-246: None — все компании; иначе — только эти (китайская)
+        self._accounts: dict[str, bool] = {}
+
+    def entity(self, legal_entity_id: Optional[str]) -> bool:
+        """Счета, остатки и операции компании группы."""
+        return self.entities is None or (legal_entity_id in self.entities)
+
+    def account(self, a) -> bool:
+        return a is not None and self.entity(a.legal_entity_id)
+
+    def account_id(self, account_id: Optional[str]) -> bool:
+        if self.entities is None:
+            return True
+        if not account_id:
+            return False
+        if account_id not in self._accounts:
+            from ...models import FinanceAccount
+            self._accounts[account_id] = self.account(self.db.get(FinanceAccount, account_id))
+        return self._accounts[account_id]
+
+    def transaction(self, tx) -> bool:
+        return tx is not None and self.account_id(tx.account_id)
 
     def deal(self, deal_id: Optional[str]) -> bool:
         if not deal_id:
@@ -69,4 +98,6 @@ class Visibility:
             return False   # прогноз оплат заводу из расчёта раскрывает закупочную цену — только с правом на себестоимость
         if o.source_type == "purchase_order" and not self.user.can("factory_price_history", READ):
             return False   # график оплат заказа поставщику видят те, кому открыты цены завода (как в «Снабжении»)
+        if self.entities is not None and not o.deal_id and not o.contract_id and not self.entity(o.legal_entity_id):
+            return False   # D-246: обязательство без сделки и договора — только китайской компании
         return self.deal(o.deal_id) and self.contract(o.contract_id)

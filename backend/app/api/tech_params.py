@@ -37,6 +37,10 @@ def _pos(db: Session, deal, pos_id: str) -> Position:
 def _can_edit(user: CurrentUser, deal) -> None:
     if user.has(Role.GD, Role.CD, Role.ADMIN):
         return
+    if user.has(Role.INTL_CN) and user.can("tech_params", 2):   # D-246: запрос и ответы заводов КНР — по сделкам китайского направления
+        from ..services.china_scope import china_deal
+        if china_deal(deal):
+            return
     if not (user.can("tech_params", 2) and user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id)):
         raise HTTPException(403, "Таблицу технических характеристик ведёт менеджер сделки")
 

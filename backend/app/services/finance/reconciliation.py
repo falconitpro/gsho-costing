@@ -64,6 +64,8 @@ def build(db: Session, user, vis, today: Optional[date] = None, queue: Optional[
     from .fx import leg_ids
     txs = db.scalars(select(FinanceTransaction).where(FinanceTransaction.status.in_(("posted", "needs_reconciliation")), FinanceTransaction.origin_type != "reversal",
                                                       FinanceTransaction.withdrawn_at.is_(None))).all()
+    if getattr(vis, "entities", None) is not None:
+        txs = [t for t in txs if vis.transaction(t)]   # D-246
     legs = leg_ids(db, [t.id for t in txs])
     txs = [t for t in txs if t.id not in legs]
     used = allocated(db, [t.id for t in txs])
@@ -141,6 +143,8 @@ def build(db: Session, user, vis, today: Optional[date] = None, queue: Optional[
     if want("stale_balance") and not deal_id:
         now = datetime.now(timezone.utc)
         for a in db.scalars(select(FinanceAccount).where(FinanceAccount.status == "active")).all():
+            if not vis.account(a):
+                continue
             b = acc.balance(db, a)
             snap = b["snapshot"]
             age = (now - datetime.fromisoformat(snap["as_of"])).days if snap else None
