@@ -38,7 +38,7 @@ def _tails(client, email):
 
 
 def test_keys_by_role(client):
-    assert set(_tails(client, GD)) == {"stages", "no_scan", "reconciliation"}
+    assert set(_tails(client, GD)) == {"data_quality", "stages", "no_scan", "reconciliation"}
     assert set(_tails(client, "lawyer@example.com")) == {"no_scan", "contracts_review", "poa_no_scan", "claims_overdue"}
     assert {"reconciliation", "fin_overdue", "fin_no_date", "fin_stale"} <= set(_tails(client, "fd@example.com"))
     assert set(_tails(client, "logist@example.com")) == {"logistics_late", "stages_logistician"}

@@ -38,6 +38,7 @@ type Data = {
   user: { name: string; first_name: string; role_title: string; greeting: string };
   date: { iso: string; text: string };
   approvals: Approval[]; upcoming: Ev[]; quick: { title: string; url: string }[];
+  tails?: { key: string; title: string; value: number; url: string }[] | null;   // D-256: на пульте — «Закрыть хвосты» с качеством данных
   money: { curve: { week: string; label: string; in: number; out: number; net: number; cum: number | null }[]; min_cum: number | null; min_week: string; balance_status?: string; url?: string } | null;
   legal: Record<string, number> | null;
   executive: Exec;
@@ -129,6 +130,12 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
         {x.can_assign && <button className="btn add" onClick={() => setAsg({})}>Создать поручение</button>}
       </div>
     </header>);
+  // D-256: «Закрыть хвосты» и на пульте — качество данных первым (за него отвечает ЗГД)
+  const tailsRow = d.tails && d.tails.some((t) => t.value > 0) ? (
+    <div className="wp-tails" aria-label="Закрыть хвосты">
+      <b>Закрыть хвосты:</b>
+      {d.tails.filter((t) => t.value > 0).map((t) => <Link key={t.key} to={t.url} className={t.key === "data_quality" ? "wp-tails-dq" : undefined}><b>{t.value}</b> {t.title}</Link>)}
+    </div>) : null;
 
   const quick = (
     <section className="wp-exec-quick" aria-label="Быстрые действия">
@@ -163,7 +170,7 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
   if (tab === "ops") {
     return (
       <div className="wp-exec">
-        {header}{quick}{tabs}
+        {header}{tailsRow}{quick}{tabs}
         <section className="card">
           <div className="wp-exec-h"><h2>Требует вмешательства</h2>
             <div className="wp-exec-chips">
@@ -331,7 +338,7 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
       </div>);
     return (
       <div className="wp-exec wpx">
-        {header}{tabs}{band}{kpiTiles}
+        {header}{tailsRow}{tabs}{band}{kpiTiles}
         <section className="wpx-grid2 main">{queue}<div className="wpx-col">{asgCard}
           <button type="button" className="card wpx-to-an" onClick={() => setTab("analytics")}><Ico name="summary" size={22} /><span><b>Воронка, деньги, направления</b><small>вкладка «Аналитика»</small></span><span aria-hidden="true">→</span></button></div></section>
         <RecentActivity live />

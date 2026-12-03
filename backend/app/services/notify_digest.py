@@ -3,7 +3,7 @@
 D-253 (решение владельца 03.12): сводка включена у всех по умолчанию, уходит в 9:15 по Москве (проверка каждые 5 минут,
 окно до 12:00 — позже утренняя сводка уже не отправляется); сотрудник может отключить её сам (колокольчик → «Сводка на почту»).
 Содержимое: непрочитанные уведомления «в системе» за 30 дней, которые требуют действия, — сначала срочные.
-Сведения в сводку не входят. Нечего сообщить — письмо не отправляется. Повтор в тот же день не отправляет второе письмо
+Сведения в сводку не входят. У ЗГД — раздел «Качество данных» (D-256), он же повод отправить письмо без уведомлений. Нечего сообщить — письмо не отправляется. Повтор в тот же день не отправляет второе письмо
 (отметка в prefs.notify.digest_sent). В письме — только тексты уведомлений, как в колокольчике, и ссылки в CRM.
 """
 from __future__ import annotations
@@ -31,12 +31,25 @@ def _base_url() -> str:
     return (s.public_url or (s.cors_origins or [""])[0]).rstrip("/")
 
 
+def _quality(db: Session, user: User) -> Optional[dict]:
+    """D-256: за качество данных отвечает ЗГД (решение владельца 03.12) — в его сводке раздел «Качество данных»."""
+    if "gd" not in (user.roles or []):
+        return None
+    try:
+        from ..api.data_quality import summary
+        return summary(db)
+    except Exception:   # noqa: BLE001 — сводка уходит и без этого раздела
+        db.rollback()
+        return None
+
+
 def build(db: Session, user: User) -> Optional[tuple[str, str]]:
     since = datetime.now(timezone.utc) - timedelta(days=30)
     rows = db.scalars(select(NotificationLog).where(NotificationLog.user_id == user.id, NotificationLog.channel == "app",
                                                     NotificationLog.read_at.is_(None), NotificationLog.at >= since,
                                                     NotificationLog.event.not_in(INFO_EVENTS)).order_by(NotificationLog.at.desc())).all()
-    if not rows:
+    quality = _quality(db, user)
+    if not rows and not (quality and quality["issues"]):
         return None
     from ..api.notifications import EVENT_ROUTES, EVENT_TITLES
     urgent = [r for r in rows if level(r.event, r.text) == "urgent"]
@@ -51,7 +64,7 @@ def build(db: Session, user: User) -> Optional[tuple[str, str]]:
         return f'<li><span style="color:#5f6670">{head}</span><br>' + (f'<a href="{base}{url}">{text}</a>' if base and url else text) + "</li>"
 
     parts = [f"<p>{escape(user.display_name)}, в CRM ждут вашего действия: {len(rows)}"
-             + (f", из них срочных — {len(urgent)}" if urgent else "") + ".</p>"]
+             + (f", из них срочных — {len(urgent)}" if urgent else "") + ".</p>"] if rows else [f"<p>{escape(user.display_name)}, уведомлений, ждущих действия, нет.</p>"]
     if urgent:
         parts.append('<h3 style="color:#b3261e">Срочно</h3><ul>' + "".join(li(r) for r in urgent[:MAX_ITEMS]) + "</ul>")
     if other:
@@ -60,9 +73,16 @@ def build(db: Session, user: User) -> Optional[tuple[str, str]]:
             parts.append("<h3>Требуют действия</h3><ul>" + "".join(li(r) for r in other[:left]) + "</ul>")
     if len(rows) > MAX_ITEMS:
         parts.append(f"<p>И ещё {len(rows) - MAX_ITEMS} — в колокольчике CRM.</p>")
+    if quality and quality["issues"]:
+        q_url = f"{base}{quality['url']}" if base else ""
+        head = f"Качество данных: замечаний {quality['issues']}" + (f", мешают работе — {quality['bad']}" if quality["bad"] else "")
+        parts.append("<h3>" + (f'<a href="{q_url}">{escape(head)}</a>' if q_url else escape(head)) + "</h3><ul>"
+                     + "".join(f'<li>{"<b>" if i["severity"] == "bad" else ""}{escape(i["title"])}: {i["count"]}{"</b>" if i["severity"] == "bad" else ""}'
+                               f' <span style="color:#5f6670">· исправляет: {escape(i["owner"])}</span></li>' for i in quality["items"]) + "</ul>")
     if base:
         parts.append(f'<p><a href="{base}/">Открыть CRM</a> · отключить сводку: колокольчик → «Сводка на почту».</p>')
-    subject = f"[ГШО] Сводка на {clock.today():%d.%m.%Y}: ждут действия — {len(rows)}" + (f", срочных — {len(urgent)}" if urgent else "")
+    subject = f"[ГШО] Сводка на {clock.today():%d.%m.%Y}: ждут действия — {len(rows)}" + (f", срочных — {len(urgent)}" if urgent else "") \
+        + (f"; качество данных — {quality['issues']}" if quality and quality["issues"] else "")
     return subject, "".join(parts)
 
 
