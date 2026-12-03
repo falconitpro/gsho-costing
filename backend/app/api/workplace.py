@@ -635,29 +635,89 @@ def workplace(fresh: bool = False, db: Session = Depends(get_db), user: CurrentU
 
 
 def tails(db: Session, user: CurrentUser) -> Optional[list[dict]]:
-    """«Хвосты» для ЗГД одной строкой (D-149): ссылки на уже существующие списки, без нового экрана. Сбой — строки нет."""
-    if not user.has(Role.GD):
+    """«Хвосты» одной строкой (D-149 — ЗГД; D-252 — юрист, ФД, логист): что осталось доделать, со ссылками на уже
+    существующие списки, без нового экрана. Каждая проверка независима: сбой одной — строки нет, остальные остаются."""
+    if not user.has(Role.GD, Role.LAWYER, Role.FD, Role.LOGISTICIAN):
         return None
-    try:
-        from ..models import Contract, Deal, ExecutionStage
-        from ..models.finance import FinanceObligation, FinanceTransaction
-        from ..services.legal_contracts import LOCKED
-        from ..services.finance.cashview import moscow_today
-        today = moscow_today()   # D-153: дата — московская, как в шапке рабочего места
-        stages = db.scalar(select(func.count(ExecutionStage.id)).join(Deal, Deal.id == ExecutionStage.deal_id).where(
+    import logging
+    from ..models import Contract, Deal, ExecutionStage
+    from ..services.finance.cashview import moscow_today
+    from ..services.legal_contracts import LOCKED
+    today = moscow_today()   # D-153: дата — московская, как в шапке рабочего места
+    out: list[dict] = []
+    seen: set[str] = set()
+
+    def add(key: str, fn):
+        if key in seen:
+            return
+        seen.add(key)
+        try:
+            out.extend(fn())
+        except Exception:  # noqa: BLE001
+            db.rollback()
+            logging.getLogger("gsho.workplace").exception("tails %s", key)
+
+    def stages(role: Optional[str] = None):
+        q = select(ExecutionStage).join(Deal, Deal.id == ExecutionStage.deal_id).where(
             Deal.status.in_((DealStatus.WON, DealStatus.CONTRACT, DealStatus.EXECUTION)), Deal.archived_at.is_(None), ExecutionStage.actual_on.is_(None),
-            func.coalesce(ExecutionStage.refined_on, ExecutionStage.planned_on) < today)) or 0   # как «просрочено» в реестре сделок
-        no_scan = sum(1 for c in db.scalars(select(Contract).where(Contract.status.in_(LOCKED), Contract.doc_type != "amendment")).all()
-                      if not any(f.get("kind") == "signed_scan" for f in (c.files or [])))
+            func.coalesce(ExecutionStage.refined_on, ExecutionStage.planned_on) < today)   # как «просрочено» в реестре сделок
+        rows = db.scalars(q).all()
+        n = sum(1 for s_ in rows if role is None or role in (s_.responsible_roles or []))
+        return [{"key": "stages" if role is None else f"stages_{role}", "title": "этапов исполнения без факта после плановой даты" if role is None
+                 else "моих этапов исполнения без факта после плановой даты", "value": n, "url": "/deals?block=won&flag=overdue"}]
+
+    def no_scan():
+        n = sum(1 for c in db.scalars(select(Contract).where(Contract.status.in_(LOCKED), Contract.doc_type != "amendment")).all()
+                if not any(f.get("kind") == "signed_scan" for f in (c.files or [])))
+        return [{"key": "no_scan", "title": "подписанных договоров без скана", "value": n, "url": "/legal?tab=contracts&flag=no_scan"}]
+
+    def reconciliation():
+        from ..models.finance import FinanceObligation, FinanceTransaction
         rec = (db.scalar(select(func.count(FinanceTransaction.id)).where(FinanceTransaction.status == "needs_reconciliation", FinanceTransaction.withdrawn_at.is_(None))) or 0) \
             + (db.scalar(select(func.count(FinanceObligation.id)).where(FinanceObligation.sync_status == "conflict")) or 0)
-        return [{"key": "stages", "title": "этапов исполнения без факта после плановой даты", "value": stages, "url": "/deals?block=won&flag=overdue"},
-                {"key": "no_scan", "title": "подписанных договоров без скана", "value": no_scan, "url": "/legal?tab=contracts&flag=no_scan"},
-                {"key": "reconciliation", "title": "записей «требует сверки» в «Финансах»", "value": rec, "url": "/finance?tab=reconciliation"}]
-    except Exception:  # noqa: BLE001
-        import logging
-        logging.getLogger("gsho.workplace").exception("tails")
-        return None
+        return [{"key": "reconciliation", "title": "записей «требует сверки» в «Финансах»", "value": rec, "url": "/finance?tab=reconciliation"}]
+
+    def legal():
+        from ..models import ContractClaim, PowerOfAttorney
+        from ..services import legal_claims as lclaims
+        poas = db.scalars(select(PowerOfAttorney).where(PowerOfAttorney.status == "active")).all()
+        claims = db.scalars(select(ContractClaim).where(ContractClaim.status.in_(lclaims.OPEN))).all()
+        review = db.scalar(select(func.count()).select_from(Contract).where(Contract.status.in_(("legal_review", "approval")))) or 0
+        return [{"key": "contracts_review", "title": "договоров на юридической проверке и согласовании", "value": review, "url": "/legal?tab=contracts"},
+                {"key": "poa_no_scan", "title": "действующих доверенностей без скана", "value": sum(1 for p in poas if not any(f.get("kind") == "signed_scan" for f in (p.files or []))),
+                 "url": "/legal?tab=poa"},
+                {"key": "claims_overdue", "title": "претензий с истёкшим сроком ответа", "value": sum(1 for cl in claims if cl.answer_due and cl.answer_due < today and cl.status in ("sent", "received")),
+                 "url": "/legal?tab=claims"}]
+
+    def finance():
+        from ..services.finance import access
+        from ..services.finance import overview as fov
+        o = fov.build(db, access.Visibility(db, user), today)
+        return [{"key": "fin_overdue", "title": "просроченных платежей", "value": o["overdue"]["count"], "url": "/finance?tab=calendar&status=overdue"},
+                {"key": "fin_no_date", "title": "платежей без даты", "value": o.get("no_date_count") or 0, "url": "/finance?tab=calendar&status=no_date"},
+                {"key": "fin_stale", "title": "счетов без подтверждённого остатка", "value": len(o.get("stale_accounts") or []), "url": "/finance?tab=liquidity"}]
+
+    def logistics():
+        from ..models import Task
+        n = db.scalar(select(func.count(Task.id)).where(Task.done_at.is_(None), Task.block == "logistics", Task.due < today)) or 0
+        return [{"key": "logistics_late", "title": "просроченных расчётов логистики", "value": n, "url": "/tasks"}]
+
+    if user.has(Role.GD):
+        add("stages", stages)
+        add("no_scan", no_scan)
+        add("reconciliation", reconciliation)
+    if user.has(Role.LAWYER):
+        add("no_scan", no_scan)
+        add("legal", legal)
+    if user.has(Role.FD):
+        from ..services.finance import access as _fa
+        if _fa.can_read(user):
+            add("reconciliation", reconciliation)
+            add("finance", finance)
+    if user.has(Role.LOGISTICIAN):
+        add("logistics", logistics)
+        add("stages_logistician", lambda: stages("logistician"))
+    return out
 
 
 def briefing_block(db: Session, user: CurrentUser, ctx: dict) -> dict:
