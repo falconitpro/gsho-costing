@@ -257,19 +257,16 @@ export default function DealCard({ me }: { me: Me }) {
             <button className="btn" onClick={send} disabled={(deal.checks || []).length > 0 && !has("cd", "gd")} title={(deal.checks || []).join("\n")}>
               Отправить на расчёт{(deal.checks || []).length > 0 && has("cd", "gd") ? " (не всё заполнено)" : ""}</button>
           )}
-          {(isOwner || has("cd")) && <button className="btn ghost" onClick={duplicate} title="Задача 9: новая заявка по тому же запросу клиента">Дублировать заявку</button>}
-          {has("cd", "gd") && !deal.archived_at && (has("gd") || !["contract", "execution", "closed"].includes(deal.status)) && (
-            <button className="btn secondary" onClick={removeOrArchive} title={deal.status === "draft" ? "удалить черновик сделки (КД, ЗГД)" : "удалить можно только черновик — сделка в другом статусе переносится в архив"}>
-              {deal.status === "draft" ? "Удалить сделку" : "В архив"}</button>)}
-          <div className="row dc-links" style={{ gap: 8, marginLeft: 6, alignItems: "center" }}>
-            <ActionMenu label="Связано" onPick={(u) => nav(u)} items={[
-              ...(deal.client_id ? [{ title: `Клиент ${deal.client_name}`, url: `/legal?tab=counterparties&type=clients&client=${deal.client_id}` }] : []),
+          {/* D-250: вторичные действия и ссылки — одним меню «Ещё», чтобы шапка не занимала два-три ряда */}
+          <div className="row dc-links" style={{ gap: 8, alignItems: "center" }}>
+            <ActionMenu label="Ещё" onPick={(u) => nav(u)} items={[
+              ...((isOwner || has("cd")) ? [{ title: "Дублировать заявку", url: "#duplicate", onClick: duplicate }] : []),
+              ...(has("cd", "gd") && !deal.archived_at && (has("gd") || !["contract", "execution", "closed"].includes(deal.status))
+                ? [{ title: deal.status === "draft" ? "Удалить сделку…" : "В архив…", url: "#archive", onClick: removeOrArchive }] : []),
+              ...(deal.client_id ? [{ title: `Клиент ${deal.client_name}`, url: `/legal?tab=counterparties&type=clients&client=${deal.client_id}`, sep: isOwner || has("cd", "gd") }] : []),
               ...(can(me, "finance_section") ? [{ title: "Финансы по сделке", url: `/finance?tab=calendar&deal_id=${deal.id}` }] : []),
               ...(can(me, "legal_docs") ? [POST_WIN_STATUSES.includes(deal.status) ? { title: "Договоры и юридические документы", url: `/deals/${deal.id}?tab=legal` } : { title: "Документы клиента и юридические", url: `/deals/${deal.id}?tab=documents` }] : []),
               { title: "Реестр договоров", url: "/legal?tab=contracts" }, { title: "Мои задачи", url: "/tasks" }]} />
-            
-            
-            
           </div>
         </div>
       </div>
@@ -289,8 +286,7 @@ export default function DealCard({ me }: { me: Me }) {
       {err && <div className={"alert " + (err.startsWith("Сделка выиграна") || err.startsWith("Результат") || err.startsWith("Сделка возвращена") || err.startsWith("Сделка перенесена") || err.startsWith("Статус уточнён") ? "info" : "error")}>{err}</div>}
       {phase === "sale" && <WaitingPanel deal={deal} me={me} onDone={(m) => { setErr(m); load(); }} />}
       <OutcomePanel deal={deal} me={me} onDone={(m) => { setErr(m); load(); if (m.startsWith("Сделка выиграна")) setTab("execution"); }} />
-      {phase === "sale" && <div style={{ margin: "6px 0" }}><KpActions dealId={deal.id} status={deal.status} canAct={isOwner || has("cd", "gd", "admin")} canMark={isOwner || has("gd")} onDone={() => { load(); }} /></div>}
-      {["approved", "kp_sent"].includes(deal.status) && <KpRevisions dealId={deal.id} status={deal.status} onDone={() => { load(); }} readonly collapsible />}
+      {phase === "sale" && <div className="dc-kp"><KpActions dealId={deal.id} status={deal.status} canAct={isOwner || has("cd", "gd", "admin")} canMark={isOwner || has("gd")} onDone={() => { load(); }} /></div>}
       {(editable || has("cd", "gd")) && ["draft", "rework"].includes(deal.status) && (deal.check_items || []).length > 0 &&
         <ChecksPanel items={deal.check_items!} onGo={(it) => { setTab(it.tab as Tab); if (it.position_id) openPos(it.position_id); }} />}
       <RelatedDeals dealId={deal.id} me={me} />
@@ -311,6 +307,8 @@ export default function DealCard({ me }: { me: Me }) {
       <div className="dc-body" ref={bodyRef}>
       {tab === "overview" && (
         <>
+          {/* D-250: история КП — в «Обзоре» (и полностью — в «КП и история»), а не над вкладками на каждом экране сделки */}
+          {["approved", "kp_sent"].includes(deal.status) && <KpRevisions dealId={deal.id} status={deal.status} onDone={() => { load(); }} readonly collapsible />}
           {POST_WIN_STATUSES.includes(deal.status) && <h2 style={{ margin: "4px 0 8px" }}>Контракт и исполнение</h2>}
           {POST_WIN_STATUSES.includes(deal.status) && <EntryGrid entries={contractTabs.map(entryOf)} />}
           {can(me, "price") && <CurrentOfferPanel dealId={deal.id} onOpen={saleTabs.includes("pricing") ? () => setTab("pricing") : undefined} />}

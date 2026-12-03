@@ -1,0 +1,167 @@
+"""D-249: «Качество данных» — что не заполнено в справочниках и учёте, кто отвечает, куда нажать.
+
+Только чтение: экран считает пробелы и ведёт на существующие страницы, где их закрывают. Права не расширяет —
+каждый видит проверки своего участка (ЗГД и администратор — все).
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from typing import Callable
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..core.auth import CurrentUser, get_current_user
+from ..core.roles import ROLE_TITLES, Role
+from ..db import get_db
+
+router = APIRouter(prefix="/api/data-quality", tags=["data-quality"])
+log = logging.getLogger("gsho.data_quality")
+
+AREAS = {"finance": "Финансы", "legal": "Договоры и юрлица", "refs": "Клиенты, заводы, каталог", "team": "Сотрудники и задачи"}
+# кто видит участок (кроме ЗГД и администратора — им видно всё)
+AREA_ROLES = {"finance": {Role.FD}, "legal": {Role.LAWYER, Role.FD}, "refs": {Role.CD, Role.PURCHASING}, "team": set()}
+
+
+def _names(rows, attr="name", n=5) -> list[str]:
+    return [str(getattr(r, attr) or "—") for r in rows[:n]]
+
+
+def _fin_accounts(db: Session) -> dict:
+    from ..models import LegalEntity
+    from ..models.finance import FinanceAccount
+    has = set(db.scalars(select(FinanceAccount.legal_entity_id).where(FinanceAccount.status == "active")).all())
+    rows = [e for e in db.scalars(select(LegalEntity).where(LegalEntity.is_active.is_(True)).order_by(LegalEntity.name)).all() if e.id not in has]
+    return {"count": len(rows), "sample": _names(rows)}
+
+
+def _fin_reconciliation(db: Session) -> dict:
+    from ..models.finance import FinanceObligation, FinanceTransaction
+    n = (db.scalar(select(func.count(FinanceTransaction.id)).where(FinanceTransaction.status == "needs_reconciliation", FinanceTransaction.withdrawn_at.is_(None))) or 0) \
+        + (db.scalar(select(func.count(FinanceObligation.id)).where(FinanceObligation.sync_status == "conflict")) or 0)
+    return {"count": int(n), "sample": []}
+
+
+def _legal_no_scan(db: Session) -> dict:
+    from ..models import Contract
+    from ..services.legal_contracts import LOCKED
+    rows = [c for c in db.scalars(select(Contract).where(Contract.status.in_(LOCKED), Contract.doc_type != "amendment")).all()
+            if not any(f.get("kind") == "signed_scan" for f in (c.files or []))]
+    return {"count": len(rows), "sample": list(dict.fromkeys(str(c.number or "без номера") for c in rows))[:5]}
+
+
+def _legal_entity_profile(db: Session) -> dict:
+    from ..models import LegalEntity, LegalProfile
+    has = set(db.scalars(select(LegalProfile.owner_id).where(LegalProfile.owner_kind == "own")).all())
+    rows = [e for e in db.scalars(select(LegalEntity).where(LegalEntity.is_active.is_(True)).order_by(LegalEntity.name)).all() if e.id not in has]
+    return {"count": len(rows), "sample": _names(rows)}
+
+
+def _factories_no_country(db: Session) -> dict:
+    from ..models import Factory
+    rows = db.scalars(select(Factory).where(Factory.is_active.is_(True), func.coalesce(Factory.country, "") == "").order_by(Factory.name)).all()
+    return {"count": len(rows), "sample": _names(rows)}
+
+
+def _factories_ru_no_inn(db: Session) -> dict:
+    from ..models import Factory
+    rows = db.scalars(select(Factory).where(Factory.is_active.is_(True), Factory.country == "RU", func.coalesce(Factory.inn, "") == "").order_by(Factory.name)).all()
+    return {"count": len(rows), "sample": _names(rows)}
+
+
+def _factories_pending(db: Session) -> dict:
+    from ..models import Factory
+    rows = db.scalars(select(Factory).where(Factory.approval_status == "pending").order_by(Factory.name)).all()
+    return {"count": len(rows), "sample": _names(rows)}
+
+
+def _clients_no_manager(db: Session) -> dict:
+    from ..models import Client
+    rows = db.scalars(select(Client).where(Client.is_active.is_(True), Client.manager_id.is_(None)).order_by(Client.name)).all()
+    return {"count": len(rows), "sample": _names(rows)}
+
+
+def _clients_not_checked(db: Session) -> dict:
+    from ..models import Client
+    rows = [c for c in db.scalars(select(Client).where(Client.is_active.is_(True), Client.registry_checked_at.is_(None)).order_by(Client.name)).all()
+            if (c.inn or "").isdigit() and len(c.inn) in (10, 12)]   # российские ИНН; иностранные клиенты в реестре ФНС не сверяются
+    return {"count": len(rows), "sample": _names(rows)}
+
+
+def _machine_types_pending(db: Session) -> dict:
+    from ..models import MachineType
+    rows = db.scalars(select(MachineType).where(MachineType.status == "pending").order_by(MachineType.name)).all()
+    return {"count": len(rows), "sample": _names(rows)}
+
+
+def _users_no_roles(db: Session) -> dict:
+    from ..models import User
+    rows = [u for u in db.scalars(select(User).where(User.is_active.is_(True)).order_by(User.display_name)).all() if not (u.roles or [])]
+    return {"count": len(rows), "sample": _names(rows, "display_name")}
+
+
+def _roles_uncovered(db: Session) -> dict:
+    """Открытые задачи на роль, у которой нет ни одного активного сотрудника, или помеченные «передать» (исполнитель отключён)."""
+    from ..models import Task, User
+    active_roles = {r for u in db.scalars(select(User).where(User.is_active.is_(True))).all() for r in (u.roles or [])}
+    rows = [t for t in db.scalars(select(Task).where(Task.done_at.is_(None))).all()
+            if t.needs_reassignment or (t.assignee_id is None and t.role not in active_roles)]
+    per: dict[str, int] = {}
+    for t in rows:
+        per[t.role] = per.get(t.role, 0) + 1
+    title = lambda r: ROLE_TITLES.get(Role(r), r) if r in Role._value2member_map_ else r   # noqa: E731
+    return {"count": len(rows), "sample": [f"{title(r)} — {n}" for r, n in sorted(per.items(), key=lambda x: -x[1])], "more": 0}
+
+
+# key, участок, заголовок, что сделать, кто отвечает, куда, важность (bad — мешает процессу или деньгам), функция
+CHECKS: list[tuple[str, str, str, str, str, str, str, Callable[[Session], dict]]] = [
+    ("fin_accounts", "finance", "Компании группы без банковского счёта в «Финансах»",
+     "Заведите счёт (банк берётся из реквизитов компании) — без него не грузятся выписки и не считаются остатки", "ФД", "/finance?tab=liquidity", "bad", _fin_accounts),
+    ("fin_reconciliation", "finance", "Записи «требует сверки»", "Разберите операции и обязательства с расхождениями", "ФД", "/finance?tab=reconciliation", "warn", _fin_reconciliation),
+    ("legal_no_scan", "legal", "Подписанные договоры без скана", "Загрузите подписанный скан в карточку договора", "Юрист", "/legal?tab=contracts&flag=no_scan", "warn", _legal_no_scan),
+    ("legal_entity_profile", "legal", "Компании группы без реквизитов", "Заполните реквизиты компании — они подставляются в договоры и счета", "Юрист, ФД", "/catalog?s=entities", "bad", _legal_entity_profile),
+    ("factories_no_country", "refs", "Заводы без страны", "Укажите страну — от неё зависят валюта, маршрут и доступ направления «Китай»", "Закупки", "/factories", "bad", _factories_no_country),
+    ("factories_ru_no_inn", "refs", "Российские поставщики без ИНН", "Найдите поставщика по ИНН — реквизиты заполнятся сами", "Закупки", "/factories", "warn", _factories_ru_no_inn),
+    ("factories_pending", "refs", "Заводы ждут утверждения", "Утвердите или отклоните новых поставщиков", "КД", "/factories", "warn", _factories_pending),
+    ("clients_no_manager", "refs", "Клиенты без ответственного менеджера", "Назначьте менеджера в карточке клиента", "КД", "/counterparties?type=clients", "warn", _clients_no_manager),
+    ("clients_not_checked", "refs", "Клиенты не сверены с реестром ФНС", "Откройте карточку и нажмите «Проверить по ИНН»", "Менеджер клиента", "/counterparties?type=clients", "warn", _clients_not_checked),
+    ("machine_types_pending", "refs", "Типы техники ждут утверждения", "Утвердите или объедините предложенные менеджерами типы", "КД", "/catalog?s=equipment", "warn", _machine_types_pending),
+    ("users_no_roles", "team", "Сотрудники без роли", "Назначьте роль — без неё сотрудник ничего не видит", "Администратор", "/settings?s=team", "bad", _users_no_roles),
+    ("roles_uncovered", "team", "Задачи, которые некому выполнить", "Назначьте сотрудника на роль или передайте задачи (исполнитель отключён)", "Администратор, ЗГД", "/settings?s=team", "bad", _roles_uncovered),
+]
+
+
+def visible_areas(user: CurrentUser) -> list[str]:
+    if user.has(Role.GD, Role.ADMIN):
+        return list(AREAS)
+    return [a for a, roles in AREA_ROLES.items() if any(user.has(r) for r in roles)]
+
+
+def collect(db: Session, user: CurrentUser) -> dict:
+    areas = visible_areas(user)
+    out = {a: [] for a in areas}
+    for key, area, title, hint, owner, url, sev, fn in CHECKS:
+        if area not in out:
+            continue
+        try:
+            r = fn(db)
+            item = {"key": key, "title": title, "hint": hint, "owner": owner, "url": url, "severity": sev, "count": r["count"], "sample": r["sample"],
+                    "more": r.get("more", max(0, r["count"] - len(r["sample"]))), "error": False}
+        except Exception:   # noqa: BLE001 — одна сломанная проверка не роняет экран
+            db.rollback()
+            log.exception("check %s", key)
+            item = {"key": key, "title": title, "hint": hint, "owner": owner, "url": url, "severity": sev, "count": None, "sample": [], "more": 0, "error": True}
+        out[area].append(item)
+    blocks = [{"key": a, "title": AREAS[a], "checks": out[a]} for a in areas]
+    open_ = [c for b in blocks for c in b["checks"] if c["count"]]
+    return {"generated_at": datetime.now(timezone.utc).isoformat(), "issues": len(open_), "bad": sum(1 for c in open_ if c["severity"] == "bad"),
+            "checked": sum(len(b["checks"]) for b in blocks), "areas": blocks}
+
+
+@router.get("")
+def data_quality(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    if not visible_areas(user):
+        raise HTTPException(403, "«Качество данных» — для ЗГД, администратора, ФД, КД, юриста и закупок")
+    return collect(db, user)

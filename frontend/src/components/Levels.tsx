@@ -95,7 +95,7 @@ export function EntryGrid({ entries, className }: { entries: Entry[]; className?
 }
 
 /** Выпадающее меню действий (быстрые действия второго уровня): открывается кликом и с клавиатуры, Esc и клик вне — закрывают. */
-export function ActionMenu({ label, items, onPick }: { label: string; items: { title: string; url: string }[]; onPick: (url: string) => void }) {
+export function ActionMenu({ label, items, onPick }: { label: string; items: { title: string; url: string; onClick?: () => void; sep?: boolean }[]; onPick: (url: string) => void }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement | null>(null);
   const btn = useRef<HTMLButtonElement | null>(null);
@@ -112,7 +112,7 @@ export function ActionMenu({ label, items, onPick }: { label: string; items: { t
   return (
     <div className="lv-menu" ref={root}>
       <button ref={btn} className="btn ghost" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>{label} ▾</button>
-      {open && <ul role="menu">{items.map((q) => <li key={q.url + q.title}><button role="menuitem" onClick={() => { setOpen(false); onPick(q.url); }}>{q.title}</button></li>)}</ul>}
+      {open && <ul role="menu">{items.map((q) => <li key={q.url + q.title} className={q.sep ? "lv-sep" : undefined}><button role="menuitem" onClick={() => { setOpen(false); if (q.onClick) q.onClick(); else onPick(q.url); }}>{q.title}</button></li>)}</ul>}
     </div>);
 }
 

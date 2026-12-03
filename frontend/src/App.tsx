@@ -20,6 +20,8 @@ import WorkplacePage from "./pages/WorkplacePage";
 import DealCard from "./pages/DealCard";
 import NegotiationPage from "./pages/NegotiationPage";
 import TasksPage from "./pages/TasksPage";
+import DataQualityPage from "./pages/DataQualityPage";
+import ChinaPage from "./pages/ChinaPage";
 import SummaryPage from "./pages/SummaryPage";
 import FinanceQuestionPage from "./pages/FinanceQuestionPage";
 import FinancePage from "./pages/FinancePage";
@@ -181,6 +183,8 @@ export default function App() {
             <Route path="/team" element={<Navigate to="/settings?s=team" replace />} />
             <Route path="/settings" element={<SettingsHub me={me} />} />
             <Route path="/support" element={<SupportList />} />
+            <Route path="/data-quality" element={<DataQualityPage />} />
+            <Route path="/china" element={<ChinaPage />} />
             <Route path="/whats-new" element={<WhatsNewPage me={me} />} />
             <Route path="/support/admin" element={<SupportAdmin />} />
             <Route path="/support/:id" element={<SupportTicketRoute />} />

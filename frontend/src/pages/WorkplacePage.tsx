@@ -304,13 +304,13 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
         {d.quick[0] && <button className="btn add" onClick={() => nav(d.quick[0].url)}>{d.quick[0].title}</button>}
       </div>
     </header>);
-  // «хвосты» ЗГД одной строкой (D-149): ссылки на существующие списки
+  // «хвосты» одной строкой (D-149 — ЗГД, D-252 — юрист, ФД, логист): ссылки на существующие списки
   const tailsRow = d.tails ? (
     <div className="wp-tails" aria-label="Хвосты">
-      <b>Хвосты:</b>
+      <b>Закрыть хвосты:</b>
       {d.tails.some((t) => t.value > 0)
         ? d.tails.filter((t) => t.value > 0).map((t) => <Link key={t.key} to={t.url}><b>{t.value}</b> {t.title}</Link>)
-        : <span className="muted">нет — этапы отмечены, сканы на месте, сверять нечего</span>}
+        : <span className="muted">нет — всё закрыто</span>}
     </div>) : null;
   // переключатель направлений второго уровня: из любого направления — в соседнее, в полный вид и назад к входам
   const groupsShown = WP_GROUPS.filter((g) => g.blocks.some((b) => visibleAll.includes(b)));
