@@ -20,7 +20,8 @@ from app.main import app  # noqa: E402
 from scripts.seed import run as seed  # noqa: E402
 
 H = lambda e: {"X-Dev-User": e}  # noqa: E731
-MGR, CD, GD, OBS = "manager@example.com", "cd@example.com", "gd@example.com", "observer@example.com"
+from scripts.seed import TEST_LOGIN as GD  # noqa: E402  — ЗГД на тестовой базе
+MGR, CD = "manager@example.com", "cd@example.com"
 INN = "7707083893"   # корректные контрольные цифры
 
 
@@ -53,7 +54,10 @@ def test_ru_supplier_lookup_and_card(client, monkeypatch):
     monkeypatch.setattr(adapters, "company_registry", lambda *a, **k: Fake())
 
     assert client.get("/api/refs/factories/lookup?inn=7707083890", headers=H(MGR)).status_code == 422
-    assert client.get(f"/api/refs/factories/lookup?inn={INN}", headers=H(OBS)).status_code == 403
+    # чистый наблюдатель (отдельный пользователь: в общей базе CI роли демо-пользователей меняют другие тесты) — поиск недоступен
+    obs = f"obs{uuid.uuid4().hex[:6]}@example.com"
+    _ok(client.post("/api/admin/users", headers=H(GD), json={"email": obs, "display_name": "Наблюдатель D-244", "roles": ["observer"]}), 201)
+    assert client.get(f"/api/refs/factories/lookup?inn={INN}", headers=H(obs)).status_code == 403
     r = _ok(client.get(f"/api/refs/factories/lookup?inn={INN}", headers=H(MGR)))
     assert r["existing_factory_id"] is None and r["results"][0]["kpp"] == "770701001"
 
