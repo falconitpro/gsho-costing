@@ -23,6 +23,7 @@ const ITEMS: Item[] = [
   { key: "hr", to: "/hr", label: "Персонал" },
   { key: "catalog", to: "/catalog", label: "Каталог" },
   { key: "supply", to: "/supply", label: "Снабжение и склад" },
+  { key: "quality", to: "/data-quality", label: "Качество данных" },   // D-249
   { key: "settings", to: "/settings", label: "Настройки" },
 ];
 // D-212: главные разделы роли (не больше 6–7); остальные доступные — в «Ещё» (в боковой панели — раскрывающийся список)
@@ -35,7 +36,7 @@ const PRIMARY: Record<string, string[]> = {
   fd: ["work", "finance", "deals", "board", "tasks", "hr"],
   gd: ["work", "deals", "clients", "board", "summary", "finance", "assignments"],
   lawyer: ["work", "legal", "clients", "deals", "tasks"],
-  admin: ["work", "settings", "deals"],
+  admin: ["work", "settings", "quality", "deals"],
   observer: ["work", "deals", "board"],
   clerk: ["work", "office", "tasks"],
   engineer: ["work", "service", "tasks", "catalog"],   // D-181: сделок и юр. блока инженер не видит
@@ -52,6 +53,7 @@ export function navItems(me: Me): { items: NavItem[]; primary: Set<string> } {
   const allowed: Record<string, boolean> = {
     work: true, deals: !onlyEngineer, clients: !onlyEngineer, tasks: true, assignments: true, legal: !onlyEngineer, catalog: !(codes.length > 0 && codes.every((c) => c === "payroll")), settings: true,
     board: has("cd", "fd", "gd", "observer"),
+    quality: has("gd", "admin", "fd", "cd", "lawyer", "purchasing"),   // D-249: каждый видит свой участок проверок
     summary: has("cd", "fd", "gd", "logistician", "service_head", "purchasing", "manager"),
     finance: perm("finance_section"),
     supply: has("cd", "fd", "gd", "admin", "logistician", "manager", "purchasing", "service_head"),
