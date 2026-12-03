@@ -966,7 +966,7 @@ function LiqChart({ cur, onPick }: { cur: LiqCur; onPick: (on: string) => void }
 
 type ImpRow = { n: number; status: "valid" | "duplicate" | "error"; booked_on: string; direction: string; amount: string; counterparty: string; purpose: string; external_ref: string; errors: string[] };
 type Imp = { id: string; file_name: string; status: string; rows: ImpRow[]; rows_valid: number; rows_duplicates: number; rows_errors: number; totals: { in: string; out: string };
-  result: { created?: number; skipped_duplicates?: number; errors?: number; same_file_confirmed_at?: string | null }; mapping: { header_row: number; columns: Record<string, number>; headers: string[] }; fields: Record<string, string> };
+  result: { created?: number; skipped_duplicates?: number; errors?: number; same_file_confirmed_at?: string | null }; mapping: { header_row: number | null; columns: Record<string, number>; headers: string[]; format?: string; warnings?: string[] }; fields: Record<string, string> };
 const IMP_STATUS: Record<ImpRow["status"], [string, string]> = { valid: ["к загрузке", "ok"], duplicate: ["уже есть", ""], error: ["ошибка", "bad"] };
 
 function ImportForm({ accounts, onDone }: { accounts: Account[]; onDone: () => void }) {
@@ -1004,12 +1004,12 @@ function ImportForm({ accounts, onDone }: { accounts: Account[]; onDone: () => v
   };
   return (
     <div className="card" style={{ background: "#fcfcfc" }}>
-      <b>Импорт банковской выписки</b> <span className="muted">— CSV или XLSX, одна строка — одна операция. Сначала предпросмотр: ничего не проводится до подтверждения.</span>
+      <b>Импорт банковской выписки</b> <span className="muted">— выгрузка «в 1С» (.txt) из СберБизнеса, ВТБ, Альфы, Т-Банка, Точки и других банков, Excel (.xlsx, .xls), CSV, MT940 (SWIFT), camt.053 (XML). Сначала предпросмотр: ничего не проводится до подтверждения.</span>
       {err && <div className="alert error">{err}</div>}
       {accounts.length === 0 ? <div className="muted">Сначала создайте финансовый счёт.</div> : (
         <div className="row" style={{ marginTop: 8, alignItems: "flex-end" }}>
           <label className="f">Счёт<select value={acc} onChange={(e) => { setAcc(e.target.value); setImp(null); }}>{accounts.map((a) => <option key={a.id} value={a.id}>{a.title} · {a.currency}</option>)}</select></label>
-          <label className="f">Файл выписки<input type="file" accept=".csv,.xlsx,.txt" onChange={(e) => { setFile(e.target.files?.[0] || null); setImp(null); setMapping(null); }} /></label>
+          <label className="f">Файл выписки<input type="file" accept=".txt,.csv,.xlsx,.xls,.xml,.sta,.940,.mt940" onChange={(e) => { setFile(e.target.files?.[0] || null); setImp(null); setMapping(null); }} /></label>
           <button className="btn secondary" disabled={!file || busy} onClick={() => doPreview()}>{busy && !imp ? "Разбираю…" : "Предпросмотр"}</button>
         </div>)}
       {mapping && <div className="card" style={{ marginTop: 8 }}>
@@ -1025,6 +1025,8 @@ function ImportForm({ accounts, onDone }: { accounts: Account[]; onDone: () => v
       </div>}
       {imp && <>
         {imp.result.same_file_confirmed_at && imp.status === "preview" && <div className="alert warn" style={{ fontSize: 13 }}>Этот файл уже загружался по счёту {dt(imp.result.same_file_confirmed_at)} — совпадающие строки отмечены «уже есть» и не загрузятся.</div>}
+        {imp.mapping.format && <div className="muted fi-format">Формат: {imp.mapping.format}</div>}
+        {(imp.mapping.warnings || []).map((w) => <div key={w} className="alert warn fi-warn">{w}</div>)}
         {imp.status === "confirmed" && <div className="alert ok">Загружено операций: {imp.result.created}; пропущено как дубли: {imp.result.skipped_duplicates}; с ошибками: {imp.result.errors}. Операции проведены — разнесите их на обязательства.</div>}
         <div className="row" style={{ marginTop: 8, fontSize: 13 }}>
           <span className="badge ok">к загрузке {imp.rows_valid}</span><span className="badge">уже есть {imp.rows_duplicates}</span><span className="badge bad">ошибки {imp.rows_errors}</span>

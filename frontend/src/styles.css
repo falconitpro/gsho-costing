@@ -2678,3 +2678,6 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .fp-inn input { flex: 1; min-width: 130px; }
 .fp-inn-msg { grid-column: 1 / -1; font-size: 12px; }
 .fp-inn-msg .btn { margin: 4px 6px 0 0; }
+/* D-247: формат выписки */
+.fi-format { font-size: 12px; margin-top: 6px; }
+.fi-warn { font-size: 13px; margin-top: 6px; }

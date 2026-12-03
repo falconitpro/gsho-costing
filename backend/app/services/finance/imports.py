@@ -1,8 +1,10 @@
-"""Импорт банковской выписки CSV/XLSX (docs/finance/04, раздел 8): preview → confirm.
+"""Импорт банковской выписки (docs/finance/04, раздел 8): preview → confirm.
 
-Поддерживается только реально реализованное: таблица CSV (разделитель `;`, `,` или табуляция; UTF-8 или Windows-1251) или XLSX
-(первый лист), одна строка — одна операция. Колонки распознаются по заголовкам (Дата, Сумма / Приход–Расход / Дебет–Кредит,
-Контрагент, Назначение, Номер документа, Валюта); сопоставление можно задать явно. Любой другой формат — понятная ошибка.
+Форматы (D-247): 1С (1CClientBankExchange — «Выгрузка в 1С» СберБизнеса, ВТБ, Альфы, Т-Банка, Точки и др.), MT940 (SWIFT),
+ISO 20022 camt.053 (XML) — services/finance/statement_formats.py; таблицы CSV (`;`, `,`, табуляция; UTF-8 или Windows-1251),
+XLSX, XLS (в том числе HTML-таблица с расширением .xls), одна строка — одна операция. Колонки таблицы распознаются по заголовкам
+(Дата, Сумма / Приход–Расход / Сумма по дебету–кредиту, Контрагент, Назначение, Номер документа, Валюта), двухуровневые заголовки
+(«Счёт: Дебет | Кредит» СберБизнеса) склеиваются; сопоставление можно задать явно. PDF — понятная ошибка с подсказкой.
 
 - preview ничего не проводит; повтор того же файла по счёту, уже подтверждённого, — предупреждение;
 - строка с банковским номером, уже проведённым по счёту, — дубль; без номера — ключ по содержимому строки;
@@ -34,12 +36,15 @@ FIELD_TITLES = {"date": "Дата операции", "amount": "Сумма (± �
                 "direction": "Направление (приход/расход)", "counterparty": "Контрагент", "purpose": "Назначение платежа",
                 "external_ref": "Номер документа / ID операции банка", "currency": "Валюта"}
 HEADERS = {   # распознавание по подстроке заголовка (нижний регистр); порядок важен — более конкретные раньше
-    "inflow": ("поступлени", "приход", "кредит", "зачислен", "credit"),
-    "outflow": ("списани", "расход", "дебет", "debit"),
+    "inflow": ("сумма по кредиту", "сумма кредит", "оборот по кредиту", "обороты по кредиту", "кредит сумма", "поступлени", "приход", "зачислен",
+               "кредит (руб", "кредит,", "кредит", "credit", "收入", "贷方"),
+    "outflow": ("сумма по дебету", "сумма дебет", "оборот по дебету", "обороты по дебету", "дебет сумма", "списани", "расход",
+                "дебет (руб", "дебет,", "дебет", "debit", "支出", "借方"),
     "date": ("дата операции", "дата проводки", "дата", "date"),
     "amount": ("сумма", "amount"),
     "direction": ("направлен", "тип операции", "вид операции"),
-    "counterparty": ("контрагент", "плательщик / получатель", "плательщик", "получатель", "корреспондент", "counterparty"),
+    "counterparty": ("контрагент", "плательщик / получатель", "плательщик/получатель", "наименование корреспондента", "плательщик", "получатель",
+                     "корреспондент", "counterparty", "对方户名", "对方名称"),
     "purpose": ("назначени", "описание", "комментар", "purpose", "description"),
     "external_ref": ("номер документа", "№ документа", "номер п/п", "id операции", "идентификатор", "номер", "№", "reference", "ref"),
     "currency": ("валюта", "currency"),
@@ -49,9 +54,75 @@ IN_WORDS = ("приход", "поступ", "зачисл", "кредит", "cre
 OUT_WORDS = ("расход", "списан", "дебет", "debit", "out", "-")
 
 
+class _HtmlTable:
+    """Банки нередко отдают «Excel» как HTML-таблицу с расширением .xls."""
+
+    @staticmethod
+    def rows(text: str) -> list[list[str]]:
+        from html.parser import HTMLParser
+
+        class P(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.out: list[list[str]] = []
+                self.row: Optional[list[str]] = None
+                self.cell: Optional[list[str]] = None
+
+            def handle_starttag(self, tag, attrs):
+                if tag == "tr":
+                    self.row = []
+                elif tag in ("td", "th") and self.row is not None:
+                    self.cell = []
+                elif tag == "br" and self.cell is not None:
+                    self.cell.append("\n")
+
+            def handle_endtag(self, tag):
+                if tag in ("td", "th") and self.row is not None and self.cell is not None:
+                    self.row.append(" ".join("".join(self.cell).split()) if "\n" not in "".join(self.cell) else "".join(self.cell).strip())
+                    self.cell = None
+                elif tag == "tr" and self.row is not None:
+                    self.out.append(self.row)
+                    self.row = None
+
+            def handle_data(self, data):
+                if self.cell is not None:
+                    self.cell.append(data)
+        p = P()
+        p.feed(text)
+        return p.out
+
+
 def _read_table(content: bytes, file_name: str) -> list[list[str]]:
     name = (file_name or "").lower()
-    if name.endswith(".xlsx"):
+    if content[:5] == b"%PDF-" or name.endswith(".pdf"):
+        raise HTTPException(422, "PDF-выписку разобрать нельзя: в интернет-банке выгрузите выписку «в 1С» (файл .txt) или в Excel — "
+                                 "в СберБизнесе: «Выписка» → «Экспорт» → «1С» или «Excel»")
+    if content.lstrip()[:1] == b"<" and not name.endswith(".xml"):
+        text = content.decode("utf-8", errors="ignore") if b"utf-8" in content[:2000].lower() else content.decode("cp1251", errors="ignore")
+        rows = _HtmlTable.rows(text)
+        if rows:
+            return rows
+    if name.endswith(".xls") or content[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        try:
+            import xlrd
+            book = xlrd.open_workbook(file_contents=content)
+        except Exception:
+            raise HTTPException(422, "Не удалось прочитать XLS: сохраните выписку как XLSX или выгрузите «в 1С» (файл .txt)")
+        sh = book.sheet_by_index(0)
+        out = []
+        for r in range(sh.nrows):
+            row = []
+            for c in range(sh.ncols):
+                cell = sh.cell(r, c)
+                if cell.ctype == xlrd.XL_CELL_DATE:
+                    row.append(xlrd.xldate.xldate_as_datetime(cell.value, book.datemode).date().isoformat())
+                elif cell.ctype == xlrd.XL_CELL_NUMBER:
+                    row.append(repr(cell.value) if cell.value != int(cell.value) else str(int(cell.value)))
+                else:
+                    row.append(str(cell.value))
+            out.append(row)
+        return out
+    if name.endswith(".xlsx") or content[:2] == b"PK":
         try:
             from openpyxl import load_workbook
             wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
@@ -59,7 +130,7 @@ def _read_table(content: bytes, file_name: str) -> list[list[str]]:
             raise HTTPException(422, "Не удалось прочитать XLSX: файл повреждён или это не таблица Excel")
         ws = wb.worksheets[0]
         return [["" if v is None else (v.isoformat() if isinstance(v, (datetime, date)) else str(v)) for v in row] for row in ws.iter_rows(values_only=True)]
-    if name.endswith(".csv") or name.endswith(".txt"):
+    if name.endswith((".csv", ".txt", ".tsv")) or b"\x00" not in content[:2048]:
         for enc in ("utf-8-sig", "cp1251"):
             try:
                 text = content.decode(enc)
@@ -75,12 +146,28 @@ def _read_table(content: bytes, file_name: str) -> list[list[str]]:
             class dialect(csv.excel):   # noqa: N801 — локальный диалект, глобальный csv.excel не трогаем
                 delimiter = ";" if sample.count(";") >= sample.count(",") else ","
         return [row for row in csv.reader(io.StringIO(text), dialect)]
-    raise HTTPException(422, "Поддерживаются выписки CSV и XLSX (одна строка — одна операция). Другие форматы банка пока не поддерживаются.")
+    raise HTTPException(422, "Формат файла не распознан. Подходят: выгрузка «в 1С» (.txt), Excel (.xlsx, .xls), CSV, MT940, camt.053 (XML)")
+
+
+def _merge_header(rows: list[list[str]], hdr: int) -> list[str]:
+    """Двухуровневый заголовок («Счёт» над «Дебет | Кредит», «Сумма» над «Дебет | Кредит»): объединённая ячейка тянется вправо,
+    подзаголовок дописывается: «Счёт Дебет», «Сумма Кредит»."""
+    top = [str(h or "").strip() for h in rows[hdr]]
+    nxt = [str(h or "").strip() for h in rows[hdr + 1]] if hdr + 1 < len(rows) else []
+    if not nxt or not any(re.fullmatch(r"(дебет|кредит|debit|credit|приход|расход)\S*", x.lower()) for x in nxt if x):
+        return top
+    filled, last = [], ""
+    for i in range(max(len(top), len(nxt))):
+        t = top[i] if i < len(top) else ""
+        last = t or (last if (i < len(nxt) and nxt[i]) else "")
+        sub = nxt[i] if i < len(nxt) else ""
+        filled.append(f"{last} {sub}".strip() if sub else (t or last))
+    return filled
 
 
 def _header_row(rows: list[list[str]]) -> int:
-    for i, row in enumerate(rows[:20]):
-        low = [c.strip().lower() for c in row]
+    for i, row in enumerate(rows[:40]):
+        low = [c.strip().lower() for c in _merge_header(rows, i)] if i + 1 < len(rows) else [str(c).strip().lower() for c in row]
         if any(any(k in c for k in HEADERS["date"]) for c in low) and any(any(k in c for k in HEADERS["amount"] + HEADERS["inflow"] + HEADERS["outflow"]) for c in low):
             return i
     raise HTTPException(422, "Не найдена строка заголовков: нужны как минимум колонки «Дата» и «Сумма» (или «Поступление»/«Списание»). Укажите сопоставление колонок вручную.")
@@ -135,25 +222,32 @@ def _row_key(account_id: str, r: dict) -> str:
     return hashlib.sha256(sig.encode()).hexdigest()[:40]
 
 
-def preview(db: Session, user, account: FinanceAccount, file_name: str, content: bytes, mapping: Optional[dict] = None) -> FinanceImportBatch:
-    if account.status != "active":
-        raise HTTPException(409, "Счёт в архиве")
-    if not content:
-        raise HTTPException(422, "Файл пустой")
-    sha = hashlib.sha256(content).hexdigest()
-    table = [r for r in _read_table(content, file_name) if any((c or "").strip() for c in r)]
+def _account_number(db: Session, account: FinanceAccount) -> str:
+    from ...models import BankProfile
+    bp = db.get(BankProfile, account.bank_profile_id) if account.bank_profile_id else None
+    return re.sub(r"\D", "", bp.account if bp else "")
+
+
+def _table_rows(table: list[list[str]], mapping: Optional[dict], account: FinanceAccount, our_number: str) -> tuple[list[dict], dict]:
+    """Таблица → строки операций {n, booked_on, direction, amount, counterparty, purpose, external_ref, currency, errors}."""
     if mapping and "header_row" in mapping:
         hdr = int(mapping["header_row"])
     else:
         hdr = _header_row(table)
-    headers = [str(h or "").strip() for h in table[hdr]] if hdr < len(table) else []
+    merged = _merge_header(table, hdr) if hdr < len(table) else []
+    two_level = hdr + 1 < len(table) and merged != [str(h or "").strip() for h in table[hdr]]
+    headers = merged
     cols = {k: int(v) for k, v in ((mapping or {}).get("columns") or {}).items() if k in FIELDS and v not in (None, "")} or detect_mapping(headers)
     if "date" not in cols or not ({"amount"} <= set(cols) or {"inflow", "outflow"} & set(cols)):
         raise HTTPException(422, {"message": "Не удалось сопоставить колонки: нужны «Дата» и «Сумма» (или «Поступление»/«Списание»)",
                                   "headers": headers, "detected": cols})
-    seen_refs: dict[str, int] = {}
-    parsed = []
-    for n, row in enumerate(table[hdr + 1:], start=hdr + 2):
+    # СберБизнес: контрагент — в колонке счёта другой стороны («Счёт Дебет» для поступления, «Счёт Кредит» для списания)
+    low = [h.lower() for h in headers]
+    acc_debit = next((i for i, h in enumerate(low) if "счет" in h.replace("ё", "е") and "дебет" in h and i not in cols.values()), None)
+    acc_credit = next((i for i, h in enumerate(low) if "счет" in h.replace("ё", "е") and "кредит" in h and i not in cols.values()), None)
+    out = []
+    start = hdr + (2 if two_level else 1)
+    for n, row in enumerate(table[start:], start=start + 1):
         cell = lambda f: (str(row[cols[f]]).strip() if f in cols and cols[f] < len(row) and row[cols[f]] is not None else "")   # noqa: E731
         errs: list[str] = []
         d = _parse_date(cell("date"))
@@ -183,14 +277,50 @@ def preview(db: Session, user, account: FinanceAccount, file_name: str, content:
                 amount = abs(a)
         if amount is None or amount <= 0:
             errs.append("сумма не распознана или равна нулю")
-        cur = cell("currency").upper()
-        if cur and cur in ("RUR", "РУБ", "РУБ.", "RUB"):
+        cp = cell("counterparty")
+        if not cp and direction and acc_debit is not None and acc_credit is not None:
+            other = acc_debit if direction == "in" else acc_credit
+            raw = str(row[other]) if other < len(row) else ""
+            parts = [x.strip() for x in re.split(r"[\n\r]+", raw) if x.strip()]
+            cp = " ".join(x for x in parts if not re.fullmatch(r"[\d\s]{9,25}", x))[:255] or raw.strip()[:255]
+        out.append({"n": n, "booked_on": d.isoformat() if d else "", "direction": direction or "", "amount": amount, "counterparty": cp[:255],
+                    "purpose": cell("purpose")[:1000], "external_ref": cell("external_ref")[:128], "currency": cell("currency").upper(), "errors": errs})
+    return out, {"header_row": hdr, "columns": cols, "headers": headers, "format": "таблица"}
+
+
+def preview(db: Session, user, account: FinanceAccount, file_name: str, content: bytes, mapping: Optional[dict] = None) -> FinanceImportBatch:
+    from . import statement_formats as sf
+    if account.status != "active":
+        raise HTTPException(409, "Счёт в архиве")
+    if not content:
+        raise HTTPException(422, "Файл пустой")
+    sha = hashlib.sha256(content).hexdigest()
+    our_number = _account_number(db, account)
+    kind = None if (mapping and mapping.get("columns")) else sf.detect(content, file_name)
+    warnings: list[str] = []
+    if kind:
+        res = sf.parse(kind, content, our_number)
+        warnings = res["warnings"]
+        raw = [{**r, "n": i} for i, r in enumerate(res["rows"], start=1)]
+        meta = {"format": res["format"], "header_row": None, "columns": {}, "headers": []}
+        if not raw:
+            raise HTTPException(422, f"В файле формата {res['format']} не найдено операций" + (f": {warnings[0]}" if warnings else ""))
+    else:
+        table = [r for r in _read_table(content, file_name) if any((c or "").strip() for c in r)]
+        raw, meta = _table_rows(table, mapping, account, our_number)
+    meta["warnings"] = warnings
+    seen_refs: dict[str, int] = {}
+    parsed = []
+    for x in raw:
+        n, errs, amount = x["n"], list(x["errors"]), x["amount"]
+        cur = (x.get("currency") or "").upper()
+        if cur and cur in ("RUR", "РУБ", "РУБ.", "RUB", "643", "810"):
             cur = "RUB"
         if cur and cur != account.currency:
             errs.append(f"валюта строки {cur} ≠ валюта счёта {account.currency}")
-        ref = cell("external_ref")[:128]
-        r = {"n": n, "booked_on": d.isoformat() if d else "", "direction": direction or "", "amount": s(amount) if amount else "",
-             "counterparty": cell("counterparty")[:255], "purpose": cell("purpose")[:1000], "external_ref": ref, "currency": account.currency, "errors": errs}
+        ref = (x.get("external_ref") or "")[:128]
+        r = {"n": n, "booked_on": x["booked_on"], "direction": x["direction"] or "", "amount": s(amount) if amount else "",
+             "counterparty": (x.get("counterparty") or "")[:255], "purpose": (x.get("purpose") or "")[:1000], "external_ref": ref, "currency": account.currency, "errors": errs}
         status = "error" if errs else "valid"
         if status == "valid":
             if ref and ref in seen_refs:
@@ -210,7 +340,7 @@ def preview(db: Session, user, account: FinanceAccount, file_name: str, content:
         raise HTTPException(422, "В файле нет строк операций под заголовком")
     prev = db.scalar(select(FinanceImportBatch).where(FinanceImportBatch.account_id == account.id, FinanceImportBatch.file_sha256 == sha,
                                                       FinanceImportBatch.status == "confirmed"))
-    b = FinanceImportBatch(account_id=account.id, file_name=(file_name or "")[:255], file_sha256=sha, mapping={"header_row": hdr, "columns": cols, "headers": headers},
+    b = FinanceImportBatch(account_id=account.id, file_name=(file_name or "")[:255], file_sha256=sha, mapping=meta,
                            rows=parsed, rows_total=len(parsed), rows_valid=sum(1 for r in parsed if r["status"] == "valid"),
                            rows_duplicates=sum(1 for r in parsed if r["status"] == "duplicate"), rows_errors=sum(1 for r in parsed if r["status"] == "error"),
                            status="preview", created_by=user.id, result={"same_file_confirmed_at": prev.confirmed_at.isoformat() if prev and prev.confirmed_at else None})
