@@ -16,6 +16,7 @@ const ITEMS: Item[] = [
   { key: "assignments", to: "/assignments", label: "Поручения" },
   { key: "board", to: "/board", label: "Доска" },
   { key: "summary", to: "/summary", label: "Сводка" },
+  { key: "china", to: "/china", label: "Китай" },   // D-251
   { key: "finance", to: "/finance", label: "Финансы" },
   { key: "legal", to: "/legal", label: "Юридический блок" },
   { key: "office", to: "/office", label: "Канцелярия" },
@@ -41,7 +42,7 @@ const PRIMARY: Record<string, string[]> = {
   clerk: ["work", "office", "tasks"],
   engineer: ["work", "service", "tasks", "catalog"],   // D-181: сделок и юр. блока инженер не видит
   payroll: ["work", "hr", "office", "tasks"],   // D-205: бухгалтер по зарплате — «Персонал»
-  intl_cn: ["work", "deals", "finance", "legal", "tasks"],   // D-246: международные проекты (Китай) — сделки, деньги и договоры направления
+  intl_cn: ["work", "china", "deals", "finance", "legal", "tasks"],   // D-246: международные проекты (Китай) — сделки, деньги и договоры направления
 };
 
 /** Разделы роли: все доступные и «главные» (D-097). Один источник для верхнего меню и боковой панели «Нового вида» (D-159). */
@@ -53,6 +54,7 @@ export function navItems(me: Me): { items: NavItem[]; primary: Set<string> } {
   const allowed: Record<string, boolean> = {
     work: true, deals: !onlyEngineer, clients: !onlyEngineer, tasks: true, assignments: true, legal: !onlyEngineer, catalog: !(codes.length > 0 && codes.every((c) => c === "payroll")), settings: true,
     board: has("cd", "fd", "gd", "observer"),
+    china: has("intl_cn", "gd", "cd", "fd"),   // D-251: сводка китайского направления
     quality: has("gd", "admin", "fd", "cd", "lawyer", "purchasing"),   // D-249: каждый видит свой участок проверок
     summary: has("cd", "fd", "gd", "logistician", "service_head", "purchasing", "manager"),
     finance: perm("finance_section"),
