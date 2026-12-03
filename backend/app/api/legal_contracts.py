@@ -266,7 +266,7 @@ def create_contract(body: ContractIn, db: Session = Depends(get_db), user: Curre
         if d is None or not can_see_deal(user, d):
             raise HTTPException(404, "Сделка не найдена")
         data.setdefault("deal_ids", [d.id])
-    if not data.get("own_entity_id") and not parent:   # D-244: компания не выбрана — Берг-Хаус
+    if "own_entity_id" not in body.model_fields_set and not parent:   # D-244: компания не передана — Берг-Хаус (явный null — без компании, как раньше)
         de = svc.default_entity(db)
         if de is not None:
             data["own_entity_id"] = de.id

@@ -92,6 +92,13 @@ def test_contract_default_entity(client):
         db.add(e)
         db.commit()
         bh = e.id
-    assert _ok(client.get("/api/legal/contracts", headers=H(GD)))["default_entity_id"] == bh
+    with SessionLocal() as db:   # в общей тестовой базе могут быть и другие «Берг-Хаус …» — по умолчанию одна из них
+        de = svc.default_entity(db)
+        assert "Берг-Хаус" in de.name
+        assert de.id == bh or len(de.name) <= len('ООО "Берг-Хаус"')
+        dflt = de.id
+    assert _ok(client.get("/api/legal/contracts", headers=H(GD)))["default_entity_id"] == dflt
     c = _ok(client.post("/api/legal/contracts", headers=H(GD), json={"kind": "services", "subject": "тест"}), 201)
-    assert c["own_entity_id"] == bh
+    assert c["own_entity_id"] == dflt
+    c0 = _ok(client.post("/api/legal/contracts", headers=H(GD), json={"kind": "services", "subject": "тест", "own_entity_id": None}), 201)
+    assert not c0["own_entity_id"]   # явный null — без компании, как раньше

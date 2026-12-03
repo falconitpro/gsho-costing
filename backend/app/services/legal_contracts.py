@@ -94,13 +94,14 @@ def default_penalties(db: Session, direction: str) -> tuple[list[dict], Optional
 
 def default_entity(db: Session) -> Optional[LegalEntity]:
     """D-244: компания по умолчанию для новых договоров — ООО «Берг-Хаус» (решение владельца 03.12.2026);
-    не найдена по названию — российская компания группы, затем первая."""
+    не найдена по названию — компания-продавец клиентам, затем российская компания группы, затем первая."""
     from sqlalchemy import select as _sel
     ents = db.scalars(_sel(LegalEntity).order_by(LegalEntity.name)).all()
-    for e in ents:
-        if re.search(r"берг[\s\-]*ха[уy]с|berg[\s\-]*haus", e.name or "", re.I):
-            return e
-    return next((e for e in ents if (e.country or "").upper() == "RU"), ents[0] if ents else None)
+    named = [e for e in ents if re.search(r"берг[\s\-]*ха[уy]с|berg[\s\-]*haus", e.name or "", re.I)]
+    if named:   # несколько — сначала продавец клиентам, затем самое короткое название
+        return sorted(named, key=lambda e: (not getattr(e, "sells_to_clients", False), len(e.name or "")))[0]
+    return (next((e for e in ents if getattr(e, "sells_to_clients", False)), None)       # продавец клиентам (в РФ — Берг-Хаус)
+            or next((e for e in ents if (e.country or "").upper() == "RU"), ents[0] if ents else None))
 
 
 def next_number(db: Session, entity: Optional[LegalEntity], direction: str, on: date) -> tuple[str, int]:
