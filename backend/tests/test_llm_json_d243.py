@@ -64,3 +64,23 @@ def test_openai_chat_unclosed_think(monkeypatch):
     r = llm.complete("s", "u")
     assert r.text == "" and r.finish == "length"
     assert llm.complete("s", "u").text == '{"x": 2}'
+
+
+def test_timeout_is_readable(monkeypatch):
+    """D-245: истекло время ожидания модели — понятная ошибка провайдера (не «внутренняя ошибка сервера»)."""
+    import httpx
+    from app.adapters.llm import LLMProviderError, OpenAIChat
+
+    def boom(*a, **k):
+        raise httpx.ReadTimeout("The read operation timed out")
+    monkeypatch.setattr(httpx, "post", boom)
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "150")
+    llm = OpenAIChat("yandex", "Yandex AI Studio", "key", "https://x", "m")
+    assert llm.timeout == 150
+    with pytest.raises(LLMProviderError, match="не ответила за 150 с"):
+        llm.complete("s", "u")
+
+
+def test_legal_tasks_default_model():
+    from app.services import ai_gateway as gw
+    assert gw.default_model("legal_extract") == "yandexgpt/rc" and gw.default_model("legal_review") == "yandexgpt/rc"
