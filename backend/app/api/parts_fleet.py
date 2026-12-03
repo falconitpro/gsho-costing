@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
@@ -13,7 +13,7 @@ from ..core.auth import CurrentUser, get_current_user
 from ..core.files import file_response
 from ..core.roles import EDIT, READ, Role
 from ..db import get_db
-from ..models import (Client, ClientMachine, Deal, EquipmentModel, Factory, MachineHours, MachineReminder, MaintenanceKit, OtherMachineModel, Part,
+from ..models import (Client, ClientMachine, MachineDocument, Deal, EquipmentModel, Factory, MachineHours, MachineReminder, MaintenanceKit, OtherMachineModel, Part,
                       PartApplicability, PartRequest, Position, User, ClientSite, MachineParty)
 from ..services import settings_service
 from ..services.deal_service import audit, notify
@@ -21,6 +21,7 @@ from ..services import fleet_parties as fp
 from ..services.parts_fleet import avg_per_day, due_date, hours_now, kit_lines, next_to
 from ..services.parts_requests import match_lines, next_number, norm_article
 from .common import serialize
+from ..services.applicability import serial_in_range
 from .parts_requests import _payload as request_payload, _recalc
 from ..core.clock import msk_date, today as msk_today
 
@@ -262,12 +263,84 @@ def machine_documents(mid: str, db: Session = Depends(get_db), user: CurrentUser
         if (u.act or {}).get("file"):
             docs.append({"name": u.act["file"].get("name"), "kind": "act", "kind_title": "Акт приёмки (скан)", "title": (u.act or {}).get("number") or "",
                          "at": (u.act or {}).get("date"), "by": "", "round_no": u.round_no or 1, "url": f"/api/parts/fleet/machines/{m.id}/files/{u.id}/act"})
+    own = []
+    for d in db.scalars(select(MachineDocument).where(MachineDocument.machine_id == m.id, MachineDocument.active.is_(True))
+                        .order_by(MachineDocument.kind, MachineDocument.uploaded_at.desc())).all():
+        own.append({"id": d.id, "name": d.file_name, "kind": d.kind, "kind_title": acs.DOC_KINDS.get(d.kind, d.kind), "title": d.title, "language": d.language,
+                    "version": d.version, "serial": d.serial, "at": d.uploaded_at.isoformat() if d.uploaded_at else None, "by": names.get(d.uploaded_by, ""),
+                    "comment": d.comment, "url": f"/api/parts/fleet/machines/{m.id}/own-documents/{d.id}"})
     model_docs = []
     if m.equipment_model_id:
         for d in db.scalars(select(ModelDocument).where(ModelDocument.model_id == m.equipment_model_id, ModelDocument.active.is_(True))).all():
+            fit = serial_in_range(m.serial, d.serial_from, d.serial_to)
+            if fit is False:
+                continue   # D-242: документ модели для других заводских номеров — этой машине не показывается
             model_docs.append({"name": d.file_name, "kind": d.kind, "kind_title": acs.DOC_KINDS.get(d.kind, d.kind), "title": d.title, "language": d.language,
-                               "version": d.version, "at": d.uploaded_at.isoformat() if d.uploaded_at else None, "url": f"/api/catalog/documents/{d.id}"})
-    return {"documents": docs, "media": media, "model_documents": model_docs}
+                               "version": d.version, "at": d.uploaded_at.isoformat() if d.uploaded_at else None, "url": f"/api/catalog/documents/{d.id}",
+                               "serial_from": d.serial_from, "serial_to": d.serial_to, "check_serial": fit is None})
+    return {"machine_documents": own, "documents": docs, "media": media, "model_documents": model_docs,
+            "kinds": acs.DOC_KINDS, "has_parts_catalog": any(x["kind"] == "parts_catalog" for x in own + model_docs) or any(x["kind"] == "parts_catalog" for x in docs)}
+
+
+@router.post("/machines/{mid}/own-documents", status_code=201)
+def machine_doc_upload(mid: str, file: UploadFile = File(...), kind: str = Form("parts_catalog"), language: str = Form("ru"), version: str = Form(""),
+                       title: str = Form(""), comment: str = Form(""), db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+    """D-242: документ конкретной машины — каталог запчастей по заводскому номеру, паспорт, руководство, схемы."""
+    import os
+    import tempfile
+    from .. import adapters
+    from ..core.files import safe_filename
+    from ..services import acceptance_service as acs
+    m = _m_or_404(db, mid)
+    if kind not in acs.DOC_KINDS:
+        raise HTTPException(422, "Вид документа: каталог запчастей, руководство, чертежи, схемы, сертификаты или прочее")
+    name = safe_filename(file.filename, "document").replace("/", "-")
+    fd, path = tempfile.mkstemp()
+    with os.fdopen(fd, "wb") as f:
+        f.write(file.file.read())
+    try:
+        size = os.path.getsize(path)
+        if size == 0:
+            raise HTTPException(422, "Пустой файл")
+        folder = f"Парк/{(m.model or 'машина').replace('/', '-')} {(m.serial or m.id[:8]).replace('/', '-')}/Документы"
+        stored = adapters.storage().upload(path, folder, "07_fact", f"{kind}{('-' + language) if language else ''}{('-' + version) if version else ''} {name}")
+    finally:
+        os.unlink(path)
+    d = MachineDocument(machine_id=m.id, kind=kind, title=title.strip()[:255] or acs.DOC_KINDS[kind], language=(language or "ru")[:8], version=version.strip()[:64],
+                        serial=m.serial or "", file_name=name[:255], storage_path=stored.path, size=size, comment=comment, uploaded_by=user.id)
+    db.add(d)
+    db.flush()
+    audit(db, user.id, m.deal_id, "machine_document", d.id, "upload", None,
+          {"machine": m.id, "serial": m.serial, "kind": kind, "language": d.language, "version": d.version, "file": name})
+    db.commit()
+    return {"id": d.id}
+
+
+@router.get("/machines/{mid}/own-documents/{did}")
+def machine_doc_get(mid: str, did: str, db: Session = Depends(get_db), user: CurrentUser = Depends(_reader)):
+    import os
+    import tempfile
+    from starlette.background import BackgroundTask
+    from .. import adapters
+    d = db.get(MachineDocument, did)
+    if d is None or d.machine_id != _m_or_404(db, mid).id:
+        raise HTTPException(404)
+    fd, path = tempfile.mkstemp(suffix=os.path.splitext(d.file_name)[1])
+    os.close(fd)
+    adapters.storage().download(d.storage_path, path)
+    return file_response(path, d.file_name, background=BackgroundTask(os.unlink, path))
+
+
+@router.delete("/machines/{mid}/own-documents/{did}")
+def machine_doc_remove(mid: str, did: str, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+    """Убрать документ из карточки машины (файл в хранилище остаётся, запись — в журнале)."""
+    d = db.get(MachineDocument, did)
+    if d is None or d.machine_id != _m_or_404(db, mid).id or not d.active:
+        raise HTTPException(404)
+    d.active = False
+    audit(db, user.id, None, "machine_document", d.id, "remove", None, None)
+    db.commit()
+    return {"ok": True}
 
 
 @router.get("/machines/{mid}/files/{uid}/{i}")

@@ -104,17 +104,17 @@ export function ZipBlock({ dealId, positionId, canEdit }: { dealId: string; posi
 }
 
 type Doc = { id: string; kind: string; kind_title: string; title: string; language: string; language_title: string; version: string; file_name: string; size: number;
-  uploaded_by_name: string; uploaded_at: string; url: string; comment: string };
+  uploaded_by_name: string; uploaded_at: string; url: string; comment: string ; serial_from?: string; serial_to?: string };
 export const DOC_KINDS: Record<string, string> = { manual: "Руководство по эксплуатации", parts_catalog: "Каталог запасных частей", drawing: "Чертежи",
   hydraulic: "Гидравлическая схема", electric: "Электрическая схема", pneumatic: "Пневматическая схема", scheme: "Прочие схемы", certificate: "Сертификаты и декларации", other: "Прочее" };
-const LANGS: Record<string, string> = { ru: "RU", en: "EN", zh: "中文", de: "DE", other: "другой" };
+export const LANGS: Record<string, string> = { ru: "RU", en: "EN", zh: "中文", de: "DE", other: "другой" };
 
 /** Документы модели: в сделке (dealId + positionId) или в каталоге (modelId). Хранятся у модели — видны во всех сделках с ней. */
 export function ModelDocsBlock({ dealId, positionId, modelId, canUpload, canRemove = false }: { dealId?: string; positionId?: string; modelId?: string; canUpload: boolean; canRemove?: boolean }) {
   const url = dealId && positionId ? `/api/deals/${dealId}/positions/${positionId}/documents` : `/api/catalog/models/${modelId}/documents`;
   const [docs, setDocs] = useState<Doc[]>([]);
   const [model, setModel] = useState("");
-  const [f, setF] = useState({ kind: "manual", language: "ru", version: "", title: "" });
+  const [f, setF] = useState({ kind: "manual", language: "ru", version: "", title: "", serial_from: "", serial_to: "" });
   const [file, setFile] = useState<File | null>(null);
   const [msg, setMsg] = useState("");
   const load = () => api.get<Doc[] | { model: string; documents: Doc[] }>(url).then((r) => {
@@ -122,7 +122,7 @@ export function ModelDocsBlock({ dealId, positionId, modelId, canUpload, canRemo
   useEffect(() => { load(); }, [url]);
   async function upload() {
     if (!file) return;
-    try { await api.upload(url, file, f); setMsg(`Загружено: ${file.name}`); setFile(null); setF({ ...f, version: "", title: "" }); load(); } catch (e) { setMsg((e as Error).message); }
+    try { await api.upload(url, file, f); setMsg(`Загружено: ${file.name}`); setFile(null); setF({ ...f, version: "", title: "", serial_from: "", serial_to: "" }); load(); } catch (e) { setMsg((e as Error).message); }
   }
   const groups = Object.keys(DOC_KINDS).filter((k) => docs.some((d) => d.kind === k));
   return (
@@ -136,6 +136,7 @@ export function ModelDocsBlock({ dealId, positionId, modelId, canUpload, canRemo
             <div key={d.id} className="row" style={{ fontSize: 13, marginLeft: 10 }}>
               <a href={d.url} target="_blank" rel="noreferrer">{d.title && d.title !== DOC_KINDS[k] ? d.title : d.file_name}</a>
               <span className="badge">{LANGS[d.language] || d.language}</span>{d.version && <span className="badge">версия {d.version}</span>}
+              {(d.serial_from || d.serial_to) && <span className="badge info">зав. № {d.serial_from || "…"} — {d.serial_to || "…"}</span>}
               <span className="muted" style={{ fontSize: 11 }}>{fmtDate(d.uploaded_at)} · {d.uploaded_by_name}</span>
               {canRemove && <a href="#" style={{ fontSize: 11 }} onClick={async (e) => { e.preventDefault(); if ((await askConfirm("Убрать документ из модели?"))) api.del(`/api/catalog/documents/${d.id}`).then(load).catch((x) => setMsg((x as Error).message)); }}>убрать</a>}
             </div>))}
@@ -146,8 +147,11 @@ export function ModelDocsBlock({ dealId, positionId, modelId, canUpload, canRemo
           <select value={f.language} onChange={(e) => setF({ ...f, language: e.target.value })}>{Object.entries(LANGS).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select>
           <input placeholder="версия / редакция" style={{ width: 120 }} value={f.version} onChange={(e) => setF({ ...f, version: e.target.value })} />
           <input placeholder="название (необязательно)" style={{ width: 180 }} value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} />
+          <input placeholder="зав. № с" aria-label="Для заводских номеров с" title="Для каких машин документ: заводские номера с … по … (пусто — для всех машин модели)" className="md-w110" value={f.serial_from} onChange={(e) => setF({ ...f, serial_from: e.target.value })} />
+          <input placeholder="по" aria-label="Для заводских номеров по" className="md-w110" value={f.serial_to} onChange={(e) => setF({ ...f, serial_to: e.target.value })} />
           <input type="file" onChange={(e) => setFile(e.target.files?.[0] || null)} />
           <button className="btn secondary" disabled={!file} onClick={upload}>Загрузить</button>
+          {f.kind === "parts_catalog" && !f.serial_from && !f.serial_to && <div className="muted md-sub md-full">Каталог запчастей завод обычно выпускает на конкретные заводские номера — укажите диапазон, иначе каталог увидят все машины модели. Каталог одной машины загружайте в её карточку (Клиенты → парк → машина).</div>}
         </div>)}
     </div>
   );

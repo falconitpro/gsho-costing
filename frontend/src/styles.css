@@ -2660,8 +2660,24 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .hr-zup .pc-sub.warn { color: var(--warn); }
 .hr-zup-errs { margin: 6px 0 10px; color: var(--bad); }
 .hr-zup-only { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
+<<<<<<< HEAD
 /* D-244: поставщик из РФ — поиск по ИНН */
 .fp-inn { gap: 6px; flex-wrap: wrap; }
 .fp-inn input { flex: 1; min-width: 130px; }
 .fp-inn-msg { grid-column: 1 / -1; font-size: 12px; }
 .fp-inn-msg .btn { margin: 4px 6px 0 0; }
+=======
+/* D-242: документы машины по заводскому номеру */
+.md-row { font-size: 13px; }
+.md-meta { font-size: 11px; }
+.md-gap { margin-left: 6px; }
+.md-plain { font-weight: 400; }
+.md-sub { font-size: 12px; margin-top: 4px; }
+.md-wrap { flex-wrap: wrap; gap: 6px; }
+.md-form { margin-top: 6px; }
+.md-full { flex-basis: 100%; }
+.md-w110 { width: 110px; }
+.md-w120 { width: 120px; }
+.md-w170 { width: 170px; }
+.md-row .badge { margin-left: 4px; }
+>>>>>>> origin/main
