@@ -45,7 +45,7 @@ type Full = Row & {
 type Catalog = { kinds: Record<string, { title: string; direction: string; cp_kind: string }>; directions: Record<string, string>; statuses: Record<string, string>; file_kinds: Record<string, string>;
   events: Record<string, string>; performance_codes: Record<string, string>; penalty_payers: Record<string, string>; penalty_reasons: Record<string, string>; rate_kinds: Record<string, string>;
   penalty_bases: Record<string, string>; cap_kinds: Record<string, string> };
-type Registry = { items: Row[]; summary: Record<string, number>; entities: { id: string; name: string }[]; can_manage: boolean };
+type Registry = { items: Row[]; summary: Record<string, number>; entities: { id: string; name: string }[]; default_entity_id?: string | null; can_manage: boolean };
 
 const FLAGS: Record<string, string> = { no_scan: "без скана", overdue: "с просрочкой", expiring: "истекают в 30 дней", no_terms: "без условий оплаты" };
 const STATUS_CLASS: Record<string, string> = { draft: "", legal_review: "info", approval: "info", approved: "info", signing: "warn", active: "ok", closed: "", terminated: "bad", cancelled: "" };
@@ -126,7 +126,7 @@ export default function ContractsBlock({ dealId, compact }: { dealId?: string; c
 // ------------------------------------------------------------------ новый договор
 function CreateDialog({ cat, reg, dealId, onClose, onCreated }: { cat: Catalog; reg: Registry; dealId?: string; onClose: () => void; onCreated: (id: string) => void }) {
   const [kind, setKind] = useState(dealId ? "client_supply" : "services");
-  const [ent, setEnt] = useState(reg.entities[0]?.id || "");
+  const [ent, setEnt] = useState(reg.default_entity_id || reg.entities[0]?.id || "");   // D-244: по умолчанию — Берг-Хаус
   const [cpId, setCpId] = useState("");
   const [cpName, setCpName] = useState("");
   const [cpInn, setCpInn] = useState("");

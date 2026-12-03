@@ -2,6 +2,7 @@
 неустойки по умолчанию, проверки полноты, импорт договоров из сделок и юридических пакетов."""
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -89,6 +90,17 @@ def default_penalties(db: Session, direction: str) -> tuple[list[dict], Optional
     rows = [{"payer": supplier_side, "reason": "late_delivery", "term": "delivery", **d["late_delivery"], "note": "типовое условие"},
             {"payer": buyer_side, "reason": "late_payment", "term": "", **d["late_payment"], "note": "типовое условие"}]
     return rows, d.get("liability_cap_pct")
+
+
+def default_entity(db: Session) -> Optional[LegalEntity]:
+    """D-244: компания по умолчанию для новых договоров — ООО «Берг-Хаус» (решение владельца 03.12.2026);
+    не найдена по названию — российская компания группы, затем первая."""
+    from sqlalchemy import select as _sel
+    ents = db.scalars(_sel(LegalEntity).order_by(LegalEntity.name)).all()
+    for e in ents:
+        if re.search(r"берг[\s\-]*ха[уy]с|berg[\s\-]*haus", e.name or "", re.I):
+            return e
+    return next((e for e in ents if (e.country or "").upper() == "RU"), ents[0] if ents else None)
 
 
 def next_number(db: Session, entity: Optional[LegalEntity], direction: str, on: date) -> tuple[str, int]:

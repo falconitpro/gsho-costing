@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { lbl, CATALOG_STATUS, PRICE_SOURCE } from "../labels";
 import { UndoButton, useUndoHistory } from "../undo";
-import { api, fmtDate, fmtRub } from "../api";
+import { api, fmtDate, fmtRub, type ApiError } from "../api";
 import { STATUS_TITLES } from "../types";
 import { toneOf } from "../colors";
 import { can, type Me } from "../types";
@@ -14,7 +14,7 @@ type Contact = {
 };
 type Factory = {
   id?: string; name: string; name_zh: string; short_name: string; address: string; address_zh: string; country: string; province: string; city: string;
-  website: string; uscc: string; supplier_status: string; contacts: Contact[]; payment_terms: unknown[];
+  website: string; uscc: string; inn?: string; kpp?: string; ogrn?: string; supplier_status: string; contacts: Contact[]; payment_terms: unknown[];
   bank_details: { beneficiary?: string; bank?: string; swift?: string; account?: string; bank_address?: string };
   default_currency: string; default_basis: string; machine_types: string[]; trademarks: string[]; typical_production_days: number | null; rating: number | null;
   notes: string; is_active: boolean; approval_status?: string; can_approve?: boolean; created_by_name?: string; approved_by_name?: string; approved_at?: string | null;
@@ -29,9 +29,18 @@ type Change = { id: string; proposed_by_name: string; proposed_at: string; comme
 type Price = { on: string; model: string; unit_price: number; currency: string; basis: string; production_term: { value?: number; unit?: string }; source: string };
 
 const EMPTY_CONTACT: Contact = { name: "", name_zh: "", position: "", roles: [], phone: "", mobile: "", email: "", wechat: "", wecom_id: "", whatsapp: "", telegram: "", language: "zh", primary: false, comment: "" };
-const EMPTY: Factory = { name: "", name_zh: "", short_name: "", address: "", address_zh: "", country: "CN", province: "", city: "", website: "", uscc: "",
+const EMPTY: Factory = { name: "", name_zh: "", short_name: "", address: "", address_zh: "", country: "CN", province: "", city: "", website: "", uscc: "", inn: "", kpp: "", ogrn: "",
   supplier_status: "manufacturer", contacts: [], payment_terms: [], bank_details: {}, default_currency: "CNY", default_basis: "FCA", machine_types: [], trademarks: [],
   typical_production_days: null, rating: null, notes: "", is_active: true, supplies: ["gsho"] };
+/** D-244: страна поставщика — код ISO (по нему выбираются валюта, язык переписки и правила цепочки поставки). */
+const COUNTRIES: [string, string][] = [["CN", "Китай"], ["RU", "Россия"], ["DE", "Германия"], ["KG", "Кыргызстан"], ["KZ", "Казахстан"], ["BY", "Беларусь"],
+  ["UZ", "Узбекистан"], ["TR", "Турция"], ["IT", "Италия"], ["SE", "Швеция"], ["FI", "Финляндия"], ["AT", "Австрия"], ["CH", "Швейцария"], ["FR", "Франция"],
+  ["CZ", "Чехия"], ["PL", "Польша"], ["GB", "Великобритания"], ["US", "США"], ["JP", "Япония"], ["KR", "Республика Корея"], ["IN", "Индия"]];
+const COUNTRY_DEFAULTS: Record<string, { default_currency: string; language: string }> = {
+  CN: { default_currency: "CNY", language: "zh" }, RU: { default_currency: "RUB", language: "ru" }, KG: { default_currency: "KGS", language: "ru" },
+  KZ: { default_currency: "RUB", language: "ru" }, BY: { default_currency: "RUB", language: "ru" }, DE: { default_currency: "EUR", language: "de" } };
+type Found = { inn: string; name: string; full_name: string; kpp: string; ogrn: string; address: string; status: string; raw?: Record<string, unknown> };
+const REG_STATUS: Record<string, string> = { LIQUIDATING: "ликвидируется", LIQUIDATED: "ликвидирована", BANKRUPT: "банкротство", REORGANIZING: "реорганизуется" };
 const STATUS: Record<string, string> = { manufacturer: "завод-изготовитель", official_dealer: "официальный дилер", trader: "торговая компания", group_company: "компания группы" };
 const LANGS: Record<string, string> = { "": "—", zh: "китайский", ru: "русский", en: "английский", de: "немецкий" };
 
@@ -95,6 +104,38 @@ export default function FactoriesPage({ me, embedded = false }: { me: Me; embedd
     } catch (e) { setMsg((e as Error).message); }
   }
   const set = (p: Partial<Factory>) => cur && setCur({ ...cur, ...p });
+  const [innMsg, setInnMsg] = useState("");
+  const [innBusy, setInnBusy] = useState(false);
+  const [innFound, setInnFound] = useState<Found[] | null>(null);
+  const setCountry = (c: string) => {
+    if (!cur) return;
+    const d = !cur.id ? COUNTRY_DEFAULTS[c] : undefined;   // новому поставщику — валюта и язык страны; у существующего не трогаем
+    setCur({ ...cur, country: c, ...(d || {}), contacts: d ? cur.contacts.map((x) => ({ ...x, language: d.language === "zh" ? "zh" : "ru" })) : cur.contacts });
+    setInnMsg(""); setInnFound(null);
+  };
+  const fillFrom = (f: Found) => {
+    if (!cur) return;
+    setCur({ ...cur, inn: f.inn || cur.inn, name: f.name || cur.name, short_name: cur.short_name || f.name, kpp: f.kpp, ogrn: f.ogrn, address: f.address || cur.address });
+    setInnFound(null);
+    setInnMsg(`Заполнено из ЕГРЮЛ: ${f.name}${f.status && f.status !== "ACTIVE" ? ` — внимание: организация ${REG_STATUS[f.status] || f.status}` : ""}. Проверьте и сохраните.`);
+  };
+  async function lookupInn() {
+    if (!cur) return;
+    setInnBusy(true); setInnMsg(""); setInnFound(null);
+    try {
+      const r = await api.get<{ inn: string; existing_factory_id: string | null; existing_name: string; results: Found[] }>(`/api/refs/factories/lookup?inn=${encodeURIComponent((cur.inn || "").trim())}`);
+      if (r.existing_factory_id && r.existing_factory_id !== cur.id) { setInnMsg(`Поставщик с этим ИНН уже есть: «${r.existing_name}» — открыта его карточка`); await open(r.existing_factory_id); return; }
+      if (!r.results.length) { setInnMsg("Организация с таким ИНН в реестре не найдена — заполните реквизиты вручную"); return; }
+      const head = r.results.find((f) => (f.raw?.branch_type as string) !== "BRANCH") || r.results[0];
+      fillFrom({ ...head, inn: head.inn || r.inn });
+      const branches = r.results.filter((f) => f !== head);
+      if (branches.length) setInnFound(branches);
+    } catch (e) {
+      const st = (e as ApiError).status;
+      setInnMsg(st === 503 ? "Источник реквизитов не подключён (нужен ключ DaData на сервере) — заполните вручную" : (e as Error).message);
+    } finally { setInnBusy(false); }
+  }
+  const ru = (cur?.country || "").toUpperCase() === "RU";
   const setC = (i: number, p: Partial<Contact>) => cur && setCur({ ...cur, contacts: cur.contacts.map((c, j) => (j === i ? { ...c, ...p } : c)) });
   const waiting = (f: Factory) => f.approval_status === "pending" || Number(f.pending_changes || 0) > 0;
   const shown = list.filter((f) => (kind === "approval" ? waiting(f) : (!kind || (f.supplies || ["gsho"]).includes(kind))) && (!q || `${f.name} ${f.name_zh} ${f.short_name} ${f.city} ${f.province} ${(f.trademarks || []).join(" ")}`.toLowerCase().includes(q.toLowerCase()))
@@ -191,7 +232,17 @@ export default function FactoriesPage({ me, embedded = false }: { me: Me; embedd
                       <button className="btn ghost" onClick={async () => { const c = (await askPrompt("Причина отказа")); if (c !== null) api.post(`/api/refs/factory-changes/${ch.id}/reject`, { comment: c }).then(() => { open(cur.id!); load(); setMsg("Изменения отклонены"); }).catch((e) => setMsg((e as Error).message)); }}>Отклонить</button></div>}
                   </div>))}
                 <div className="grid cols-3">
-                  {field("Наименование (как в документах, EN)", "name")}{field("Наименование (中文)", "name_zh")}{field("Краткое название", "short_name")}
+                  <label className="f">Страна поставщика<select value={cur.country || ""} disabled={!editor} onChange={(e) => setCountry(e.target.value)}>
+                    {!COUNTRIES.some(([c]) => c === (cur.country || "").toUpperCase()) && <option value={cur.country || ""}>{cur.country || "— выберите —"}</option>}
+                    {COUNTRIES.map(([c, t]) => <option key={c} value={c}>{t}</option>)}</select></label>
+                  {ru && <label className="f">ИНН<div className="row fp-inn">
+                    <input value={cur.inn || ""} inputMode="numeric" maxLength={12} placeholder="10 или 12 цифр" disabled={!editor}
+                      onChange={(e) => set({ inn: e.target.value.replace(/\D/g, "") })} onKeyDown={(e) => { if (e.key === "Enter" && [10, 12].includes((cur.inn || "").length)) lookupInn(); }} />
+                    {editor && <button className="btn secondary" disabled={innBusy || ![10, 12].includes((cur.inn || "").length)} onClick={lookupInn}>{innBusy ? "Поиск…" : "Найти по ИНН"}</button>}</div></label>}
+                  {ru && <>{field("КПП", "kpp")}{field("ОГРН / ОГРНИП", "ogrn")}</>}
+                  {(innMsg || innFound) && <div className="fp-inn-msg muted">{innMsg}
+                    {innFound && <div>Филиалы: {innFound.map((f, i) => <button key={i} className="btn ghost" onClick={() => fillFrom(f)}>{f.name}{f.kpp ? ` · КПП ${f.kpp}` : ""}{f.address ? ` · ${f.address}` : ""}</button>)}</div>}</div>}
+                  {field(ru ? "Наименование (как в документах)" : "Наименование (как в документах, EN)", "name")}{!ru && field("Наименование (中文)", "name_zh")}{field("Краткое название", "short_name")}
                   <label className="f">Что поставляет<div className="row">{Object.entries(KINDS).map(([k, t]) => (
                     <label key={k} className="row"><input type="checkbox" disabled={!editor} checked={(cur.supplies || []).includes(k)}
                       onChange={(e) => set({ supplies: e.target.checked ? [...(cur.supplies || []), k] : (cur.supplies || []).filter((x) => x !== k) })} /> {t}</label>))}</div></label>
@@ -200,9 +251,9 @@ export default function FactoriesPage({ me, embedded = false }: { me: Me; embedd
                   {(cur.supplies || []).includes("parts") && <label className="f">Маршрут поставки запчастей по умолчанию<select value={cur.default_route_id || ""} disabled={!editor} onChange={(e) => set({ default_route_id: e.target.value || null })}>
                     <option value="">— не задан —</option>{routes.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select></label>}
                   <label className="f">Язык переписки<select value={cur.language || ""} disabled={!editor} onChange={(e) => set({ language: e.target.value })}>{Object.entries(LANGS).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
-                  {field("Единый код юрлица (统一社会信用代码)", "uscc", "18 знаков")}{field("Сайт", "website", "https://")}
-                  {field("Провинция", "province")}{field("Город", "city")}{field("Страна", "country")}
-                  {field("Адрес (рус./EN)", "address")}{field("Адрес (中文)", "address_zh")}
+                  {(cur.country || "").toUpperCase() === "CN" && field("Единый код юрлица (统一社会信用代码)", "uscc", "18 знаков")}{field("Сайт", "website", "https://")}
+                  {!ru && field(cur.country === "CN" ? "Провинция" : "Регион", "province")}{field("Город", "city")}
+                  {field(ru ? "Юридический адрес" : "Адрес (рус./EN)", "address")}{!ru && field("Адрес (中文)", "address_zh")}
                   {(cur.supplies || []).includes("gsho") && <>
                   <label className="f">Торговые марки (через запятую; первая — по умолчанию)<input value={(cur.trademarks || []).join(", ")} placeholder="напр. SHILI" disabled={!editor}
                     onChange={(e) => set({ trademarks: e.target.value.split(",").map((x) => x.trimStart()) })} /></label>

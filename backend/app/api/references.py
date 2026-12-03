@@ -1,6 +1,8 @@
 """Справочники и база клиентов (раздел 11)."""
 from __future__ import annotations
 
+import re
+
 from datetime import date, datetime, timezone
 from typing import Optional
 
@@ -490,6 +492,9 @@ class FactoryIn(BaseModel):
     city: str = ""
     website: str = ""
     uscc: str = ""
+    inn: str = ""                                         # D-244: российский поставщик
+    kpp: str = ""
+    ogrn: str = ""
     supplier_status: str = ""
     contacts: list[FactoryContact] = Field(default_factory=list)
     payment_terms: list[dict] = Field(default_factory=list)
@@ -526,7 +531,7 @@ FACTORY_FIELD_TITLES = {
     "contacts": "Контакты", "payment_terms": "Условия оплаты", "bank_details": "Банковские реквизиты", "default_currency": "Валюта по умолчанию",
     "default_basis": "Базис по умолчанию", "machine_types": "Что выпускает", "trademarks": "Торговые марки", "typical_production_days": "Срок производства",
     "rating": "Оценка", "notes": "Заметки", "is_active": "Работаем", "legal_entity_id": "Компания группы", "language": "Язык переписки",
-    "default_route_id": "Маршрут поставки запчастей", "supplies": "Что поставляет",
+    "default_route_id": "Маршрут поставки запчастей", "supplies": "Что поставляет", "inn": "ИНН", "kpp": "КПП", "ogrn": "ОГРН",
 }
 
 
@@ -549,6 +554,12 @@ def _apply_factory(f: Factory, body: FactoryIn, user: Optional[CurrentUser] = No
         if t and t.lower() not in {m.lower() for m in marks}:
             marks.append(t)
     data["trademarks"] = marks
+    from ..adapters.company_registry import inn_valid
+    data["country"] = (data.get("country") or "").strip()[:64]
+    for k, n in (("inn", 12), ("kpp", 9), ("ogrn", 15)):
+        data[k] = re.sub(r"\D", "", data.get(k) or "")[:n]
+    if data["inn"] and not inn_valid(data["inn"]):
+        raise HTTPException(422, "ИНН поставщика неверный: 10 цифр для организации или 12 для ИП, с правильными контрольными цифрами")
     return data
 
 
@@ -558,6 +569,15 @@ def _set_factory(f: Factory, data: dict) -> None:
     if "contacts" in data:   # отправка из системы (запрос заводу): WeCom-контакты по направлению «Заявки» первыми
         ordered = sorted(f.contacts or [], key=lambda c: (("rfq" not in (c.get("roles") or [])), not c.get("primary")))
         f.wecom_external_ids = [c["wecom_id"] for c in ordered if c.get("wecom_id")]
+
+
+def _inn_unique(db: Session, inn: str, own_id: Optional[str]) -> None:
+    """D-244: один российский поставщик — одна карточка (как дубли клиентов по ИНН)."""
+    if not inn:
+        return
+    other = db.scalar(select(Factory).where(Factory.inn == inn, Factory.id != (own_id or "")))
+    if other is not None:
+        raise HTTPException(409, f"Поставщик с ИНН {inn} уже есть: «{other.short_name or other.name}»")
 
 
 def _approved(f: Factory) -> bool:
@@ -629,6 +649,19 @@ def countries(user: CurrentUser = Depends(get_current_user)):
     return country_names()
 
 
+@router.get("/factories/lookup")
+def factory_lookup(inn: str, db: Session = Depends(get_db), user: CurrentUser = Depends(_factory_editor)):
+    """D-244: российский поставщик по ИНН — реквизиты из ЕГРЮЛ/ЕГРИП (тот же источник, что у клиентов) и признак «уже есть в базе»."""
+    from ..adapters.company_registry import inn_valid
+    inn = inn.strip()
+    if not inn_valid(inn):
+        raise HTTPException(422, "ИНН неверный: 10 цифр для организации или 12 для ИП, с правильными контрольными цифрами")
+    existing = db.scalar(select(Factory).where(Factory.inn == inn))
+    found = _registry_lookup(db, inn, user)
+    return {"inn": inn, "existing_factory_id": existing.id if existing else None,
+            "existing_name": (existing.short_name or existing.name) if existing else "", "results": found}
+
+
 @router.get("/factories/contact-roles")
 def factory_contact_roles(user: CurrentUser = Depends(get_current_user)):
     return CONTACT_ROLES
@@ -652,7 +685,9 @@ def create_factory(body: FactoryIn, db: Session = Depends(get_db), user: Current
     if db.scalar(select(Factory).where(Factory.name == body.name)):
         raise HTTPException(409, "Завод с таким наименованием уже есть")
     f = Factory()
-    _set_factory(f, _apply_factory(f, body, user))
+    data = _apply_factory(f, body, user)
+    _inn_unique(db, data.get("inn", ""), None)
+    _set_factory(f, data)
     f.created_by = user.id
     if user.has(*APPROVERS):
         f.approval_status, f.approved_by, f.approved_at = "approved", user.id, datetime.now(timezone.utc)
@@ -675,7 +710,9 @@ def update_factory(factory_id: str, body: FactoryIn, db: Session = Depends(get_d
     if body.name != f.name and db.scalar(select(Factory).where(Factory.name == body.name)):
         raise HTTPException(409, "Завод с таким наименованием уже есть")
     before = {"name": f.name, "contacts": len(f.contacts or [])}
-    ch = _save_factory(db, f, _apply_factory(f, body, user), user)
+    data = _apply_factory(f, body, user)
+    _inn_unique(db, data.get("inn", ""), f.id)
+    ch = _save_factory(db, f, data, user)
     audit(db, user.id, None, "factory", f.id, "propose" if ch else "update", before, {"name": f.name, "contacts": len(f.contacts or []),
                                                                                    "fields": list((ch.data if ch else {}).keys())})
     db.commit()

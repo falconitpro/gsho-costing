@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from ..models import BankProfile, Client, Factory, LegalEntity, LegalProfile, User
 
 OWNER_KINDS = {"client": "Клиент", "factory": "Поставщик", "own": "Компания группы (БЕРГ-ХАУС)"}
-PROFILE_KINDS = {"ru_customer": "Российский заказчик", "cn_factory": "Китайский завод", "foreign_supplier": "Иностранный поставщик",
+PROFILE_KINDS = {"ru_customer": "Российский заказчик", "ru_supplier": "Российский поставщик", "cn_factory": "Китайский завод", "foreign_supplier": "Иностранный поставщик",
                  "kg_company": "Киргизская компания", "intermediary": "Посредник", "own": "Компания группы", "other": "Другой контрагент"}
 CHECK_STATUS = {"not_checked": "не проверен", "checked": "проверен", "issues": "есть замечания"}
 BANK_STATUS = {"active": "действующий", "archived": "архивный"}
@@ -29,6 +29,7 @@ BANK_FIELDS = ("title", "currency", "country", "beneficiary", "bank_name", "bank
 # страновые поля (extra) — подсказка интерфейсу, что показывать для типа профиля
 COUNTRY_FIELDS: dict[str, list[dict]] = {
     "ru_customer": [],
+    "ru_supplier": [],
     "cn_factory": [{"key": "business_license_no", "title": "Номер бизнес-лицензии"}, {"key": "business_license_valid_until", "title": "Лицензия действует до"},
                    {"key": "business_scope", "title": "Разрешённая деятельность (по лицензии)"}, {"key": "legal_representative", "title": "Законный представитель (法定代表人)"},
                    {"key": "registered_capital", "title": "Уставный капитал"}],
@@ -119,10 +120,14 @@ def profile_from_client(c: Client, req: Optional[dict] = None) -> LegalProfile:
 
 
 def profile_from_factory(f: Factory) -> LegalProfile:
-    kind = "cn_factory" if (f.country or "CN").upper() in ("CN", "CHINA", "КИТАЙ") else "kg_company" if (f.country or "").upper() in ("KG", "КИРГИЗИЯ", "KYRGYZSTAN") else "foreign_supplier"
+    cc = (f.country or "CN").upper()
+    kind = ("cn_factory" if cc in ("CN", "CHINA", "КИТАЙ") else "kg_company" if cc in ("KG", "КИРГИЗИЯ", "KYRGYZSTAN")
+            else "ru_supplier" if cc in ("RU", "RUSSIA", "РОССИЯ", "РФ") else "foreign_supplier")
     bd = f.bank_details or {}
     p = LegalProfile(owner_kind="factory", owner_id=f.id, kind=kind, country=f.country or "CN", title="Основной", is_default=True,
-                     names=_names(f.name, f.short_name or "", f.name, f.name_zh or ""), reg_number=f.uscc or "", tax_number=f.uscc or "",
+                     names=_names(f.name, f.short_name or "", f.name, f.name_zh or ""),
+                     reg_number=(f.ogrn if kind == "ru_supplier" else f.uscc) or "", tax_number=(f.inn if kind == "ru_supplier" else f.uscc) or "",
+                     kpp=(f.kpp or "") if kind == "ru_supplier" else "",
                      legal_address=f.address or "", actual_address=f.address_zh or "",
                      contacts=[{"name": x.get("name", ""), "position": x.get("position", ""), "phone": x.get("phone") or x.get("mobile", ""), "email": x.get("email", "")}
                                for x in (f.contacts or []) if isinstance(x, dict) and x.get("primary")],
