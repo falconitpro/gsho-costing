@@ -2775,3 +2775,15 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
   .cn-kpi { min-width: 0; flex: 1 1 30%; padding: 6px 8px; }
   .cn-kpi b { font-size: 18px; }
 }
+
+/* D-255: телефон — читаемый мелкий текст и цели нажатия не ниже 40 px (только сенсорные экраны; на компьютере без изменений) */
+@media (pointer: coarse) and (max-width: 760px) {
+  [style*="font-size: 10px"], [style*="font-size: 11px"] { font-size: 12px !important; }
+  .lv-stat small, .wpx-kpi > .wpx-kpi-foot, .pf-lbl, .cn-n, .dq-n { font-size: 12px; }
+  .btn, .tabs button, .seg button, .dc-groups button, select,
+  input[type="text"], input[type="search"], input[type="number"], input[type="date"], input[type="email"], input[type="tel"], input:not([type]) { min-height: 40px; }
+  .ui-new .lv-entry-title, .lv-entry-title { display: block; padding: 6px 0; }
+  .row > button:not(.btn) { min-height: 40px; }
+  table td a, .lv-menu > ul button, .wp-act-main a, .lv-links a, .lv-entry-head a, .wpx-band-h button, .wp-exec-h a, .row > a:not(.btn), .nc-item, .wp-tails a, .linkbtn, .wp-exec-refresh { display: inline-block; min-height: 36px; padding-top: 8px; padding-bottom: 8px; }
+  input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; }
+}

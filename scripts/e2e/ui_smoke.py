@@ -4,6 +4,8 @@
 Запуск (backend на :8000 с AUTH_PROVIDER=dev и демо-данными `python -m scripts.seed`, frontend `npx vite --port 5173`):
     python3 scripts/e2e/ui_smoke.py http://localhost:5173 http://localhost:8000 [путь к chrome]
 Создаёт свою синтетическую сделку и доводит её до утверждения; рабочие данные не трогает. Код выхода 1 — есть ошибки.
+D-254: все роли (в том числе офис-менеджер, закупки, «Китай» — их учётные записи создаются при необходимости) и второй проход
+на телефоне (390 px): рабочее место, разделы меню и карточка сделки — без ошибок и без горизонтальной прокрутки.
 """
 import asyncio
 import os
@@ -19,7 +21,9 @@ CHROME = sys.argv[3] if len(sys.argv) > 3 else None
 ROLES = [("manager@example.com", "менеджер"), ("logist@example.com", "логист"), ("service@example.com", "сервис"),
          ("cd@example.com", "КД"), ("fd@example.com", "ФД"), ("evgeniy@dobrov.pro", "ЗГД"), ("admin@example.com", "администратор"),
          ("observer@example.com", "наблюдатель"), ("lawyer@example.com", "юрист"),
-         ("engineer@example.com", "инженер"), ("payroll@example.com", "бухгалтер по зарплате")]
+         ("engineer@example.com", "инженер"), ("payroll@example.com", "бухгалтер по зарплате"), ("office@example.com", "офис-менеджер"),
+         ("purchasing.ui@example.com", "закупки"), ("intl.ui@example.com", "Китай")]
+EXTRA_USERS = [("purchasing.ui@example.com", "Закупки (проверка интерфейса)", ["purchasing"]), ("intl.ui@example.com", "Китай (проверка интерфейса)", ["intl_cn"])]
 MGR, LOG, CD = "manager@example.com", "logist@example.com", "cd@example.com"
 
 
@@ -31,6 +35,14 @@ def api(user, method, path, body=None):
             return json.load(r)
     except urllib.error.HTTPError as e:
         raise SystemExit(f"{method} {path} → {e.code}: {e.read()[:300]!r}")
+
+
+def ensure_users() -> None:
+    """Роли, которых нет в демо-данных, — отдельные учётные записи; уже есть — не трогаем."""
+    have = {u.get("email") for u in api("evgeniy@dobrov.pro", "GET", "/api/admin/users")}
+    for email, name, roles in EXTRA_USERS:
+        if email not in have:
+            api("evgeniy@dobrov.pro", "POST", "/api/admin/users", {"email": email, "display_name": name, "roles": roles})
 
 
 def make_deal() -> str:
@@ -63,6 +75,8 @@ visited = 0
 VIEWS = ["new"]   # D-234: прежнего вида нет — проверяется только новый вид
 MENUS: dict = {}
 MIN_SCREENS = int(os.environ.get("UI_SMOKE_MIN", str(120 * len(VIEWS))))   # 23.11.2026: 132 экрана на вид
+MIN_MOBILE = int(os.environ.get("UI_SMOKE_MIN_MOBILE", "130"))           # D-254: телефон — рабочее место, меню и сделка всех ролей (03.12: 158)
+mobile_visited = 0
 
 
 async def check_role(browser, user, title, mode, did):
@@ -122,18 +136,49 @@ async def check_role(browser, user, title, mode, did):
     await ctx.close()
 
 
+async def check_mobile(browser, user, title, did):
+    """D-254: телефон 390 px — те же разделы меню, рабочее место и обзор сделки: без ошибок и без прокрутки вбок."""
+    global mobile_visited
+    ctx = await browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True, extra_http_headers={"X-Dev-User": user})
+    await ctx.add_init_script("try{localStorage.setItem('gsho.uiReset','2');localStorage.setItem('gsho.newUi','1')}catch(e){}")
+    pg = await ctx.new_page()
+    errs: list[str] = []
+    pg.on("pageerror", lambda e: errs.append("ошибка страницы: " + str(e)[:160]))
+    pg.on("response", lambda r: errs.append(f"{r.status} {r.request.method} {r.url.replace(FE, '')[:90]}")
+          if "/api/" in r.url and (r.status >= 500 or r.status == 403) else None)
+    urls = ["/"] + [h for h in MENUS.get((title, "new"), []) if h != "/"]
+    deals = json.loads(await (await ctx.request.get(BE + "/api/deals")).text()) if (await ctx.request.get(BE + "/api/deals")).ok else []
+    if any(d.get("id") == did for d in deals):
+        urls.append(f"/deals/{did}")
+    for u in urls:
+        errs.clear()
+        await pg.goto(FE + u, wait_until="networkidle")
+        await pg.wait_for_timeout(300)
+        mobile_visited += 1
+        wide = await pg.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
+        if wide > 2:
+            errs.append(f"прокрутка вбок на {wide} px")
+        if errs:
+            fails.append(f"{title} / телефон / {u}: " + "; ".join(sorted(set(errs))[:4]))
+    await ctx.close()
+
+
 async def main():
+    ensure_users()
     did = make_deal()
     async with async_playwright() as p:
         browser = await p.chromium.launch(executable_path=CHROME, args=["--no-sandbox"]) if CHROME else await p.chromium.launch()
         for user, title in ROLES:
             for mode in VIEWS:
                 await check_role(browser, user, title, mode, did)
+            await check_mobile(browser, user, title, did)
         await browser.close()
     # защита от тихого сокращения покрытия (смена оболочки, селекторов): экранов не меньше порога
     if visited < MIN_SCREENS:
         fails.append(f"проверено экранов {visited} < порога {MIN_SCREENS}: меню или вкладки не найдены — покрытие сократилось")
-    print(f"проверено экранов: {visited} (порог {MIN_SCREENS}), ошибок: {len(fails)}")
+    if mobile_visited < MIN_MOBILE:
+        fails.append(f"на телефоне проверено экранов {mobile_visited} < порога {MIN_MOBILE}")
+    print(f"проверено экранов: {visited} (порог {MIN_SCREENS}), на телефоне: {mobile_visited} (порог {MIN_MOBILE}), ошибок: {len(fails)}")
     for f in fails:
         print("FAIL", f)
     sys.exit(1 if fails else 0)
