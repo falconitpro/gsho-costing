@@ -48,7 +48,7 @@ def model_docs(db: Session, model_id: str) -> list[ModelDocument]:
 
 
 def _store(db: Session, model: EquipmentModel, file: UploadFile, kind: str, language: str, version: str, title: str, comment: str,
-           user: CurrentUser, deal_id: Optional[str] = None) -> ModelDocument:
+           user: CurrentUser, deal_id: Optional[str] = None, serial_from: str = "", serial_to: str = "") -> ModelDocument:
     if kind not in DOC_KINDS:
         raise HTTPException(422, "Вид документа: руководство, каталог запчастей, чертежи, схемы, сертификаты или прочее")
     name = safe_filename(file.filename, "document").replace("/", "-")
@@ -62,10 +62,12 @@ def _store(db: Session, model: EquipmentModel, file: UploadFile, kind: str, lang
     finally:
         os.unlink(path)
     d = ModelDocument(model_id=model.id, kind=kind, title=title.strip() or DOC_KINDS[kind], language=language or "ru", version=version.strip(),
-                      file_name=name, storage_path=stored.path, size=size, source_deal_id=deal_id, comment=comment, uploaded_by=user.id)
+                      file_name=name, storage_path=stored.path, size=size, source_deal_id=deal_id, comment=comment, uploaded_by=user.id,
+                      serial_from=serial_from.strip()[:64], serial_to=serial_to.strip()[:64])
     db.add(d)
     db.flush()
-    audit(db, user.id, deal_id, "model_document", d.id, "upload", None, {"model": model.model, "kind": kind, "language": language, "version": version, "file": name})
+    audit(db, user.id, deal_id, "model_document", d.id, "upload", None, {"model": model.model, "kind": kind, "language": language, "version": version, "file": name,
+                                                                            "serial_from": d.serial_from, "serial_to": d.serial_to})
     return d
 
 
@@ -78,11 +80,12 @@ def list_docs(model_id: str, db: Session = Depends(get_db), user: CurrentUser = 
 
 @router.post("/catalog/models/{model_id}/documents", status_code=201)
 def upload_doc(model_id: str, file: UploadFile = File(...), kind: str = Form("manual"), language: str = Form("ru"), version: str = Form(""),
-               title: str = Form(""), comment: str = Form(""), db: Session = Depends(get_db), user: CurrentUser = Depends(_writer)):
+               title: str = Form(""), comment: str = Form(""), serial_from: str = Form(""), serial_to: str = Form(""),
+               db: Session = Depends(get_db), user: CurrentUser = Depends(_writer)):
     m = db.get(EquipmentModel, model_id)
     if m is None:
         raise HTTPException(404)
-    d = _store(db, m, file, kind, language, version, title, comment, user)
+    d = _store(db, m, file, kind, language, version, title, comment, user, serial_from=serial_from, serial_to=serial_to)
     db.commit()
     return _doc_payload(db, d)
 
@@ -154,11 +157,12 @@ def pos_docs(deal_id: str, pos_id: str, db: Session = Depends(get_db), user: Cur
 
 @router.post("/deals/{deal_id}/positions/{pos_id}/documents", status_code=201)
 def pos_upload(deal_id: str, pos_id: str, file: UploadFile = File(...), kind: str = Form("manual"), language: str = Form("ru"), version: str = Form(""),
-               title: str = Form(""), comment: str = Form(""), db: Session = Depends(get_db), user: CurrentUser = Depends(_writer)):
+               title: str = Form(""), comment: str = Form(""), serial_from: str = Form(""), serial_to: str = Form(""),
+               db: Session = Depends(get_db), user: CurrentUser = Depends(_writer)):
     """Документ загружается из сделки, но хранится у модели — виден в каталоге и во всех сделках с этой моделью."""
     pos = _pos(db, deal_id, pos_id, user)
     m = position_model(db, pos, create=True, user_id=user.id)
-    d = _store(db, m, file, kind, language, version, title, comment, user, deal_id)
+    d = _store(db, m, file, kind, language, version, title, comment, user, deal_id, serial_from, serial_to)
     db.commit()
     return _doc_payload(db, d)
 
