@@ -702,7 +702,15 @@ def tails(db: Session, user: CurrentUser) -> Optional[list[dict]]:
         n = db.scalar(select(func.count(Task.id)).where(Task.done_at.is_(None), Task.block == "logistics", Task.due < today)) or 0
         return [{"key": "logistics_late", "title": "просроченных расчётов логистики", "value": n, "url": "/tasks"}]
 
+    def quality():
+        from .data_quality import summary
+        q = summary(db)
+        extra = f" (мешают работе: {q['bad']})" if q["bad"] else ""
+        return [{"key": "data_quality", "title": "замечаний по качеству данных" + extra,
+                 "value": q["issues"], "url": "/data-quality"}]
+
     if user.has(Role.GD):
+        add("data_quality", quality)   # D-256: за качество данных отвечает ЗГД (решение владельца 03.12)
         add("stages", stages)
         add("no_scan", no_scan)
         add("reconciliation", reconciliation)

@@ -160,6 +160,22 @@ def collect(db: Session, user: CurrentUser) -> dict:
             "checked": sum(len(b["checks"]) for b in blocks), "areas": blocks}
 
 
+def summary(db: Session) -> dict:
+    """D-256: сводка для рабочего места и утренней сводки ЗГД (владелец отвечает за качество данных): все участки."""
+    issues = []
+    for key, area, title, hint, owner, url, sev, fn in CHECKS:
+        try:
+            n = fn(db)["count"]
+        except Exception:   # noqa: BLE001
+            db.rollback()
+            log.exception("check %s", key)
+            continue
+        if n:
+            issues.append({"key": key, "title": title, "count": n, "owner": owner, "severity": sev})
+    issues.sort(key=lambda x: (x["severity"] != "bad", -x["count"]))
+    return {"issues": len(issues), "bad": sum(1 for i in issues if i["severity"] == "bad"), "items": issues, "url": "/data-quality"}
+
+
 @router.get("")
 def data_quality(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     if not visible_areas(user):
