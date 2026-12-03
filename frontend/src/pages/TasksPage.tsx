@@ -4,8 +4,11 @@ import { blockTitle } from "../labels";
 import { Link } from "react-router-dom";
 import { api, fmtDate } from "../api";
 import { STATUS_TITLES, type Task } from "../types";
-import { askPrompt } from "../components/Dialogs";
+import { askConfirm, askPrompt } from "../components/Dialogs";
+import { MeContext } from "../App";
 import { Empty } from "../components/States";
+
+const PAGE = 50;   // D-248: длинные списки — порциями, «Показать ещё»
 
 // Мои задачи: карточками (по умолчанию) или таблицей. Карточки сгруппированы по сроку: просрочено · сегодня · неделя · позже.
 
@@ -29,6 +32,19 @@ export default function TasksPage() {
   const [ok, setOk] = useState(false);
   const reload = () => api.get<Task[]>("/api/tasks/my").then(setTasks).catch((e) => setMsg((e as Error).message));
   useEffect(() => { reload(); }, []);
+  const [lim, setLim] = useState<Record<string, number>>({});
+  const limOf = (k: string) => lim[k] || PAGE;
+  const more = (k: string, n: number) => n > limOf(k) && (
+    <div className="tk-more"><button className="btn ghost" onClick={() => setLim({ ...lim, [k]: limOf(k) + PAGE })}>Показать ещё {Math.min(PAGE, n - limOf(k))} из {n - limOf(k)}</button></div>);
+  // D-248: ЗГД и администратор — разовая чистка задач, оставшихся от прежних этапов сделки
+  const boss = (MeContext.current?.roles || []).some((r) => ["gd", "admin"].includes(r.code));
+  const [stale, setStale] = useState<{ total: number; by_block: Record<string, number> } | null>(null);
+  useEffect(() => { if (boss) api.get<{ total: number; by_block: Record<string, number> }>("/api/tasks/stale").then(setStale).catch(() => setStale(null)); }, [boss]);
+  async function cleanStale() {
+    if (!stale || !(await askConfirm(`Закрыть ${stale.total} задач прежних этапов? Сделки уже ушли с этих статусов (КП отправлено, сделка проиграна, визы сброшены и т. п.). В журнале каждой сделки останется запись.`))) return;
+    try { const r = await api.post<{ closed: number }>("/api/tasks/stale/close", {}); setMsg(`Закрыто задач прежних этапов: ${r.closed}`); setOk(true); setStale(null); reload(); }
+    catch (e) { setMsg((e as Error).message); setOk(false); }
+  }
   const shown = tasks.filter((t) => !q || [t.deal_number, t.client_name, t.title, t.equipment].some((x) => (x || "").toLowerCase().includes(q.toLowerCase())));
   async function done(t: Task) {
     const c = (await askPrompt(`Закрыть задачу «${t.title}»? Комментарий (необязательно):`, ""));
@@ -73,6 +89,11 @@ export default function TasksPage() {
         </div>
       </div>
       {msg && <div className={`alert ${ok ? "ok" : "info"}`} role="status">{msg}</div>}
+      {stale && stale.total > 0 && (
+        <div className="alert info tk-stale" role="status">
+          В системе {stale.total} открытых задач, которые остались от прежних этапов сделок ({Object.entries(stale.by_block).map(([b, n]) => `${blockTitle(b)} — ${n}`).join(", ")}). Новые такие задачи закрываются автоматически при смене статуса.
+          {" "}<button className="btn ghost" onClick={cleanStale}>Закрыть их</button>
+        </div>)}
       {shown.length === 0 && (<Empty title={q ? `По запросу «${q}» задач нет` : "Задач нет"} hint={q ? "Поиск — по номеру сделки, клиенту, задаче и оборудованию." : "Новые задачи появятся здесь, когда сделки дойдут до вашего этапа."}
             action={q ? <button className="btn ghost" onClick={() => setQ("")}>Сбросить поиск</button> : undefined} />)}
       {view === "cards" && GROUPS.map((g) => {
@@ -81,7 +102,8 @@ export default function TasksPage() {
         return (
           <section key={g.key} className={"tk-group " + g.key}>
             <h2>{g.title} <span className="tk-count">{items.length}</span></h2>
-            <div className="tk-grid">{items.map(card)}</div>
+            <div className="tk-grid">{items.slice(0, limOf(g.key)).map(card)}</div>
+            {more(g.key, items.length)}
           </section>);
       })}
       {view === "table" && shown.length > 0 && (
@@ -89,7 +111,7 @@ export default function TasksPage() {
           <table>
             <thead><tr><th>Сделка</th><th>Клиент</th><th>Задача</th><th>Блок</th><th>Срок</th><th>Статус сделки</th><th /></tr></thead>
             <tbody>
-              {shown.map((t) => (
+              {shown.slice(0, limOf("table")).map((t) => (
                 <tr key={t.id} style={(t.days_left ?? 0) < 0 ? { boxShadow: "inset 3px 0 0 var(--bad)" } : undefined}>
                   <td><Link to={href(t)}>{t.deal_number}</Link></td><td>{t.client_name}{t.site && <div className="muted" style={{ fontSize: 11 }}>{t.site}</div>}</td>
                   <td>{t.title}{t.hint && <div className="muted" style={{ fontSize: 11 }}>{t.hint}</div>}</td><td>{blockTitle(t.block)}</td>
@@ -99,6 +121,7 @@ export default function TasksPage() {
                 </tr>))}
             </tbody>
           </table>
+          {more("table", shown.length)}
         </div>)}
     </>
   );

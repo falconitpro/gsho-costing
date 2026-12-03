@@ -27,10 +27,21 @@ export const getLastError = () => lastError;
 export function setStepUpHandler(h: (() => Promise<boolean>) | null) { stepUpHandler = h; }
 const detailCode = (d: unknown) => (d && typeof d === "object" ? (d as { code?: string }).code : undefined);
 
+// D-248: рабочее место кэшируется на сервере на минуту; после любого собственного изменения пользователя
+// следующая загрузка рабочего места идёт мимо кэша (параметр fresh=1).
+let lastWrite = 0;
+let lastWorkplace = 0;
+export const workplaceUrl = (base: string, force = false) => {
+  const fresh = force || lastWrite > lastWorkplace;
+  lastWorkplace = Date.now();
+  return fresh ? `${base}?fresh=1` : base;
+};
+
 async function request<T>(method: string, url: string, body?: unknown, form?: FormData, extra?: Record<string, string>, retried = false): Promise<T> {
   const headers: Record<string, string> = { ...(extra || {}) };
   const dev = getDevUser();
   if (dev) headers["X-Dev-User"] = dev;
+  if (method !== "GET") lastWrite = Date.now();
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const res = await fetch(url, { method, headers, body: form ?? (body !== undefined ? JSON.stringify(body) : undefined), credentials: "include" });
   if (res.status === 204) return undefined as T;

@@ -11,12 +11,25 @@ type Item = { id: string; at: string | null; event_title: string; text: string; 
 type Kind = "action" | "info";
 type Counts = { unread: number; info?: number; urgent?: number };
 
+// D-248: уведомления одной сделки собираются в группу (порядок — по первому, т. е. самому срочному/свежему уведомлению группы)
+const groups = (items: Item[]) => {
+  const out: { key: string; items: Item[] }[] = [];
+  const at: Record<string, number> = {};
+  for (const x of items) {
+    const k = x.deal_id ? `d:${x.deal_id}` : `n:${x.id}`;
+    if (at[k] === undefined) { at[k] = out.length; out.push({ key: k, items: [] }); }
+    out[at[k]].items.push(x);
+  }
+  return out;
+};
+
 export default function NotificationCenter() {
   const [c, setC] = useState<Counts>({ unread: 0 });
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<Item[] | null>(null);
   const [kind, setKind] = useState<Kind>("action");
   const [err, setErr] = useState("");
+  const [wide, setWide] = useState<Record<string, boolean>>({});   // D-248: развёрнутые группы по сделке
   const [digest, setDigest] = useState<{ digest: boolean; digest_hour: number; email: string } | null>(null);
   const nav = useNavigate();
   const box = useRef<HTMLDivElement>(null);
@@ -24,7 +37,7 @@ export default function NotificationCenter() {
   useEffect(() => { poll(); const t = setInterval(poll, 60000); return () => clearInterval(t); }, []);
   const load = () => {
     setErr("");
-    api.get<{ unread: number; info_unread?: number; urgent_unread?: number; items: Item[] }>(`/api/notifications?kind=${kind}&limit=100`)
+    api.get<{ unread: number; info_unread?: number; urgent_unread?: number; items: Item[] }>(`/api/notifications?kind=${kind}&limit=200`)
       .then((r) => { setItems(r.items); setC({ unread: r.unread, info: r.info_unread, urgent: r.urgent_unread }); })
       .catch((x) => setErr((x as Error).message));
   };
@@ -56,6 +69,19 @@ export default function NotificationCenter() {
   const toggleDigest = (on: boolean) => api.put<NonNullable<typeof digest>>("/api/notifications/settings", { digest: on }).then(setDigest).catch(() => undefined);
   const when = (iso: string | null) => (iso ? `${fmtDate(iso)} ${iso.slice(11, 16)}` : "");
   const urgent = c.urgent || 0;
+  const row = (x: Item) => {
+    const lv = x.level || (kind === "info" ? "info" : "action");
+    const clickable = !!(x.deal_id || x.url);
+    return (
+      <div key={x.id} className={`nc-item lv-${lv}${x.read ? " read" : ""}${clickable ? " link" : ""}`} role={clickable ? "button" : undefined} tabIndex={clickable ? 0 : undefined}
+        onClick={() => go(x)} onKeyDown={(e) => { if (e.key === "Enter") go(x); }}>
+        <div className="nc-meta">
+          {lv === "urgent" && !x.read && <span className="nc-pill urgent">Срочно</span>}
+          <span>{when(x.at)} · {x.event_title}{x.deal_number && ` · ${x.deal_number}`}</span>
+        </div>
+        <div className="nc-text">{x.text}</div>
+      </div>);
+  };
   return (
     <div ref={box} className="nc">
       <button type="button" className={`hm-trigger nc-trigger${urgent ? " urgent" : ""}`} onClick={() => setOpen(!open)} aria-expanded={open}
@@ -78,17 +104,16 @@ export default function NotificationCenter() {
             {err && <div className="nc-empty" role="alert">Не удалось загрузить уведомления. <button type="button" className="linkbtn" onClick={load}>Повторить</button></div>}
             {!err && items === null && <div className="nc-empty st-loading" role="status" aria-busy="true">Загрузка…</div>}
             {!err && items?.length === 0 && <div className="nc-empty">{kind === "action" ? "Ничего не ждёт вашего действия. Задачи — в «Мои задачи»." : "За 30 дней сведений нет."}</div>}
-            {items?.map((x) => {
-              const lv = x.level || (kind === "info" ? "info" : "action");
-              const clickable = !!(x.deal_id || x.url);
+            {items && groups(items).map((g) => {
+              if (g.items.length === 1) return row(g.items[0]);
+              const unread = g.items.filter((x) => !x.read).map((x) => x.id);
+              const shownItems = wide[g.key] ? g.items : g.items.slice(0, 2);
               return (
-                <div key={x.id} className={`nc-item lv-${lv}${x.read ? " read" : ""}${clickable ? " link" : ""}`} role={clickable ? "button" : undefined} tabIndex={clickable ? 0 : undefined}
-                  onClick={() => go(x)} onKeyDown={(e) => { if (e.key === "Enter") go(x); }}>
-                  <div className="nc-meta">
-                    {lv === "urgent" && !x.read && <span className="nc-pill urgent">Срочно</span>}
-                    <span>{when(x.at)} · {x.event_title}{x.deal_number && ` · ${x.deal_number}`}</span>
-                  </div>
-                  <div className="nc-text">{x.text}</div>
+                <div key={g.key} className="nc-group">
+                  <div className="nc-ghead"><b>Сделка {g.items[0].deal_number || ""}</b><span className="muted"> · {g.items.length} уведомл.{unread.length ? `, непрочитанных ${unread.length}` : ""}</span>
+                    {unread.length > 0 && <button type="button" className="linkbtn" onClick={() => read(unread)}>прочитать по сделке</button>}</div>
+                  {shownItems.map(row)}
+                  {g.items.length > 2 && <button type="button" className="linkbtn nc-gmore" onClick={() => setWide({ ...wide, [g.key]: !wide[g.key] })}>{wide[g.key] ? "свернуть" : `ещё ${g.items.length - 2}`}</button>}
                 </div>);
             })}
           </div>

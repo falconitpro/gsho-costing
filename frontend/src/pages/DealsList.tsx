@@ -199,6 +199,10 @@ export default function DealsList({ me }: { me: Me }) {
     && (!f.manager || d.manager_id === f.manager) && (!f.client || d.client_id === f.client) && (!f.priority || String(PRIO_ORDER[d.priority] ?? 1) === f.priority)
     && (!f.statuses.length || f.statuses.includes(d.kind === "parts" ? `stage:${stageOf(d)}` : d.status))
     && (f.flag !== "overdue" || kpOverdue(d) || (d.exec?.overdue || 0) > 0) && (f.flag !== "mine" || d.manager_id === me.id));
+  // D-248: реестр показывается порциями по 50 строк; смена блока, фильтров или порядка — снова с начала
+  const [lim, setLim] = useState(50);
+  const limKey = JSON.stringify([block, f, sort]);
+  useEffect(() => { setLim(50); }, [limKey]);
   const sorted = [...shown].sort((a, b) => {
     const x = sortVal(a, sort.key), y = sortVal(b, sort.key);
     const c = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), "ru", { numeric: true });
@@ -446,7 +450,7 @@ export default function DealsList({ me }: { me: Me }) {
             <thead><tr>{th("number", "Сделка", 120)}{th("client", "Клиент / объект")}<th>Оборудование</th>{allCols && th("machines", "Кол-во", 70)}{th("kp_due", "Срок КП", 120)}{th("priority", "Приоритет", 100)}
               {block === "work" && th("task", "Мне сделать / срок", 190)}{th("status", "Статус")}{allCols && th("manager", "Менеджер")}{allCols && fin && block !== "work" && th("price", "Сумма")}{allCols && <th>Версия</th>}</tr></thead>)}
           <tbody>
-            {grouped(sorted).map((d) => {
+            {grouped(sorted).slice(0, lim).map((d) => {
               const late = kpOverdue(d) || (d.exec?.overdue || 0) > 0;
               const fresh = d.kind === "gsho" && changedSince(d.updated_at, since) ? "dl-fresh" : undefined;
               const rowStyle = { ...(d.parent_number ? { background: "#fafafa" } : {}), ...(late ? { boxShadow: "inset 3px 0 0 var(--accent)" } : {}) };
@@ -471,6 +475,9 @@ export default function DealsList({ me }: { me: Me }) {
             {sorted.length === 0 && <tr><td colSpan={10} className="muted" style={{ padding: 16 }}>{inBlock.length ? "Нет сделок по выбранным фильтрам" : block === "archive" ? "В архиве сделок нет" : f.type === "parts" ? "Заявок на запчасти нет — нажмите «Новая заявка на запчасти»" : "Сделок нет"}</td></tr>}
           </tbody>
         </table>
+        {sorted.length > lim && <div className="dl-more"><span className="muted">Показано {lim} из {sorted.length}</span>
+          <button type="button" className="btn ghost" onClick={() => setLim(lim + 50)}>Показать ещё {Math.min(50, sorted.length - lim)}</button>
+          <button type="button" className="btn ghost" onClick={() => setLim(sorted.length)}>Показать все</button></div>}
       </div>}
       {me.roles.some((r) => r.code === "manager") && !me.roles.some((r) => ["cd", "fd", "gd"].includes(r.code)) && <ColleaguesDeals />}
       </div>

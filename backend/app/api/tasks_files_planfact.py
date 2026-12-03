@@ -125,6 +125,31 @@ def check_overdue(db: Session = Depends(get_db), user: CurrentUser = Depends(req
     return {"notified": n}
 
 
+@router.get("/tasks/stale")
+def stale_tasks_preview(db: Session = Depends(get_db), user: CurrentUser = Depends(require_roles(Role.ADMIN, Role.GD))):
+    """D-248: предпросмотр разовой чистки — открытые этапные задачи, которые уже не соответствуют статусу сделки."""
+    from ..services.deal_service import stale_stage_tasks
+    deal_ids = set(db.scalars(select(Task.deal_id).where(Task.done_at.is_(None))).all())
+    items, by_block = [], {}
+    for deal in db.scalars(select(Deal).where(Deal.id.in_(deal_ids))).all() if deal_ids else []:
+        for t in stale_stage_tasks(db, deal):
+            by_block[t.block] = by_block.get(t.block, 0) + 1
+            items.append({"id": t.id, "deal_id": deal.id, "deal_number": deal.number, "status": STATUS_TITLES.get(deal.status, deal.status.value),
+                          "title": t.title, "block": t.block, "due": t.due.isoformat()})
+    items.sort(key=lambda x: (x["deal_number"], x["due"]))
+    return {"total": len(items), "by_block": by_block, "items": items[:300]}
+
+
+@router.post("/tasks/stale/close")
+def stale_tasks_close(db: Session = Depends(get_db), user: CurrentUser = Depends(require_roles(Role.ADMIN, Role.GD))):
+    """D-248: разовая чистка — закрыть открытые этапные задачи, не соответствующие текущему статусу сделки (с записью в журнал сделки)."""
+    from ..services.deal_service import close_stale_stage_tasks
+    deal_ids = set(db.scalars(select(Task.deal_id).where(Task.done_at.is_(None))).all())
+    n = sum(close_stale_stage_tasks(db, deal, user.id) for deal in (db.scalars(select(Deal).where(Deal.id.in_(deal_ids))).all() if deal_ids else []))
+    db.commit()
+    return {"closed": n}
+
+
 @router.get("/reports/overdue")
 def overdue_report(date_from: Optional[date] = None, date_to: Optional[date] = None, user_id: str = "", db: Session = Depends(get_db),
                    user: CurrentUser = Depends(get_current_user)):

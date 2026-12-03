@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from .. import adapters
 from ..core.config import get_settings
 from ..core.roles import Role
-from ..core.workflow import SlaDefaults, TaskSpec, TransitionResult
+from ..core.workflow import STATUS_TITLES, DealStatus, SlaDefaults, TaskSpec, TransitionResult
 from ..models import Approval, AuditLog, Deal, DealVersion, NotificationLog, Task, User
 from . import settings_service
 from .deal_calc import excel_meta, run_calc
@@ -66,12 +66,48 @@ from . import notification_kinds as _nk  # noqa: E402,F401 — регистри�
 from ..core.clock import today as msk_today
 
 
+# D-248: этапные задачи «живут» только в своих статусах. Когда сделка ушла со статуса, где задача имела смысл
+# (КП уже отправлено, сделка проиграна, визы сброшены), задача закрывается автоматически — иначе копятся «вечные» просрочки.
+# Блоки исполнения (contract, catalog, stage:*, local_option_*, plan_fact и т. п.) не трогаем — у них свой жизненный цикл.
+_S = DealStatus
+STAGE_TASK_STATUSES: dict[str, set] = {
+    "logistics": {_S.LOGISTICS_CALC, _S.SERVICE_CALC, _S.REWORK},
+    "service": {_S.LOGISTICS_CALC, _S.SERVICE_CALC, _S.REWORK},
+    "pricing": {_S.CALC_READY, _S.CD_APPROVAL, _S.REWORK},
+    "visa": {_S.CD_APPROVAL, _S.FD_VISA, _S.GD_VISA},
+    "gd": {_S.CD_APPROVAL, _S.FD_VISA, _S.GD_VISA, _S.REWORK},
+    "kp": {_S.APPROVED},
+    "manager": {_S.DRAFT, _S.REWORK},
+}
+
+
+def stale_stage_tasks(db: Session, deal: Deal, status=None) -> list[Task]:
+    """Открытые этапные задачи сделки, которые при статусе ``status`` (по умолчанию — текущем) уже не нужны."""
+    st = status or deal.status
+    return [t for t in db.scalars(select(Task).where(Task.deal_id == deal.id, Task.done_at.is_(None))).all()
+            if t.block in STAGE_TASK_STATUSES and st not in STAGE_TASK_STATUSES[t.block]]
+
+
+def close_stale_stage_tasks(db: Session, deal: Deal, user_id: str | None, status=None) -> int:
+    tasks = stale_stage_tasks(db, deal, status)
+    now = datetime.now(timezone.utc)
+    for t in tasks:
+        t.done_at = now
+    if tasks:
+        st = (status or deal.status)
+        audit(db, user_id, deal.id, "deal", deal.id, "tasks_autoclosed", {"tasks": [t.title for t in tasks]}, {"status": getattr(st, "value", st)},
+              f"Закрыты задачи прежнего этапа ({len(tasks)}) — сделка перешла в статус «{STATUS_TITLES.get(st, st)}»")
+    return len(tasks)
+
+
 def apply_transition(db: Session, deal: Deal, tr: TransitionResult, user_id: str | None) -> None:
     before = deal.status.value
     if tr.status != deal.status:   # D-101: этап сменился — уведомления прежнего этапа (виза, расчёт готов, доработка) больше не ждут действия
         from .notification_kinds import close_stage_notices
         close_stage_notices(db, deal.id)
     deal.status = tr.status
+    if tr.status.value != before:
+        close_stale_stage_tasks(db, deal, user_id, tr.status)
     audit(db, user_id, deal.id, "deal", deal.id, "status", {"status": before}, {"status": tr.status.value}, tr.audit)
     if deal.approved_version_id:   # «Финансы»: прогноз утверждённого расчёта — по статусу сделки, в той же транзакции (D-126)
         from .finance.sources import sync_calculation
@@ -118,6 +154,16 @@ def notify(db: Session, deal: Deal | None, user_id: str | None, event: str, chan
             dep = db.get(User, user.deputy_id)
             if dep is not None and dep.is_active:
                 notify(db, deal, dep.id, event, channels, f"{text} (за {user.display_name})", link)
+    # D-248: то же самое непрочитанное уведомление уже лежит у человека — второе не шлём ни в один канал (шум без новой информации)
+    did = deal.id if deal else None
+    if user_id and any(isinstance(o, NotificationLog) and o.user_id == user_id and o.channel == "app" and o.event == event and o.text == text
+                       and o.deal_id == did and o.read_at is None for o in db.new):
+        return
+    if user_id and db.scalar(select(NotificationLog.id).where(
+            NotificationLog.user_id == user_id, NotificationLog.channel == "app", NotificationLog.read_at.is_(None),
+            NotificationLog.status != "read", NotificationLog.event == event, NotificationLog.text == text,
+            (NotificationLog.deal_id == deal.id) if deal else NotificationLog.deal_id.is_(None)).limit(1)) is not None:
+        return
     contacts = (user.contacts or {}) if user else {}
     for ch in _channels_of(user):
         row = NotificationLog(deal_id=deal.id if deal else None, user_id=user_id, event=event, channel=ch, text=text, link=link)
