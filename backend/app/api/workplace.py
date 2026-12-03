@@ -80,14 +80,23 @@ def _fmt_money(v: Optional[float]) -> str:
 
 
 def _price(d: Deal) -> Optional[float]:
-    """Действующая цена сделки (D-103): после торгов и редакций КП — итог последней редакции, иначе цена КД."""
+    """Действующая цена сделки (D-103): после торгов и редакций КП — итог последней редакции, иначе цена КД.
+    D-248: на время запроса запоминается (рабочее место ЗГД спрашивало цену одной сделки до пяти раз — 2 300 расчётов)."""
+    from sqlalchemy.orm import object_session
+    sess = object_session(d)
+    memo = sess.info.setdefault("deal_price_memo", {}) if sess is not None else {}
+    key = (d.id, d.updated_at, d.approved_version_id)
+    if key in memo:
+        return memo[key]
     from ..services.deal_calc import actual_offer
     from ..services.execution_service import won_variant
     v = won_variant(d) if d.variants else None
     if v is None or v.price_rub is None:
+        memo[key] = None
         return None
     p = actual_offer(d, v)
-    return float(p["price_rub"]) if p.get("price_rub") is not None else None
+    memo[key] = float(p["price_rub"]) if p.get("price_rub") is not None else None
+    return memo[key]
 
 
 def _deals(db: Session, user: CurrentUser) -> list[Deal]:
@@ -562,25 +571,67 @@ def build(db: Session, user: CurrentUser, executive: bool = False) -> tuple[dict
     return out, ctx
 
 
+# D-248: рабочее место собирается 2–4 с (пульт ЗГД — дольше): готовый ответ хранится до 60 с для сотрудника и его ролей.
+# Любая успешная запись в API (POST/PUT/PATCH/DELETE, middleware в main.py) сбрасывает кэш целиком — данные не отстают
+# от изменений, сделанных через систему; кэш выручает при повторных заходах и обновлениях страницы без изменений. «Обновить» — fresh=1.
+import os as _os
+import sys as _sys
+CACHE_TTL = float(_os.environ.get("WORKPLACE_CACHE_SECONDS") or (0 if "pytest" in _sys.modules else 60))   # в тестах — без кэша
+_cache: dict[tuple, tuple[float, dict]] = {}
+_gen = [0]   # поколение данных: запись, случившаяся во время сборки ответа, не даст сохранить устаревший ответ
+
+
+def _cached(kind: str, user: CurrentUser, fresh: bool, make):
+    import copy
+    import time
+    key = (kind, user.id, tuple(sorted(r.value for r in user.roles)))
+    now = time.monotonic()
+    if CACHE_TTL <= 0:
+        return {**make(), "cached": False}
+    hit = _cache.get(key)
+    if hit and not fresh and hit[0] > now:
+        return {**copy.deepcopy(hit[1]), "cached": True}
+    gen = _gen[0]
+    out = make()
+    if gen != _gen[0]:
+        return {**out, "cached": False}
+    if len(_cache) > 500:   # сотрудников десятки; защита от разрастания
+        _cache.clear()
+    _cache[key] = (now + CACHE_TTL, copy.deepcopy(out))
+    return {**out, "cached": False}
+
+
+def drop_cache(user_id: Optional[str] = None) -> None:
+    if user_id is None:
+        _gen[0] += 1
+    for k in [k for k in _cache if user_id is None or k[1] == user_id]:
+        _cache.pop(k, None)
+
+
 @router.get("/executive")
-def workplace_executive(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+def workplace_executive(fresh: bool = False, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Новый вид «Пульт» рабочего места ЗГД (D-153): прежние данные + блок executive. Только ЗГД."""
     if not user.has(Role.GD):
         raise HTTPException(403, "Пульт — рабочее место заместителя генерального директора")
-    out, ctx = build(db, user, executive=True)
-    out["briefing"] = briefing_block(db, user, ctx)
-    out["tails"] = tails(db, user)
-    db.commit()          # D-155: журнал сигналов (signal_log) обновлён при сборке очереди
-    return out
+
+    def make():
+        out, ctx = build(db, user, executive=True)
+        out["briefing"] = briefing_block(db, user, ctx)
+        out["tails"] = tails(db, user)
+        db.commit()          # D-155: журнал сигналов (signal_log) обновлён при сборке очереди
+        return out
+    return _cached("executive", user, fresh, make)
 
 
 @router.get("")
-def workplace(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    out, ctx = build(db, user)
-    out["briefing"] = briefing_block(db, user, ctx)
-    out["tails"] = tails(db, user)
-    db.commit()          # D-155: журнал сигналов (signal_log) обновлён при сборке очереди
-    return out
+def workplace(fresh: bool = False, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    def make():
+        out, ctx = build(db, user)
+        out["briefing"] = briefing_block(db, user, ctx)
+        out["tails"] = tails(db, user)
+        db.commit()          # D-155: журнал сигналов (signal_log) обновлён при сборке очереди
+        return out
+    return _cached("workplace", user, fresh, make)
 
 
 def tails(db: Session, user: CurrentUser) -> Optional[list[dict]]:
@@ -657,6 +708,7 @@ def save_layout(body: LayoutIn, db: Session = Depends(get_db), user: CurrentUser
     prefs["workplace"] = {"order": [b for b in body.order if b in allowed], "hidden": [b for b in body.hidden if b in allowed and b not in required], "v": LAYOUT_VERSION}
     u.prefs = prefs
     db.commit()
+    drop_cache(user.id)   # D-248: раскладка изменилась — без кэша
     return prefs["workplace"]
 
 
@@ -677,6 +729,7 @@ def save_role_blocks(body: RoleBlocksIn, db: Session = Depends(get_db), user: Cu
     settings_service.set_value(db, "workplace_blocks", cur, user.id, comment=f"роль {body.role}")
     audit(db, user.id, None, "settings", "workplace_blocks", "update", after=cur)
     db.commit()
+    drop_cache()   # D-248: раскладка изменилась — без кэша
     return cur
 
 

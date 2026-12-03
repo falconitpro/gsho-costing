@@ -83,6 +83,9 @@ async def security_headers_and_upload_limit(request: Request, call_next):
     from .services.security_events import request_id
     rid = request_id(request)       # один ID на запрос: в журнале безопасности и в ответе (для «Сообщить в поддержку»)
     response = await call_next(request)
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and response.status_code < 400 and request.url.path.startswith("/api/"):
+        from .api.workplace import drop_cache
+        drop_cache()   # D-248: данные изменились — рабочее место пересобирается при следующем заходе
     response.headers.setdefault("X-Request-ID", rid)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")

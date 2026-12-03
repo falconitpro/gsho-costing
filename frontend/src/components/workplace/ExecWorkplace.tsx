@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { api } from "../../api";
+import { api, workplaceUrl } from "../../api";
 import type { Me } from "../../types";
 import SecurityModal from "../SecurityModal";
 import AssignmentDialog, { type AsgPrefill } from "./AssignmentDialog";
@@ -65,7 +65,7 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
   const [dirs, setDirs] = useState(false);
   const [hist, setHist] = useState<SigHist[] | null>(null);
   const [opened, setOpened] = useState<Record<string, boolean>>({});
-  const load = () => api.get<Data>("/api/workplace/executive").then(setD).catch((e: Error) => setErr(String(e?.message || e)));
+  const load = (fresh = false) => api.get<Data>(workplaceUrl("/api/workplace/executive", fresh)).then(setD).catch((e: Error) => setErr(String(e?.message || e)));
   useEffect(() => { load(); }, [me.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (tab === "analytics" && funnel === null) api.get<{ funnel?: { code: string; title: string; count: number }[] }>("/api/workplace").then((r) => setFunnel(r.funnel || [])).catch(() => setFunnel([])); }, [tab, funnel]);
   useEffect(() => { if (tab === "ops" && hist === null) api.get<{ items: SigHist[] }>("/api/management/signals/history").then((r) => setHist(r.items)).catch(() => setHist([])); }, [tab, hist]);
@@ -120,7 +120,7 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
     <header className="wp-exec-head">
       <div>
         <h1>{d.user.greeting}, {d.user.first_name || d.user.name}</h1>
-        <div className="muted">{d.user.role_title} · {d.date.text} · период показателей: {x.meta.period}{<> · <span className="wp-exec-upd">обновлено {hhmm(x.meta.generated_at)} МСК</span></>}</div>
+        <div className="muted">{d.user.role_title} · {d.date.text} · период показателей: {x.meta.period}{<> · <span className="wp-exec-upd">обновлено {hhmm(x.meta.generated_at)} МСК</span> · <button type="button" className="wp-exec-refresh" onClick={() => load(true)} title="Пересчитать показатели сейчас">обновить</button></>}</div>
       </div>
       <div className="wp-exec-head-act">
         <div className="wp-exec-switch" role="group" aria-label="Вид рабочего места">
@@ -156,8 +156,8 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
         {dr?.footer && <p className="muted wp-exec-note">Справочно: {dr.footer}. Курс — последний опубликованный ЦБ РФ не позже сегодняшней даты.</p>}
         <div className="asg-actions"><Link className="btn ghost" to={drill.url}>Открыть реестр →</Link></div>
       </SecurityModal>); })()}
-    {asg && <AssignmentDialog prefill={asg} onClose={() => setAsg(null)} onDone={() => { setAsg(null); load(); }} />}
-    {dirs && <DirectionsDialog onClose={() => setDirs(false)} onSaved={() => { setDirs(false); load(); }} />}
+    {asg && <AssignmentDialog prefill={asg} onClose={() => setAsg(null)} onDone={() => { setAsg(null); load(true); }} />}
+    {dirs && <DirectionsDialog onClose={() => setDirs(false)} onSaved={() => { setDirs(false); load(true); }} />}
   </>);
 
   if (tab === "ops") {

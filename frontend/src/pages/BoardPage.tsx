@@ -14,6 +14,8 @@ export default function BoardPage() {
   const [cols, setCols] = useState<Record<string, Col>>({});
   const [err, setErr] = useState("");
   const [stage, setStage] = useState("");
+  const [lim, setLim] = useState<Record<string, number>>({});   // D-248: по 20 карточек в колонке, «Показать ещё»
+  const limOf = (k: string) => lim[k] || 20;
   // прямой адрес /board у роли без доступа: вместо необработанной ошибки — пояснение и переход к реестру (права не меняются)
   const [prevStage] = useState(() => readSeen<Record<string, string>>("board") || {});   // D-225: этап сделки при прошлом визите
   useEffect(() => { api.get<Record<string, Col>>("/api/board").then((c) => {
@@ -67,7 +69,7 @@ export default function BoardPage() {
           <div className={"col" + (k === cur ? " cur" : "")} key={k} style={colStyle(k)}>
             <h3>{cols[k].title} {<span className="board-n">{cols[k].deals.length}</span>}</h3>
             {cols[k].deals.length === 0 && <div className="board-empty">Сделок нет</div>}
-            {cols[k].deals.map((d) => (
+            {cols[k].deals.slice(0, limOf(k)).map((d) => (
               <div key={d.id} className={"deal" + (d.overdue ? " overdue" : "") + (prevStage[d.id] && prevStage[d.id] !== k ? " moved" : "")}>
                 {prevStage[d.id] && prevStage[d.id] !== k && cols[prevStage[d.id]] && <div className="board-moved">перешла с этапа «{cols[prevStage[d.id]].title}»</div>}
                 <Link to={d.url || `/deals/${d.id}`}><b>{d.number}</b></Link> {(d.priority !== "normal") && <span className={"badge" + (d.priority !== "normal" ? " warn" : "")}>{lbl(PRIORITY, d.priority)}</span>}
@@ -79,6 +81,7 @@ export default function BoardPage() {
                 {d.tasks.length > 2 && <Link className="board-more" to={d.url || `/deals/${d.id}`}>ещё {d.tasks.length - 2} {d.tasks.length - 2 === 1 ? "задача" : d.tasks.length - 2 < 5 ? "задачи" : "задач"} →</Link>}
               </div>
             ))}
+            {cols[k].deals.length > limOf(k) && <button type="button" className="btn ghost board-showmore" onClick={() => setLim({ ...lim, [k]: limOf(k) + 20 })}>Показать ещё {Math.min(20, cols[k].deals.length - limOf(k))} из {cols[k].deals.length - limOf(k)}</button>}
           </div>
         ))}
       </div>

@@ -4,7 +4,7 @@ import BriefingBlock, { type Briefing } from "../components/BriefingBlock";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ActionMenu, Crumbs, EntryGrid, useQueryParam, type Entry } from "../components/Levels";
-import { api } from "../api";
+import { api, workplaceUrl } from "../api";
 import type { Me } from "../types";
 import { askConfirm } from "../components/Dialogs";
 import { LATEST, NEWS, markNewsSeen, seenNews } from "../whatsNew";
@@ -116,7 +116,7 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
   const level: "entries" | "group" | "all" = w === "all" ? "all" : group ? "group" : "entries";
   const [d, setD] = useState<Data | null>(null);
   const [err, setErr] = useState("");
-  const load = () => api.get<Data>("/api/workplace").then(setD).catch((e) => setErr((e as Error).message));
+  const load = (fresh = false) => api.get<Data>(workplaceUrl("/api/workplace", fresh)).then(setD).catch((e) => setErr((e as Error).message));
   useEffect(() => { load(); }, []);
   const visibleAll = useMemo(() => d ? d.layout.order.filter((b) => !d.layout.hidden.includes(b)) : [], [d]);
   // второй уровень показывает только блоки выбранного направления (в пользовательском порядке)
@@ -140,9 +140,9 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
     el.scrollIntoView({ behavior: "smooth", block: "start" }); el.classList.add("wp-flash"); setTimeout(() => el.classList.remove("wp-flash"), 1600);
   }, [d, level, loc.hash, cols]);
   if (!d) return err ? <ErrorState hint={err} onRetry={() => { setErr(""); load(); }} /> : <Loading text="Загрузка рабочего места…" />;
-  const done = (t: TaskRow) => api.post(`/api/tasks/${t.id}/done`, { comment: "с рабочего места" }).then(load).catch((e) => setErr((e as Error).message));
+  const done = (t: TaskRow) => api.post(`/api/tasks/${t.id}/done`, { comment: "с рабочего места" }).then(() => load(true)).catch((e) => setErr((e as Error).message));
 
-  const closeTask = async (id: string, title: string) => { if ((await askConfirm(`Закрыть задачу «${title}»?`))) api.post(`/api/tasks/${id}/done`, { comment: "с рабочего места" }).then(load).catch((e) => setErr((e as Error).message)); };
+  const closeTask = async (id: string, title: string) => { if ((await askConfirm(`Закрыть задачу «${title}»?`))) api.post(`/api/tasks/${id}/done`, { comment: "с рабочего места" }).then(() => load(true)).catch((e) => setErr((e as Error).message)); };
   const block = (code: string) => {
     switch (code) {
       case "todo": { const list = d.todo || []; const [top, ...rest] = list; const shown = rest.slice(0, 11); return (
@@ -475,13 +475,13 @@ export function WorkplaceSettings() {
   const [d, setD] = useState<Data | null>(null);
   const [saved, setSaved] = useState("");
   const [err, setErr] = useState("");
-  const load = () => api.get<Data>("/api/workplace").then(setD).catch((e) => setErr((e as Error).message));
+  const load = (fresh = false) => api.get<Data>(workplaceUrl("/api/workplace", fresh)).then(setD).catch((e) => setErr((e as Error).message));
   useEffect(() => { load(); }, []);
   if (!d) return err ? <ErrorState hint={err} onRetry={() => { setErr(""); load(); }} /> : <Loading />;
   return (
     <>
       {saved && <div className="alert ok">{saved}</div>}
-      <Setup key={d.layout.order.join(",") + d.layout.hidden.join(",")} d={d} onSaved={() => { setSaved("Раскладка главной страницы сохранена"); load(); }} />
+      <Setup key={d.layout.order.join(",") + d.layout.hidden.join(",")} d={d} onSaved={() => { setSaved("Раскладка главной страницы сохранена"); load(true); }} />
     </>);
 }
 
