@@ -30,7 +30,7 @@ export default function NotificationCenter() {
   const [kind, setKind] = useState<Kind>("action");
   const [err, setErr] = useState("");
   const [wide, setWide] = useState<Record<string, boolean>>({});   // D-248: развёрнутые группы по сделке
-  const [digest, setDigest] = useState<{ digest: boolean; digest_hour: number; email: string } | null>(null);
+  const [digest, setDigest] = useState<{ digest: boolean; digest_hour: number; digest_time?: string; email: string } | null>(null);
   const nav = useNavigate();
   const box = useRef<HTMLDivElement>(null);
   const poll = () => api.bg<Counts>("/api/notifications/unread-count").then(setC).catch(() => undefined);
@@ -120,7 +120,7 @@ export default function NotificationCenter() {
           {digest && (
             <label className="nc-digest">
               <input type="checkbox" checked={digest.digest} onChange={(e) => toggleDigest(e.target.checked)} />
-              <span>Сводка на почту каждый день в {digest.digest_hour}:00 МСК — что ждёт действия, срочное первым{digest.email ? ` (${digest.email})` : ""}</span>
+              <span>Утренняя сводка на почту в {digest.digest_time || `${digest.digest_hour}:00`} МСК — что ждёт действия, срочное первым{digest.email ? ` (${digest.email})` : ""}</span>
             </label>
           )}
         </div>)}
