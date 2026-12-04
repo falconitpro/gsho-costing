@@ -235,7 +235,7 @@ async def import_preview(account_id: str = Form(...), file: UploadFile = File(..
         raise HTTPException(422, "Сопоставление колонок — JSON")
     b = imp.preview(db, user, _account(db, account_id, user), file.filename or "", await file.read(), m)
     _commit(db)
-    return imp.dto(b)
+    return imp.dto(b, db)
 
 
 class ImportConfirmIn(BaseModel):
@@ -254,7 +254,7 @@ def _import(db: Session, iid: str, user: Optional[CurrentUser] = None):
 def import_get(iid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     access.require_edit(user)
     from ..services.finance import imports as imp
-    return imp.dto(_import(db, iid, user))
+    return imp.dto(_import(db, iid, user), db)
 
 
 @router.post("/imports/{iid}/confirm")
@@ -264,7 +264,7 @@ def import_confirm(iid: str, body: ImportConfirmIn, idem: Optional[str] = Header
     from ..services.finance import imports as imp
     b = imp.confirm(db, user, _import(db, iid, user), body.rows, _key(idem))
     _commit(db)
-    return imp.dto(b)
+    return imp.dto(b, db)
 
 
 # ------------------------------------------------------------------ конвертация валют
@@ -465,7 +465,16 @@ def _tx_out(db: Session, vis: access.Visibility, tx: FinanceTransaction) -> dict
     shown = [x for x in allocs if obs.get(x.obligation_id) and vis.obligation(obs[x.obligation_id])]
     out["allocations"] = [txs.alloc_dto(x, ob=obs[x.obligation_id]) for x in shown]
     out["hidden_allocations"] = len(allocs) - len(shown)
+    _with_counterparty(db, [out])
     return out
+
+
+def _with_counterparty(db: Session, items: list[dict]) -> None:
+    """D-262: карточка контрагента по ИНН операции (клиент или поставщик); нет в справочнике — None."""
+    from ..services.finance import counterparties as cps
+    idx = cps.index(db, (x.get("counterparty_inn") or "" for x in items))
+    for x in items:
+        x["counterparty"] = cps.pick(idx.get(x.get("counterparty_inn") or ""), x.get("direction") or "")
 
 
 @router.get("/transactions")
@@ -496,12 +505,13 @@ def transactions_list(account_id: Optional[str] = None, status: Optional[str] = 
         rows = [t for t in rows if vis.transaction(t)]   # D-246: только операции по счетам китайской компании
     if search.strip():
         q = search.strip().lower()
-        rows = [t for t in rows if q in " ".join([t.counterparty_name, t.purpose, t.external_ref, t.note]).lower()]
+        rows = [t for t in rows if q in " ".join([t.counterparty_name, t.counterparty_inn or "", t.purpose, t.external_ref, t.note]).lower()]
     used = txs.allocated(db, [t.id for t in rows])
     titles = {a.id: a.title for a in db.scalars(select(FinanceAccount)).all()}
     from ..services.finance.fx import leg_ids
     legs = leg_ids(db, [t.id for t in rows])
     items = [txs.tx_dto(t, used[t.id], titles.get(t.account_id or "", ""), t.id in legs) for t in rows]
+    _with_counterparty(db, items)
     if unallocated:
         items = [x for x in items if Decimal(x["unallocated"]) > 0]
     return {"total": len(items), "limit": limit, "offset": offset, "items": items[offset:offset + limit], "can_edit": access.can_edit(user)}

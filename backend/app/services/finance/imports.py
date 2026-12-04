@@ -31,9 +31,9 @@ from ..deal_service import audit
 from .money import dec, s
 
 MSK = ZoneInfo("Europe/Moscow")
-FIELDS = ("date", "amount", "inflow", "outflow", "direction", "counterparty", "purpose", "external_ref", "currency")
+FIELDS = ("date", "amount", "inflow", "outflow", "direction", "counterparty", "counterparty_inn", "purpose", "external_ref", "currency")
 FIELD_TITLES = {"date": "Дата операции", "amount": "Сумма (± или с направлением)", "inflow": "Поступление / Кредит", "outflow": "Списание / Дебет",
-                "direction": "Направление (приход/расход)", "counterparty": "Контрагент", "purpose": "Назначение платежа",
+                "direction": "Направление (приход/расход)", "counterparty": "Контрагент", "counterparty_inn": "ИНН контрагента", "purpose": "Назначение платежа",
                 "external_ref": "Номер документа / ID операции банка", "currency": "Валюта"}
 HEADERS = {   # распознавание по подстроке заголовка (нижний регистр); порядок важен — более конкретные раньше
     "inflow": ("сумма по кредиту", "сумма кредит", "оборот по кредиту", "обороты по кредиту", "кредит сумма", "поступлени", "приход", "зачислен",
@@ -43,6 +43,7 @@ HEADERS = {   # распознавание по подстроке заголо�
     "date": ("дата операции", "дата проводки", "дата", "date"),
     "amount": ("сумма", "amount"),
     "direction": ("направлен", "тип операции", "вид операции"),
+    "counterparty_inn": ("инн контрагента", "инн плательщика", "инн получателя", "инн корреспондента", "инн"),   # D-262: раньше «контрагента»
     "counterparty": ("контрагент", "плательщик / получатель", "плательщик/получатель", "наименование корреспондента", "плательщик", "получатель",
                      "корреспондент", "counterparty", "对方户名", "对方名称"),
     "purpose": ("назначени", "описание", "комментар", "purpose", "description"),
@@ -177,9 +178,10 @@ def detect_mapping(headers: list[str]) -> dict[str, int]:
     low = [h.strip().lower() for h in headers]
     used: set[int] = set()
     out: dict[str, int] = {}
-    for field in ("inflow", "outflow", "date", "amount", "direction", "currency", "counterparty", "purpose", "external_ref"):
+    for field in ("inflow", "outflow", "date", "amount", "direction", "currency", "counterparty_inn", "counterparty", "purpose", "external_ref"):
         for kw in HEADERS[field]:
-            idx = next((i for i, h in enumerate(low) if i not in used and kw in h and not (field == "date" and "валют" in h)), None)
+            idx = next((i for i, h in enumerate(low) if i not in used and kw in h and not (field == "date" and "валют" in h)
+                        and not (field == "counterparty_inn" and not h.startswith("инн"))), None)   # «Наименование / ИНН» — это контрагент
             if idx is not None:
                 out[field] = idx
                 used.add(idx)
@@ -278,17 +280,21 @@ def _table_rows(table: list[list[str]], mapping: Optional[dict], account: Financ
         if amount is None or amount <= 0:
             errs.append("сумма не распознана или равна нулю")
         cp = cell("counterparty")
+        inn_raw = ""
         if not cp and direction and acc_debit is not None and acc_credit is not None:
             other = acc_debit if direction == "in" else acc_credit
             raw = str(row[other]) if other < len(row) else ""
             parts = [x.strip() for x in re.split(r"[\n\r]+", raw) if x.strip()]
             cp = " ".join(x for x in parts if not re.fullmatch(r"[\d\s]{9,25}", x))[:255] or raw.strip()[:255]
+            inn_raw = next((x for x in parts if re.fullmatch(r"\d{10}|\d{12}", x)), "")   # D-262: ИНН строкой в колонке счёта
         out.append({"n": n, "booked_on": d.isoformat() if d else "", "direction": direction or "", "amount": amount, "counterparty": cp[:255],
+                    "counterparty_inn": cell("counterparty_inn") or inn_raw,
                     "purpose": cell("purpose")[:1000], "external_ref": cell("external_ref")[:128], "currency": cell("currency").upper(), "errors": errs})
     return out, {"header_row": hdr, "columns": cols, "headers": headers, "format": "таблица"}
 
 
 def preview(db: Session, user, account: FinanceAccount, file_name: str, content: bytes, mapping: Optional[dict] = None) -> FinanceImportBatch:
+    from . import counterparties as cps
     from . import statement_formats as sf
     if account.status != "active":
         raise HTTPException(409, "Счёт в архиве")
@@ -320,7 +326,8 @@ def preview(db: Session, user, account: FinanceAccount, file_name: str, content:
             errs.append(f"валюта строки {cur} ≠ валюта счёта {account.currency}")
         ref = (x.get("external_ref") or "")[:128]
         r = {"n": n, "booked_on": x["booked_on"], "direction": x["direction"] or "", "amount": s(amount) if amount else "",
-             "counterparty": (x.get("counterparty") or "")[:255], "purpose": (x.get("purpose") or "")[:1000], "external_ref": ref, "currency": account.currency, "errors": errs}
+             "counterparty": (x.get("counterparty") or "")[:255], "counterparty_inn": cps.inn_of(x.get("counterparty_inn") or "", x.get("counterparty") or ""),
+             "purpose": (x.get("purpose") or "")[:1000], "external_ref": ref, "currency": account.currency, "errors": errs}
         status = "error" if errs else "valid"
         if status == "valid":
             if ref and ref in seen_refs:
@@ -382,8 +389,8 @@ def confirm(db: Session, user, b: FinanceImportBatch, rows: Optional[list[int]],
             continue
         booked = datetime.combine(date.fromisoformat(r["booked_on"]), time(12, 0), tzinfo=MSK)
         tx = FinanceTransaction(account_id=a.id, direction=r["direction"], amount=Decimal(r["amount"]), currency=a.currency, booked_at=booked,
-                                value_date=date.fromisoformat(r["booked_on"]), counterparty_name=r["counterparty"], purpose=r["purpose"], external_ref=r["external_ref"],
-                                import_batch_id=b.id, status="posted", origin_type="bank_import", origin_id=f"{b.id}:{r['n']}", idempotency_key=ik,
+                                value_date=date.fromisoformat(r["booked_on"]), counterparty_name=r["counterparty"], counterparty_inn=r.get("counterparty_inn") or "", purpose=r["purpose"],
+                                external_ref=r["external_ref"], import_batch_id=b.id, status="posted", origin_type="bank_import", origin_id=f"{b.id}:{r['n']}", idempotency_key=ik,
                                 created_by=user.id, posted_by=user.id, posted_at=now)
         db.add(tx)
         db.flush()
@@ -394,10 +401,16 @@ def confirm(db: Session, user, b: FinanceImportBatch, rows: Optional[list[int]],
     return b
 
 
-def dto(b: FinanceImportBatch) -> dict:
+def dto(b: FinanceImportBatch, db: Optional[Session] = None) -> dict:
+    rows = [{k: v for k, v in r.items() if k != "key"} for r in b.rows]
+    if db is not None:   # D-262: контрагент по ИНН — клиент или поставщик из справочника; нет в справочнике — предложение завести
+        from . import counterparties as cps
+        idx = cps.index(db, (r.get("counterparty_inn") or "" for r in rows))
+        for r in rows:
+            r["cp_match"] = cps.pick(idx.get(r.get("counterparty_inn") or ""), r.get("direction") or "")
     return {"id": b.id, "account_id": b.account_id, "file_name": b.file_name, "file_sha256": b.file_sha256, "mapping": b.mapping, "status": b.status,
             "rows_total": b.rows_total, "rows_valid": b.rows_valid, "rows_duplicates": b.rows_duplicates, "rows_errors": b.rows_errors,
-            "rows": [{k: v for k, v in r.items() if k != "key"} for r in b.rows], "result": b.result, "fields": FIELD_TITLES,
+            "rows": rows, "result": b.result, "fields": FIELD_TITLES,
             "totals": _totals(b.rows), "confirmed_at": b.confirmed_at.isoformat() if b.confirmed_at else None}
 
 

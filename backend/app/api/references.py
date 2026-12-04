@@ -207,7 +207,7 @@ def clients(q: str = "", stats: bool = False, include_archived: bool = False, db
 
 
 @router.post("/clients", status_code=201)
-def create_client(body: ClientIn, db: Session = Depends(get_db), user: CurrentUser = Depends(require_roles(Role.MANAGER, Role.CD, Role.GD, Role.ADMIN))):
+def create_client(body: ClientIn, db: Session = Depends(get_db), user: CurrentUser = Depends(require_roles(Role.MANAGER, Role.CD, Role.GD, Role.FD, Role.ADMIN))):
     from datetime import date, datetime, timezone
     from ..adapters.company_registry import inn_valid
     if not inn_valid(body.inn):
@@ -409,7 +409,7 @@ def restore_client(client_id: str, db: Session = Depends(get_db), user: CurrentU
 
 
 @router.post("/clients/{client_id}/refresh-registry")
-def client_refresh_registry(client_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(require_roles(Role.MANAGER, Role.CD, Role.GD, Role.ADMIN))):
+def client_refresh_registry(client_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(require_roles(Role.MANAGER, Role.CD, Role.GD, Role.FD, Role.ADMIN))):
     """Обновить реквизиты клиента из реестра (наименование, КПП, ОГРН, адрес, руководитель, статус)."""
     from datetime import date, datetime, timezone
     c = db.get(Client, client_id)

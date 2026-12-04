@@ -2981,3 +2981,16 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .fi-only { display: flex; gap: 6px; align-items: center; margin: 8px 0; font-size: 13px; }
 .fi-tbl tr.fi-bad td { background: var(--bad-bg); }
 .fi-err { color: var(--bad); font-size: 12px; }
+
+/* D-262: контрагент банковской операции по ИНН */
+.sc-cell { margin-top: 4px; font-size: 12px; }
+.sc-match .sc-kind { display: inline-block; padding: 0 6px; border-radius: 8px; background: var(--ok-bg); color: var(--ok); font-size: 11px; }
+.sc-inn { margin-right: 6px; }
+.btn.sc-add { padding: 1px 8px; font-size: 12px; }
+.sc-form { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; padding: 8px 10px; border: 1px dashed var(--line); border-radius: 8px; max-width: 460px; background: var(--card-bg, #fff); }
+.sc-form label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.sc-form .sc-kinds { display: flex; gap: 14px; }
+.sc-form .sc-kinds label { flex-direction: row; align-items: center; gap: 4px; }
+.sc-acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.sc-hint, .sc-note { font-size: 12px; }
+.sc-note { margin: 6px 0; }

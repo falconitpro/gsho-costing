@@ -85,6 +85,8 @@ export default function FactoriesPage({ me, embedded = false }: { me: Me; embedd
   const [view, setView] = useState<"all" | "active" | "won" | "none">("all");
   const [sort, setSort] = useState<{ k: string; d: 1 | -1 }>({ k: "last", d: -1 });
   useEffect(() => { load(); api.get<Record<string, string>>("/api/refs/factories/contact-roles").then(setRoles); }, []);
+  // D-262: ссылка на карточку поставщика (?factory=…) — например, из банковской операции
+  useEffect(() => { const fid = new URLSearchParams(window.location.search).get("factory"); if (fid) open(fid).catch(() => setMsg("Поставщик не найден")); }, []);
   async function open(id: string) {
     setConfirmDel(false);
     const f = await api.get<Factory>(`/api/refs/factories/${id}`);
