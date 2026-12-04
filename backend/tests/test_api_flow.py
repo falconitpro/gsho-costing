@@ -672,6 +672,8 @@ def test_catalog_add_clients_by_inn_factories_settings(client, tmp_path, monkeyp
     assert client.get("/api/refs/clients/lookup?inn=7707083890", headers=H(MGR)).status_code == 422
     from app.adapters.company_registry import CompanyRegistry   # D-265: режим auto без ключа ходит в сервис ФНС — в тесте источник «не подключён»
     monkeypatch.setattr("app.adapters.company_registry", lambda s=None: CompanyRegistry())
+    from app.api.references import _REG_CACHE
+    _REG_CACHE.clear()   # ответы реестра кэшируются на 10 минут — в тесте источник «не подключён» с чистого листа
     assert client.get("/api/refs/clients/lookup?inn=7707083893", headers=H(MGR)).status_code in (503, 502)
     assert client.post("/api/refs/clients", headers=H(MGR), json={"name": "Тест", "inn": "7707083890"}).status_code == 422
     cl = _ok(client.post("/api/refs/clients", headers=H(MGR), json={"name": "ПАО СБЕРБАНК", "inn": "7707083893", "kpp": "773601001", "ogrn": "1027700132195",

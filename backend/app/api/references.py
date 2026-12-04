@@ -39,15 +39,36 @@ class ClientIn(BaseModel):
     registry: dict = Field(default_factory=dict)
 
 
+_REG_CACHE: dict[tuple, tuple[float, list]] = {}
+
+
+def cached_find(reg, inn: str) -> list:
+    """Ответ реестра по ИНН — 10 минут в памяти процесса: повторное открытие формы и «Заполнить по ИНН» не ходят наружу заново."""
+    import time
+    key = (type(reg), getattr(reg, "name", ""), inn)   # смена источника (DaData ↔ ФНС) не отдаёт чужой ответ
+    hit = _REG_CACHE.get(key)
+    if hit and time.monotonic() - hit[0] < 600:
+        return hit[1]
+    found = reg.find_by_inn(inn)
+    if found:
+        if len(_REG_CACHE) > 2000:
+            _REG_CACHE.clear()
+        _REG_CACHE[key] = (time.monotonic(), found)
+    return found
+
+
 def _registry_lookup(db: Session, inn: str, user: CurrentUser) -> list[dict]:
     """Реквизиты по ИНН из внешнего источника; каждый вызов — в журнал интеграций."""
     from .. import adapters
     from ..adapters.company_registry import RegistryNotConfigured, RegistryUnavailable
     from ..models import IntegrationLog
     reg = None
+    # Внешний запрос может идти секунды: соединение с базой на это время возвращается в пул (иначе десяток одновременных
+    # запросов по ИНН занимает все соединения и сайт перестаёт отвечать — инцидент 04.12.2026)
+    db.commit()
     try:
         reg = adapters.company_registry()
-        found = [c.as_dict() for c in reg.find_by_inn(inn)]
+        found = [c.as_dict() for c in cached_find(reg, inn)]
         db.add(IntegrationLog(system="registry", operation="find_by_inn", ok=True, details={"provider": reg.name, "inn": inn, "found": len(found)}))
         db.commit()
         return found
