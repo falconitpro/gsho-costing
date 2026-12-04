@@ -3056,7 +3056,6 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .bs-warn { color: var(--warn); }
 .bs-bad { color: var(--bad); font-size: 12px; }
 
-<<<<<<< Updated upstream
 /* D-271: договор в сервисе — блок наряда, сроки реакции, сервисные условия договора */
 .sc-box { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
 .sc-box.sc-need { border-color: var(--bad); }
@@ -3066,7 +3065,6 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .sc-warn { color: var(--bad); font-size: 13px; }
 .sc-dl { display: inline-flex; gap: 4px; flex-wrap: wrap; margin: 4px 0; }
 .sc-terms { margin-top: 12px; display: grid; gap: 6px; }
-=======
 /* «Финансы → Обзор»: ближайшие и просроченные платежи — таблица по ширине карточки, суммы не обрезаются */
 .fin-mini { overflow-x: auto; }
 .fin-mini table { width: 100%; table-layout: auto; }
@@ -3074,4 +3072,3 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .fin-mini td.num, .fin-mini th.num { white-space: nowrap; overflow-wrap: normal; }
 /* вкладки на компьютере переносятся на вторую строку вместо полосы прокрутки */
 @media (min-width: 901px) { .tabs:not(.tabs-compact) { flex-wrap: wrap; overflow-x: visible; } }
->>>>>>> Stashed changes
