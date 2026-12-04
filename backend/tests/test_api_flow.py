@@ -628,7 +628,7 @@ def test_access_levels_admin(client):
     assert client.get("/api/admin/access/history", headers=H(CD)).status_code == 403
 
 
-def test_catalog_add_clients_by_inn_factories_settings(client, tmp_path):
+def test_catalog_add_clients_by_inn_factories_settings(client, tmp_path, monkeypatch):
     """Каталог: добавление вручную/из RFQ/списком (менеджер → на подтверждение, КД — сразу); клиент по ИНН; справочник заводов;
     описание настроек; разделы и подсветка несовпадения в таблице технических характеристик."""
     import json
@@ -670,6 +670,8 @@ def test_catalog_add_clients_by_inn_factories_settings(client, tmp_path):
     assert len(ap["added"]) == 2 and all(a["status"] == "pending" for a in ap["added"])
     # --- клиент по ИНН: неверный ИНН 422; источник без ключа — 503 (понятная ошибка); создание с реквизитами
     assert client.get("/api/refs/clients/lookup?inn=7707083890", headers=H(MGR)).status_code == 422
+    from app.adapters.company_registry import CompanyRegistry   # D-265: режим auto без ключа ходит в сервис ФНС — в тесте источник «не подключён»
+    monkeypatch.setattr("app.adapters.company_registry", lambda s=None: CompanyRegistry())
     assert client.get("/api/refs/clients/lookup?inn=7707083893", headers=H(MGR)).status_code in (503, 502)
     assert client.post("/api/refs/clients", headers=H(MGR), json={"name": "Тест", "inn": "7707083890"}).status_code == 422
     cl = _ok(client.post("/api/refs/clients", headers=H(MGR), json={"name": "ПАО СБЕРБАНК", "inn": "7707083893", "kpp": "773601001", "ogrn": "1027700132195",
