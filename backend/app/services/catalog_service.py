@@ -267,6 +267,7 @@ def tree(db: Session, include_pending: bool = False) -> list[dict]:
             tname = (types[m.machine_type_id].name if m.machine_type_id in types else m.machine_type) or "—"
             by_type.setdefault(tname, {"machine_type": tname, "machine_type_id": m.machine_type_id, "models": []})["models"].append({
                 "id": m.id, "model": m.model, "trademark": m.trademark or default_trademark(f), "brand_name": m.brand_name, "status": m.status,
+                "image_url": main_image_url(m),
                 "executions": [{"id": e.id, "name": e.name, "brand_name": e.brand_name, "status": e.status, "params": len(e.tech_params or []),
                                 "images": len(e.images or []), "source_deal_id": e.source_deal_id} for e in execs.get(m.id, [])]})
         if by_type:
@@ -405,6 +406,12 @@ def _stats(vals: list[float]) -> dict:
     return {"n": len(vals), "min": round(min(vals), 2), "max": round(max(vals), 2), "avg": round(sum(vals) / len(vals), 2)}
 
 
+def main_image_url(m: Optional[EquipmentModel]) -> str:
+    """D-264: адрес основной картинки машины (с меткой версии — после замены браузер берёт новую)."""
+    img = (m.main_image or {}) if m is not None else {}
+    return f"/api/catalog/models/{m.id}/main-image?v={(img.get('at') or '')[:19].replace(':', '')}" if img.get("path") else ""
+
+
 def model_card(db: Session, model: EquipmentModel, with_prices: bool) -> dict:
     from ..models import Attachment, ClientPriceHistory, FactoryPriceHistory, FxRate
     factory = db.get(Factory, model.factory_id)
@@ -416,6 +423,7 @@ def model_card(db: Session, model: EquipmentModel, with_prices: bool) -> dict:
         "id": model.id, "model": model.model, "trademark": model.trademark or default_trademark(factory), "brand_name": model.brand_name,
         "machine_type": model.machine_type, "status": model.status, "factory_id": model.factory_id, "factory": factory.name if factory else "",
         "trademark_saved": model.trademark or "", "manually_checked": model.approved_by is not None,
+        "main_image_url": main_image_url(model), "main_image_name": (model.main_image or {}).get("name", ""),
         "logistics_params": model.logistics_params or {}, "maintenance_regulations": model.maintenance_regulations or [],
         "default_hours_per_month": model.default_hours_per_month,
         "acceptance_checklist": model.acceptance_checklist or [],

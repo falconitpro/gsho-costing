@@ -27,7 +27,7 @@ type Analytics = {
   client: { kp: number; deals: number; won: number; lost: number; open: number; win_rate_pct: number | null; price_rub: Stats; won_price_rub: Stats; lost_price_rub: Stats; qty_won: number; last: string | null };
   price_ratio?: { factory_rub: number; rate: number; currency: string; client_avg_rub: number; ratio: number | null };
 };
-type Card = { id: string; model: string; trademark: string; trademark_saved?: string; manually_checked?: boolean; brand_name: string; machine_type: string; status: string; factory: string;
+type Card = { id: string; main_image_url?: string; main_image_name?: string; model: string; trademark: string; trademark_saved?: string; manually_checked?: boolean; brand_name: string; machine_type: string; status: string; factory: string;
   logistics_params: Record<string, { name?: string; value?: unknown; unit?: string }>; maintenance_regulations: { name: string; interval_hours: number; operations?: { name: string; hours: number }[] }[];
   default_hours_per_month?: number | null; acceptance_checklist?: { group: string; item: string }[]; hs?: { code: string; description?: string; duty_pct?: number | null; vat_pct?: number | null; on?: string; deal?: string } | null; executions: Exec[]; with_prices: boolean; factory_prices?: FPrice[]; client_prices?: CPrice[]; analytics?: Analytics };
 
@@ -46,6 +46,27 @@ function Spark({ pts }: { pts: { on: string; v: number }[] }) {
       <polyline fill="none" stroke="var(--accent)" strokeWidth={2} points={pts.map((p) => `${X(new Date(p.on).getTime())},${Y(p.v)}`).join(" ")} />
       {pts.map((p, i) => <circle key={i} cx={X(new Date(p.on).getTime())} cy={Y(p.v)} r={2.5} fill="var(--accent)"><title>{fmtDate(p.on)}: {fmtRub(p.v)}</title></circle>)}
     </svg>);
+}
+
+/** D-264: основная картинка машины — показ, загрузка, замена и удаление. */
+function MainImage({ modelId, url, canSet, onChanged }: { modelId: string; url: string; canSet: boolean; onChanged: (msg: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  const put = (f: File | null | undefined) => {
+    if (!f) return;
+    setBusy(true);
+    api.upload(`/api/catalog/models/${modelId}/main-image`, f).then(() => onChanged("Картинка машины сохранена")).catch((e) => onChanged((e as Error).message)).finally(() => setBusy(false));
+  };
+  if (!url && !canSet) return null;
+  return (
+    <div className="cc-main">
+      {url ? <a href={url} target="_blank" rel="noreferrer"><img src={url} alt="Основная картинка машины" className="cc-main-img" /></a>
+        : <div className="cc-main-empty muted">Картинки машины пока нет</div>}
+      {canSet && <div className="cc-main-acts">
+        <label className="btn ghost">{busy ? "Загружаю…" : url ? "Заменить картинку" : "Добавить картинку машины"}
+          <input type="file" accept=".jpg,.jpeg,.png,.webp" className="visually-hidden" onChange={(e) => put(e.target.files?.[0])} /></label>
+        {url && <button className="btn ghost" disabled={busy} onClick={async () => { if (await askConfirm("Убрать картинку машины из каталога?")) api.del(`/api/catalog/models/${modelId}/main-image`).then(() => onChanged("Картинка убрана")).catch((e) => onChanged((e as Error).message)); }}>Убрать</button>}
+      </div>}
+    </div>);
 }
 
 /** Карточка машины в каталоге: технические характеристики, фото и чертежи, опции и регламенты;
@@ -107,6 +128,7 @@ export default function CatalogCard({ modelId, execId, onExec, models = [], onCh
           <button className="btn ghost" onClick={async () => { if ((await askConfirm(`Перенести модель ${card.model} в архив? В подборе участвовать не будет, восстановить можно на вкладке «Архив».`))) api.patch(`/api/catalog/models/${card.id}`, { status: "archived" }).then(() => onChanged?.()).catch((x) => setMsg((x as Error).message)); }}>Модель в архив</button>
         </div>)}
       <div className="muted" style={{ marginBottom: 8, whiteSpace: "normal" }}>{card.factory} · торговая марка: {card.trademark || "—"} · исполнений: {card.executions.length}{card.manually_checked ? "" : " · данные модели пока не проверены КД / ЗГД"}</div>
+      <MainImage modelId={card.id} url={card.main_image_url || ""} canSet={canEdit || has("manager", "cd", "gd")} onChanged={(m) => { setMsg(m); reload(); }} />
       {msg && <div className="alert info">{msg}</div>}
       <div className="row" style={{ marginBottom: 8, flexWrap: "wrap" }}>
         {has("manager", "cd", "gd") && e && e.status === "approved" && <button className="btn" onClick={() => { setNewDeal({ client_id: "", qty: "1", site: "", kp_due: "", comment: "" }); if (!clients.length) api.get<typeof clients>("/api/refs/clients").then(setClients); }}>Создать заявку для клиента по этой машине</button>}

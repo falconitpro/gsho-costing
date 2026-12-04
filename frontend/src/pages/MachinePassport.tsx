@@ -20,7 +20,7 @@ type Ev = { on: string; kind: string; kind_title: string; title: string; text: s
   voided_by?: string; status?: string; answer?: string };
 type Party = { id: string; client_name: string; role_title: string; valid_from: string | null; valid_to: string | null; is_primary: boolean; active: boolean };
 type P = MachineData & { id: string; client_name: string; deal_id: string | null; deal_number: string; site_name: string | null; origin_title: string; factory_name?: string;
-  warranty: { client: W; factory: W }; light: { tone: string; reasons: string[] }; open_cases: number; can_edit: boolean;
+  model_image_url?: string; warranty: { client: W; factory: W }; light: { tone: string; reasons: string[] }; open_cases: number; can_edit: boolean;
   responsible_name: string; op_status_title: string; data_source_title: string; completeness: { level: string; title: string; missing: string[] };
   parties: Party[]; readings: { id: string; on: string; hours: number; comment: string }[]; kits: { id: string; name: string; interval_hours: number }[];
   forecast: { per_day: number | null; hours_now: number | null; last_reading: { on: string; hours: number } | null; next: { to_hours: number; due_on: string | null; kits: { name: string }[] } | null };
@@ -184,6 +184,7 @@ export default function MachinePassport({ me }: { me: Me }) {
         <header className={"mp-head " + p.light.tone}>
           <div className="mp-title">
             <span className={"fl-dot " + p.light.tone} />
+            {p.model_image_url && <img className="mp-photo" src={p.model_image_url} alt={`${p.manufacturer} ${p.model}`} />}
             <div><h1>{p.manufacturer} {p.model}</h1>
               <div className="mp-sub">{p.serial ? <>заводской № <b>{p.serial}</b></> : <span className="mp-unc">заводской № не указан</span>}
                 {" · "}<Link to={`/clients?client=${p.client_id}`}>{p.client_name}</Link>{p.site_name && ` · ${p.site_name}`}</div>

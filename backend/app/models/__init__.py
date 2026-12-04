@@ -213,6 +213,7 @@ class EquipmentModel(TimestampMixin, Base):
     maintenance_regulations: Mapped[list[dict]] = mapped_column(JSONType, default=list)
     default_hours_per_month: Mapped[Optional[float]] = mapped_column(Float)
     acceptance_checklist: Mapped[list[dict]] = mapped_column(JSONType, default=list)   # чек-лист приёмки на заводе: [{group, item}]
+    main_image: Mapped[dict] = mapped_column(JSONType, default=dict, server_default="{}")   # D-264: основная картинка машины {path, name, size, by, at}
     status: Mapped[str] = mapped_column(String(16), default="approved")      # approved | pending | archived
     proposed_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
     approved_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))

@@ -399,3 +399,70 @@ def zip_hours_xlsx(deal_id: str, pos_id: str, hours: float = 2000, db: Session =
         ws.append([])
         ws.append(["Итого", "", "", "", "", "", "", cur, "", "", "", "", "", amt])
     return _send_wb(wb, f"zip_{hours:g}h_{pos.model}.xlsx".replace("/", "-"))
+
+
+# ------------------------------------------------------------------ D-264: основная картинка машины
+
+IMAGE_EXT = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
+IMAGE_MAX = 10 * 1024 * 1024
+
+
+def _image_writer(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+    """Картинку ставят те, кто добавляет оборудование в каталог (менеджер, КД, ЗГД), и редакторы каталога."""
+    if not (user.has(Role.MANAGER, Role.CD, Role.GD) or user.can("catalog", 2)):
+        raise HTTPException(403, "Картинку машины ставят менеджер, КД и ЗГД")
+    return user
+
+
+@router.post("/catalog/models/{model_id}/main-image")
+def set_main_image(model_id: str, file: UploadFile = File(...), db: Session = Depends(get_db), user: CurrentUser = Depends(_image_writer)):
+    from datetime import datetime, timezone
+    from ..services.catalog_service import main_image_url
+    m = db.get(EquipmentModel, model_id)
+    if m is None:
+        raise HTTPException(404, "Модель не найдена")
+    name = safe_filename(file.filename, "photo").replace("/", "-")
+    ext = os.path.splitext(name)[1].lower()
+    if ext not in IMAGE_EXT:
+        raise HTTPException(422, "Картинка: JPG, PNG или WEBP")
+    data = file.file.read(IMAGE_MAX + 1)
+    if len(data) > IMAGE_MAX:
+        raise HTTPException(422, "Картинка больше 10 МБ — уменьшите размер")
+    if not (data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n" or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")):
+        raise HTTPException(422, "Файл не похож на картинку (JPG, PNG, WEBP)")
+    fd, path = tempfile.mkstemp(suffix=ext)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    try:
+        stored = adapters.storage().upload(path, f"Каталог/{m.model.replace('/', '-')}/Фото", "07_fact", f"основная {name}")
+    finally:
+        os.unlink(path)
+    before = (m.main_image or {}).get("name", "")
+    m.main_image = {"path": stored.path, "name": name, "size": len(data), "by": user.id, "at": datetime.now(timezone.utc).isoformat()}
+    audit(db, user.id, None, "equipment_model", m.id, "main_image", {"name": before} if before else None, {"name": name, "model": m.model})
+    db.commit()
+    return {"main_image_url": main_image_url(m), "main_image_name": name}
+
+
+@router.get("/catalog/models/{model_id}/main-image")
+def get_main_image(model_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    m = db.get(EquipmentModel, model_id)
+    img = (m.main_image or {}) if m else {}
+    if not img.get("path"):
+        raise HTTPException(404, "Картинки нет")
+    fd, path = tempfile.mkstemp(suffix=os.path.splitext(img.get("name", ""))[1])
+    os.close(fd)
+    adapters.storage().download(img["path"], path)
+    return file_response(path, img.get("name") or "photo.jpg", inline=True, background=BackgroundTask(os.unlink, path))
+
+
+@router.delete("/catalog/models/{model_id}/main-image")
+def drop_main_image(model_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(_image_writer)):
+    m = db.get(EquipmentModel, model_id)
+    if m is None:
+        raise HTTPException(404, "Модель не найдена")
+    if (m.main_image or {}).get("path"):
+        audit(db, user.id, None, "equipment_model", m.id, "main_image_removed", {"name": m.main_image.get("name", "")}, None)
+        m.main_image = {}
+        db.commit()
+    return {"main_image_url": ""}

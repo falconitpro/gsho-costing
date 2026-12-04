@@ -100,6 +100,9 @@ def _payload(db: Session, m: ClientMachine, full: bool = False) -> dict:
     site_obj = db.get(ClientSite, m.site_id) if m.site_id else None   # D-182: площадка из справочника, иначе — прежний текст
     d["site_name"] = site_obj.name if site_obj else m.site
     d["origin_title"] = ORIGINS.get(m.origin or "unknown", "")
+    if full and m.equipment_model_id:   # D-264: основная картинка модели из каталога — в паспорте машины
+        from ..services.catalog_service import main_image_url
+        d["model_image_url"] = main_image_url(db.get(EquipmentModel, m.equipment_model_id))
     from ..services import fleet_passport as fpp   # D-257: гарантии и «светофор»
     today = msk_today()
     d["warranty"] = fpp.warranties(m, d["forecast"]["hours_now"], today)
