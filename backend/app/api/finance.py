@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from ..core.files import safe_filename
 from ..core.auth import CurrentUser, get_current_user
+from ..core.roles import Role
 from ..db import get_db
 from ..models import AuditLog, Contract, FinanceAccount, FinanceAllocation, FinanceBalanceSnapshot, FinanceObligation, FinanceTransaction, LegalEntity
 from ..services.finance import access, accounts as acc, obligations as obl, overview as ov, planfact as pf, transactions as txs
@@ -393,6 +394,117 @@ async def import_row_contract_create(iid: str, n: int, number: str = Form(""), s
     out["created_contract"] = {"id": c.id, "number": c.number, "cp_number": c.cp_number, "unconfirmed": bool(c.unconfirmed), "new": new,
                                "missing": crf.missing_for_confirm(c) if c.unconfirmed else []}
     return out
+
+
+# ------------------------------------------------------------------ D-266: автоматическая загрузка выписки из банка
+
+class BankConnIn(BaseModel):
+    provider: str = Field(pattern="^(sber_api|alfa_api|demo)$")
+    enabled: bool = False
+
+
+def _bank_admin(user: CurrentUser) -> None:
+    access.require_edit(user)
+    if not user.has(Role.FD, Role.GD):
+        raise HTTPException(403, "Подключают банк к счёту ФД и ЗГД")
+
+
+@router.get("/bank-connections")
+def bank_connections(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    access.require_read(user)
+    from ..models.finance import BankConnection
+    from ..services.finance import bank_sync as bs
+    vis = access.Visibility(db, user)
+    conns = {c.account_id: c for c in db.scalars(select(BankConnection)).all()}
+    items = [bs.dto(db, conns.get(a.id), a) for a in db.scalars(select(FinanceAccount).where(FinanceAccount.status == "active").order_by(FinanceAccount.title)).all()
+             if vis.account(a)]
+    provs = []
+    for code, title in bs.PROVIDERS.items():
+        ok, why = bs.provider(code).ready()
+        if code == "demo" and not ok:
+            continue
+        provs.append({"code": code, "title": title, "ready": ok, "note": why})
+    return {"items": items, "providers": provs, "can_manage": access.can_edit(user) and user.has(Role.FD, Role.GD), "can_sync": access.can_edit(user)}
+
+
+@router.put("/bank-connections/{account_id}")
+def bank_connection_set(account_id: str, body: BankConnIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    _bank_admin(user)
+    from ..models.finance import BankConnection
+    from ..services.deal_service import audit
+    from ..services.finance import bank_sync as bs
+    a = _account(db, account_id, user)
+    if body.provider == "demo" and not bs.provider("demo").ready()[0]:
+        raise HTTPException(422, "Демо-подключение — только на тестовом стенде")
+    c = db.scalar(select(BankConnection).where(BankConnection.account_id == a.id))
+    if c is None:
+        c = BankConnection(account_id=a.id, provider=body.provider, created_by=user.id)
+        db.add(c)
+    elif c.provider != body.provider:
+        c.provider, c.token_blob, c.token_kid, c.loaded_through = body.provider, "", "", None   # другой банк — доступ получать заново
+    c.enabled, c.mode = body.enabled, "preview"
+    db.flush()
+    audit(db, user.id, None, "bank_connection", c.id, "set", after={"account": a.title, "provider": c.provider, "enabled": c.enabled})
+    _commit(db)
+    return bs.dto(db, c, a)
+
+
+@router.post("/bank-connections/{account_id}/sync")
+def bank_connection_sync(account_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    access.require_edit(user)
+    from ..models.finance import BankConnection
+    from ..services.finance import bank_sync as bs
+    a = _account(db, account_id, user)
+    c = db.scalar(select(BankConnection).where(BankConnection.account_id == a.id))
+    if c is None:
+        raise HTTPException(404, "Банк к счёту не подключён")
+    r = bs.sync(db, c, force_today=True)
+    _commit(db)
+    return {**bs.dto(db, c, a), "result": r}
+
+
+@router.get("/bank-connections/{account_id}/sber/authorize")
+def bank_sber_authorize(account_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Адрес входа уполномоченного лица в СберБизнес: после согласия банк вернёт код на /api/finance/bank/sber/callback."""
+    _bank_admin(user)
+    import secrets as _s
+    from ..models.finance import BankConnection
+    from ..services.finance import bank_sync as bs
+    a = _account(db, account_id, user)
+    c = db.scalar(select(BankConnection).where(BankConnection.account_id == a.id, BankConnection.provider == "sber_api"))
+    if c is None:
+        raise HTTPException(404, "Сначала выберите для счёта «Сбербанк — Sber API»")
+    p = bs.SberApiProvider()
+    ok, why = p.ready()
+    if not ok:
+        raise HTTPException(409, f"Sber API не настроен на сервере: {why}")
+    c.oauth_state = _s.token_urlsafe(24)
+    _commit(db)
+    return {"url": p.authorize_url(c.oauth_state)}
+
+
+@router.get("/bank/sber/callback")
+def bank_sber_callback(code: str = "", state: str = "", error: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from fastapi.responses import RedirectResponse
+    from ..models.finance import BankConnection
+    from ..services.deal_service import audit
+    from ..services.finance import bank_sync as bs
+    from ..services.mfa import encrypt
+    c = db.scalar(select(BankConnection).where(BankConnection.oauth_state == state)) if state else None
+    if error or c is None or not code:
+        return RedirectResponse("/finance?tab=liquidity&bank=error", status_code=303)
+    _bank_admin(user)
+    try:
+        tok = bs.SberApiProvider().exchange_code(code)
+    except bs.BankNotReady as e:
+        c.last_error, c.oauth_state = str(e)[:500], ""
+        _commit(db)
+        return RedirectResponse("/finance?tab=liquidity&bank=error", status_code=303)
+    c.token_blob, c.token_kid = encrypt(tok.get("refresh_token") or "")
+    c.oauth_state, c.last_error = "", ""
+    audit(db, user.id, None, "bank_connection", c.id, "authorized", after={"provider": c.provider})
+    _commit(db)
+    return RedirectResponse("/finance?tab=liquidity&bank=ok", status_code=303)
 
 
 # ------------------------------------------------------------------ конвертация валют

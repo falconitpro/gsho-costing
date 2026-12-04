@@ -3045,3 +3045,12 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .oc-tbl tr.oc-on td { background: var(--accent-soft); }
 .oc-empty { padding: 12px 0; }
 .sc-hint-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+
+/* D-266: автозагрузка выписок */
+.bs-card { margin-top: 12px; }
+.bs-note { font-size: 12px; }
+.bs-acts { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.bs-toggle { display: flex; gap: 4px; align-items: center; font-size: 12px; }
+.bs-ok { color: var(--ok); }
+.bs-warn { color: var(--warn); }
+.bs-bad { color: var(--bad); font-size: 12px; }
