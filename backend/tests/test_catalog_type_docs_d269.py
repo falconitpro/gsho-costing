@@ -1,6 +1,7 @@
 """D-269 (решение владельца 04.12):
 1) модель каталога подтягивается только при совпадении завода, модели И наименования (назначения) машины —
    у одного завода под одной маркой и моделью бывают совсем разные машины;
+   D-270: история цен завода и цен клиентам — тоже по модели и наименованию машины;
 2) документы, загруженные в позиции сделки (инструкция, каталог запчастей, схемы), — только этой позиции и её машин
    с указанными заводскими номерами; на другие сделки и машины той же марки и модели не распространяются."""
 from __future__ import annotations
@@ -93,3 +94,21 @@ def test_position_documents_stay_with_position(client):
         ids = ins.id, out.id, other.id
     got = [[d["name"] for d in _ok(client.get(f"/api/parts/fleet/machines/{i}/documents", headers=H(GD)))["model_documents"]] for i in ids]
     assert got == [["parts.pdf"], [], []]
+
+
+def test_price_history_by_model_and_name_d270(client):
+    from datetime import date
+    from sqlalchemy import select
+    from app.db import SessionLocal
+    from app.models import Factory, FactoryPriceHistory
+    t = uuid.uuid4().hex[:6]
+    with SessionLocal() as db:
+        fid = db.scalars(select(Factory)).first().id
+        db.add_all([FactoryPriceHistory(factory_id=fid, model=f"P{t}", machine_type="Самосвал карьерный", unit_price=100, currency="CNY", on=date(2026, 12, 1)),
+                    FactoryPriceHistory(factory_id=fid, model=f"P{t}", machine_type="Погрузчик подземный", unit_price=999, currency="CNY", on=date(2026, 12, 2))])
+        db.commit()
+    url = f"/api/catalog/price-reference?factory_id={fid}&model=P{t}"
+    r = _ok(client.get(url + "&machine_type=самосвал  карьерный", headers=H(GD)))
+    assert [x["unit_price"] for x in r["factory_prices"]] == [100]                  # погрузчик с той же моделью не подмешивается
+    assert _ok(client.get(url + "&machine_type=Буровая установка", headers=H(GD)))["factory_prices"] == []
+    assert [x["unit_price"] for x in _ok(client.get(f"/api/refs/factories/{fid}/prices?model=P{t}&machine_type=Погрузчик подземный", headers=H(GD)))] == [999]

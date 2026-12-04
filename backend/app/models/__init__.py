@@ -270,6 +270,7 @@ class FactoryPriceHistory(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     factory_id: Mapped[str] = mapped_column(ForeignKey("factories.id"), index=True)
     model: Mapped[str] = mapped_column(String(255), index=True)
+    machine_type: Mapped[str] = mapped_column(String(255), default="", server_default="")   # D-270: наименование машины — история по модели и наименованию
     execution_id: Mapped[Optional[str]] = mapped_column(String(36))
     configuration: Mapped[str] = mapped_column(Text, default="")
     unit_price: Mapped[float] = mapped_column(Money)
@@ -297,6 +298,7 @@ class ClientPriceHistory(Base):
     factory_id: Mapped[Optional[str]] = mapped_column(String(36))
     factory_name: Mapped[str] = mapped_column(String(255), default="")
     model: Mapped[str] = mapped_column(String(255), default="")
+    machine_type: Mapped[str] = mapped_column(String(255), default="", server_default="")   # D-270
     execution_id: Mapped[Optional[str]] = mapped_column(String(36))
     qty: Mapped[int] = mapped_column(Integer, default=1)
     unit_price_rub: Mapped[Optional[float]] = mapped_column(Money)

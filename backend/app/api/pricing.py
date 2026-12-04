@@ -48,8 +48,10 @@ def get_calc(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
     if deal.status in (DealStatus.DRAFT, DealStatus.LOGISTICS_CALC, DealStatus.SERVICE_CALC) and not deal.logistics_done:
         raise HTTPException(409, "Расчёт ещё не сформирован: блок логистики не завершён")
     inp, res = run_calc(db, deal)
-    price_hist = db.scalars(select(FactoryPriceHistory).where(FactoryPriceHistory.deal_id != deal.id,
-                                                              FactoryPriceHistory.model.in_([p.model for p in deal.positions]))
+    from sqlalchemy import and_, false, or_
+    from ..services.catalog_service import same_type
+    pairs = [and_(FactoryPriceHistory.model == p.model, same_type(FactoryPriceHistory.machine_type, p.machine_type)) for p in deal.positions if p.model]
+    price_hist = db.scalars(select(FactoryPriceHistory).where(FactoryPriceHistory.deal_id != deal.id, or_(*pairs) if pairs else false())
                             .order_by(FactoryPriceHistory.on.desc()).limit(20)).all()
     # история цен клиентам (задачи 7, 8): по отправленным версиям КП; видят только КД/ЗГД (серверная фильтрация ключа)
     client_kp_history = []
@@ -1327,7 +1329,7 @@ def factory_price_apply(deal_id: str, body: FpApplyIn, db: Session = Depends(get
     before = float(pos.unit_price or 0)
     pos.unit_price = round(body.unit_price, 2)
     if pos.factory_id:
-        db.add(FactoryPriceHistory(factory_id=pos.factory_id, model=pos.model or pos.designation or "", unit_price=pos.unit_price, currency=pos.currency or "CNY",
+        db.add(FactoryPriceHistory(factory_id=pos.factory_id, model=pos.model or pos.designation or "", machine_type=(pos.machine_type or "").strip(), unit_price=pos.unit_price, currency=pos.currency or "CNY",
                                    on=msk_today(), deal_id=deal.id, source="offer"))
     db.add(FeedEntry(deal_id=deal.id, kind="system", subject="Цена производителя изменена в расчёте",
                      body=f"{pos.machine_type or ''} {pos.designation or ''}: {before:,.2f} → {pos.unit_price:,.2f} {pos.currency} за 1 шт. {body.comment.strip()}".replace(",", " ")))

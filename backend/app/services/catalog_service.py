@@ -37,6 +37,13 @@ def find_model(db: Session, factory_id: Optional[str], model: Optional[str], mac
     return None
 
 
+def same_type(col, machine_type: Optional[str]):
+    """D-270: условие SQL «наименование машины совпадает» (без регистра, лишних пробелов, «ё/е») — для историй цен."""
+    from sqlalchemy import func
+    expr = func.lower(func.btrim(func.regexp_replace(func.replace(func.replace(col, "ё", "е"), "Ё", "Е"), r"\s+", " ", "g")))
+    return expr == norm_name(machine_type)
+
+
 def position_catalog_model(db: Session, pos: Position, linked: bool = False) -> Optional[EquipmentModel]:
     """Модель каталога позиции. linked=True — модель, уже связанная с позицией (для правок самой этой модели: исправленный тип,
     код ТН ВЭД, регламенты); иначе — только при совпадении наименования, модели и завода (find_model)."""
@@ -106,7 +113,7 @@ def record_client_prices(db: Session, deal: Deal, user_id: Optional[str]) -> Non
                 client_id=deal.client_id, deal_id=deal.id, deal_number=deal.number, version_id=ver.id if ver else None,
                 version_no=ver.version_no if ver else deal.current_version_no, kp_no=f"КП-{deal.number[2:]}" + (f"/{rev.no}" if rev else ""), variant_id=v.id,
                 variant_name="" if v.is_default else v.name, factory_id=p.factory_id, factory_name=factories.get(p.factory_id, ""),
-                model=p.model, execution_id=p.execution_id, qty=p.qty, unit_price_rub=round(share / max(p.qty, 1), 2), total_rub=round(share, 2),
+                model=p.model, machine_type=(p.machine_type or "").strip(), execution_id=p.execution_id, qty=p.qty, unit_price_rub=round(share / max(p.qty, 1), 2), total_rub=round(share, 2),
                 currency=cur, fx_rate=k,
                 payment_terms=v.client_payments or deal.client_payments or [], delivery_term=term, kp_brand=deal.kp_brand or "factory",
                 kp_path=(rev.kp_path if rev else ver.kp_path if ver else ""), manager_id=deal.manager_id, on=msk_today(), outcome=deal.outcome,
@@ -411,7 +418,7 @@ def add_equipment(db: Session, data: dict, user, editor: bool) -> tuple[Equipmen
         term = data.get("production_term") or {}
         if not term and _num(data.get("production_days")):
             term = {"value": int(_num(data.get("production_days"))), "unit": "calendar_days"}
-        db.add(FactoryPriceHistory(factory_id=factory.id, model=model_name, execution_id=ex.id, unit_price=price,
+        db.add(FactoryPriceHistory(factory_id=factory.id, model=model_name, machine_type=model.machine_type or mt_name, execution_id=ex.id, unit_price=price,
                                    currency=(data.get("currency") or "CNY")[:3].upper(), basis=data.get("basis") or "",
                                    production_term=term, on=msk_today(), source="price_list"))
     audit(db, user.id, None, "equipment_execution", ex.id, "catalog_add" if created else "catalog_add_existing",
@@ -470,14 +477,15 @@ def model_card(db: Session, model: EquipmentModel, with_prices: bool) -> dict:
     if not with_prices:
         return out
     exec_names = {e.id: e.name for e in execs}
-    fph = db.scalars(select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == model.factory_id, FactoryPriceHistory.model == model.model)
+    fph = db.scalars(select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == model.factory_id, FactoryPriceHistory.model == model.model,
+                                                       same_type(FactoryPriceHistory.machine_type, model.machine_type))
                      .order_by(FactoryPriceHistory.on.desc())).all()
     deal_numbers = {d.id: d.number for d in db.scalars(select(Deal).where(Deal.id.in_({h.deal_id for h in fph if h.deal_id}))).all()} if fph else {}
     out["factory_prices"] = [{"on": h.on.isoformat(), "unit_price": h.unit_price, "currency": h.currency, "basis": h.basis,
                               "production_term": h.production_term or {}, "production_days": _term_days(h.production_term or {}),
                               "factory_payments": h.factory_payments or [], "source": h.source, "execution": exec_names.get(h.execution_id or "", ""),
                               "deal_id": h.deal_id, "deal_number": deal_numbers.get(h.deal_id or "", "")} for h in fph]
-    cph = db.scalars(select(ClientPriceHistory).where(ClientPriceHistory.model == model.model,
+    cph = db.scalars(select(ClientPriceHistory).where(ClientPriceHistory.model == model.model, same_type(ClientPriceHistory.machine_type, model.machine_type),
                                                       (ClientPriceHistory.factory_id == model.factory_id) | ClientPriceHistory.factory_id.is_(None))
                      .order_by(ClientPriceHistory.on.desc())).all()
     from ..models import Client
@@ -610,7 +618,8 @@ def apply_execution_to_position(db: Session, deal, pos, user_id: Optional[str]) 
             pos.machine_type = model.machine_type
     # 5. последняя цена и срок производства завода по исполнению / модели, если цена не задана
     if not pos.unit_price:
-        h = db.scalars(select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == pos.factory_id, FactoryPriceHistory.model == pos.model)
+        h = db.scalars(select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == pos.factory_id, FactoryPriceHistory.model == pos.model,
+                                                         same_type(FactoryPriceHistory.machine_type, pos.machine_type))
                        .order_by(FactoryPriceHistory.on.desc())).first()
         if h is not None:
             pos.unit_price, pos.currency = h.unit_price, h.currency

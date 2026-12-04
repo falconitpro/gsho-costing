@@ -87,11 +87,12 @@ def execution(exec_id: str, db: Session = Depends(get_db), user: CurrentUser = D
     m = db.get(EquipmentModel, ex.model_id)
     d["model"] = serialize(m) if m else None
     if user.can("factory_price_history"):
-        d["factory_prices"] = [serialize(h) for h in db.scalars(select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == m.factory_id, FactoryPriceHistory.model == m.model)
+        d["factory_prices"] = [serialize(h) for h in db.scalars(select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == m.factory_id, FactoryPriceHistory.model == m.model,
+                                                                                                    cs.same_type(FactoryPriceHistory.machine_type, m.machine_type))
                                                                  .order_by(FactoryPriceHistory.on.desc()).limit(30)).all()] if m else []
     if user.can("client_price_history") and m:
         from ..models import ClientPriceHistory
-        d["client_prices"] = [serialize(h) for h in db.scalars(select(ClientPriceHistory).where(ClientPriceHistory.model == m.model).order_by(ClientPriceHistory.on.desc()).limit(30)).all()]
+        d["client_prices"] = [serialize(h) for h in db.scalars(select(ClientPriceHistory).where(ClientPriceHistory.model == m.model, cs.same_type(ClientPriceHistory.machine_type, m.machine_type)).order_by(ClientPriceHistory.on.desc()).limit(30)).all()]
     return d
 
 
@@ -220,7 +221,7 @@ def model_patch(model_id: str, body: ModelPatch, db: Session = Depends(get_db), 
     if "status" in data and data["status"] not in ("approved", "pending", "archived"):
         raise HTTPException(422, "Статус: подтверждена, на проверке или в архиве")
     before = {k: getattr(m, k) for k in data if hasattr(m, k)}
-    old_name = m.model
+    old_name, old_type = m.model, m.machine_type
     for k, v in data.items():
         setattr(m, k, v)
     m.approved_by = m.approved_by or user.id          # проверена вручную — автоматическая синхронизация из сделок больше не меняет тип и марку
@@ -229,9 +230,14 @@ def model_patch(model_id: str, body: ModelPatch, db: Session = Depends(get_db), 
         m.status = "approved"
     if data.get("trademark"):
         cs.remember_trademark(db.get(Factory, m.factory_id), data["trademark"])
-    if "model" in data and data["model"] != old_name:   # история цен завода — к новому наименованию
-        for h in db.scalars(select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == m.factory_id, FactoryPriceHistory.model == old_name)).all():
-            h.model = data["model"]
+    if m.model != old_name or m.machine_type != old_type:   # история цен — к новой модели / наименованию (D-270)
+        from ..models import ClientPriceHistory
+        for h in db.scalars(select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == m.factory_id, FactoryPriceHistory.model == old_name,
+                                                              cs.same_type(FactoryPriceHistory.machine_type, old_type))).all():
+            h.model, h.machine_type = m.model, m.machine_type
+        for h in db.scalars(select(ClientPriceHistory).where(ClientPriceHistory.factory_id == m.factory_id, ClientPriceHistory.model == old_name,
+                                                             cs.same_type(ClientPriceHistory.machine_type, old_type))).all():
+            h.model, h.machine_type = m.model, m.machine_type
     changed = {k: v for k, v in data.items() if before.get(k) != v}
     if changed:
         audit(db, user.id, None, "equipment_model", m.id, "update", {k: before.get(k) for k in changed}, changed, comment)
@@ -301,10 +307,12 @@ def model_merge(model_id: str, body: MergeIn, db: Session = Depends(get_db), use
     for ex in db.scalars(select(EquipmentExecution).where(EquipmentExecution.model_id == src.id)).all():
         ex.model_id, ex_moved = dst.id, ex_moved + 1
     hist = 0
-    for h in db.scalars(select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == src.factory_id, FactoryPriceHistory.model == src.model)).all():
-        h.factory_id, h.model, hist = dst.factory_id, dst.model, hist + 1
-    for h in db.scalars(select(ClientPriceHistory).where(ClientPriceHistory.factory_id == src.factory_id, ClientPriceHistory.model == src.model)).all():
-        h.model = dst.model
+    for h in db.scalars(select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == src.factory_id, FactoryPriceHistory.model == src.model,
+                                                          cs.same_type(FactoryPriceHistory.machine_type, src.machine_type))).all():
+        h.factory_id, h.model, h.machine_type, hist = dst.factory_id, dst.model, dst.machine_type, hist + 1
+    for h in db.scalars(select(ClientPriceHistory).where(ClientPriceHistory.factory_id == src.factory_id, ClientPriceHistory.model == src.model,
+                                                         cs.same_type(ClientPriceHistory.machine_type, src.machine_type))).all():
+        h.model, h.machine_type = dst.model, dst.machine_type
     if not dst.brand_name and src.brand_name:
         dst.brand_name = src.brand_name
     src.status = "archived"
@@ -321,17 +329,18 @@ def catalog_archive(db: Session = Depends(get_db), user: CurrentUser = Depends(_
 
 
 @router.get("/catalog/price-reference")
-def price_reference(factory_id: str, model: str, execution_id: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+def price_reference(factory_id: str, model: str, execution_id: str = "", machine_type: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Справка при вводе позиции: последние цены и сроки производства завода (менеджер, КД, ЗГД) и цены клиентам (КД, ЗГД)."""
     from ..models import ClientPriceHistory
     out: dict = {"factory_prices": None, "client_prices": None}
     if user.can("factory_price_history"):
-        q = select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == factory_id, FactoryPriceHistory.model == model)
+        q = select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == factory_id, FactoryPriceHistory.model == model,
+                                              cs.same_type(FactoryPriceHistory.machine_type, machine_type))   # D-270
         out["factory_prices"] = [{"on": h.on, "unit_price": h.unit_price, "currency": h.currency, "basis": h.basis, "production_term": h.production_term,
                                   "source": h.source, "deal_id": h.deal_id}
                                  for h in db.scalars(q.order_by(FactoryPriceHistory.on.desc()).limit(5)).all()]
     if user.can("client_price_history"):
-        q = select(ClientPriceHistory).where(ClientPriceHistory.model == model)
+        q = select(ClientPriceHistory).where(ClientPriceHistory.model == model, cs.same_type(ClientPriceHistory.machine_type, machine_type))
         if execution_id:
             q = q.where(ClientPriceHistory.execution_id == execution_id)
         out["client_prices"] = [{"on": h.on, "client_id": h.client_id, "deal_number": h.deal_number, "unit_price_rub": h.unit_price_rub, "qty": h.qty,
@@ -817,7 +826,8 @@ def create_deal_from_catalog(exec_id: str, body: DealFromCatalogIn, db: Session 
                 contact=body.contact, kp_due=kp_due, priority=body.priority, requested_at=msk_today())
     db.add(deal)
     db.flush()
-    h = db.scalars(select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == model.factory_id, FactoryPriceHistory.model == model.model)
+    h = db.scalars(select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == model.factory_id, FactoryPriceHistory.model == model.model,
+                                                     cs.same_type(FactoryPriceHistory.machine_type, model.machine_type))
                    .order_by(FactoryPriceHistory.on.desc())).first()
     term = (h.production_term if h and h.production_term else {}) or {}
     pos = Position(deal_id=deal.id, factory_id=model.factory_id, model=model.model, machine_type=model.machine_type or "", trademark=model.trademark or "",

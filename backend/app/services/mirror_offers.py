@@ -284,7 +284,8 @@ def on_selected(db: Session, selected: list[FactoryOffer], deal_id: str, user_id
             up = sel[lo.mirror_of_id]
             lo.status, lo.selected_deal_id, lo.selected_by = "selected", up.selected_deal_id or deal_id, user_id
             if lo.unit_price:
-                db.add(FactoryPriceHistory(factory_id=lo.factory_id, model=lo.model or "", unit_price=lo.unit_price, currency=lo.currency, basis=lo.basis,
+                sp = db.get(Position, lo.source_position_id or up.source_position_id or "") if (lo.source_position_id or up.source_position_id) else None
+                db.add(FactoryPriceHistory(factory_id=lo.factory_id, model=lo.model or "", machine_type=((sp.machine_type if sp else "") or "").strip(), unit_price=lo.unit_price, currency=lo.currency, basis=lo.basis,
                                            production_term=lo.production_term or {}, factory_payments=lo.factory_payments or [], on=msk_today(),
                                            deal_id=up.selected_deal_id or deal_id, source="via_group"))
     for lo in db.scalars(select(FactoryOffer).where(FactoryOffer.deal_id == deal_id, FactoryOffer.mirror_of_id.is_not(None))).all():
