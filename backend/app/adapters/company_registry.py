@@ -54,7 +54,7 @@ class DaDataRegistry(CompanyRegistry):
     name = "dadata"
     URL = "https://suggestions.dadata.ru/suggestions/api/4_1/rs/findById/party"
 
-    def __init__(self, api_key: str, timeout: float = 10.0):
+    def __init__(self, api_key: str, timeout: float = 6.0):
         if not api_key:
             raise RegistryNotConfigured("Не задан DADATA_API_KEY")
         self.api_key, self.timeout = api_key, timeout
@@ -101,7 +101,9 @@ class FnsEgrulRegistry(CompanyRegistry):
     name = "fns"
     BASE = "https://egrul.nalog.ru"
 
-    def __init__(self, timeout: float = 15.0, client=None):
+    _down_until = 0.0   # сервис ФНС не ответил — 5 минут не обращаемся (быстрый отказ вместо ожидания)
+
+    def __init__(self, timeout: float = 6.0, client=None):
         self.timeout, self._client = timeout, client
 
     def _http(self):
@@ -109,6 +111,17 @@ class FnsEgrulRegistry(CompanyRegistry):
         return self._client or httpx.Client(timeout=self.timeout, headers={"User-Agent": "Mozilla/5.0 (CRM BERGHAUS)", "Accept": "application/json"})
 
     def find_by_inn(self, inn: str) -> list[CompanyInfo]:
+        import time
+        if self._client is None and time.monotonic() < FnsEgrulRegistry._down_until:
+            raise RegistryUnavailable("Сервис ФНС недавно не ответил — повторите через несколько минут или заполните вручную")
+        try:
+            return self._find(inn)
+        except Exception:
+            if self._client is None:
+                FnsEgrulRegistry._down_until = time.monotonic() + 300
+            raise
+
+    def _find(self, inn: str) -> list[CompanyInfo]:
         import time
         c = self._http()
         try:
@@ -120,12 +133,12 @@ class FnsEgrulRegistry(CompanyRegistry):
             token = j.get("t")
             if not token:
                 raise RegistryUnavailable("Сервис ФНС не принял запрос — повторите позже")
-            for _ in range(8):
+            for _ in range(5):   # не дольше ~3 с ожидания результата
                 rr = c.get(f"{self.BASE}/search-result/{token}", params={"r": int(time.time() * 1000)})
                 rr.raise_for_status()
                 data = rr.json()
                 if data.get("status") == "wait":
-                    time.sleep(0.6)
+                    time.sleep(0.5)
                     continue
                 return [parse_fns(x) for x in (data.get("rows") or []) if (x.get("i") or "") == inn] or [parse_fns(x) for x in (data.get("rows") or [])][:1]
             raise RegistryUnavailable("Сервис ФНС долго отвечает — повторите позже")
