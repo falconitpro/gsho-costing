@@ -2060,7 +2060,7 @@ a.lv-stat:hover { background: var(--accent-soft); }
 
 /* D-172: пакет H4 — доступность и адаптивность (новый вид) */
 @media (max-width: 760px) {
-  .ui-new .wp-exec-more, .ui-new .asg-num, .ui-new .cat-refs button, .ui-new .cat-refs a, .ui-new .news-x, .ui-new .section-head .btn.ghost, .ui-new .btn.fin-mini { min-height: 32px; min-width: 32px; }
+  .ui-new .wp-exec-more, .ui-new .asg-num, .ui-new .cat-refs button, .ui-new .cat-refs a, .ui-new .news-x, .ui-new .section-head .btn.ghost, .ui-new .btn.fin-mini-tbl { min-height: 32px; min-width: 32px; }
   .ui-new .pf-link { min-height: 28px; display: inline-flex; align-items: center; }
   .ui-new .asg-num { display: inline-flex; align-items: center; }
 }
@@ -3066,9 +3066,9 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .sc-dl { display: inline-flex; gap: 4px; flex-wrap: wrap; margin: 4px 0; }
 .sc-terms { margin-top: 12px; display: grid; gap: 6px; }
 /* «Финансы → Обзор»: ближайшие и просроченные платежи — таблица по ширине карточки, суммы не обрезаются */
-.fin-mini { overflow-x: auto; }
-.fin-mini table { width: 100%; table-layout: auto; }
-.fin-mini td, .fin-mini th { overflow-wrap: break-word; }
-.fin-mini td.num, .fin-mini th.num { white-space: nowrap; overflow-wrap: normal; }
+.fin-mini-tbl { overflow-x: auto; }
+.fin-mini-tbl table { width: 100%; table-layout: auto; }
+.fin-mini-tbl td, .fin-mini-tbl th { overflow-wrap: break-word; }
+.fin-mini-tbl td.num, .fin-mini-tbl th.num { white-space: nowrap; overflow-wrap: normal; }
 /* вкладки на компьютере переносятся на вторую строку вместо полосы прокрутки */
 @media (min-width: 901px) { .tabs:not(.tabs-compact) { flex-wrap: wrap; overflow-x: visible; } }
