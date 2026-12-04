@@ -13,6 +13,14 @@ export function useNewUi(): boolean {
 }
 
 const SIDE = "gsho.sideCollapsed";
+const HIDDEN = "gsho.sideHidden";
+
+/** D-277: левая панель скрыта целиком (компьютер) — рабочая область во всю ширину; вернуть — кнопкой ☰ в шапке. Выбор сотрудника хранится в браузере. */
+export function useSideHidden(): [boolean, (v: boolean) => void] {
+  const [v, setV] = useState(() => { try { return localStorage.getItem(HIDDEN) === "1"; } catch { return false; } });
+  const set = (x: boolean) => { setV(x); try { localStorage.setItem(HIDDEN, x ? "1" : "0"); } catch { /* — */ } };
+  return [v, set];
+}
 export function useSideCollapsed(): [boolean, (v: boolean) => void] {
   // нет выбора сотрудника — на экранах уже 1400 px панель свёрнута до иконок: таблицам нужна ширина
   const [v, setV] = useState(() => {

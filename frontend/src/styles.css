@@ -3081,3 +3081,12 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .ss-short { color: var(--bad); }
 .ss-hint { color: var(--bad); font-size: 12px; }
 .ss-money { display: grid; gap: 4px; font-size: 14px; }
+
+/* D-277: левая панель скрывается целиком (компьютер); ☰ в шапке возвращает её. На планшете и телефоне — по-прежнему выезжающее меню. */
+.app-side-toggle { display: none; flex: none; width: 40px; height: 40px; border-radius: 8px; border: 1px solid var(--line); background: var(--nv-surface); font-size: 18px; cursor: pointer; }
+@media (min-width: 1025px) {
+  .app-side-toggle { display: inline-flex; align-items: center; justify-content: center; }
+  .app-shell.side-hidden { grid-template-columns: minmax(0, 1fr); }
+  .app-shell.side-hidden .app-sidebar { display: none; }
+}
+@media (max-width: 1024px) { .app-hide { display: none; } }
