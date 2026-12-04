@@ -56,7 +56,7 @@ def test_catalog_hub():
         assert any(x["id"] == k["id"] for x in bm["kits"])
         assert next(x for x in _ok(c.get("/api/parts/fleet/kits", headers=H(MGR))) if x["id"] == k["id"])["model_title"]
         # техника других производителей: справочник, дубли, правка, поиск
-        assert c.post("/api/parts/fleet/other-models", headers=H(LOG), json={"manufacturer": "Epiroc", "model": f"ST14-{t}"}).status_code == 403
+        assert c.post("/api/parts/fleet/other-models", headers=H("fd@example.com"), json={"manufacturer": "Epiroc", "model": f"ST14-{t}"}).status_code == 403   # D-257: логист парк ведёт; только просмотр — ФД
         om = _ok(c.post("/api/parts/fleet/other-models", headers=H(MGR), json={"manufacturer": "Epiroc", "model": f"ST14-{t}", "machine_type": "ПДМ"}), 201)
         assert c.post("/api/parts/fleet/other-models", headers=H(MGR), json={"manufacturer": "epiroc", "model": f"st14-{t}"}).status_code == 409
         om = _ok(c.put(f"/api/parts/fleet/other-models/{om['id']}", headers=H(MGR), json={"manufacturer": "Epiroc", "model": f"ST14-{t}", "machine_type": "ПДМ 14 т"}))

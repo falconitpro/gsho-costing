@@ -96,6 +96,20 @@ def _machine_types_pending(db: Session) -> dict:
     return {"count": len(rows), "sample": _names(rows)}
 
 
+def _fleet_no_responsible(db: Session) -> dict:
+    from ..models import ClientMachine
+    rows = db.scalars(select(ClientMachine).where(ClientMachine.active.is_(True), ClientMachine.responsible_id.is_(None)).order_by(ClientMachine.created_at)).all()
+    return {"count": len(rows), "sample": [f"{m.model} {m.serial}".strip() for m in rows[:5]]}
+
+
+def _fleet_no_start(db: Session) -> dict:
+    """Машины без даты, от которой считается гарантия (поставка или ввод — по основанию машины) и без даты окончания вручную."""
+    from ..models import ClientMachine
+    rows = [m for m in db.scalars(select(ClientMachine).where(ClientMachine.active.is_(True), ClientMachine.warranty_until.is_(None))).all()
+            if not (m.commissioned_on if m.warranty_basis == "commissioning" else m.delivered_on)]
+    return {"count": len(rows), "sample": [f"{m.model} {m.serial}".strip() for m in rows[:5]]}
+
+
 def _users_no_roles(db: Session) -> dict:
     from ..models import User
     rows = [u for u in db.scalars(select(User).where(User.is_active.is_(True)).order_by(User.display_name)).all() if not (u.roles or [])]
@@ -128,6 +142,9 @@ CHECKS: list[tuple[str, str, str, str, str, str, str, Callable[[Session], dict]]
     ("clients_no_manager", "refs", "Клиенты без ответственного менеджера", "Назначьте менеджера в карточке клиента", "КД", "/counterparties?type=clients", "warn", _clients_no_manager),
     ("clients_not_checked", "refs", "Клиенты не сверены с реестром ФНС", "Откройте карточку и нажмите «Проверить по ИНН»", "Менеджер клиента", "/counterparties?type=clients", "warn", _clients_not_checked),
     ("machine_types_pending", "refs", "Типы техники ждут утверждения", "Утвердите или объедините предложенные менеджерами типы", "КД", "/catalog?s=equipment", "warn", _machine_types_pending),
+    ("fleet_no_start", "refs", "Машины парка без даты поставки или ввода", "Укажите дату — без неё гарантия не считается", "Сервис, менеджер",
+     "/fleet", "warn", _fleet_no_start),
+    ("fleet_no_responsible", "refs", "Машины парка без ответственного", "Назначьте ответственного в паспорте машины", "Руководитель сервиса", "/fleet", "warn", _fleet_no_responsible),
     ("users_no_roles", "team", "Сотрудники без роли", "Назначьте роль — без неё сотрудник ничего не видит", "Администратор", "/settings?s=team", "bad", _users_no_roles),
     ("roles_uncovered", "team", "Задачи, которые некому выполнить", "Назначьте сотрудника на роль или передайте задачи (исполнитель отключён)", "Администратор, ЗГД", "/settings?s=team", "bad", _roles_uncovered),
 ]

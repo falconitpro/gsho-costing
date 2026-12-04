@@ -32,7 +32,7 @@ from .parts_setup import latest_fx
 from ..core.clock import today as msk_today
 
 router = APIRouter(prefix="/api/parts", tags=["parts-warranty"])
-EDIT_ROLES = (Role.MANAGER, Role.SERVICE_HEAD, Role.CD, Role.GD, Role.PURCHASING)
+EDIT_ROLES = (Role.MANAGER, Role.SERVICE_HEAD, Role.CD, Role.GD, Role.PURCHASING, Role.WARRANTY)   # D-257: специалист по гарантии ведёт претензии заводу
 READ_ROLES = (*EDIT_ROLES, Role.FD, Role.LOGISTICIAN, Role.ADMIN)
 BATCH_ROLES = (Role.LOGISTICIAN, Role.MANAGER, Role.PURCHASING, Role.CD, Role.GD)
 

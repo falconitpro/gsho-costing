@@ -84,10 +84,10 @@ def test_rights_follow_access_matrix(client):  # noqa: F811
     tag = uuid.uuid4().hex[:6]
     for who in (MGR, CD, GD, "service@example.com"):                   # 2 — редактирует
         assert _site(client, cl["id"], f"{who} {tag}", who=who).status_code == 201, who
-    for who in (LOG, "fd@example.com", OBS, ADM, "lawyer@example.com"):  # 1 — видит
+    for who in (LOG, "fd@example.com", OBS, ADM, "lawyer@example.com", CLERK):  # 1 — видит (офис-менеджер — с D-257, чтобы выбрать площадку при вводе парка)
         assert client.get("/api/clients/sites", headers=H(who)).status_code == 200, who
         assert _site(client, cl["id"], f"{who} {tag}", who=who).status_code == 403, who
-    for who in (CLERK, ENG):                                            # 0, и инженер — до нарядов (I-1)
+    for who in (ENG,):                                                  # инженер — площадки только по своим нарядам
         assert client.get("/api/clients/sites", headers=H(who)).status_code == 403, who
     meta = _ok(client.get("/api/clients/sites/meta", headers=H(LOG)))
     assert meta["can_edit"] is False and "quarry" in meta["site_types"]

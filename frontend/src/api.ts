@@ -78,6 +78,13 @@ export const api = {
     Object.entries(extra || {}).forEach(([k, v]) => fd.append(k, v));
     return request<T>("POST", url, undefined, fd);
   },
+  /** D-257: несколько файлов одним запросом (поле files) и поля формы. */
+  uploadMany: <T>(url: string, files: File[], extra?: Record<string, string>) => {
+    const fd = new FormData();
+    files.forEach((f) => fd.append("files", f));
+    Object.entries(extra || {}).forEach(([k, v]) => fd.append(k, v));
+    return request<T>("POST", url, undefined, fd);
+  },
   /** Скачать файл (экспорт XLSX): те же заголовки, что у запросов API; ошибка сервера — ApiError с его текстом. */
   download: async (url: string, fallbackName = "export.xlsx") => {
     const headers: Record<string, string> = {};

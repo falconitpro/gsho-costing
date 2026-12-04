@@ -47,7 +47,8 @@ def test_fleet_flow(client):
                                                                      "purchase_currency": "RUB", "applicability": [{"other_manufacturer": "Caterpillar", "other_model": f"R1700-{t}"}]}), 201)
     air = _ok(client.post("/api/parts/catalog", headers=H(CD), json={"article": f"FL-{t}-AIR", "name_ru": "Фильтр воздушный", "purchase_price": 2500,
                                                                      "purchase_currency": "RUB"}), 201)
-    assert client.post("/api/parts/fleet/machines", headers=H(LOG), json={"client_id": cl["id"], "other_manufacturer": "Caterpillar", "other_model": "X"}).status_code == 403
+    # D-257: логист парк вносит; только просмотр — у ФД
+    assert client.post("/api/parts/fleet/machines", headers=H("fd@example.com"), json={"client_id": cl["id"], "other_manufacturer": "Caterpillar", "other_model": "X"}).status_code == 403
     m = _ok(client.post("/api/parts/fleet/machines", headers=H(MGR), json={"client_id": cl["id"], "other_manufacturer": "Caterpillar",
                                                                            "other_model": f"R1700-{t}", "serial": f"SN-{t}", "site": "рудник Северный"}), 201)
     assert (m["manufacturer"], m["model"], m["other_model_id"] is not None) == ("Caterpillar", f"R1700-{t}", True)

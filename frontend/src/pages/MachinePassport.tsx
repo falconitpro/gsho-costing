@@ -1,0 +1,281 @@
+import { useEffect, useRef, useState } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
+import { api, fmtDate } from "../api";
+import { askPrompt } from "../components/Dialogs";
+import { Crumbs } from "../components/Levels";
+import { ErrorState, Loading } from "../components/States";
+import MachineForm, { type MachineData } from "../components/fleet/MachineForm";
+import { MachineDocs } from "../components/PartsFleet";
+import { warrantyText } from "./FleetPage";
+import type { Me } from "../types";
+
+/** D-257: карточка машины 360° (предложение «Парк техники» v1, утверждено 04.12.2026): шапка всегда на виду — модель, номер, клиент,
+ *  площадка, состояние, гарантия, ответственный; вкладки — паспорт, поставка, гарантия, ТО и ремонты, переписка, узлы, документы, хронология.
+ *  Все вкладки — срезы одной ленты событий: запись вносится один раз и видна везде, где она уместна. Лента только дописывается. */
+type W = { state: string; until: string | null; start: string | null; days_left: number | null; hours_left: number | null; hours_limit: number | null;
+  months: number | null; basis_title: string; manual: boolean; same?: boolean; reason: string; confirmed?: boolean; doc?: string };
+type Ev = { on: string; kind: string; kind_title: string; title: string; text: string; source: string; url: string; author: string; id?: string;
+  party?: string; party_title?: string; hours?: number | null; files?: { i: number; name: string; size: number }[]; voided?: boolean; void_reason?: string;
+  voided_by?: string; status?: string; answer?: string };
+type Party = { id: string; client_name: string; role_title: string; valid_from: string | null; valid_to: string | null; is_primary: boolean; active: boolean };
+type P = MachineData & { id: string; client_name: string; deal_id: string | null; deal_number: string; site_name: string | null; origin_title: string; factory_name?: string;
+  warranty: { client: W; factory: W }; light: { tone: string; reasons: string[] }; open_cases: number; can_edit: boolean;
+  responsible_name: string; op_status_title: string; data_source_title: string; completeness: { level: string; title: string; missing: string[] };
+  parties: Party[]; readings: { id: string; on: string; hours: number; comment: string }[]; kits: { id: string; name: string; interval_hours: number }[];
+  forecast: { per_day: number | null; hours_now: number | null; last_reading: { on: string; hours: number } | null; next: { to_hours: number; due_on: string | null; kits: { name: string }[] } | null };
+  timeline: Ev[]; kinds: Record<string, string>; parties_titles: Record<string, string> };
+
+const TABS = [["passport", "Паспорт"], ["delivery", "Поставка и приёмка"], ["warranty", "Гарантия и претензии"], ["service", "ТО и ремонты"],
+  ["letters", "Переписка"], ["parts", "Узлы и компоненты"], ["docs", "Документы и файлы"], ["history", "Полная хронология"]] as const;
+type Tab = typeof TABS[number][0];
+// какие записи показывает вкладка и какую запись предлагать по умолчанию
+const TAB_KINDS: Record<string, string[]> = {
+  delivery: ["delivery", "commissioning", "party", "move"],
+  warranty: ["warranty", "claim", "warranty_ok"],
+  service: ["maintenance", "repair", "inspection", "order", "request", "part_request", "part", "hours"],
+  letters: ["letter", "call"],
+  parts: ["part"],
+};
+const TAB_DEFAULT: Record<string, string> = { delivery: "delivery", warranty: "warranty", service: "maintenance", letters: "letter", parts: "part", passport: "note", docs: "document", history: "note" };
+const ICON: Record<string, string> = { delivery: "🚚", commissioning: "🔑", hours: "⏱", maintenance: "🛠", repair: "🔧", warranty: "🛡", warranty_ok: "✅", letter: "✉", call: "📞",
+  inspection: "🔍", part: "⚙", move: "📍", document: "📄", note: "📝", request: "📥", order: "📋", claim: "🏭", part_request: "📦", party: "🤝" };
+const MANUAL_KINDS = ["letter", "warranty", "maintenance", "repair", "inspection", "part", "call", "move", "note", "document", "delivery", "commissioning"];
+const today = () => new Date().toISOString().slice(0, 10);
+
+function WarrantyCard({ title, w }: { title: string; w: W }) {
+  let pct: number | null = null;
+  if (w.start && w.until) {
+    const a = new Date(w.start).getTime(), b = new Date(w.until).getTime(), n = Date.now();
+    pct = Math.max(0, Math.min(100, ((n - a) / (b - a)) * 100));
+  }
+  return (
+    <div className={"mp-war " + w.state}>
+      <div className="mp-war-h">{title}{w.same && <span className="mp-tag">как клиенту</span>}</div>
+      <div className="mp-war-v">{warrantyText(w)}</div>
+      {pct !== null && <progress className="mp-bar" max={100} value={Math.round(pct)} aria-label="Прошло от срока гарантии" />}
+      <div className="mp-war-s">{w.state === "unknown" ? w.reason : `${w.months ? `${w.months} мес. ${w.basis_title}` : ""}${w.manual ? " · дата окончания задана вручную" : ""}`}</div>
+      <div className="mp-war-s">{w.confirmed ? <span className="mp-ok">✓ сверено: {w.doc}</span> : <span className="mp-unc">условия не подтверждены</span>}</div>
+    </div>);
+}
+
+export default function MachinePassport({ me }: { me: Me }) {
+  const { id = "" } = useParams();
+  const [sp, setSp] = useSearchParams();
+  const tab = (TABS.some(([k]) => k === sp.get("tab")) ? sp.get("tab") : "passport") as Tab;
+  const setTab = (t: Tab) => { const n = new URLSearchParams(sp); n.set("tab", t); setSp(n, { replace: true }); };
+  const [p, setP] = useState<P | null>(null);
+  const [err, setErr] = useState("");
+  const [msg, setMsg] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [party, setParty] = useState("");
+  const [hf, setHf] = useState("");
+  const [ev, setEv] = useState({ on: today(), kind: "letter", party: "client", title: "", text: "", hours: "" });
+  const [files, setFiles] = useState<File[]>([]);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [hrs, setHrs] = useState({ on: today(), hours: "" });
+  const [doc, setDoc] = useState("");
+  const load = () => api.get<P>(`/api/fleet/machines/${id}/passport`).then((x) => { setP(x); setErr(""); setDoc(x.warranty_doc || ""); }).catch((e) => setErr((e as Error).message));
+  useEffect(() => { load(); }, [id]);
+  if (!p) return err ? <ErrorState hint={err} onRetry={load} /> : <Loading text="Открываем карточку машины…" />;
+  void me;
+
+  const openAdd = () => { setEv({ ...ev, kind: TAB_DEFAULT[tab] || "note", party: tab === "warranty" ? "factory" : "client" }); setAdding(true); };
+  async function addEvent() {
+    try {
+      const extra: Record<string, string> = { on: ev.on, kind: ev.kind, title: ev.title, text: ev.text };
+      if (["letter", "call", "warranty"].includes(ev.kind)) extra.party = ev.party;
+      if (ev.hours.trim()) extra.hours = ev.hours.replace(",", ".");
+      await api.uploadMany(`/api/fleet/machines/${id}/events`, files, extra);
+      setEv({ ...ev, title: "", text: "", hours: "" }); setFiles([]); if (fileRef.current) fileRef.current.value = "";
+      setAdding(false); setMsg("Запись добавлена в историю машины"); load();
+    } catch (e) { setMsg((e as Error).message); }
+  }
+  async function addHours() {
+    try { await api.post(`/api/parts/fleet/machines/${id}/hours`, { on: hrs.on, hours: Number(hrs.hours.replace(",", ".")), comment: "" }); setHrs({ on: today(), hours: "" }); setMsg("Моточасы записаны"); load(); }
+    catch (e) { setMsg((e as Error).message); }
+  }
+  async function confirm(on: boolean) {
+    try { await api.post(`/api/fleet/machines/${id}/warranty-confirm`, { confirmed: on, doc }); setMsg(on ? "Условия гарантии отмечены как сверенные с договором" : "Отметка о сверке снята"); load(); }
+    catch (e) { setMsg((e as Error).message); }
+  }
+  async function voidEv(e: Ev) {
+    const reason = await askPrompt("Почему запись ошибочная? Она останется в истории зачёркнутой.", "");
+    if (!reason) return;
+    try { await api.post(`/api/fleet/events/${e.id}/void`, { reason }); load(); } catch (x) { setMsg((x as Error).message); }
+  }
+  const fileUrl = (e: Ev, i: number) => `/api/fleet/events/${e.id}/files/${i}`;
+  const nx = p.forecast.next;
+  const w = p.warranty.client;
+  const count = (t: string) => (TAB_KINDS[t] ? p.timeline.filter((e) => TAB_KINDS[t].includes(e.kind) || (t === "warranty" && e.party === "factory" && e.kind === "letter")).length : 0);
+
+  const Feed = ({ items, empty }: { items: Ev[]; empty: string }) => (
+    items.length === 0 ? <div className="fl-empty">{empty}{p.can_edit && " Нажмите «+ Запись», чтобы добавить — можно задним числом."}</div> : (
+      <ol className="mp-tl">
+        {items.map((e, i) => (
+          <li key={(e.id || e.source + e.title) + i} className={"mp-ev k-" + e.kind + (e.voided ? " voided" : "") + (e.party ? " p-" + e.party : "")}>
+            <span className="mp-ico" aria-hidden="true">{ICON[e.kind] || "•"}</span>
+            <div className="mp-evb">
+              <div className="mp-evh"><b>{fmtDate(e.on)}</b> · {e.kind_title}{e.party_title && ` ${e.party_title}`}{e.hours != null && ` · ${e.hours} м·ч`}
+                {e.status && <span className="mp-tag">{e.status}</span>}{e.author && <span className="muted"> · {e.author}</span>}</div>
+              <div className="mp-evt">{e.url && !e.url.startsWith("/api/") ? <Link to={e.url}>{e.title}</Link> : e.url ? <a href={e.url} target="_blank" rel="noreferrer">{e.title}</a> : e.title}</div>
+              {e.text && <div className="mp-evx">{e.text}</div>}
+              {e.answer && <div className="mp-evx"><b>Ответ завода:</b> {e.answer}</div>}
+              {e.files && e.files.length > 0 && <div className="mp-evf">{e.files.map((f) => <a key={f.i} href={fileUrl(e, f.i)} target="_blank" rel="noreferrer">📎 {f.name}</a>)}</div>}
+              {e.voided && <div className="mp-void">Отменено{e.voided_by && ` (${e.voided_by})`}: {e.void_reason}</div>}
+              {e.source === "event" && !e.voided && p.can_edit && <button type="button" className="linkbtn mp-vbtn" onClick={() => voidEv(e)}>ошибочная запись</button>}
+            </div>
+          </li>))}
+      </ol>));
+  const of = (t: string) => p.timeline.filter((e) => TAB_KINDS[t].includes(e.kind));
+  const row = (label: string, value: React.ReactNode) => <div className="mp-kv"><span>{label}</span><b>{value || "—"}</b></div>;
+
+  return (
+    <>
+      <Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "Парк", to: "/fleet" }, { label: `${p.manufacturer} ${p.model}${p.serial ? ` № ${p.serial}` : ""}` }]} />
+      {editing ? <MachineForm initial={p} onCancel={() => setEditing(false)} onSaved={() => { setEditing(false); setMsg("Паспорт сохранён"); load(); }} /> : (
+        <header className={"mp-head " + p.light.tone}>
+          <div className="mp-title">
+            <span className={"fl-dot " + p.light.tone} />
+            <div><h1>{p.manufacturer} {p.model}</h1>
+              <div className="mp-sub">{p.serial ? <>заводской № <b>{p.serial}</b></> : <span className="mp-unc">заводской № не указан</span>}
+                {" · "}<Link to={`/clients?client=${p.client_id}`}>{p.client_name}</Link>{p.site_name && ` · ${p.site_name}`}</div>
+              <div className="mp-meta">
+                <span>Состояние: <b>{p.op_status_title}</b></span>
+                <span>Гарантия: <b className={"fl-war " + w.state}>{warrantyText(w)}</b>{!w.confirmed && <span className="mp-unc"> · не сверена</span>}</span>
+                <span>Ответственный: {p.responsible_name ? <b>{p.responsible_name}</b> : <span className="mp-unc">не назначен</span>}</span>
+              </div>
+              {p.light.reasons.length > 0 && <div className={"fl-why " + p.light.tone}>{p.light.reasons.join(" · ")}</div>}
+            </div>
+            {p.can_edit && <div className="mp-acts">
+              <button className="btn primary" onClick={openAdd}>+ Запись</button>
+              <button className="btn ghost" onClick={() => setEditing(true)}>Изменить паспорт</button></div>}
+          </div>
+        </header>)}
+      {msg && <div className="alert info" role="status">{msg}</div>}
+
+      {adding && (
+        <div className="card mp-add">
+          <h2>Запись в историю машины</h2>
+          <div className="mf-grid">
+            <label>Дата<input type="date" max={today()} value={ev.on} onChange={(e) => setEv({ ...ev, on: e.target.value })} /></label>
+            <label>Что произошло<select value={ev.kind} onChange={(e) => setEv({ ...ev, kind: e.target.value })}>{MANUAL_KINDS.map((k) => <option key={k} value={k}>{p.kinds[k]}</option>)}</select></label>
+            {["letter", "call", "warranty"].includes(ev.kind) && <label>С кем<select value={ev.party} onChange={(e) => setEv({ ...ev, party: e.target.value })}>
+              {Object.entries(p.parties_titles).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>}
+            <label>Моточасы на дату<input inputMode="decimal" placeholder="если известны" value={ev.hours} onChange={(e) => setEv({ ...ev, hours: e.target.value })} /></label>
+            <label className="mf-wide">Коротко<input placeholder="например: «Течь гидроцилиндра стрелы — фото заводу»" value={ev.title} onChange={(e) => setEv({ ...ev, title: e.target.value })} /></label>
+          </div>
+          <label className="mf-comment">Подробно / текст письма<textarea rows={5} value={ev.text} onChange={(e) => setEv({ ...ev, text: e.target.value })} placeholder="Можно вставить текст письма или переписки из мессенджера" /></label>
+          {ev.party === "internal" && ["letter", "call", "warranty"].includes(ev.kind) && <div className="mf-hint">Внутренний комментарий — виден только сотрудникам, наружу не отправляется.</div>}
+          <label className="mp-files">Файлы (письма, акты, фото, скриншоты переписки) — до 10 шт., по 25 МБ
+            <input ref={fileRef} type="file" multiple onChange={(e) => setFiles(Array.from(e.target.files || []))} /></label>
+          <div className="row mf-acts"><button className="btn primary" onClick={addEvent}>Добавить</button><button className="btn ghost" onClick={() => setAdding(false)}>Отмена</button>
+            <span className="muted">Старую историю вносите с её датой — лента сама встанет по порядку.</span></div>
+        </div>)}
+
+      <div className="tabs mp-tabs" role="tablist">
+        {TABS.map(([k, t]) => {
+          const n = k === "history" ? p.timeline.length : count(k);
+          return <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "active" : ""} onClick={() => setTab(k)}>{t}{n > 0 && <span className="mp-n"> {n}</span>}</button>;
+        })}
+      </div>
+
+      {tab === "passport" && (
+        <div className="mp-grid2">
+          <section className="card">
+            <h3>Машина</h3>
+            {row("Модель", `${p.manufacturer} ${p.model}`)}{row("Заводской №", p.serial)}{row("Год выпуска", p.year_made)}
+            {row("Завод-изготовитель", p.factory_name)}{row("Откуда машина", p.origin_title)}{row("Состояние", p.op_status_title)}
+            {row("Источник сведений", p.data_source_title)}{p.comment && row("Комментарий", p.comment)}
+          </section>
+          <section className="card">
+            <h3>Клиент и ответственность</h3>
+            {row("Клиент", <Link to={`/clients?client=${p.client_id}`}>{p.client_name}</Link>)}{row("Площадка", p.site_name)}
+            {row("Ответственный", p.responsible_name)}{row("Сделка", p.deal_id ? <Link to={`/deals/${p.deal_id}`}>{p.deal_number}</Link> : "")}
+            {p.parties.length > 0 && <><h4>Владелец и эксплуатант</h4>{p.parties.map((x) => <div key={x.id} className={"mp-kv" + (x.active ? "" : " muted")}>
+              <span>{x.role_title}{x.is_primary && " (главный)"}</span><b>{x.client_name}{(x.valid_from || x.valid_to) && <span className="muted"> · {fmtDate(x.valid_from)} — {x.valid_to ? fmtDate(x.valid_to) : "по сей день"}</span>}</b></div>)}</>}
+          </section>
+          <section className={"card mp-cmp " + p.completeness.level}>
+            <h3>Полнота карточки: {p.completeness.title}</h3>
+            {p.completeness.missing.length ? <div className="mp-miss">До следующего уровня не хватает: {p.completeness.missing.join(", ")}</div> : <div className="mp-ok">Карточка заполнена полностью</div>}
+            <div className="mf-hint">Базовая — модель, номер, клиент, площадка, дата поставки, ответственный; рабочая — плюс сверенная гарантия, состояние и моточасы; полная — плюс история и документы.</div>
+          </section>
+        </div>)}
+
+      {tab === "delivery" && (
+        <>
+          <div className="mp-cards">
+            <div className="mp-fact"><span>Поставка клиенту</span><b>{fmtDate(p.delivered_on)}</b>{p.deal_id && <Link to={`/deals/${p.deal_id}`}>сделка {p.deal_number}</Link>}</div>
+            <div className="mp-fact"><span>Ввод в эксплуатацию</span><b>{fmtDate(p.commissioned_on)}</b></div>
+            <div className="mp-fact"><span>Источник сведений</span><b>{p.data_source_title}</b></div>
+          </div>
+          <h3 className="mp-h3">События поставки, приёмки и перемещений</h3>
+          <Feed items={of("delivery")} empty="Событий поставки нет." />
+        </>)}
+
+      {tab === "warranty" && (
+        <>
+          <div className="mp-cards">
+            <WarrantyCard title="Гарантия клиенту" w={p.warranty.client} />
+            <WarrantyCard title="Гарантия завода" w={p.warranty.factory} />
+            <div className="mp-fact"><span>Открытые случаи</span><b>{p.open_cases}</b><span>обращения, наряды и претензии заводу без закрытия</span></div>
+          </div>
+          {p.can_edit && <div className="card mp-confirm-card">
+            <h3>Сверка условий гарантии с договором</h3>
+            <div className="row mp-confirm">
+              <input placeholder="Основание: договор № …, пункт о гарантии" value={doc} onChange={(e) => setDoc(e.target.value)} aria-label="Основание гарантии" />
+              {w.confirmed ? <button className="btn ghost" onClick={() => confirm(false)}>Снять отметку</button> : <button className="btn" onClick={() => confirm(true)}>Условия сверены</button>}
+            </div>
+            <div className="mf-hint">Изменение сроков или дат гарантии в паспорте снимает отметку — сверить нужно заново.</div>
+          </div>}
+          <h3 className="mp-h3">Гарантийные случаи, претензии заводу и переписка с заводом</h3>
+          <Feed items={p.timeline.filter((e) => TAB_KINDS.warranty.includes(e.kind) || (e.kind === "letter" && e.party === "factory"))} empty="Гарантийных случаев не было." />
+        </>)}
+
+      {tab === "service" && (
+        <>
+          <div className="mp-cards">
+            <div className="mp-fact"><span>Моточасы</span><b>{p.forecast.hours_now != null ? `≈ ${p.forecast.hours_now}` : "—"}</b>
+              <span>{p.forecast.last_reading ? `показание ${p.forecast.last_reading.hours} на ${fmtDate(p.forecast.last_reading.on)}` : "показаний нет"}{p.forecast.per_day ? ` · ${p.forecast.per_day} м·ч/день` : ""}</span>
+              {p.can_edit && <div className="row mp-hours"><input type="date" value={hrs.on} onChange={(e) => setHrs({ ...hrs, on: e.target.value })} aria-label="Дата показания" />
+                <input inputMode="decimal" placeholder="м·ч" value={hrs.hours} onChange={(e) => setHrs({ ...hrs, hours: e.target.value })} aria-label="Моточасы" />
+                <button className="btn ghost" disabled={!hrs.hours.trim()} onClick={addHours}>записать</button></div>}</div>
+            <div className="mp-fact"><span>Следующее ТО</span><b>{nx ? `${nx.to_hours} м·ч${nx.due_on ? ` ≈ ${fmtDate(nx.due_on)}` : ""}` : "—"}</b>
+              <span>{nx ? nx.kits.map((k) => k.name).join(", ") : p.kits.length ? "нет показаний моточасов" : "нет комплектов ТО для модели"}</span></div>
+            <div className="mp-fact"><span>Регламент ТО (комплекты модели)</span>{p.kits.length ? p.kits.map((k) => <b key={k.id}>{k.name} · каждые {k.interval_hours} м·ч</b>) : <b>—</b>}</div>
+          </div>
+          <div className="row mp-filter">
+            {([["", "Всё"], ["maintenance", "ТО"], ["repair", "Ремонты"], ["order", "Наряды и обращения"], ["hours", "Моточасы"]] as const).map(([k, t]) => (
+              <button key={k} type="button" className={"chip" + (hf === k ? " on" : "")} onClick={() => setHf(k)}>{t}</button>))}
+          </div>
+          <Feed items={of("service").filter((e) => !hf || (hf === "order" ? ["order", "request", "part_request"].includes(e.kind) : hf === "repair" ? ["repair", "inspection", "part"].includes(e.kind) : e.kind === hf))}
+            empty="ТО и ремонтов в истории нет." />
+        </>)}
+
+      {tab === "letters" && (
+        <>
+          <div className="row mp-filter">
+            {([["", "Все"], ["client", "С клиентом"], ["factory", "С заводом"], ["internal", "Внутренние"]] as const).map(([k, t]) => (
+              <button key={k} type="button" className={"chip" + (party === k ? " on" : "")} onClick={() => setParty(k)}>{t}</button>))}
+          </div>
+          <Feed items={p.timeline.filter((e) => ["letter", "call"].includes(e.kind) || (e.kind === "warranty" && !!e.party)).filter((e) => !party || e.party === party)}
+            empty="Переписки нет. Вставьте текст письма или приложите письмо / скриншот мессенджера." />
+        </>)}
+
+      {tab === "parts" && (
+        <>
+          <div className="mf-hint mp-note">Здесь — замены узлов и запчастей. Состав машины с серийными номерами узлов (исходная и текущая комплектация) появится на этапе 3.</div>
+          <Feed items={of("parts")} empty="Замен узлов не было." />
+        </>)}
+
+      {tab === "docs" && (
+        <>
+          <div className="card"><MachineDocs id={p.id} serial={p.serial} edit={p.can_edit} /></div>
+          <h3 className="mp-h3">Файлы из истории машины</h3>
+          <Feed items={p.timeline.filter((e) => (e.files?.length || 0) > 0)} empty="Файлов в записях истории нет." />
+        </>)}
+
+      {tab === "history" && <Feed items={p.timeline} empty="Записей нет." />}
+    </>
+  );
+}

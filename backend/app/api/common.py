@@ -56,6 +56,8 @@ def can_see_deal(user: CurrentUser, deal: Deal) -> bool:
     if user.has(Role.SERVICE_HEAD, Role.PURCHASING) and any(p.local_option_rows for p in deal.positions) and (
             deal.status != DealStatus.DRAFT or user.has(Role.SERVICE_HEAD)):
         return True   # задача 6: опции РФ оценивает сервис, в будущем — закупки; сервису задача «оценить установку» ставится уже в черновике (D-147)
+    if user.has(Role.WARRANTY) and deal.status in (DealStatus.EXECUTION, DealStatus.CLOSED):
+        return True   # D-257: специалист по гарантии — поставленные сделки (поставка, приёмка, документы машин); цены закрыты матрицей
     if user.has(Role.LAWYER):   # юрист проверяет документы любой сделки (тендер, договор, протокол разногласий)
         return True
     if user.has(Role.INTL_CN):   # D-246: сделки китайского направления

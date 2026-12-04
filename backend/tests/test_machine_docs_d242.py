@@ -70,7 +70,7 @@ def test_machine_parts_catalog(client):
     assert pc["check_serial"] is True                                   # номер машины не указан — «проверьте номер»
 
     # каталог конкретной машины
-    assert client.post(f"/api/parts/fleet/machines/{a['id']}/own-documents", headers=H(LOG), data={"kind": "parts_catalog"},
+    assert client.post(f"/api/parts/fleet/machines/{a['id']}/own-documents", headers=H("fd@example.com"), data={"kind": "parts_catalog"},
                        files={"file": ("x.pdf", b"%PDF", "application/pdf")}).status_code == 403
     assert client.post(f"/api/parts/fleet/machines/{a['id']}/own-documents", headers=H(MGR), data={"kind": "zzz"},
                        files={"file": ("x.pdf", b"%PDF", "application/pdf")}).status_code == 422
@@ -86,6 +86,6 @@ def test_machine_parts_catalog(client):
     assert not _ok(client.get(f"/api/parts/fleet/machines/{b['id']}/documents", headers=H(MGR)))["machine_documents"]
     assert client.get(f"/api/parts/fleet/machines/{b['id']}/own-documents/{up['id']}", headers=H(MGR)).status_code == 404
     # убрать — только с правом правки парка
-    assert client.delete(f"/api/parts/fleet/machines/{a['id']}/own-documents/{up['id']}", headers=H(LOG)).status_code == 403
+    assert client.delete(f"/api/parts/fleet/machines/{a['id']}/own-documents/{up['id']}", headers=H("fd@example.com")).status_code == 403   # ФД — только просмотр парка
     _ok(client.delete(f"/api/parts/fleet/machines/{a['id']}/own-documents/{up['id']}", headers=H(MGR)))
     assert not _ok(client.get(f"/api/parts/fleet/machines/{a['id']}/documents", headers=H(MGR)))["machine_documents"]

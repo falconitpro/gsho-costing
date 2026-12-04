@@ -112,12 +112,12 @@ def test_backfill_migration_and_lazy_primary(client):  # noqa: F811
 
 def test_fleet_rights_by_group(client):  # noqa: F811
     from app.core.roles import DEFAULT_MATRIX, Role
-    # стартовые уровни = прежний список ролей парка
-    assert {r.value for r in Role if DEFAULT_MATRIX[r].get("client_fleet") == 2} == {"manager", "service_head", "cd", "gd", "admin"}
-    assert {r.value for r in Role if DEFAULT_MATRIX[r].get("client_fleet") == 1} == {"fd", "logistician", "purchasing", "engineer", "intl_cn"}   # D-246
+    # D-257 (решение владельца 04.12.2026): парк вносят сервис, инженеры, менеджеры, КД, ЗГД, офис-менеджер и логист
+    assert {r.value for r in Role if DEFAULT_MATRIX[r].get("client_fleet") == 2} == {"manager", "service_head", "cd", "gd", "admin", "logistician", "clerk", "engineer", "warranty"}
+    assert {r.value for r in Role if DEFAULT_MATRIX[r].get("client_fleet") == 1} == {"fd", "purchasing", "intl_cn"}   # D-246
     a, _, _ = _two_clients(client)
-    assert client.get("/api/parts/fleet/machines", headers=H(LOG)).status_code == 200
-    assert client.post("/api/parts/fleet/machines", headers=H(LOG), json={"client_id": a["id"], "other_manufacturer": "X", "other_model": "Y"}).status_code == 403
-    for who in (CLERK, ENG):
-        assert client.get("/api/parts/fleet/machines", headers=H(who)).status_code == 403, who
+    for who in (LOG, CLERK, ENG):
+        assert client.get("/api/parts/fleet/machines", headers=H(who)).status_code == 200, who
+        assert client.post("/api/parts/fleet/machines", headers=H(who), json={"client_id": a["id"], "other_manufacturer": "X", "other_model": f"Y-{who[:4]}"}).status_code == 201, who
+    assert client.get("/api/parts/fleet/machines", headers=H("lawyer@example.com")).status_code == 403   # юрист парк не видит
     assert client.get("/api/parts/fleet/machines", headers=H(ADM)).status_code == 200

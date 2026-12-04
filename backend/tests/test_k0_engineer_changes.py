@@ -12,11 +12,13 @@ KI = ("client_contacts", "client_sites", "client_fleet", "service_orders", "serv
 def test_matrix_matches_owner_table():
     from app.core.roles import DEFAULT_MATRIX, Role, effective_perms
     want = {  # таблица, согласованная владельцем 26.11.2026 (контакты, площадки, парк, сервис, справочники)
-        "manager": (2, 2, 2, 1, 1), "logistician": (1, 1, 1, 0, 0), "service_head": (2, 2, 2, 2, 2), "cd": (2, 2, 2, 1, 1),
+        # D-257 (решение владельца 04.12.2026): парк вносят также логист, офис-менеджер и инженер
+        "manager": (2, 2, 2, 1, 1), "logistician": (1, 1, 2, 0, 0), "service_head": (2, 2, 2, 2, 2), "cd": (2, 2, 2, 1, 1),
         "fd": (1, 1, 1, 1, 0), "gd": (2, 2, 2, 2, 2), "admin": (0, 1, 2, 0, 0), "observer": (0, 1, 0, 0, 0),
-        "purchasing": (1, 1, 1, 0, 0), "lawyer": (1, 1, 0, 0, 0), "clerk": (1, 0, 0, 0, 0), "engineer": (1, 1, 1, 1, 1),
+        "purchasing": (1, 1, 1, 0, 0), "lawyer": (1, 1, 0, 0, 0), "clerk": (1, 1, 2, 0, 0), "engineer": (1, 1, 2, 1, 1),
         "payroll": (0, 0, 0, 0, 0),   # D-205: бухгалтер по зарплате — только «Персонал»
         "intl_cn": (1, 1, 1, 0, 0),   # D-246: международные проекты (Китай) — клиенты, площадки, парк — просмотр
+        "warranty": (1, 1, 2, 1, 1),  # D-257: специалист по гарантии — ведёт парк и гарантийные дела, наряды видит
     }
     assert set(want) == {r.value for r in Role}
     for code, levels in want.items():
@@ -29,7 +31,7 @@ def test_matrix_matches_owner_table():
 def test_existing_roles_keep_their_old_rights():
     """Новые группы ничего не отнимают и не добавляют в прежних группах."""
     from app.core.roles import DEFAULT_MATRIX, Role
-    old_engineerless = {r for r in Role if r not in (Role.ENGINEER, Role.PAYROLL, Role.INTL_CN)}   # новые роли (D-181, D-205) — без файлов сделок
+    old_engineerless = {r for r in Role if r not in (Role.ENGINEER, Role.PAYROLL, Role.INTL_CN, Role.WARRANTY)}   # новые роли (D-181, D-205) — без файлов сделок
     for r in old_engineerless:
         assert DEFAULT_MATRIX[r].get("file_download") == 1
         assert DEFAULT_MATRIX[r].get("assistant_use") == 1
