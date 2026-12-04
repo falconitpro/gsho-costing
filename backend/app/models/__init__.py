@@ -1703,6 +1703,8 @@ class Contract(TimestampMixin, Base):
     unconfirmed_since: Mapped[Optional[date]] = mapped_column(Date)
     confirmed_by: Mapped[Optional[str]] = mapped_column(String(36))
     confirmed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    # D-271: сервисные условия — ставки нормо-часа и категории срока реакции {rates: [...], sla: [...]}
+    service_terms: Mapped[dict] = mapped_column(JSONType, default=dict, server_default="{}")
 
 
 class ContractClaim(TimestampMixin, Base):
@@ -3071,6 +3073,9 @@ class ServiceRequest(TimestampMixin, Base):
     reject_reason: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
     warranty_case_id: Mapped[Optional[str]] = mapped_column(ForeignKey("warranty_cases.id"))   # D-258
+    contract_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)          # D-271: договор из юридического реестра
+    contract_sla_code: Mapped[str] = mapped_column(String(32), default="", server_default="")   # категория срока реакции из договора
+    sla_notified: Mapped[list[str]] = mapped_column(JSONType, default=list, server_default="[]")   # уже отправленные: reaction | arrival
 
 
 class WorkOrder(TimestampMixin, Base):
@@ -3099,6 +3104,8 @@ class WorkOrder(TimestampMixin, Base):
     closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
     warranty_case_id: Mapped[Optional[str]] = mapped_column(ForeignKey("warranty_cases.id"))   # D-258
+    contract_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)          # D-271: работы за счёт клиента — только по договору
+    rate_code: Mapped[str] = mapped_column(String(32), default="", server_default="")   # ставка нормо-часа из договора
 
 
 class WorkOrderEvent(Base):

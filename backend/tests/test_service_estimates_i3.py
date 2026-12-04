@@ -25,7 +25,7 @@ def test_estimate_versions_send_decide_and_docs(client):  # noqa: F811
     assert client.get(f"/api/service/orders/{wo['id']}/estimates", headers=H(ENG)).status_code == 403
     est = _ok(client.post(f"/api/service/orders/{wo['id']}/estimates", headers=H(SVC), json={}), 201)
     assert est["version"] == 1 and est["status"] == "draft" and est["vat_pct"] == 22
-    assert est["lines"][0]["kind"] == "work" and est["lines"][0]["qty"] == 6 and est["lines"][0]["price"] is None   # ставки ещё нет
+    assert est["lines"][0]["kind"] == "work" and est["lines"][0]["qty"] == 6 and est["lines"][0]["price"] == 4000 and est["hour_rate"] == 4000   # D-271: ставка — из договора наряда
     assert client.post(f"/api/service/orders/{wo['id']}/estimates", headers=H(SVC), json={}).status_code == 422     # черновик уже есть
     part = _cd_part(client, 15000)
     lines = [{"kind": "work", "work_id": est["lines"][0]["work_id"], "title": est["lines"][0]["title"], "qty": 6, "unit": "н·ч", "price": 3500},

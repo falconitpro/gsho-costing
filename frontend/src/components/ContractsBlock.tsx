@@ -10,6 +10,7 @@ import { ErrorState, Loading } from "./States";
 import MobileFilters from "./MobileFilters";
 import { useTableLabels } from "./useTableLabels";
 import { useUnsaved } from "../unsaved";
+import { ServiceTermsBlock, type Rate, type Sla } from "./ServiceContract";
 
 // Реестр договоров (юридический блок, этап 1): договоры с клиентами, поставщиками, подрядчиками и прочие.
 // По каждому договору обязательны условия оплаты «сколько — через сколько дней — после какого события»; неустойки — для потока и претензий.
@@ -42,6 +43,7 @@ type Full = Row & {
   sign_checklist: { code: string; title: string; ok: boolean; optional?: boolean }[]; amends: { field: string; title: string }[];
   my_steps: string[]; can_register: boolean; can_sign: boolean; can_correct?: boolean; can_delete?: boolean; obligations: Obligations | null;
   // D-263: договор из банковской выписки
+  service_terms?: { rates: Rate[]; sla: Sla[] };   // D-271: ставки нормо-часа и сроки реакции
   unconfirmed?: boolean; can_confirm?: boolean; confirm_due?: string; escalate_on?: string; confirm_missing?: string[]; source?: string;
   statement_payments?: { id: string; booked_at: string; direction: string; amount: string; currency: string; purpose: string; account_title: string; url: string }[];
 };
@@ -290,6 +292,8 @@ function ContractCard({ id, cat, onClose, onOpen }: { id: string; cat: Catalog; 
 
         {tab === "pay" && <PayTab v={v} c={c} cat={cat} ro={ro} set={set} pull={pull} />}
         {tab === "perf" && <PerfTab v={v} cat={cat} ro={ro} set={set} />}
+        {tab === "perf" && c.direction === "income" && c.cp_kind === "client" && <ServiceTermsBlock contractId={c.id} terms={c.service_terms}
+          canEdit={!!(c.can_edit || c.can_correct)} onSaved={() => { load(); setInfo("Сервисные условия сохранены"); }} />}
 
         {tab === "exec" && c.obligations && <ExecTab c={c} ob={c.obligations} onSaved={(x) => { setC(x); setErr([]); setInfo("Записано"); }} onErr={fail} />}
         {tab === "files" && <PackagesSection contractId={c.id} />}

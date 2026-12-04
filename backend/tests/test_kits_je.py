@@ -33,7 +33,7 @@ def test_kit_works_serial_and_order(client):  # noqa: F811
     assert _ok(client.get(f"/api/parts/fleet/machines/{m_out['id']}", headers=H(MGR)))["kits"] == []
     # наряд по машине: комплект виден инженеру; запчасти — в смету руководителем
     req = _ok(client.post("/api/service/requests", headers=H(SVC), json={"client_id": cl["id"], "machine_id": m_in["id"], "description": "ТО", "kind": "maintenance"}), 201)
-    wo = _ok(client.post("/api/service/orders", headers=H(SVC), json={"request_id": req["id"]}), 201)
+    wo = _ok(client.post("/api/service/orders", headers=H(SVC), json={"request_id": req["id"], "billing": "goodwill"}), 201)
     wo = _assign_with_permits(client, wo)
     kits = _ok(client.get(f"/api/service/orders/{wo['id']}/kits", headers=H(ENG)))["items"]
     assert [x["name"] for x in kits] == ["ТО-250"] and kits[0]["works"][0]["code"] == "TO-250"
@@ -43,5 +43,5 @@ def test_kit_works_serial_and_order(client):  # noqa: F811
     e = _ok(client.post(f"/api/service/estimates/{est['id']}/add-kit", headers=H(SVC), json={"kit_id": k["id"]}))
     parts = [x for x in e["lines"] if x["kind"] in ("part", "other") and "комплект" in x["note"]]
     assert parts[0]["price"] == 1200 and parts[0]["qty"] == 3
-    other = _ok(client.post("/api/service/orders", headers=H(SVC), json={"client_id": cl["id"], "machine_id": m_out["id"]}), 201)
+    other = _ok(client.post("/api/service/orders", headers=H(SVC), json={"client_id": cl["id"], "machine_id": m_out["id"], "billing": "goodwill"}), 201)
     assert _ok(client.get(f"/api/service/orders/{other['id']}/kits", headers=H(SVC)))["items"] == []

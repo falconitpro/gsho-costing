@@ -32,6 +32,7 @@ from ..core.files import MB, file_response, read_limited, safe_filename
 from ..services import change_events
 from ..services import engineer_permits as ep
 from ..services import work_orders as wos
+from ..services import service_contracts as scs
 from ..services.deal_service import audit
 from .common import serialize
 
@@ -179,6 +180,9 @@ def _request_payload(db: Session, r: ServiceRequest) -> dict:
              machine_title=" ".join(x for x in ((m.manufacturer, m.model, m.serial) if m else ()) if x),
              orders=[{"id": o.id, "number": o.number, "status": o.status}
                      for o in db.scalars(select(WorkOrder).where(WorkOrder.request_id == r.id).order_by(WorkOrder.number)).all()])
+    from ..models import Contract
+    d["contract"] = scs.brief(db.get(Contract, r.contract_id)) if r.contract_id else None   # D-271
+    d["deadlines"] = scs.deadlines(db, r)
     return d
 
 
@@ -192,6 +196,8 @@ class RequestIn(BaseModel):
     sla_code: str = ""
     description: str = Field(min_length=1, max_length=20000)
     machine_down: bool = False
+    contract_id: Optional[str] = None     # D-271: договор клиента из юридического реестра
+    contract_sla_code: str = ""           # категория срока реакции из договора
 
 
 def _check_links(db: Session, client_id: str, site_id: Optional[str], machine_id: Optional[str], contact_id: Optional[str] = None) -> None:
@@ -235,6 +241,12 @@ def request_create(body: RequestIn, user: CurrentUser = Depends(_desk), db: Sess
     if body.sla_code and not db.scalar(select(ServiceSlaLevel).where(ServiceSlaLevel.code == body.sla_code)):
         raise HTTPException(422, "Нет такой категории срока реакции")
     _check_links(db, body.client_id, body.site_id, body.machine_id, body.contact_id)
+    try:
+        c = scs.check_contract(db, body.contract_id, body.client_id)
+    except scs.ServiceContractError as e:
+        raise HTTPException(422, str(e))
+    if body.contract_sla_code and not (c and any(s["code"] == body.contract_sla_code for s in (c.service_terms or {}).get("sla") or [])):
+        raise HTTPException(422, "В договоре нет такой категории срока реакции")
     r = ServiceRequest(number=wos.request_number(db), created_by=user.id, status="new", **body.model_dump())
     db.add(r)
     db.flush()
@@ -300,7 +312,11 @@ def _order_payload(db: Session, wo: WorkOrder, full: bool = False, user: Optiona
                          "warranty_until": m.warranty_until.isoformat() if m.warranty_until else None} if m else None)
         r = db.get(ServiceRequest, wo.request_id) if wo.request_id else None
         d["request"] = ({"id": r.id, "number": r.number, "machine_down": r.machine_down, "sla_code": r.sla_code,
-                         "received_at": r.received_at.isoformat() if r.received_at else None} if r else None)
+                         "received_at": r.received_at.isoformat() if r.received_at else None, "deadlines": scs.deadlines(db, r)} if r else None)
+        from ..models import Contract
+        d["contract"] = scs.brief(db.get(Contract, wo.contract_id)) if wo.contract_id else None   # D-271
+        d["rate"] = scs.order_rate(db, wo)
+        d["billing_title"] = wos.BILLING.get(wo.billing, wo.billing)
         d["assigned_by_name"] = names.get(wo.assigned_by or "", "")
         works = db.scalars(select(WorkOrderWork).where(WorkOrderWork.work_order_id == wo.id).order_by(WorkOrderWork.position)).all()
         photos = db.scalars(select(WorkOrderPhoto).where(WorkOrderPhoto.work_order_id == wo.id).order_by(WorkOrderPhoto.uploaded_at)).all()
@@ -348,11 +364,28 @@ class OrderIn(BaseModel):
     request_id: Optional[str] = None
     work_type_id: Optional[str] = None
     description: str = ""
+    billing: str = "client"                # D-271: client — только по договору; warranty | goodwill — без договора
+    contract_id: Optional[str] = None
+    rate_code: str = ""
+
+
+def _order_contract(db: Session, client_id: str, billing: str, contract_id: Optional[str], rate_code: str):
+    if billing not in wos.BILLING:
+        raise HTTPException(422, "Вид оплаты — из списка")
+    try:
+        c = scs.check_contract(db, contract_id, client_id)
+        if billing == "client" and c is None:
+            raise HTTPException(422, "Работы за счёт клиента выполняются только по договору: выберите действующий договор клиента")
+        r = scs.pick_rate(c, rate_code) if c is not None else None
+    except scs.ServiceContractError as e:
+        raise HTTPException(422, str(e))
+    return c, (r["code"] if r else "")
 
 
 @router.post("/orders", status_code=201)
 def order_create(body: OrderIn, user: CurrentUser = Depends(_head), db: Session = Depends(get_db)):
-    data = body.model_dump()
+    data = body.model_dump(exclude={"billing", "contract_id", "rate_code"})
+    contract_id = body.contract_id
     if body.request_id:
         r = db.get(ServiceRequest, body.request_id)
         if r is None:
@@ -362,12 +395,15 @@ def order_create(body: OrderIn, user: CurrentUser = Depends(_head), db: Session 
         for k in ("client_id", "site_id", "machine_id"):
             data[k] = data[k] or getattr(r, k)
         data["description"] = data["description"] or r.description
+        contract_id = contract_id or r.contract_id
     if not data["client_id"]:
         raise HTTPException(422, "Нужен клиент")
+    c, rate_code = _order_contract(db, data["client_id"], body.billing, contract_id, body.rate_code)
     _check_links(db, data["client_id"], data["site_id"], data["machine_id"])
     if data["work_type_id"] and db.get(ServiceWorkType, data["work_type_id"]) is None:
         raise HTTPException(422, "Нет такого вида работ")
     wo = wos.create_order(db, wos.actor_of(user), **data)
+    wo.billing, wo.contract_id, wo.rate_code = body.billing, c.id if c else None, rate_code
     if body.request_id:
         r = db.get(ServiceRequest, body.request_id)
         if r.status == "new":
@@ -375,6 +411,31 @@ def order_create(body: OrderIn, user: CurrentUser = Depends(_head), db: Session 
             audit(db, user.id, None, "service_request", r.id, "accept", after={"order": wo.number})
     db.commit()
     return _order_payload(db, wo, full=True, user=user)
+
+
+class OrderContractIn(BaseModel):
+    contract_id: Optional[str] = None
+    rate_code: str = ""
+
+
+@router.put("/orders/{order_id}/contract")
+def order_contract(order_id: str, body: OrderContractIn, user: CurrentUser = Depends(_head), db: Session = Depends(get_db)):
+    """D-271: договор и ставка нормо-часа наряда (руководитель сервиса). Без договора — только гарантия или «за счёт компании»."""
+    wo = _get_order(db, user, order_id)
+    if wo.status in ("closed", "cancelled"):
+        raise HTTPException(409, "Наряд закрыт")
+    c, rate_code = _order_contract(db, wo.client_id, wo.billing, body.contract_id, body.rate_code)
+    before = {"contract_id": wo.contract_id, "rate_code": wo.rate_code}
+    wo.contract_id, wo.rate_code = (c.id if c else None), rate_code
+    audit(db, user.id, None, "work_order", wo.id, "contract", before=before, after={"contract_id": wo.contract_id, "rate_code": wo.rate_code})
+    db.commit()
+    return _order_payload(db, wo, full=True, user=user)
+
+
+@router.get("/contracts")
+def service_contracts(client_id: str, user: CurrentUser = Depends(_desk), db: Session = Depends(get_db)):
+    """D-271: действующие договоры клиента для обращения и наряда — со ставками нормо-часа и сроками реакции."""
+    return {"items": [scs.brief(c) for c in scs.eligible(db, client_id)], "calendars": scs.CALENDARS, "billing": wos.BILLING}
 
 
 @router.get("/orders/{order_id}")

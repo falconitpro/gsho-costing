@@ -723,6 +723,33 @@ def _can_confirm(user: CurrentUser, c: Contract) -> bool:
     return bool(c.unconfirmed) and (user.has(Role.LAWYER, Role.GD) or c.curator_id == user.id or c.curator_id in getattr(user, "acting_for", set()))
 
 
+class ServiceTermsIn(BaseModel):
+    rates: list[dict] = []
+    sla: list[dict] = []
+
+
+@router.put("/legal/contracts/{cid}/service-terms")
+def set_service_terms(cid: str, body: ServiceTermsIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """D-271: сервисные условия договора — ставки нормо-часа и категории срока реакции. Переносятся из текста договора,
+    поэтому вносятся и в действующий договор: юрист, ЗГД, КД или тот, кто может править договор (права на реестр не расширяются)."""
+    from ..services import service_contracts as scs
+    c = _get(db, cid, user)
+    if not (user.has(Role.LAWYER, Role.GD, Role.CD) or _can_edit(user, c)):
+        raise HTTPException(403, "Сервисные условия вносят юрист, ЗГД или КД")
+    if c.direction == "expense":
+        raise HTTPException(422, "Сервисные условия — у договора с клиентом (доходного)")
+    try:
+        terms = scs.clean_terms(body.model_dump(), c.currency)
+    except scs.ServiceContractError as e:
+        raise HTTPException(422, str(e))
+    before = c.service_terms or {}
+    c.service_terms = terms
+    svc.hist(c, user.id, "service_terms", f"Сервисные условия: ставок {len(terms['rates'])}, категорий срока реакции {len(terms['sla'])}")
+    audit(db, user.id, c.deal_id, "contract", c.id, "service_terms", before=before, after=terms)
+    db.commit()
+    return svc.payload(db, c)
+
+
 @router.post("/legal/contracts/{cid}/confirm")
 def confirm_statement_contract(cid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     from ..services.finance import contract_refs as crf

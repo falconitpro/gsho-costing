@@ -150,6 +150,7 @@ def _jobs(first: bool) -> list[tuple[str, Callable[[], None]]]:
     from .services.legal_contracts import check_expiring as check_contracts
     from .services.finance.contract_refs import check_unconfirmed
     from .services.finance.bank_sync import run_all as bank_sync
+    from .services.service_contracts import check_overdue as service_sla
     from .services.legal_poa import check_expiring
     from .services.notification_kinds import close_done_task_notices
     from .services.assignments import check as check_assignments
@@ -174,6 +175,7 @@ def _jobs(first: bool) -> list[tuple[str, Callable[[], None]]]:
         ("contracts expiry check", _commit_if(check_contracts)),     # договоры
         ("statement contracts reminders", _commit_if(check_unconfirmed)),   # D-263: договоры из выписок без скана
         ("bank statements sync", _commit_if(bank_sync)),             # D-266: выписки из банков → предпросмотр
+        ("service SLA watch", _commit_if(service_sla)),              # D-271: просрочка реакции и выезда по договору
         ("claims ladder", _commit_if(ladder)),                       # претензии
         ("access review reminders", _commit_if(remind_reviews)),     # пересмотр прав
         ("assistant purge", _commit_if(lambda db: _ai.purge(db, get_settings()))),

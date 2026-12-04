@@ -121,7 +121,7 @@ def test_machine_parts_status_and_serial_range(client):
         load_drafts(db)
         db.commit()
     req = _ok(client.post("/api/service/requests", headers=H(SVC), json={"client_id": cl["id"], "machine_id": m["id"], "description": "течь"}), 201)
-    wo = _ok(client.post("/api/service/orders", headers=H(SVC), json={"request_id": req["id"]}), 201)
+    wo = _ok(client.post("/api/service/orders", headers=H(SVC), json={"request_id": req["id"], "billing": "goodwill"}), 201)
     eng = _ok(client.get("/api/auth/me", headers=H(ENG)))["id"]
     _ok(client.post(f"/api/service/orders/{wo['id']}/events", headers=H(SVC),
                     json={"id": str(uuid.uuid4()), "kind": "assign", "base_version": wo["version"], "payload": {"engineer_id": eng}}))

@@ -261,6 +261,8 @@ def _apply_billing(db: Session, wo: WorkOrder, payload: dict) -> tuple[str, str]
     b = str(payload.get("billing") or "")
     if b not in BILLING:
         return "rejected", "Вид оплаты — из списка"
+    if b == "client" and not wo.contract_id:   # D-271: за счёт клиента — только по договору
+        return "rejected", "Работы за счёт клиента — только по договору: сначала выберите договор в наряде"
     claim = str(payload.get("warranty_claim_id") or "") or None
     if claim and db.get(WarrantyClaim, claim) is None:
         return "rejected", "Нет такой гарантийной претензии"
