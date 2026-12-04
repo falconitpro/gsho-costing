@@ -221,6 +221,10 @@ async def screen(browser, did: str) -> dict:
     if await more.count():
         await more.first.click()
     rows = pg.locator("table:has(th:text-is('Автор')) tbody tr")
+    try:   # D-278: таблица истории КП появляется после загрузки — ждём, а не считаем строки сразу (иначе проверка иногда падала)
+        await rows.first.wait_for(timeout=10000)
+    except Exception:   # noqa: BLE001
+        pass
     if await rows.count():
         last = rows.nth(await rows.count() - 1)
         tds = last.locator("td")
