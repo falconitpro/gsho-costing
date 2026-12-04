@@ -41,13 +41,16 @@ type Full = Row & {
   client_order: boolean; approval: { round?: number; submitted_at?: string; submitted_by_name?: string; steps?: Step[] }; route_preview: string[];
   sign_checklist: { code: string; title: string; ok: boolean; optional?: boolean }[]; amends: { field: string; title: string }[];
   my_steps: string[]; can_register: boolean; can_sign: boolean; can_correct?: boolean; can_delete?: boolean; obligations: Obligations | null;
+  // D-263: договор из банковской выписки
+  unconfirmed?: boolean; can_confirm?: boolean; confirm_due?: string; escalate_on?: string; confirm_missing?: string[]; source?: string;
+  statement_payments?: { id: string; booked_at: string; direction: string; amount: string; currency: string; purpose: string; account_title: string; url: string }[];
 };
 type Catalog = { kinds: Record<string, { title: string; direction: string; cp_kind: string }>; directions: Record<string, string>; statuses: Record<string, string>; file_kinds: Record<string, string>;
   events: Record<string, string>; performance_codes: Record<string, string>; penalty_payers: Record<string, string>; penalty_reasons: Record<string, string>; rate_kinds: Record<string, string>;
   penalty_bases: Record<string, string>; cap_kinds: Record<string, string> };
 type Registry = { items: Row[]; summary: Record<string, number>; entities: { id: string; name: string }[]; default_entity_id?: string | null; can_manage: boolean };
 
-const FLAGS: Record<string, string> = { no_scan: "без скана", overdue: "с просрочкой", expiring: "истекают в 30 дней", no_terms: "без условий оплаты" };
+const FLAGS: Record<string, string> = { no_scan: "без скана", overdue: "с просрочкой", expiring: "истекают в 30 дней", no_terms: "без условий оплаты", unconfirmed: "из выписок, не подтверждены" };
 const STATUS_CLASS: Record<string, string> = { draft: "", legal_review: "info", approval: "info", approved: "info", signing: "warn", active: "ok", closed: "", terminated: "bad", cancelled: "" };
 const d = (s?: string | null) => (s ? new Date(s).toLocaleDateString("ru-RU") : "—");
 const money = (v: number | null | undefined, cur = "") => (v == null ? "—" : `${v.toLocaleString("ru-RU", { maximumFractionDigits: 2 })}${cur ? " " + cur : ""}`);
@@ -208,9 +211,19 @@ function ContractCard({ id, cat, onClose, onOpen }: { id: string; cat: Catalog; 
           <span><b>Исправление подписанного договора (ЗГД).</b> Меняйте только то, что внесено с ошибкой — подписанный текст договора это не меняет. «Было / стало» и причина попадут в историю, юристы и куратор получат уведомление.</span>
           <span className="row" style={{ gap: 8 }}><input value={fixReason} onChange={(e) => setFixReason(e.target.value)} placeholder="какая ошибка исправляется (обязательно)" style={{ flex: 1 }} />
             <button className="btn ghost" onClick={() => { setFix(false); setDraft({}); setFixReason(""); }}>Отменить</button></span></div>}
+        {c.unconfirmed && <div className="alert warn ct-unconf">
+          <span><b>Реквизиты не подтверждены.</b> Договор внесён из банковской выписки по ссылке в назначении платежа. Заполните данные, приложите подписанный скан и подтвердите —
+            до этого график платежей не попадает в «Финансы». Ответственный: {c.curator_name || "—"}; срок — {d(c.confirm_due)}, после {d(c.escalate_on)} — ЗГД.</span>
+          {(c.confirm_missing || []).length > 0 ? <span>Не хватает: <b>{(c.confirm_missing || []).join(", ")}</b>.</span> : <span>Всё заполнено — можно подтверждать.</span>}
+          {c.can_confirm && <span><button className="btn" disabled={dirty || (c.confirm_missing || []).length > 0} title={dirty ? "сначала сохраните" : (c.confirm_missing || []).length ? "сначала заполните недостающее" : ""}
+            onClick={() => act("confirm")}>Подтвердить реквизиты</button></span>}
+        </div>}
+        {(c.statement_payments || []).length > 0 && <details className="ct-pays"><summary>Платежи из банковских выписок по договору: {(c.statement_payments || []).length}</summary>
+          <table className="ct-pay"><tbody>{(c.statement_payments || []).map((p) => <tr key={p.id}><td>{d(p.booked_at)}</td><td>{p.direction === "in" ? "поступление" : "списание"}</td>
+            <td>{money(Number(p.amount), p.currency)}</td><td><Link to={p.url}>{p.purpose || p.account_title}</Link></td></tr>)}</tbody></table></details>}
         {err.length > 0 && <div className="alert error"><ul style={{ margin: 0, paddingLeft: 18 }}>{err.map((e) => <li key={e}>{e}</li>)}</ul></div>}
         {info && <div className="alert ok" onClick={() => setInfo("")}>{info}</div>}
-        {!c.check.ok && !c.locked && <div className="alert warn"><b>Не готов к согласованию:</b> {c.check.errors.join("; ")}</div>}
+        {!c.check.ok && !c.locked && !c.unconfirmed && <div className="alert warn"><b>Не готов к согласованию:</b> {c.check.errors.join("; ")}</div>}
         {inRoute && !c.locked && <div className="alert info">Договор на маршруте: условия меняют юрист или ЗГД, после виз — согласование заново. Чтобы поправить самому — «Вернуть в проект».</div>}
         {c.doc_type === "amendment" && <div className="alert info">{c.amends.length ? <>После подписания в основном договоре изменится: <b>{c.amends.map((x) => x.title).join(", ")}</b>.</> : "Заполните только то, что меняется: цену, условия оплаты, сроки, неустойки или срок действия — после подписания это перейдёт в основной договор."}</div>}
         {c.doc_type === "contract" && <div className="alert info" style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>

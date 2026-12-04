@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from ..core.files import safe_filename
 from ..core.auth import CurrentUser, get_current_user
 from ..db import get_db
-from ..models import AuditLog, FinanceAccount, FinanceAllocation, FinanceBalanceSnapshot, FinanceObligation, FinanceTransaction, LegalEntity
+from ..models import AuditLog, Contract, FinanceAccount, FinanceAllocation, FinanceBalanceSnapshot, FinanceObligation, FinanceTransaction, LegalEntity
 from ..services.finance import access, accounts as acc, obligations as obl, overview as ov, planfact as pf, transactions as txs
 from ..services.finance import imports as imp_fields
 from ..services.finance.money import ccy, dec, s
@@ -267,6 +267,86 @@ def import_confirm(iid: str, body: ImportConfirmIn, idem: Optional[str] = Header
     return imp.dto(b, db)
 
 
+# ------------------------------------------------------------------ D-263: договор из назначения платежа
+
+class RowContractIn(BaseModel):
+    action: str = Field(pattern="^(link|later|not_contract|clear)$")
+    contract_id: Optional[str] = None
+
+
+@router.post("/imports/{iid}/rows/{n}/contract")
+def import_row_contract(iid: str, n: int, body: RowContractIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Решение по договору строки до проведения: «Да, это он» (link), «Позже», «Это не договор» или отменить решение.
+    Применяется ко всем строкам выписки с той же ссылкой."""
+    access.require_edit(user)
+    from ..services.finance import imports as imp
+    b = _import(db, iid, user)
+    if body.action == "link":
+        c = db.get(Contract, body.contract_id or "")
+        if c is None:
+            raise HTTPException(404, "Договор не найден")
+        choice = {"action": "link", "contract_id": c.id}
+    else:
+        choice = {} if body.action == "clear" else {"action": body.action}
+    imp.set_choice(db, b, n, choice)
+    from ..services.deal_service import audit
+    audit(db, user.id, None, "finance_import", b.id, "contract_choice", after={"row": n, **choice})
+    _commit(db)
+    return imp.dto(b, db)
+
+
+@router.post("/imports/{iid}/rows/{n}/contract/create")
+async def import_row_contract_create(iid: str, n: int, number: str = Form(""), signed_on: Optional[date] = Form(None), kind: str = Form(""),
+                                     subject: str = Form(""), amount: Optional[float] = Form(None), file: Optional[UploadFile] = File(None),
+                                     db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """«Внести сейчас»: короткая карточка договора из строки выписки (номер, дата, вид, предмет, скан). Контрагент — по ИНН строки.
+    Скан и все данные — договор подтверждается сразу, если вносит юрист, ЗГД или ответственный; иначе ждёт подтверждения."""
+    access.require_edit(user)
+    from ..api.legal_contracts import _can_confirm, save_file
+    from ..services.finance import contract_refs as crf
+    from ..services.finance import imports as imp
+    b = _import(db, iid, user)
+    if b.status != "preview":
+        raise HTTPException(409, "Выписка уже проведена")
+    row = next((r for r in b.rows if r["n"] == n), None)
+    if row is None or not row.get("contract_ref"):
+        raise HTTPException(404, "В строке нет ссылки на договор")
+    number = number.strip() or (row["contract_ref"].get("number") or "")
+    on = signed_on or (date.fromisoformat(row["contract_ref"]["on"]) if row["contract_ref"].get("on") else None)
+    if not number and not on:
+        raise HTTPException(422, "Укажите номер или дату договора")
+    if on and on > msk_today():
+        raise HTTPException(422, "Дата договора в будущем")
+    from ..services import legal_contracts as legal
+    if kind and kind not in legal.KINDS:
+        raise HTTPException(422, "Неизвестный вид договора")
+    a = db.get(FinanceAccount, b.account_id)
+    c, new = crf.register(db, user.id, inn=row.get("counterparty_inn") or "", cp_name=imp._clean_cp(row.get("counterparty") or ""),
+                          direction="income" if row["direction"] == "in" else "expense", number=number, on=on, own_entity_id=a.legal_entity_id if a else None,
+                          kind=kind, subject=subject.strip()[:2000], amount=amount, currency=a.currency if a else "RUB", confirmed_now=True)
+    if not new and c.unconfirmed:   # такой договор уже внесён (неподтверждённым) — дополняем его
+        if subject.strip() and not (c.subject or "").strip():
+            c.subject = subject.strip()[:2000]
+        if amount and not c.amount:
+            c.amount = amount
+    if file is not None and file.filename:
+        save_file(db, c, user.id, file.filename, await file.read(), "signed_scan", "из строки банковской выписки")
+    confirmed = False
+    if c.unconfirmed and not crf.missing_for_confirm(c) and _can_confirm(user, c):
+        crf.confirm(db, c, user.id)
+        confirmed = True
+    elif new:
+        crf.notify_registered(db, [c])
+    imp.set_choice(db, b, n, {"action": "create", "contract_id": c.id})
+    from ..services.deal_service import audit
+    audit(db, user.id, None, "contract", c.id, "create_from_statement", after={"number": c.number, "cp_number": c.cp_number, "confirmed": confirmed, "import": b.id})
+    _commit(db)
+    out = imp.dto(b, db)
+    out["created_contract"] = {"id": c.id, "number": c.number, "cp_number": c.cp_number, "unconfirmed": bool(c.unconfirmed), "new": new,
+                               "missing": crf.missing_for_confirm(c) if c.unconfirmed else []}
+    return out
+
+
 # ------------------------------------------------------------------ конвертация валют
 
 class FxIn(BaseModel):
@@ -470,11 +550,16 @@ def _tx_out(db: Session, vis: access.Visibility, tx: FinanceTransaction) -> dict
 
 
 def _with_counterparty(db: Session, items: list[dict]) -> None:
-    """D-262: карточка контрагента по ИНН операции (клиент или поставщик); нет в справочнике — None."""
+    """D-262: карточка контрагента по ИНН операции (клиент или поставщик); нет в справочнике — None. D-263: договор по ссылке."""
     from ..services.finance import counterparties as cps
     idx = cps.index(db, (x.get("counterparty_inn") or "" for x in items))
+    cids = {x["contract_id"] for x in items if x.get("contract_id")}
+    cs = {c.id: c for c in db.scalars(select(Contract).where(Contract.id.in_(cids))).all()} if cids else {}
     for x in items:
         x["counterparty"] = cps.pick(idx.get(x.get("counterparty_inn") or ""), x.get("direction") or "")
+        c = cs.get(x.get("contract_id") or "")
+        x["contract"] = {"id": c.id, "number": c.number, "cp_number": c.cp_number, "unconfirmed": bool(c.unconfirmed),
+                         "url": f"/legal?tab=contracts&open={c.id}"} if c else None
 
 
 @router.get("/transactions")

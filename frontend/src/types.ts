@@ -1,4 +1,4 @@
-export type RoleCode = "manager" | "logistician" | "service_head" | "cd" | "fd" | "gd" | "admin" | "observer" | "purchasing" | "lawyer" | "clerk" | "engineer" | "payroll" | "intl_cn" | "warranty";
+export type RoleCode = "manager" | "logistician" | "service_head" | "cd" | "fd" | "gd" | "admin" | "observer" | "purchasing" | "lawyer" | "clerk" | "engineer" | "payroll" | "intl_cn" | "warranty" | "accountant";
 
 export interface Me {
   id: string;
