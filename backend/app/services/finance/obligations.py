@@ -26,7 +26,7 @@ from ...core.clock import today as msk_today
 PROJECTED_STATUSES = ("active", "closed", "terminated")   # подписанные договоры (legal.LOCKED)
 DIRECTION = {"income": "in", "expense": "out"}
 SOURCE_TITLES = {"contract": "Договор", "calculation": "Расчёт", "purchase_order": "Заказ поставщику", "batch": "Партия", "warranty_claim": "Гарантийная претензия", "claim": "Претензия по договору",
-                 "part_request": "Заявка на запчасти", "penalty": "Неустойка"}
+                 "part_request": "Заявка на запчасти", "penalty": "Неустойка", "service_order": "Наряд сервиса"}
 
 
 def _now() -> datetime:
@@ -307,7 +307,7 @@ def source_number(o: FinanceObligation) -> str:
     bs = o.basis_snapshot or {}
     if bs.get("version_no"):
         return f"версия {bs['version_no']}"
-    return str(bs.get("po_number") or bs.get("claim_number") or bs.get("batch") or bs.get("contract_number") or "")
+    return str(bs.get("po_number") or bs.get("claim_number") or bs.get("batch") or bs.get("work_order") or bs.get("contract_number") or "")
 
 
 def source_url(o: FinanceObligation) -> Optional[str]:
@@ -315,6 +315,8 @@ def source_url(o: FinanceObligation) -> Optional[str]:
         return f"/legal?tab=contracts&open={o.contract_id}"
     if o.source_type == "purchase_order":
         return "/supply?tab=po"
+    if o.source_type == "service_order":
+        return f"/service?o={o.source_id}"
     if o.source_type == "warranty_claim":
         return "/supply?tab=claims"
     if o.source_type == "claim":

@@ -3072,3 +3072,10 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .fin-mini-tbl td.num, .fin-mini-tbl th.num { white-space: nowrap; overflow-wrap: normal; }
 /* вкладки на компьютере переносятся на вторую строку вместо полосы прокрутки */
 @media (min-width: 901px) { .tabs:not(.tabs-compact) { flex-wrap: wrap; overflow-x: visible; } }
+
+/* D-273: запчасти и деньги наряда */
+.ss-card { margin-top: 12px; display: grid; gap: 8px; }
+.ss-in { width: 90px; text-align: right; }
+.ss-short { color: var(--bad); }
+.ss-hint { color: var(--bad); font-size: 12px; }
+.ss-money { display: grid; gap: 4px; font-size: 14px; }

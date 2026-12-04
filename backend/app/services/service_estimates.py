@@ -177,6 +177,10 @@ def decide(db: Session, est: ServiceEstimate, user_id: str, decision: str, clien
         raise EstimateError("Укажите, кто у клиента принял решение, и основание (письмо, подпись)")
     est.status, est.decided_at, est.decided_by = decision, datetime.now(timezone.utc), user_id
     est.client_name, est.decision_basis = client_name.strip()[:255], basis.strip()[:2000]
+    if decision == "approved":   # D-273: запчасти согласованной сметы — в резерв под наряд
+        from .service_stock import reserve
+        db.flush()
+        reserve(db, db.get(WorkOrder, est.work_order_id), est)
 
 
 # ─────────────── документы-снимки ───────────────

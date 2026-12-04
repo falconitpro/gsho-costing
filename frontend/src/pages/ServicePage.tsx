@@ -8,6 +8,7 @@ import { can, type Me } from "../types";
 import { useUnsaved } from "../unsaved";
 import { notifySaved } from "../toast";
 import { DeadlineBadges, OrderContract, contractTitle, rateTitle, useClientContracts, type Deadlines, type Rate, type SContract } from "../components/ServiceContract";
+import ServiceStock from "../components/ServiceStock";
 
 /** D-192 (I-1): рабочее место сервиса — наряды, обращения, справочники. Только новый вид.
  *  Наряд меняется только событиями (D-191): каждое действие уходит с номером события и версией наряда,
@@ -308,6 +309,7 @@ function OrderCard({ id, engs: engsAll, onChanged, engOnly }: { id: string; engs
           {Object.entries(BILLING).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
           : <p>{BILLING[o.billing || "client"]}</p>}
         <EstimateBlock orderId={o.id} works={o.works || []} />
+        <ServiceStock orderId={o.id} status={o.status} />
       </>}
       <DocumentsBlock orderId={o.id} status={o.status} />
 

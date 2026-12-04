@@ -134,6 +134,11 @@ def recompute_reserved(db, part_ids: Iterable[str]) -> None:
         sums = dict(db.execute(select(PartReservation.warehouse_id, func.sum(PartReservation.qty))
                                .where(PartReservation.part_id == pid, PartReservation.released_at.is_(None))
                                .group_by(PartReservation.warehouse_id)).all())
+        from ..models import ServicePartReservation   # D-273: резерв под наряды сервиса
+        for wh, q in db.execute(select(ServicePartReservation.warehouse_id, func.sum(ServicePartReservation.qty))
+                                .where(ServicePartReservation.part_id == pid, ServicePartReservation.released_at.is_(None))
+                                .group_by(ServicePartReservation.warehouse_id)).all():
+            sums[wh] = float(sums.get(wh) or 0) + float(q or 0)
         for st in db.scalars(select(PartStock).where(PartStock.part_id == pid)).all():
             st.reserved = float(sums.get(st.warehouse_id) or 0)
     db.flush()

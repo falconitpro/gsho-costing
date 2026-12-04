@@ -432,6 +432,46 @@ def order_contract(order_id: str, body: OrderContractIn, user: CurrentUser = Dep
     return _order_payload(db, wo, full=True, user=user)
 
 
+def _no_engineer_dep(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+    if not user.can("service_orders", READ) or wos.actor_of(user).engineer_only:
+        raise HTTPException(403, "Запчасти и себестоимость наряда инженеру не показываются")
+    return user
+
+
+@router.get("/orders/{order_id}/stock")
+def order_stock(order_id: str, user: CurrentUser = Depends(_no_engineer_dep), db: Session = Depends(get_db)):
+    """D-273: запчасти наряда по согласованной смете — нужно, в резерве, к списанию, списано; себестоимость наряда."""
+    from ..services import service_stock as ss
+    wo = _get_order(db, user, order_id)
+    from ..models import FinanceObligation
+    ob = db.scalar(select(FinanceObligation).where(FinanceObligation.source_type == "service_order", FinanceObligation.source_id == wo.id))
+    return {"items": ss.plan(db, wo), "cost": ss.cost(db, wo),
+            "revenue": ({"amount": str(ob.amount), "currency": ob.currency, "due": ob.legal_due_on.isoformat() if ob.legal_due_on else None,
+                         "due_text": ob.legal_due_text, "active": ob.is_active} if ob else None),
+            "can_edit": wos.actor_of(user).is_head and wo.status not in ("closed", "cancelled")}
+
+
+class PartsUsedIn(BaseModel):
+    used: dict[str, float]
+
+
+@router.put("/orders/{order_id}/parts-used")
+def order_parts_used(order_id: str, body: PartsUsedIn, user: CurrentUser = Depends(_head), db: Session = Depends(get_db)):
+    """D-273: фактически использованные запчасти (к списанию при закрытии) — по строкам согласованной сметы."""
+    from ..services import service_stock as ss
+    wo = _get_order(db, user, order_id)
+    if wo.status in ("closed", "cancelled"):
+        raise HTTPException(409, "Наряд закрыт — списание уже выполнено")
+    lines = {x["line_id"] for x in ss.plan(db, wo)}
+    if any(k not in lines or v < 0 for k, v in body.used.items()):
+        raise HTTPException(422, "Строки — из согласованной сметы, количество не отрицательное")
+    before = dict(wo.parts_used or {})
+    wo.parts_used = {k: float(v) for k, v in body.used.items()}
+    audit(db, user.id, None, "work_order", wo.id, "parts_used", before=before, after=wo.parts_used)
+    db.commit()
+    return order_stock(order_id, user, db)
+
+
 @router.get("/contracts")
 def service_contracts(client_id: str, user: CurrentUser = Depends(_desk), db: Session = Depends(get_db)):
     """D-271: действующие договоры клиента для обращения и наряда — со ставками нормо-часа и сроками реакции."""
