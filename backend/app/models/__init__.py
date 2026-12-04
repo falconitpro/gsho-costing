@@ -2514,6 +2514,7 @@ class WarrantyClaim(TimestampMixin, Base):
     close_reason: Mapped[str] = mapped_column(Text, default="")
     sla_notified: Mapped[list[str]] = mapped_column(JSONType, default=list)
     created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    case_id: Mapped[Optional[str]] = mapped_column(ForeignKey("warranty_cases.id"))   # D-258: претензия в составе гарантийного случая
 
 
 class PartBatch(TimestampMixin, Base):
@@ -2609,6 +2610,47 @@ class MachineEvent(Base):
     voided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     voided_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
     void_reason: Mapped[str] = mapped_column(Text, default="")
+    # D-258: переписка по гарантийному случаю — адресаты как в письме
+    case_id: Mapped[Optional[str]] = mapped_column(ForeignKey("warranty_cases.id"))
+    direction: Mapped[str] = mapped_column(String(8), default="", server_default="")   # in — входящее, out — исходящее
+    sender: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    to_addr: Mapped[str] = mapped_column(String(500), default="", server_default="")
+    cc_addr: Mapped[str] = mapped_column(String(500), default="", server_default="")
+    subject: Mapped[str] = mapped_column(String(300), default="", server_default="")
+
+
+class WarrantyCase(TimestampMixin, Base):
+    """D-258: гарантийный случай — обращение клиента → диагностика → претензия заводу → рассмотрение → решение → устранение →
+    результат клиенту → закрытие (предложение «Парк техники» v1, раздел 5). Претензии заводу, наряды, обращения и переписка — по case_id."""
+    __tablename__ = "warranty_cases"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    number: Mapped[str] = mapped_column(String(32), unique=True)
+    machine_id: Mapped[str] = mapped_column(ForeignKey("client_machines.id", ondelete="CASCADE"), index=True)
+    client_id: Mapped[Optional[str]] = mapped_column(ForeignKey("clients.id"))
+    site_id: Mapped[Optional[str]] = mapped_column(ForeignKey("client_sites.id"))
+    contact_name: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    contact_phone: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    found_on: Mapped[Optional[date]] = mapped_column(Date)
+    reported_on: Mapped[Optional[date]] = mapped_column(Date)
+    hours: Mapped[Optional[float]] = mapped_column(Float)
+    conditions: Mapped[str] = mapped_column(Text, default="", server_default="")
+    component: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    symptom: Mapped[str] = mapped_column(Text, default="", server_default="")
+    fault_code: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    cause: Mapped[str] = mapped_column(Text, default="", server_default="")
+    stage: Mapped[str] = mapped_column(String(20), default="reported", server_default="reported")
+    decision: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    decision_note: Mapped[str] = mapped_column(Text, default="", server_default="")
+    remedy: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    remedy_note: Mapped[str] = mapped_column(Text, default="", server_default="")
+    factory_ref: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    responsible_id: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    costs: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    close_reason: Mapped[str] = mapped_column(Text, default="", server_default="")
+    outcome: Mapped[str] = mapped_column(Text, default="", server_default="")
+    client_act: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
 
 
 class AcceptanceUnit(TimestampMixin, Base):
@@ -2967,6 +3009,7 @@ class ServiceRequest(TimestampMixin, Base):
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     reject_reason: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    warranty_case_id: Mapped[Optional[str]] = mapped_column(ForeignKey("warranty_cases.id"))   # D-258
 
 
 class WorkOrder(TimestampMixin, Base):
@@ -2994,6 +3037,7 @@ class WorkOrder(TimestampMixin, Base):
     signed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    warranty_case_id: Mapped[Optional[str]] = mapped_column(ForeignKey("warranty_cases.id"))   # D-258
 
 
 class WorkOrderEvent(Base):

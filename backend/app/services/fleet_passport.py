@@ -122,6 +122,8 @@ def open_cases(db: Session, machine_id: str) -> int:
     n += sum(1 for _ in db.scalars(select(WorkOrder.id).where(WorkOrder.machine_id == machine_id, WorkOrder.status.notin_(FINAL))).all())
     n += sum(1 for _ in db.scalars(select(WarrantyClaim.id).where(WarrantyClaim.machine_id == machine_id, WarrantyClaim.closed_at.is_(None))).all())
     n += sum(1 for _ in db.scalars(select(ServiceRequest.id).where(ServiceRequest.machine_id == machine_id, ServiceRequest.status == "new")).all())
+    from ..models import WarrantyCase   # D-258: открытые гарантийные случаи
+    n += sum(1 for _ in db.scalars(select(WarrantyCase.id).where(WarrantyCase.machine_id == machine_id, WarrantyCase.closed_at.is_(None))).all())
     return n
 
 
@@ -167,7 +169,8 @@ def timeline(db: Session, m: ClientMachine) -> list[dict]:
         add(h.on, "hours", f"Моточасы: {h.hours:g}", h.comment or "", source="hours", author=who(h.entered_by), kind_title="Моточасы")
     for e in db.scalars(select(MachineEvent).where(MachineEvent.machine_id == m.id)).all():
         add(e.on, e.kind, e.title or EVENT_KINDS.get(e.kind, ""), e.text, source="event", author=who(e.author_id), id=e.id,
-            party=e.party, party_title=PARTIES.get(e.party, ""), hours=e.hours,
+            party=e.party, party_title=PARTIES.get(e.party, ""), hours=e.hours, case_id=e.case_id, direction=e.direction, sender=e.sender,
+            to_addr=e.to_addr, cc_addr=e.cc_addr, subject=e.subject,
             files=[{"i": i, "name": f.get("name", ""), "size": f.get("size", 0)} for i, f in enumerate(e.files or [])],
             voided=bool(e.voided_at), void_reason=e.void_reason, voided_by=who(e.voided_by), created_at=e.created_at, author_id=e.author_id)
     for r in db.scalars(select(ServiceRequest).where(ServiceRequest.machine_id == m.id)).all():
