@@ -72,9 +72,10 @@ h2 { font-size: 16px; margin: 18px 0 8px; }
 .card { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin-bottom: 14px; }
 .grid { display: grid; gap: 14px; }
 .grid > * { min-width: 0; }
-.grid.cols-2 { grid-template-columns: 1fr 1fr; }
-.grid.cols-3 { grid-template-columns: repeat(3, 1fr); }
-@media (max-width: 900px) { .grid.cols-2, .grid.cols-3 { grid-template-columns: 1fr; } }
+.grid.cols-2 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }   /* minmax(0, …): содержимое карточки не выталкивает страницу вбок */
+.grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.grid > * { min-width: 0; }
+@media (max-width: 900px) { .grid.cols-2, .grid.cols-3 { grid-template-columns: minmax(0, 1fr); } }
 table { width: 100%; border-collapse: collapse; }
 th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
 /* шапки таблиц — нейтральные: красный только у бренда, главной кнопки и ошибок (D-096) */
@@ -3064,3 +3065,10 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .sc-warn { color: var(--bad); font-size: 13px; }
 .sc-dl { display: inline-flex; gap: 4px; flex-wrap: wrap; margin: 4px 0; }
 .sc-terms { margin-top: 12px; display: grid; gap: 6px; }
+/* «Финансы → Обзор»: ближайшие и просроченные платежи — таблица по ширине карточки, суммы не обрезаются */
+.fin-mini-tbl { overflow-x: auto; }
+.fin-mini-tbl table { width: 100%; table-layout: auto; }
+.fin-mini-tbl td, .fin-mini-tbl th { overflow-wrap: break-word; }
+.fin-mini-tbl td.num, .fin-mini-tbl th.num { white-space: nowrap; overflow-wrap: normal; }
+/* вкладки на компьютере переносятся на вторую строку вместо полосы прокрутки */
+@media (min-width: 901px) { .tabs:not(.tabs-compact) { flex-wrap: wrap; overflow-x: visible; } }
