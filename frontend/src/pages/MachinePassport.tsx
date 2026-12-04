@@ -95,7 +95,7 @@ export default function MachinePassport({ me }: { me: Me }) {
     try { await api.post(`/api/parts/fleet/machines/${id}/hours`, { on: hrs.on, hours: Number(hrs.hours.replace(",", ".")), comment: "" }); setHrs({ on: today(), hours: "" }); setMsg("Моточасы записаны"); load(); }
     catch (e) { setMsg((e as Error).message); }
   }
-  async function confirm(on: boolean) {
+  async function setConfirmed(on: boolean) {
     try { await api.post(`/api/fleet/machines/${id}/warranty-confirm`, { confirmed: on, doc }); setMsg(on ? "Условия гарантии отмечены как сверенные с договором" : "Отметка о сверке снята"); load(); }
     catch (e) { setMsg((e as Error).message); }
   }
@@ -224,7 +224,7 @@ export default function MachinePassport({ me }: { me: Me }) {
             <h3>Сверка условий гарантии с договором</h3>
             <div className="row mp-confirm">
               <input placeholder="Основание: договор № …, пункт о гарантии" value={doc} onChange={(e) => setDoc(e.target.value)} aria-label="Основание гарантии" />
-              {w.confirmed ? <button className="btn ghost" onClick={() => confirm(false)}>Снять отметку</button> : <button className="btn" onClick={() => confirm(true)}>Условия сверены</button>}
+              {w.confirmed ? <button className="btn ghost" onClick={() => setConfirmed(false)}>Снять отметку</button> : <button className="btn" onClick={() => setConfirmed(true)}>Условия сверены</button>}
             </div>
             <div className="mf-hint">Изменение сроков или дат гарантии в паспорте снимает отметку — сверить нужно заново.</div>
           </div>}
