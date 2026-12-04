@@ -401,6 +401,7 @@ async def import_row_contract_create(iid: str, n: int, number: str = Form(""), s
 class BankConnIn(BaseModel):
     provider: str = Field(pattern="^(sber_api|alfa_api|demo)$")
     enabled: bool = False
+    mode: str = Field(default="auto", pattern="^(auto|preview)$")   # D-268: auto — исправные строки проводятся сами
 
 
 def _bank_admin(user: CurrentUser) -> None:
@@ -442,9 +443,9 @@ def bank_connection_set(account_id: str, body: BankConnIn, db: Session = Depends
         db.add(c)
     elif c.provider != body.provider:
         c.provider, c.token_blob, c.token_kid, c.loaded_through = body.provider, "", "", None   # другой банк — доступ получать заново
-    c.enabled, c.mode = body.enabled, "preview"
+    c.enabled, c.mode = body.enabled, body.mode
     db.flush()
-    audit(db, user.id, None, "bank_connection", c.id, "set", after={"account": a.title, "provider": c.provider, "enabled": c.enabled})
+    audit(db, user.id, None, "bank_connection", c.id, "set", after={"account": a.title, "provider": c.provider, "enabled": c.enabled, "mode": c.mode})
     _commit(db)
     return bs.dto(db, c, a)
 

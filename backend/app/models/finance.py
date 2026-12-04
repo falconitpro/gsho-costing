@@ -307,7 +307,7 @@ class FinanceQuestion(_Stamp, Base):
 
 
 class BankConnection(_Stamp, Base):
-    """D-266: автоматическая загрузка выписки по счёту из банка (API). Выписка попадает в предпросмотр — проводит человек.
+    """D-266: автоматическая загрузка выписки по счёту из банка (API). D-268: mode auto — исправные строки проводятся сами, спорные — в предпросмотр.
     Секреты приложения (ClientID, секрет, сертификат) — в backend/.env; токен доступа пользователя банка — здесь, зашифрованным."""
     __tablename__ = "bank_connections"
     __table_args__ = (Index("uq_bank_connection_account", "account_id", unique=True),)
@@ -315,7 +315,7 @@ class BankConnection(_Stamp, Base):
     account_id: Mapped[str] = mapped_column(ForeignKey("finance_accounts.id"))
     provider: Mapped[str] = mapped_column(String(24))                  # sber_api | alfa_api | demo
     enabled: Mapped[bool] = mapped_column(Boolean, default=False)
-    mode: Mapped[str] = mapped_column(String(16), default="preview")   # preview — только предпросмотр (автопроведение — отдельным решением)
+    mode: Mapped[str] = mapped_column(String(16), default="preview")   # auto — исправные строки проводятся сами (D-268) | preview — всё в предпросмотр
     token_blob: Mapped[str] = mapped_column(Text, default="")          # зашифрованный refresh-токен (services.mfa.encrypt)
     token_kid: Mapped[str] = mapped_column(String(16), default="")
     token_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
