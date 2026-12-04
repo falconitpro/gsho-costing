@@ -261,6 +261,10 @@ def cp_display(db: Session, c: Contract) -> str:
     if c.cp_kind == "factory" and c.cp_id:
         x = db.get(Factory, c.cp_id)
         return (x.short_name or x.name) if x else ""
+    if c.cp_kind == "other" and c.cp_id:   # D-265: прочий контрагент из справочника
+        from ..models import Counterparty
+        x = db.get(Counterparty, c.cp_id)
+        return x.name if x else ""
     return ""
 
 

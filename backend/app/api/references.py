@@ -42,7 +42,7 @@ class ClientIn(BaseModel):
 def _registry_lookup(db: Session, inn: str, user: CurrentUser) -> list[dict]:
     """Реквизиты по ИНН из внешнего источника; каждый вызов — в журнал интеграций."""
     from .. import adapters
-    from ..adapters.company_registry import RegistryNotConfigured
+    from ..adapters.company_registry import RegistryNotConfigured, RegistryUnavailable
     from ..models import IntegrationLog
     reg = None
     try:
@@ -53,6 +53,10 @@ def _registry_lookup(db: Session, inn: str, user: CurrentUser) -> list[dict]:
         return found
     except RegistryNotConfigured as e:
         raise HTTPException(503, str(e))
+    except RegistryUnavailable as e:   # D-265: понятная причина (капча ФНС, ключ DaData, лимит)
+        db.add(IntegrationLog(system="registry", operation="find_by_inn", ok=False, details={"provider": getattr(reg, "name", ""), "inn": inn, "error": str(e)[:300]}))
+        db.commit()
+        raise HTTPException(502, str(e))
     except Exception as e:
         db.add(IntegrationLog(system="registry", operation="find_by_inn", ok=False, details={"provider": getattr(reg, "name", ""), "inn": inn, "error": str(e)[:300]}))
         db.commit()

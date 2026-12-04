@@ -101,6 +101,33 @@ class AccessUserOverride(Base):
 
 # ------------------------------------------------------------------ справочники
 
+class Counterparty(TimestampMixin, Base):
+    """D-265: прочие контрагенты хозяйственной деятельности (не клиенты и не поставщики техники): перевозчики, брокеры, подрядчики,
+    аренда, банки, связь, госорганы и т. п. Группа — из справочника групп (services/counterparty_groups.py). ИНН уникален, если указан."""
+    __tablename__ = "counterparties"
+    __table_args__ = (Index("uq_counterparties_inn", "inn", unique=True, postgresql_where=sa_text("inn <> ''")),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    group: Mapped[str] = mapped_column(String(32), default="other", index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    full_name: Mapped[str] = mapped_column(Text, default="")
+    inn: Mapped[str] = mapped_column(String(12), default="")
+    kpp: Mapped[str] = mapped_column(String(9), default="")
+    ogrn: Mapped[str] = mapped_column(String(15), default="")
+    address: Mapped[str] = mapped_column(Text, default="")
+    director: Mapped[str] = mapped_column(String(255), default="")
+    legal_status: Mapped[str] = mapped_column(String(32), default="")
+    okved: Mapped[str] = mapped_column(String(255), default="")
+    registry_data: Mapped[dict] = mapped_column(JSONType, default=dict)
+    registry_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    phone: Mapped[str] = mapped_column(String(64), default="")
+    email: Mapped[str] = mapped_column(String(255), default="")
+    website: Mapped[str] = mapped_column(String(255), default="")
+    bank_details: Mapped[dict] = mapped_column(JSONType, default=dict)       # {bank, bik, account, corr_account}
+    comment: Mapped[str] = mapped_column(Text, default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[Optional[str]] = mapped_column(String(36))
+
+
 class Client(TimestampMixin, Base):
     __tablename__ = "clients"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
