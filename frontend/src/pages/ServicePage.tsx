@@ -7,6 +7,7 @@ import { Empty, ErrorState, Loading } from "../components/States";
 import { can, type Me } from "../types";
 import { useUnsaved } from "../unsaved";
 import { notifySaved } from "../toast";
+import { DeadlineBadges, OrderContract, contractTitle, rateTitle, useClientContracts, type Deadlines, type Rate, type SContract } from "../components/ServiceContract";
 
 /** D-192 (I-1): рабочее место сервиса — наряды, обращения, справочники. Только новый вид.
  *  Наряд меняется только событиями (D-191): каждое действие уходит с номером события и версией наряда,
@@ -26,10 +27,11 @@ type Order = { id: string; number: string; status: string; status_title: string;
   permits?: { required: string[]; on: string; gaps: Gap[] }; events?: Ev[]; open_conflicts?: Ev[]; assigned_by_name?: string;
   site?: { name: string; address: string; access_mode_title: string; hse_notes: string; map_url: string } | null;
   machine?: { manufacturer: string; model: string; serial: string; warranty_until: string | null } | null;
-  request?: { number: string; machine_down: boolean; sla_code: string; received_at: string | null } | null };
+  request?: { number: string; machine_down: boolean; sla_code: string; received_at: string | null; deadlines?: Deadlines } | null;
+  client_id?: string; contract?: SContract | null; rate?: Rate | null; billing_title?: string };
 type Req = { id: string; number: string; status: string; status_title: string; client_id: string; client_name: string; site_name: string;
   machine_title: string; channel: string; kind: string; sla_code: string; description: string; machine_down: boolean; received_at: string;
-  reject_reason: string; orders: { id: string; number: string; status: string }[] };
+  reject_reason: string; orders: { id: string; number: string; status: string }[]; contract?: SContract | null; deadlines?: Deadlines };
 type Ref = { id: string; code: string; name: string; is_draft: boolean; is_active: boolean; comment: string; category?: string; machine_kind?: string;
   norm_hours?: number | null; crew_size?: number; permit_codes?: string[]; checklist?: string[]; valid_months?: number | null;
   reaction_hours?: number | null; arrival_hours?: number | null; restore_hours?: number | null; calendar?: string };
@@ -151,11 +153,12 @@ function OrderCard({ id, engs: engsAll, onChanged, engOnly }: { id: string; engs
     if (engsAll.length) api.get<Eng[]>(`/api/service/engineers?order_id=${id}`).then(setEngs).catch(() => setEngs(engsAll));
   }, [id, engsAll]);
   useEffect(() => { api.get<Refs>("/api/service/refs").then((r) => setWorkTypes(r.work_types.filter((w) => w.is_active).map((w) => ({ id: w.id, name: w.name, norm_hours: w.norm_hours ?? null })))).catch(() => setWorkTypes([])); }, []);
+  const fetchOrder = () => api.get<Order>(`/api/service/orders/${id}`).then((r) => { setO(r); setPlan({ start: local(r.planned_start), end: local(r.planned_end) }); })
+    .catch((e) => setErr((e as Error).message));
   useEffect(() => {
     setO(null); setMsg(null); setNote(""); setDiag(null); setOverride(null);
-    api.get<Order>(`/api/service/orders/${id}`).then((r) => { setO(r); setPlan({ start: local(r.planned_start), end: local(r.planned_end) }); })
-      .catch((e) => setErr((e as Error).message));
-  }, [id]);
+    fetchOrder();
+  }, [id]);   // eslint-disable-line react-hooks/exhaustive-deps
   if (err) return <div className="card"><ErrorState hint={err} /></div>;
   if (!o) return <div className="card"><Loading /></div>;
   const act = new Set(o.actions || []);
@@ -212,6 +215,9 @@ function OrderCard({ id, engs: engsAll, onChanged, engOnly }: { id: string; engs
       <div className="muted">{[o.client_name, o.work_type_name].filter(Boolean).join(" · ")}</div>
       {msg && <div className={`alert ${msg.tone === "ok" ? "info" : msg.tone}`} role="status">{msg.text}</div>}
       {o.request?.machine_down && <div className="alert warn">Машина стоит{o.request.sla_code ? ` · срок реакции ${o.request.sla_code}` : ""} · обращение {o.request.number} от {dt(o.request.received_at)}</div>}
+      {o.request?.deadlines && <DeadlineBadges dl={o.request.deadlines} />}
+      {!engOnly && o.client_id && <OrderContract orderId={o.id} clientId={o.client_id} billing={o.billing} billingTitle={o.billing_title} contract={o.contract}
+        rate={o.rate} canEdit={!["closed", "cancelled"].includes(o.status) && (o.actions || []).length > 0} onChanged={() => { fetchOrder(); onChanged(); }} />}
 
       {ACTION_BTN.some(([k]) => act.has(k)) && <div className="row sv-actions">
         {ACTION_BTN.filter(([k]) => act.has(k)).map(([k, t]) => (
@@ -340,7 +346,9 @@ const iso = (s: string) => (s ? new Date(s).toISOString() : null);
 /* ─────────────── обращения ─────────────── */
 
 type Opt = { id: string; name: string };
-const REQ_EMPTY = { client_id: "", site_id: "", machine_id: "", channel: "phone", kind: "repair", sla_code: "", description: "", machine_down: false };
+const REQ_EMPTY = { client_id: "", site_id: "", machine_id: "", channel: "phone", kind: "repair", sla_code: "", description: "", machine_down: false,
+  contract_id: "", contract_sla_code: "" };
+type Mk = { req: Req; wt: string; billing: string; contract_id: string; rate_code: string };
 
 function RequestsTab({ me }: { me: Me }) {
   const nav = useNavigate();
@@ -350,7 +358,9 @@ function RequestsTab({ me }: { me: Me }) {
   const [refs, setRefs] = useState<Refs | null>(null);
   const [form, setForm] = useState<typeof REQ_EMPTY | null>(null);
   const [msg, setMsg] = useState("");
-  const [mk, setMk] = useState<{ req: Req; wt: string } | null>(null);
+  const [mk, setMk] = useState<Mk | null>(null);
+  const mkContracts = useClientContracts(mk ? mk.req.client_id : "");
+  const mkCur = mkContracts.find((c) => c.id === mk?.contract_id);
   const edit = can(me, "service_orders", 2);
   const load = () => api.get<{ items: Req[] }>(`/api/service/requests?limit=300${status ? `&status=${status}` : ""}${q.trim() ? `&q=${encodeURIComponent(q.trim())}` : ""}`)
     .then((r) => setItems(r.items)).catch((e) => setMsg((e as Error).message));
@@ -365,7 +375,8 @@ function RequestsTab({ me }: { me: Me }) {
   const makeOrder = async () => {
     if (!mk) return;
     try {
-      const o = await api.post<Order>("/api/service/orders", { request_id: mk.req.id, work_type_id: mk.wt || null });
+      const o = await api.post<Order>("/api/service/orders", { request_id: mk.req.id, work_type_id: mk.wt || null, billing: mk.billing,
+        contract_id: mk.billing === "client" || mk.contract_id ? mk.contract_id || null : null, rate_code: mk.rate_code });
       setMk(null); nav(`/service?o=${o.id}`);
     } catch (e) { setMsg((e as Error).message); }
   };
@@ -388,7 +399,15 @@ function RequestsTab({ me }: { me: Me }) {
         <label className="f">Вид работ (шаблон чек-листа и норматив)<select value={mk.wt} onChange={(e) => setMk({ ...mk, wt: e.target.value })}>
           <option value="">без вида работ</option>
           {(refs?.work_types || []).filter((w) => w.is_active).map((w) => <option key={w.id} value={w.id}>{w.name}{w.is_draft ? " (черновик)" : ""} · {hrs(w.norm_hours)}</option>)}</select></label>
-        <div className="row"><button className="btn primary" onClick={makeOrder}>Создать наряд</button><button className="btn ghost" onClick={() => setMk(null)}>отмена</button></div>
+        <label className="f">Вид оплаты<select value={mk.billing} onChange={(e) => setMk({ ...mk, billing: e.target.value })}>
+          <option value="client">За счёт клиента — по договору</option><option value="warranty">Гарантия</option><option value="goodwill">За счёт компании</option></select></label>
+        <label className="f">Договор{mk.billing === "client" ? " *" : ""}<select value={mk.contract_id} onChange={(e) => setMk({ ...mk, contract_id: e.target.value, rate_code: "" })}>
+          <option value="">{mkContracts.length ? (mk.billing === "client" ? "— выберите договор —" : "без договора") : "у клиента нет действующих договоров"}</option>
+          {mkContracts.map((c) => <option key={c.id} value={c.id}>{contractTitle(c)}</option>)}</select></label>
+        {mkCur && mkCur.rates.length > 0 && <label className="f">Ставка нормо-часа<select value={mk.rate_code} onChange={(e) => setMk({ ...mk, rate_code: e.target.value })}>
+          {mkCur.rates.length > 1 && <option value="">— выберите —</option>}{mkCur.rates.map((r) => <option key={r.code} value={r.code}>{rateTitle(r)}</option>)}</select></label>}
+        {mk.billing === "client" && !mkContracts.length && <div className="sc-warn">Работы за счёт клиента выполняются только по договору. Внесите договор в реестр (Юридический блок → Договоры) или выберите гарантию / за счёт компании.</div>}
+        <div className="row"><button className="btn primary" disabled={mk.billing === "client" && !mk.contract_id} onClick={makeOrder}>Создать наряд</button><button className="btn ghost" onClick={() => setMk(null)}>отмена</button></div>
       </div>}
       {!items ? <Loading /> : items.length === 0 ? <Empty title="Обращений нет" hint={edit ? "Обращение клиента заводится кнопкой «Обращение»: клиент, площадка, машина, что случилось." : undefined} /> : (
         <table className="pc-table nv-cards sv-table">
@@ -397,12 +416,13 @@ function RequestsTab({ me }: { me: Me }) {
             <tr key={r.id}>
               <td className="pc-art">{r.number}<div className="pc-sub">{dt(r.received_at)} · {refs?.channels[r.channel] || r.channel}</div></td>
               <td data-label="Клиент · площадка"><div className="pc-name">{r.client_name}</div><div className="pc-sub">{[r.site_name, r.machine_title].filter(Boolean).join(" · ") || "площадка не указана"}</div></td>
-              <td data-label="Что случилось">{r.machine_down && <span className="badge bad">машина стоит</span>} {r.sla_code && <span className="badge">{r.sla_code}</span>}
+              <td data-label="Что случилось">{r.machine_down && <span className="badge bad">машина стоит</span>} {r.sla_code && <span className="badge">{r.sla_code}</span>} <DeadlineBadges dl={r.deadlines} />
+                {r.contract && <div className="pc-sub">договор {contractTitle(r.contract)}</div>}
                 <div className="sv-clamp">{r.description}</div>{r.reject_reason && <div className="muted">Причина: {r.reject_reason}</div>}</td>
               <td data-label="Статус"><span className="badge">{r.status_title}</span>
                 {r.orders.map((o) => <div key={o.id}><Link to={`/service?o=${o.id}`}>{o.number}</Link></div>)}</td>
               <td>{edit && (r.status === "new" || r.status === "accepted") && <div className="row sv-rowact">
-                <button className="btn ghost" onClick={() => setMk({ req: r, wt: "" })}>Создать наряд</button>
+                <button className="btn ghost" onClick={() => setMk({ req: r, wt: "", billing: "client", contract_id: r.contract?.id || "", rate_code: "" })}>Создать наряд</button>
                 {r.status === "new" && <button className="btn ghost" onClick={() => reject(r)}>Отклонить</button>}</div>}</td>
             </tr>))}</tbody>
         </table>)}
@@ -414,6 +434,8 @@ function RequestForm({ refs, form, setForm, onDone }: { refs: Refs; form: typeof
   const [sites, setSites] = useState<Opt[]>([]);
   const [machines, setMachines] = useState<{ id: string; title: string; site_id: string | null }[]>([]);
   const [err, setErr] = useState("");
+  const contracts = useClientContracts(form.client_id);
+  const cur = contracts.find((c) => c.id === form.contract_id);
   useEffect(() => { api.get<Opt[]>("/api/refs/clients").then(setClients).catch(() => setClients([])); }, []);
   useEffect(() => {
     if (!form.client_id) { setSites([]); setMachines([]); return; }
@@ -426,7 +448,8 @@ function RequestForm({ refs, form, setForm, onDone }: { refs: Refs; form: typeof
   const save = async () => {
     setErr("");
     try {
-      const r = await api.post<Req>("/api/service/requests", { ...form, site_id: form.site_id || null, machine_id: form.machine_id || null });
+      const r = await api.post<Req>("/api/service/requests", { ...form, site_id: form.site_id || null, machine_id: form.machine_id || null,
+        contract_id: form.contract_id || null, sla_code: cur?.sla.length ? "" : form.sla_code, contract_sla_code: cur?.sla.length ? form.contract_sla_code : "" });
       onDone(r.number);
     } catch (e) { setErr((e as Error).message); }
   };
@@ -437,7 +460,7 @@ function RequestForm({ refs, form, setForm, onDone }: { refs: Refs; form: typeof
       <h3>Новое обращение</h3>
       {err && <div className="alert error">{err}</div>}
       <div className="grid cols-3">
-        <label className="f">Клиент *<select value={form.client_id} onChange={(e) => setForm({ ...form, client_id: e.target.value, site_id: "", machine_id: "" })}>
+        <label className="f">Клиент *<select value={form.client_id} onChange={(e) => setForm({ ...form, client_id: e.target.value, site_id: "", machine_id: "", contract_id: "", contract_sla_code: "" })}>
           <option value="">— выберите —</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
         <label className="f">Площадка<select value={form.site_id} disabled={!form.client_id} onChange={(e) => setForm({ ...form, site_id: e.target.value, machine_id: "" })}>
           <option value="">{!form.client_id ? "сначала выберите клиента" : sites.length ? "— не указана —" : "у клиента нет площадок"}</option>{sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
@@ -447,8 +470,13 @@ function RequestForm({ refs, form, setForm, onDone }: { refs: Refs; form: typeof
           {Object.entries(refs.channels).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
         <label className="f">Вид<select value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })}>
           {Object.entries(refs.categories).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
-        <label className="f">Срок реакции<select value={form.sla_code} onChange={(e) => setForm({ ...form, sla_code: e.target.value })}>
-          <option value="">— не задан —</option>{refs.sla.filter((s) => s.is_active).map((s) => <option key={s.id} value={s.code}>{s.code} · {s.name}</option>)}</select></label>
+        <label className="f">Договор<select value={form.contract_id} disabled={!form.client_id} onChange={(e) => setForm({ ...form, contract_id: e.target.value, contract_sla_code: "" })}>
+          <option value="">{!form.client_id ? "сначала выберите клиента" : contracts.length ? "— не выбран —" : "действующих договоров нет"}</option>
+          {contracts.map((c) => <option key={c.id} value={c.id}>{contractTitle(c)}</option>)}</select></label>
+        {cur?.sla.length ? <label className="f">Срок реакции по договору<select value={form.contract_sla_code} onChange={(e) => setForm({ ...form, contract_sla_code: e.target.value })}>
+          <option value="">— не задан —</option>{cur.sla.map((s) => <option key={s.code} value={s.code}>{s.title} · реакция {s.reaction_hours ?? "—"} ч, выезд {s.arrival_hours ?? "—"} ч</option>)}</select></label>
+        : <label className="f">Срок реакции<select value={form.sla_code} onChange={(e) => setForm({ ...form, sla_code: e.target.value })}>
+          <option value="">— не задан —</option>{refs.sla.filter((s) => s.is_active).map((s) => <option key={s.id} value={s.code}>{s.code} · {s.name}</option>)}</select></label>}
         <label className="f cs-wide">Что случилось *<textarea rows={3} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })}
           placeholder="Признаки неисправности, коды ошибок, моточасы, кто сообщил" /></label>
         <label className="row sv-down"><input type="checkbox" checked={form.machine_down} onChange={(e) => setForm({ ...form, machine_down: e.target.checked })} /> машина стоит</label>

@@ -71,7 +71,7 @@ def _default_vat(db: Session) -> float:
 
 
 def _last_rate(db: Session) -> Optional[float]:
-    """Ставка нормо-часа — из последней сметы, где она задана (своей настройки нет: ставку задаёт руководитель сервиса)."""
+    """Не используется с D-271 (ставка — из договора наряда); оставлена для совместимости."""
     return db.scalar(select(ServiceEstimate.hour_rate).where(ServiceEstimate.hour_rate.is_not(None))
                      .order_by(ServiceEstimate.created_at.desc()).limit(1))
 
@@ -87,14 +87,17 @@ def lines_from_order(db: Session, wo: WorkOrder, rate: Optional[float]) -> list[
 
 
 def create_version(db: Session, wo: WorkOrder, user_id: str, reason: str = "") -> ServiceEstimate:
+    from .service_contracts import order_rate
     prev = latest(db, wo)
+    cr = order_rate(db, wo)   # D-271: ставка, валюта и НДС — из договора наряда
     if prev is not None and prev.status == "draft":
         raise EstimateError("Черновик сметы уже есть — правьте его")
     if prev is not None and prev.status == "approved" and not reason.strip():
         raise EstimateError("Смета уже согласована. Новая версия — только с причиной")
     est = ServiceEstimate(id=str(uuid.uuid4()), work_order_id=wo.id, version=(prev.version + 1) if prev else 1, status="draft",
-                          currency=prev.currency if prev else "RUB", vat_pct=prev.vat_pct if prev else _default_vat(db),
-                          hour_rate=prev.hour_rate if prev else _last_rate(db), note=prev.note if prev else "",
+                          currency=prev.currency if prev else (cr["currency"] if cr else "RUB"),
+                          vat_pct=prev.vat_pct if prev else (cr["vat_pct"] if cr and cr["vat_pct"] is not None else _default_vat(db)),
+                          hour_rate=prev.hour_rate if prev else (cr["rate"] if cr else None), note=prev.note if prev else "",
                           reason=reason.strip()[:2000], created_by=user_id)
     db.add(est)
     db.flush()
@@ -150,6 +153,9 @@ def send(db: Session, est: ServiceEstimate, user_id: str, channel: str) -> Servi
         raise EstimateError("Отправить можно только черновик")
     if channel not in CHANNELS:
         raise EstimateError("Способ отправки — из списка")
+    wo = db.get(WorkOrder, est.work_order_id)
+    if wo is not None and wo.billing == "client" and not wo.contract_id:   # D-271
+        raise EstimateError("Работы за счёт клиента выполняются только по договору — выберите договор в наряде")
     lines = lines_of(db, est)
     if not lines:
         raise EstimateError("В смете нет строк")
@@ -159,7 +165,6 @@ def send(db: Session, est: ServiceEstimate, user_id: str, channel: str) -> Servi
     est.total_net, est.total_vat, est.total = t["net"], t["vat"], t["total"]
     est.status, est.sent_at, est.sent_channel = "sent", datetime.now(timezone.utc), channel
     db.flush()
-    wo = db.get(WorkOrder, est.work_order_id)
     return make_document(db, wo, "estimate", user_id, est)
 
 

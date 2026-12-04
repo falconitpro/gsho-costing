@@ -277,6 +277,7 @@ def payload(db: Session, c: Contract, names: Optional[dict] = None, ents: Option
            "direction": c.direction, "direction_title": DIRECTIONS.get(c.direction, ""), "number": c.number, "cp_number": c.cp_number, "title": c.title, "subject": c.subject,
            "status": c.status, "status_title": STATUSES.get(c.status, c.status) + (" · не подтверждён" if c.unconfirmed else ""),
            "locked": c.status in LOCKED and not c.unconfirmed, "unconfirmed": bool(c.unconfirmed), "source": c.source,
+           "service_terms": {"rates": (c.service_terms or {}).get("rates") or [], "sla": (c.service_terms or {}).get("sla") or []},   # D-271
            "own_entity_id": c.own_entity_id, "own_entity_name": ents.get(c.own_entity_id or "", ""), "cp_kind": c.cp_kind, "cp_id": c.cp_id, "cp_name": cp_display(db, c), "cp_inn": c.cp_inn,
            "is_framework": bool(c.is_framework), "framework": framework_summary(db, c) if c.is_framework else None,
            "deal_id": c.deal_id, "deal_number": deal.number if deal else "", "amount": c.amount, "currency": c.currency, "vat_mode": c.vat_mode, "vat_rate": c.vat_rate, "price_type": c.price_type,

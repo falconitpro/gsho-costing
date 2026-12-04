@@ -3054,3 +3054,13 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .bs-ok { color: var(--ok); }
 .bs-warn { color: var(--warn); }
 .bs-bad { color: var(--bad); font-size: 12px; }
+
+/* D-271: договор в сервисе — блок наряда, сроки реакции, сервисные условия договора */
+.sc-box { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
+.sc-box.sc-need { border-color: var(--bad); }
+.sc-head { gap: 8px; align-items: center; }
+.sc-edit, .sc-row { gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.sc-row input { width: 140px; } .sc-row input:first-child { width: 220px; }
+.sc-warn { color: var(--bad); font-size: 13px; }
+.sc-dl { display: inline-flex; gap: 4px; flex-wrap: wrap; margin: 4px 0; }
+.sc-terms { margin-top: 12px; display: grid; gap: 6px; }

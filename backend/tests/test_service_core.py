@@ -20,6 +20,19 @@ def _ev(c, order, kind, who=ENG, base=None, **kw):
     return c.post(f"/api/service/orders/{order['id']}/events", headers=H(who), json=body)
 
 
+def service_contract(client_id: str, rates=({"code": "std", "title": "Нормо-час", "rate": 4000},), sla=(), **kw) -> str:
+    """D-271: действующий договор клиента с сервисными условиями — работы за счёт клиента выполняются только по договору."""
+    from app.db import SessionLocal
+    from app.models import Contract
+    with SessionLocal() as db:
+        c = Contract(kind="client_service", direction="income", doc_type="contract", status="active", number=f"СД-{uuid.uuid4().hex[:6]}",
+                     cp_kind="client", cp_id=client_id, cp_name="клиент", currency="RUB", vat_rate=22, vat_mode="included",
+                     service_terms={"rates": [dict(r, currency="RUB", vat_pct=None, note="") for r in rates], "sla": list(sla)}, **kw)
+        db.add(c)
+        db.commit()
+        return c.id
+
+
 def _order(c, wt_code="DIAG-GEN"):
     cl = _clients(c, 1)[0]
     site = _ok(_site(c, cl["id"], f"Карьер {uuid.uuid4().hex[:5]}"), 201)
@@ -27,7 +40,8 @@ def _order(c, wt_code="DIAG-GEN"):
     wt = next(x for x in refs["work_types"] if x["code"] == wt_code)
     req = _ok(c.post("/api/service/requests", headers=H(SVC), json={
         "client_id": cl["id"], "site_id": site["id"], "description": "Не запускается двигатель", "machine_down": True, "sla_code": "CRIT"}), 201)
-    wo = _ok(c.post("/api/service/orders", headers=H(SVC), json={"request_id": req["id"], "work_type_id": wt["id"]}), 201)
+    wo = _ok(c.post("/api/service/orders", headers=H(SVC), json={"request_id": req["id"], "work_type_id": wt["id"],
+                                                               "contract_id": service_contract(cl["id"])}), 201)
     return req, wo
 
 
