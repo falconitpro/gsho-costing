@@ -2060,7 +2060,7 @@ a.lv-stat:hover { background: var(--accent-soft); }
 
 /* D-172: пакет H4 — доступность и адаптивность (новый вид) */
 @media (max-width: 760px) {
-  .ui-new .wp-exec-more, .ui-new .asg-num, .ui-new .cat-refs button, .ui-new .cat-refs a, .ui-new .news-x, .ui-new .section-head .btn.ghost, .ui-new .btn.fin-mini-tbl { min-height: 32px; min-width: 32px; }
+  .ui-new .wp-exec-more, .ui-new .asg-num, .ui-new .cat-refs button, .ui-new .cat-refs a, .ui-new .news-x, .ui-new .section-head .btn.ghost, .ui-new .btn.fin-mini { min-height: 32px; min-width: 32px; }
   .ui-new .pf-link { min-height: 28px; display: inline-flex; align-items: center; }
   .ui-new .asg-num { display: inline-flex; align-items: center; }
 }
