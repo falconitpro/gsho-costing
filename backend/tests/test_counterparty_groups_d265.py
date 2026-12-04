@@ -158,3 +158,28 @@ def test_counterparties_api_and_statement(monkeypatch):
         assert r.status_code == 200 and r.json()["operations"] == 1
         card = c.get(f"/api/finance/transactions/{t.json()['id']}", headers=H(FD)).json()
         assert card["counterparty_inn"] == inn and card["counterparty"]["id"] == cid
+
+
+def test_registry_cache_and_fns_breaker(monkeypatch):
+    """Инцидент 04.12: повторный запрос по ИНН — из кэша; сервис ФНС не ответил — 5 минут быстрый отказ без ожидания."""
+    from app.api import references as refs
+    refs._REG_CACHE.clear()
+    calls = []
+
+    class R(cr.CompanyRegistry):
+        name = "x"
+        def find_by_inn(self, inn):
+            calls.append(inn)
+            return [cr.CompanyInfo(inn=inn, name="ООО Тест")]
+    assert refs.cached_find(R(), "7707083893")[0].name == "ООО Тест" and refs.cached_find(R(), "7707083893") and calls == ["7707083893"]
+    refs._REG_CACHE.clear()
+    import httpx
+    def boom(*a, **k):
+        raise httpx.ConnectTimeout("timeout")
+    monkeypatch.setattr(cr.FnsEgrulRegistry, "_find", lambda self, inn: boom())
+    cr.FnsEgrulRegistry._down_until = 0.0
+    with pytest.raises(httpx.ConnectTimeout):
+        cr.FnsEgrulRegistry().find_by_inn("7707083893")
+    with pytest.raises(cr.RegistryUnavailable):                     # второй раз — сразу, без сетевого ожидания
+        cr.FnsEgrulRegistry().find_by_inn("7707083893")
+    cr.FnsEgrulRegistry._down_until = 0.0

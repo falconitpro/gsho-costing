@@ -16,7 +16,10 @@ class Base(DeclarativeBase):
 
 
 _settings = get_settings()
-engine = create_engine(_settings.database_url, pool_pre_ping=True, future=True)
+# Пул: 10 постоянных + 20 сверх (было 5 + 10 по умолчанию) — запросы к внешним сервисам (реестр, ИИ) идут секунды и держат
+# соединение; при нехватке — отказ через 15 с, а не 30 (инцидент 04.12.2026). Postgres по умолчанию держит 100 соединений.
+_pool = {"pool_size": 10, "max_overflow": 20, "pool_timeout": 15} if _settings.database_url.startswith("postgresql") else {}
+engine = create_engine(_settings.database_url, pool_pre_ping=True, future=True, **_pool)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 from .core import money_json as _money_json  # noqa: E402,F401 — D-145: суммы в JSON-полях без «хвостов» двоичной дроби
