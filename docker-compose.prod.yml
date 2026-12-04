@@ -27,6 +27,7 @@ services:
       BACKUP_STATUS_DIR: /backup-status
     volumes:
       - ${BACKUP_STATUS_HOST_DIR:-/var/lib/gsho-backup/status}:/backup-status:ro
+      - ./secrets:/app/secrets:ro   # D-266: сертификаты банков (Sber API) — кладёт владелец, в репозиторий не попадают
     restart: unless-stopped
   worker:
     # D-143: фоновые задания (напоминания, курсы ЦБ, сроки писем, визы) — отдельным процессом из того же образа, что backend.
@@ -44,6 +45,7 @@ services:
     volumes:
       - storage:/app/data/storage
       - ${BACKUP_STATUS_HOST_DIR:-/var/lib/gsho-backup/status}:/backup-status:ro
+      - ./secrets:/app/secrets:ro   # D-266: сертификаты банков
     depends_on:
       db:
         condition: service_healthy

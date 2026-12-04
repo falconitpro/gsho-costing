@@ -1,6 +1,7 @@
 import { Crumbs, EntryGrid, type Entry } from "../components/Levels";
 import NewCounterparty, { CpBadge, type CpMatch } from "../components/finance/StatementCounterparty";
 import StatementContract, { TxContract, type RowContract } from "../components/finance/StatementContract";
+import BankSync from "../components/finance/BankSync";
 import { MeContext } from "../App";
 import type { IcoName } from "../components/Ico";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -525,6 +526,7 @@ function Liquidity({ meta, sp, go, stamp, onChanged }: { meta: Meta; sp: URLSear
               </Fragment>))}</tbody>
           </table></div>)}
       </div>
+      <BankSync onImport={(id) => go({ import: id, tx: null })} />
       <Forecast sp={sp} go={go} stamp={stamp} />
       <Conversions meta={meta} accounts={accounts || []} stamp={stamp} onChanged={onChanged} />
       <Transactions meta={meta} accounts={accounts || []} sp={sp} go={go} stamp={stamp} onChanged={onChanged} />
@@ -598,7 +600,9 @@ function Transactions({ meta, accounts, sp, go, stamp, onChanged }: { meta: Meta
   const [data, setData] = useState<List<Tx> | null>(null);
   const [err, setErr] = useState("");
   const [creating, setCreating] = useState(false);
-  const [importing, setImporting] = useState(false);
+  const importId = sp.get("import") || "";   // D-266: выписка из банка (ссылка из уведомления или «Последняя выписка»)
+  const [importing, setImporting] = useState(!!importId);
+  useEffect(() => { if (importId) { setImporting(true); setCreating(false); } }, [importId]);
   useEffect(() => {
     const p = new URLSearchParams({ limit: "500" });
     if (f.account_id) p.set("account_id", f.account_id);
@@ -623,7 +627,7 @@ function Transactions({ meta, accounts, sp, go, stamp, onChanged }: { meta: Meta
           {meta.can_edit && <button className="btn add" onClick={() => { setCreating((x) => !x); setImporting(false); }}>Операция</button>}
         </div>
       </div>
-      {importing && <ImportForm accounts={accounts} onDone={() => { onChanged(); }} />}
+      {importing && <ImportForm key={importId} accounts={accounts} importId={importId} onDone={() => { onChanged(); }} />}
       {creating && <TxForm accounts={accounts} onDone={(id) => { setCreating(false); onChanged(); go({ tx: id }); }} />}
       {err && <div className="alert error">{err}</div>}
       {!data ? <Loading text="Загружаю…" /> : (
@@ -983,11 +987,16 @@ function CpCell({ inn, name, direction, m, onCreated, groupHint, onSetInn }: { i
     <NewCounterparty key={inn + name} inn={inn} name={name} direction={direction} canClient={canClient} groupHint={groupHint} onSetInn={onSetInn} onCreated={onCreated} /></>}</div>;
 }
 
-function ImportForm({ accounts, onDone }: { accounts: Account[]; onDone: () => void }) {
+function ImportForm({ accounts, onDone, importId }: { accounts: Account[]; onDone: () => void; importId?: string }) {
   const [acc, setAcc] = useState(accounts[0]?.id || "");
   const [file, setFile] = useState<File | null>(null);
   const [imp, setImp] = useState<Imp | null>(null);
   const [pick, setPick] = useState<Set<number>>(new Set());
+  useEffect(() => {   // D-266: готовый пакет (выписка из банка) — сразу предпросмотр
+    if (!importId) return;
+    api.get<Imp>(`/api/finance/imports/${importId}`).then((x) => { setImp(x); setPick(new Set(x.rows.filter((r) => r.status === "valid").map((r) => r.n))); })
+      .catch(() => setImp(null));
+  }, [importId]);
   const [mapping, setMapping] = useState<{ headers: string[]; header_row: number; columns: Record<string, number> } | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");

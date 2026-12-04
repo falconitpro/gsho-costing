@@ -304,3 +304,25 @@ class FinanceQuestion(_Stamp, Base):
     source_update_ref: Mapped[str] = mapped_column(String(255), default="")
     files: Mapped[list] = mapped_column(JSONType, default=list)           # [{id, name, size, uploaded_by, uploaded_at}]
     history: Mapped[list] = mapped_column(JSONType, default=list)         # [{at, by, action, comment}]
+
+
+class BankConnection(_Stamp, Base):
+    """D-266: автоматическая загрузка выписки по счёту из банка (API). Выписка попадает в предпросмотр — проводит человек.
+    Секреты приложения (ClientID, секрет, сертификат) — в backend/.env; токен доступа пользователя банка — здесь, зашифрованным."""
+    __tablename__ = "bank_connections"
+    __table_args__ = (Index("uq_bank_connection_account", "account_id", unique=True),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    account_id: Mapped[str] = mapped_column(ForeignKey("finance_accounts.id"))
+    provider: Mapped[str] = mapped_column(String(24))                  # sber_api | alfa_api | demo
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    mode: Mapped[str] = mapped_column(String(16), default="preview")   # preview — только предпросмотр (автопроведение — отдельным решением)
+    token_blob: Mapped[str] = mapped_column(Text, default="")          # зашифрованный refresh-токен (services.mfa.encrypt)
+    token_kid: Mapped[str] = mapped_column(String(16), default="")
+    token_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    oauth_state: Mapped[str] = mapped_column(String(64), default="")
+    loaded_through: Mapped[Optional[date]] = mapped_column(Date)       # выписка полностью загружена по эту дату включительно
+    last_sync_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_ok_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    last_batch_id: Mapped[Optional[str]] = mapped_column(String(36))
+    created_by: Mapped[Optional[str]] = mapped_column(String(36))

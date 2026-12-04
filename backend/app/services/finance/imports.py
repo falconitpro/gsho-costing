@@ -321,8 +321,6 @@ def _table_rows(table: list[list[str]], mapping: Optional[dict], account: Financ
 
 
 def preview(db: Session, user, account: FinanceAccount, file_name: str, content: bytes, mapping: Optional[dict] = None) -> FinanceImportBatch:
-    from . import contract_refs as crf
-    from . import counterparties as cps
     from . import statement_formats as sf
     if account.status != "active":
         raise HTTPException(409, "Счёт в архиве")
@@ -343,6 +341,14 @@ def preview(db: Session, user, account: FinanceAccount, file_name: str, content:
         table = [r for r in _read_table(content, file_name) if any((c or "").strip() for c in r)]
         raw, meta = _table_rows(table, mapping, account, our_number)
     meta["warnings"] = warnings
+    return build_batch(db, user, account, file_name, sha, raw, meta)
+
+
+def build_batch(db: Session, user, account: FinanceAccount, file_name: str, sha: str, raw: list[dict], meta: dict) -> FinanceImportBatch:
+    """Общая часть предпросмотра: строки → проверки валюты, дублей, ИНН, ссылки на договор → пакет. D-266: и для выписки из API банка."""
+    from . import contract_refs as crf
+    from . import counterparties as cps
+    meta.setdefault("warnings", [])
     seen_refs: dict[str, int] = {}
     parsed = []
     for x in raw:
