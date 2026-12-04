@@ -11,7 +11,7 @@ const has = (me: Me, ...r: string[]) => me.roles.some((x) => r.includes(x.code))
 
 type KitLine = { part_id: string | null; article: string; name: string; qty: number };
 type KitWork = { work_type_id: string; code: string; title: string; norm_hours: number | null };
-type Kit = { id: string; name: string; interval_hours: number; source: string; active: boolean; lines: KitLine[]; equipment_model_id: string | null; other_model_id: string | null; model_title: string;
+type Kit = { id: string; name: string; interval_hours: number; interval_months?: number | null; source: string; active: boolean; lines: KitLine[]; equipment_model_id: string | null; other_model_id: string | null; model_title: string;
   works?: KitWork[]; serial_from?: string; serial_to?: string };
 type ModelRef = { id: string; title: string; kind: "equipment" | "other" };
 
@@ -20,7 +20,7 @@ export function KitsBlock({ me }: { me: Me }) {
   const [rows, setRows] = useState<Kit[]>([]);
   const [models, setModels] = useState<ModelRef[]>([]);
   const [q, setQ] = useState("");
-  const [form, setForm] = useState<{ id?: string; model: string; name: string; interval_hours: string; text: string; active: boolean; works: string[]; serial_from: string; serial_to: string } | null>(null);
+  const [form, setForm] = useState<{ id?: string; model: string; name: string; interval_hours: string; interval_months: string; text: string; active: boolean; works: string[]; serial_from: string; serial_to: string } | null>(null);
   const [wtypes, setWtypes] = useState<{ id: string; code: string; name: string; norm_hours: number | null }[]>([]);
   useEffect(() => { if (can(me, "service_refs")) api.get<{ work_types: { id: string; code: string; name: string; norm_hours: number | null; is_active: boolean }[] }>("/api/service/refs").then((r) => setWtypes(r.work_types.filter((w) => w.is_active))).catch(() => setWtypes([])); }, [me]);
   const [msg, setMsg] = useState("");
@@ -43,7 +43,8 @@ export function KitsBlock({ me }: { me: Me }) {
     const lines = form.text.split("\n").map((s) => s.split(/\t|;/)).filter((x) => x[0]?.trim()).map((x) => ({ article: x[0].trim(), qty: Number((x[1] || "1").replace(",", ".")) || 1 }));
     const body = { name: form.name, interval_hours: Number(form.interval_hours), lines, active: form.active,
       equipment_model_id: m?.kind === "equipment" ? m.id : null, other_model_id: m?.kind === "other" ? m.id : null,
-      ...({ works: form.works.map((id) => ({ work_type_id: id })), serial_from: form.serial_from, serial_to: form.serial_to }) };
+      ...({ works: form.works.map((id) => ({ work_type_id: id })), serial_from: form.serial_from, serial_to: form.serial_to,
+        interval_months: form.interval_months.trim() ? Number(form.interval_months) : null }) };   // D-259: и по календарю
     (form.id ? api.put(`/api/parts/fleet/kits/${form.id}`, body) : api.post("/api/parts/fleet/kits", body))
       .then(() => { setForm(null); setMsg("Комплект сохранён"); load(); }).catch((e) => setMsg((e as Error).message));
   };
@@ -52,7 +53,7 @@ export function KitsBlock({ me }: { me: Me }) {
       <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
         <div><b>Комплекты ТО</b><div className="muted" style={{ fontSize: 12 }}>По ним считается следующее ТО машин клиентов и формируется заявка на комплект. Строки без карточки запчасти помечены — заведите её в «Запасных частях».</div></div>
         <div className="row" style={{ gap: 6 }}><input placeholder="модель, комплект, артикул…" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 220 }} />
-          {edit && <button className="btn add" onClick={() => setForm({ model: "", name: "", interval_hours: "", text: "", active: true, works: [], serial_from: "", serial_to: "" })}>Комплект</button>}</div>
+          {edit && <button className="btn add" onClick={() => setForm({ model: "", name: "", interval_hours: "", interval_months: "", text: "", active: true, works: [], serial_from: "", serial_to: "" })}>Комплект</button>}</div>
       </div>
       {msg && <div className="alert info" style={{ marginTop: 8 }}>{msg}</div>}
       {form && (
@@ -63,6 +64,7 @@ export function KitsBlock({ me }: { me: Me }) {
               <optgroup label="Другие производители">{models.filter((m) => m.kind === "other").map((m) => <option key={m.id} value={m.id}>{m.title}</option>)}</optgroup></select></label>
             <label className="f"><span>Название</span><input value={form.name} placeholder="ТО-500" onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
             <label className="f"><span>Каждые, м·ч</span><input inputMode="decimal" value={form.interval_hours} onChange={(e) => setForm({ ...form, interval_hours: e.target.value })} /></label>
+            <label className="f"><span>или каждые, мес.</span><input inputMode="numeric" placeholder="не задано" value={form.interval_months} onChange={(e) => setForm({ ...form, interval_months: e.target.value })} /></label>
             <label className="f" style={{ gridColumn: "span 2" }}><span>Состав: артикул ⇥ количество — по строке</span><textarea rows={6} value={form.text} onChange={(e) => setForm({ ...form, text: e.target.value })} /></label>
             {<>
               <label className="f"><span>Зав. № машин с</span><input value={form.serial_from} placeholder="пусто — без ограничения" onChange={(e) => setForm({ ...form, serial_from: e.target.value })} /></label>
@@ -82,9 +84,9 @@ export function KitsBlock({ me }: { me: Me }) {
           {shown.map((k) => (
             <tr key={k.id} style={{ opacity: k.active ? 1 : 0.5 }}>
               <td>{k.model_title || "—"}{(k.serial_from || k.serial_to) && <div className="kit-sub">зав. № {k.serial_from || "…"} — {k.serial_to || "…"}</div>}</td><td><b>{k.name}</b>{k.source === "deal_zip" && <div className="muted" style={{ fontSize: 11 }}>из ЗИП сделки</div>}
-                {(k.works || []).map((w) => <div key={w.work_type_id} className="kit-sub">работа: {w.title}{w.norm_hours != null ? ` · ${w.norm_hours} ч` : ""}</div>)}</td><td className="num">{k.interval_hours}</td>
+                {(k.works || []).map((w) => <div key={w.work_type_id} className="kit-sub">работа: {w.title}{w.norm_hours != null ? ` · ${w.norm_hours} ч` : ""}</div>)}</td><td className="num">{k.interval_hours}{k.interval_months ? <div className="kit-sub">или {k.interval_months} мес.</div> : null}</td>
               <td style={{ fontSize: 12 }}>{k.lines.map((l, i) => <div key={i} style={{ color: l.part_id ? undefined : "var(--bad)" }}>{l.article} × {l.qty}{l.name ? ` — ${l.name}` : l.part_id ? "" : " (нет карточки)"}</div>)}</td>
-              <td>{edit && <button className="btn ghost" style={{ padding: "0 8px" }} onClick={() => setForm({ id: k.id, model: k.equipment_model_id || k.other_model_id || "", name: k.name, interval_hours: String(k.interval_hours), active: k.active, text: k.lines.map((l) => `${l.article}\t${l.qty}`).join("\n"),
+              <td>{edit && <button className="btn ghost" style={{ padding: "0 8px" }} onClick={() => setForm({ id: k.id, model: k.equipment_model_id || k.other_model_id || "", name: k.name, interval_hours: String(k.interval_hours), interval_months: k.interval_months ? String(k.interval_months) : "", active: k.active, text: k.lines.map((l) => `${l.article}\t${l.qty}`).join("\n"),
                 works: (k.works || []).map((w) => w.work_type_id), serial_from: k.serial_from || "", serial_to: k.serial_to || "" })}>изменить</button>}</td>
             </tr>))}
         </tbody>

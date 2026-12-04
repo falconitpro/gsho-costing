@@ -104,7 +104,8 @@ def _payload(db: Session, m: ClientMachine, full: bool = False) -> dict:
     today = msk_today()
     d["warranty"] = fpp.warranties(m, d["forecast"]["hours_now"], today)
     d["open_cases"] = fpp.open_cases(db, m.id)
-    d["light"] = fpp.light(d["warranty"], d["forecast"], d["open_cases"], today)
+    d["to_plan"] = fpp.maintenance_plan(db, m, kits_for_machine(db, m), d["forecast"], today)   # D-259
+    d["light"] = fpp.light(d["warranty"], d["forecast"], d["open_cases"], today, d["to_plan"])
     if m.factory_id:
         f = db.get(Factory, m.factory_id)
         d["factory_name"] = (f.short_name or f.name) if f else ""
@@ -511,6 +512,7 @@ class KitIn(BaseModel):
     works: Optional[list[KitWorkIn]] = None
     serial_from: Optional[str] = Field(default=None, max_length=64)
     serial_to: Optional[str] = Field(default=None, max_length=64)
+    interval_months: Optional[int] = Field(default=None, ge=1, le=120)   # D-259: и по календарю (не передан — не меняется)
 
 
 def _kit_lines(db: Session, lines: list[KitLineIn]) -> list[dict]:
@@ -551,6 +553,8 @@ def _kit_extra(db: Session, k: MaintenanceKit, body: "KitIn") -> None:
         k.serial_from = body.serial_from.strip()
     if body.serial_to is not None:
         k.serial_to = body.serial_to.strip()
+    if "interval_months" in body.model_fields_set:
+        k.interval_months = body.interval_months
 
 
 def kits_for_machine(db: Session, m: ClientMachine) -> list[MaintenanceKit]:

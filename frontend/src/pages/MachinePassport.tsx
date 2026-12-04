@@ -23,7 +23,12 @@ type P = MachineData & { id: string; client_name: string; deal_id: string | null
   responsible_name: string; op_status_title: string; data_source_title: string; completeness: { level: string; title: string; missing: string[] };
   parties: Party[]; readings: { id: string; on: string; hours: number; comment: string }[]; kits: { id: string; name: string; interval_hours: number }[];
   forecast: { per_day: number | null; hours_now: number | null; last_reading: { on: string; hours: number } | null; next: { to_hours: number; due_on: string | null; kits: { name: string }[] } | null };
-  timeline: Ev[]; kinds: Record<string, string>; parties_titles: Record<string, string> };
+  timeline: Ev[]; kinds: Record<string, string>; parties_titles: Record<string, string>;
+  to_plan: Plan[]; components: Comp[] };
+type Plan = { kit_id: string; name: string; interval_hours: number; interval_months: number | null; last: { on: string; hours: number | null } | null; base_on: string | null;
+  next_hours: number | null; by_hours_on: string | null; by_date: string | null; due_on: string | null; basis: string; overdue: boolean; days_left: number | null; hours_left: number | null };
+type Comp = { id: string; name: string; position: string; part_number: string; serial: string; manufacturer: string; original: boolean; installed_on: string | null;
+  installed_hours: number | null; removed_on: string | null; removed_hours: number | null; removal_reason: string; replaced_by_id: string | null; comment: string };
 
 const TABS = [["passport", "Паспорт"], ["delivery", "Поставка и приёмка"], ["warranty", "Гарантия и претензии"], ["service", "ТО и ремонты"],
   ["letters", "Переписка"], ["parts", "Узлы и компоненты"], ["docs", "Документы и файлы"], ["history", "Полная хронология"]] as const;
@@ -76,6 +81,10 @@ export default function MachinePassport({ me }: { me: Me }) {
   const [hrs, setHrs] = useState({ on: today(), hours: "" });
   const [doc, setDoc] = useState("");
   const nav = useNavigate();
+  const [toDone, setToDone] = useState<{ kit_id: string; name: string; on: string; hours: string; text: string } | null>(null);
+  const [compForm, setCompForm] = useState<{ name: string; position: string; part_number: string; serial: string; manufacturer: string; original: boolean; installed_on: string } | null>(null);
+  const [repl, setRepl] = useState<{ id: string; name: string; removed_on: string; removed_hours: string; reason: string; with_new: boolean; serial: string; part_number: string } | null>(null);
+  const [showRemoved, setShowRemoved] = useState(false);
   // D-258: гарантийные случаи машины
   type CaseRow = { id: string; number: string; component: string; symptom: string; stage_title: string; stage_index: number; decision_title: string;
     responsible_name: string; days_open: number | null; factory_waiting_days: number | null; closed_at: string | null; reported_on: string | null };
@@ -115,6 +124,26 @@ export default function MachinePassport({ me }: { me: Me }) {
   async function setConfirmed(on: boolean) {
     try { await api.post(`/api/fleet/machines/${id}/warranty-confirm`, { confirmed: on, doc }); setMsg(on ? "Условия гарантии отмечены как сверенные с договором" : "Отметка о сверке снята"); load(); }
     catch (e) { setMsg((e as Error).message); }
+  }
+  async function markTo() {
+    if (!toDone) return;
+    try {
+      await api.uploadMany(`/api/fleet/machines/${id}/events`, [], { on: toDone.on, kind: "maintenance", kit_id: toDone.kit_id, hours: toDone.hours.replace(",", "."), text: toDone.text });
+      setToDone(null); setMsg(`${toDone.name} отмечено выполненным — следующее считается от него`); load();
+    } catch (e) { setMsg((e as Error).message); }
+  }
+  async function addComp() {
+    if (!compForm) return;
+    try { await api.post(`/api/fleet/machines/${id}/components`, { ...compForm, installed_on: compForm.installed_on || null }); setCompForm(null); setMsg("Узел добавлен"); load(); }
+    catch (e) { setMsg((e as Error).message); }
+  }
+  async function doReplace() {
+    if (!repl) return;
+    try {
+      await api.post(`/api/fleet/components/${repl.id}/replace`, { removed_on: repl.removed_on, removed_hours: repl.removed_hours.trim() ? Number(repl.removed_hours.replace(",", ".")) : null,
+        removal_reason: repl.reason, new: repl.with_new ? { name: "", serial: repl.serial, part_number: repl.part_number } : null });
+      setRepl(null); setMsg(repl.with_new ? "Замена записана" : "Узел снят"); load();
+    } catch (e) { setMsg((e as Error).message); }
   }
   async function voidEv(e: Ev) {
     const reason = await askPrompt("Почему запись ошибочная? Она останется в истории зачёркнутой.", "");
@@ -283,8 +312,30 @@ export default function MachinePassport({ me }: { me: Me }) {
                 <button className="btn ghost" disabled={!hrs.hours.trim()} onClick={addHours}>записать</button></div>}</div>
             <div className="mp-fact"><span>Следующее ТО</span><b>{nx ? `${nx.to_hours} м·ч${nx.due_on ? ` ≈ ${fmtDate(nx.due_on)}` : ""}` : "—"}</b>
               <span>{nx ? nx.kits.map((k) => k.name).join(", ") : p.kits.length ? "нет показаний моточасов" : "нет комплектов ТО для модели"}</span></div>
-            <div className="mp-fact"><span>Регламент ТО (комплекты модели)</span>{p.kits.length ? p.kits.map((k) => <b key={k.id}>{k.name} · каждые {k.interval_hours} м·ч</b>) : <b>—</b>}</div>
           </div>
+          <h3 className="mp-h3">План ТО по регламенту модели</h3>
+          {p.to_plan.length === 0 ? <div className="fl-empty">Для модели нет комплектов ТО — заведите их в «Каталог → Комплекты ТО» (интервал в моточасах и, при необходимости, в месяцах).</div> : (
+            <table className="mp-plan"><thead><tr><th>Комплект</th><th>Регламент</th><th>Последнее</th><th>Следующее по м·ч</th><th>По календарю</th><th>Срок</th><th></th></tr></thead>
+              <tbody>{p.to_plan.map((x) => (
+                <tr key={x.kit_id} className={x.overdue ? "over" : x.days_left != null && x.days_left <= 14 ? "soon" : ""}>
+                  <td><b>{x.name}</b></td><td>каждые {x.interval_hours} м·ч{x.interval_months ? ` или ${x.interval_months} мес.` : ""}</td>
+                  <td>{x.last ? `${fmtDate(x.last.on)}${x.last.hours != null ? ` · ${x.last.hours} м·ч` : ""}` : <span className="muted">не было (отсчёт от {x.base_on ? fmtDate(x.base_on) : "ввода"})</span>}</td>
+                  <td>{x.next_hours != null ? `${x.next_hours} м·ч` : "—"}{x.by_hours_on && <div className="muted">≈ {fmtDate(x.by_hours_on)}</div>}{x.hours_left != null && <div className="muted">осталось {x.hours_left} м·ч</div>}</td>
+                  <td>{x.by_date ? fmtDate(x.by_date) : "—"}</td>
+                  <td>{x.overdue ? <b className="mp-unc">просрочено</b> : x.due_on ? <>{fmtDate(x.due_on)}{x.basis && <div className="muted">по {x.basis === "моточасы" ? "моточасам" : "календарю"}</div>}</> : <span className="muted">нет данных</span>}</td>
+                  <td>{p.can_edit && <button className="btn ghost" onClick={() => setToDone({ kit_id: x.kit_id, name: x.name, on: today(), hours: p.forecast.hours_now != null ? String(p.forecast.hours_now) : "", text: "" })}>выполнено</button>}</td>
+                </tr>))}</tbody></table>)}
+          {toDone && (
+            <div className="card">
+              <h3>{toDone.name} — отметить выполненным</h3>
+              <div className="mf-grid">
+                <label>Дата<input type="date" max={today()} value={toDone.on} onChange={(e) => setToDone({ ...toDone, on: e.target.value })} /></label>
+                <label>Моточасы на момент ТО<input inputMode="decimal" value={toDone.hours} onChange={(e) => setToDone({ ...toDone, hours: e.target.value })} /></label>
+              </div>
+              <label className="mf-comment">Что сделано / замечания<textarea rows={2} value={toDone.text} onChange={(e) => setToDone({ ...toDone, text: e.target.value })} /></label>
+              <div className="row mf-acts"><button className="btn primary" disabled={!toDone.hours.trim()} onClick={markTo}>Отметить</button><button className="btn ghost" onClick={() => setToDone(null)}>Отмена</button>
+                <span className="muted">Следующее ТО по этому комплекту будет считаться от этой даты и моточасов.</span></div>
+            </div>)}
           <div className="row mp-filter">
             {([["", "Всё"], ["maintenance", "ТО"], ["repair", "Ремонты"], ["order", "Наряды и обращения"], ["hours", "Моточасы"]] as const).map(([k, t]) => (
               <button key={k} type="button" className={"chip" + (hf === k ? " on" : "")} onClick={() => setHf(k)}>{t}</button>))}
@@ -305,7 +356,47 @@ export default function MachinePassport({ me }: { me: Me }) {
 
       {tab === "parts" && (
         <>
-          <div className="mf-hint mp-note">Здесь — замены узлов и запчастей. Состав машины с серийными номерами узлов (исходная и текущая комплектация) появится на этапе 3.</div>
+          <div className="row mp-casehead"><h3 className="mp-h3">Текущая комплектация</h3>
+            <div className="row mf-acts">
+              <label className="mf-same"><input type="checkbox" checked={showRemoved} onChange={(e) => setShowRemoved(e.target.checked)} /> показать снятые</label>
+              {p.can_edit && !compForm && <button className="btn primary" onClick={() => setCompForm({ name: "", position: "", part_number: "", serial: "", manufacturer: "", original: true, installed_on: "" })}>+ Узел</button>}</div></div>
+          {compForm && (
+            <div className="card">
+              <div className="mf-grid">
+                <label>Узел / агрегат<input placeholder="Двигатель, КПП, мост…" value={compForm.name} onChange={(e) => setCompForm({ ...compForm, name: e.target.value })} /></label>
+                <label>Место на машине<input placeholder="передний мост, левый борт…" value={compForm.position} onChange={(e) => setCompForm({ ...compForm, position: e.target.value })} /></label>
+                <label>Артикул / модель узла<input value={compForm.part_number} onChange={(e) => setCompForm({ ...compForm, part_number: e.target.value })} /></label>
+                <label>Серийный №<input value={compForm.serial} onChange={(e) => setCompForm({ ...compForm, serial: e.target.value })} /></label>
+                <label>Производитель<input value={compForm.manufacturer} onChange={(e) => setCompForm({ ...compForm, manufacturer: e.target.value })} /></label>
+                <label>Установлен<input type="date" max={today()} value={compForm.installed_on} onChange={(e) => setCompForm({ ...compForm, installed_on: e.target.value })} /></label>
+              </div>
+              <label className="mf-same"><input type="checkbox" checked={compForm.original} onChange={(e) => setCompForm({ ...compForm, original: e.target.checked })} /> из исходной комплектации при поставке</label>
+              <div className="row mf-acts"><button className="btn primary" disabled={!compForm.name.trim()} onClick={addComp}>Добавить</button><button className="btn ghost" onClick={() => setCompForm(null)}>Отмена</button></div>
+            </div>)}
+          {repl && (
+            <div className="card">
+              <h3>{repl.with_new ? "Замена" : "Снятие"}: {repl.name}</h3>
+              <div className="mf-grid">
+                <label>Дата<input type="date" max={today()} value={repl.removed_on} onChange={(e) => setRepl({ ...repl, removed_on: e.target.value })} /></label>
+                <label>Моточасы<input inputMode="decimal" value={repl.removed_hours} onChange={(e) => setRepl({ ...repl, removed_hours: e.target.value })} /></label>
+                {repl.with_new && <><label>Серийный № нового<input value={repl.serial} onChange={(e) => setRepl({ ...repl, serial: e.target.value })} /></label>
+                  <label>Артикул нового<input value={repl.part_number} onChange={(e) => setRepl({ ...repl, part_number: e.target.value })} /></label></>}
+              </div>
+              <label className="mf-comment">Причина<input value={repl.reason} onChange={(e) => setRepl({ ...repl, reason: e.target.value })} placeholder="износ, отказ, гарантийная замена, модернизация" /></label>
+              <div className="row mf-acts"><button className="btn primary" disabled={!repl.reason.trim()} onClick={doReplace}>Записать</button><button className="btn ghost" onClick={() => setRepl(null)}>Отмена</button></div>
+            </div>)}
+          {p.components.length === 0 ? <div className="fl-empty">Состав машины не заполнен. Внесите ключевые агрегаты с серийными номерами — двигатель, КПП, мосты, гидронасосы.</div> : (
+            <table className="mp-plan"><thead><tr><th>Узел</th><th>Место</th><th>Артикул</th><th>Серийный №</th><th>Установлен</th><th>Состояние</th><th></th></tr></thead>
+              <tbody>{p.components.filter((x) => showRemoved || !x.removed_on).map((x) => (
+                <tr key={x.id} className={x.removed_on ? "removed" : ""}>
+                  <td><b>{x.name}</b>{x.manufacturer && <div className="muted">{x.manufacturer}</div>}</td><td>{x.position || "—"}</td><td>{x.part_number || "—"}</td><td>{x.serial || "—"}</td>
+                  <td>{x.installed_on ? fmtDate(x.installed_on) : "—"}{x.installed_hours != null && <div className="muted">{x.installed_hours} м·ч</div>}</td>
+                  <td>{x.removed_on ? <>снят {fmtDate(x.removed_on)}<div className="muted">{x.removal_reason}</div></> : x.original ? "исходный" : <span className="mp-ok">заменён / доустановлен</span>}</td>
+                  <td>{p.can_edit && !x.removed_on && <span className="row mp-cbtn">
+                    <button type="button" className="linkbtn" onClick={() => setRepl({ id: x.id, name: x.name, removed_on: today(), removed_hours: p.forecast.hours_now != null ? String(p.forecast.hours_now) : "", reason: "", with_new: true, serial: "", part_number: x.part_number })}>заменить</button>
+                    <button type="button" className="linkbtn" onClick={() => setRepl({ id: x.id, name: x.name, removed_on: today(), removed_hours: "", reason: "", with_new: false, serial: "", part_number: "" })}>снять</button></span>}</td>
+                </tr>))}</tbody></table>)}
+          <h3 className="mp-h3">Замены узлов в истории</h3>
           <Feed items={of("parts")} empty="Замен узлов не было." />
         </>)}
 
