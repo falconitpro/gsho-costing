@@ -73,7 +73,7 @@ def duplicate_deal(db: Session, deal: Deal, user_id: str, offer_id: Optional[str
                                        "comment": "ответ завода при копировании", "fixed": False}
             if offer.factory_id != p.factory_id:
                 from .catalog_service import resolve_trademark
-                np_.trademark = resolve_trademark(db, offer.factory_id, np_.model)
+                np_.trademark = resolve_trademark(db, offer.factory_id, np_.model, machine_type=np_.machine_type or "")
             np_.factory_payments_offer = offer.factory_payments or []
             np_.offer_id = offer.id
             np_.price_reference = {}
@@ -94,7 +94,7 @@ def duplicate_deal(db: Session, deal: Deal, user_id: str, offer_id: Optional[str
             for aid in offer.images:
                 db.add(PositionImage(deal_id=new.id, position_id=np_.id, attachment_id=aid, kind="photo", source="factory", has_factory_logo=True, uploaded_by=user_id))
         if offer and offer.unit_price:
-            db.add(FactoryPriceHistory(factory_id=offer.factory_id, model=np_.model, unit_price=offer.unit_price, currency=offer.currency, basis=offer.basis,
+            db.add(FactoryPriceHistory(factory_id=offer.factory_id, model=np_.model, machine_type=(np_.machine_type or "").strip(), unit_price=offer.unit_price, currency=offer.currency, basis=offer.basis,
                                        production_term=offer.production_term or {}, factory_payments=offer.factory_payments or [], on=msk_today(), deal_id=new.id, source="offer"))
     db.flush()
     db.refresh(new)
@@ -205,7 +205,7 @@ def select_offers(db: Session, deal: Deal, offer_ids: list[str], user_id: str, c
     if pos is not None:
         if first.factory_id != pos.factory_id:
             from .catalog_service import resolve_trademark
-            pos.trademark = resolve_trademark(db, first.factory_id, first.model or pos.model)
+            pos.trademark = resolve_trademark(db, first.factory_id, first.model or pos.model, machine_type=pos.machine_type or "")
         pos.factory_id, pos.model = first.factory_id, first.model or pos.model
         if first.unit_price:
             pos.unit_price, pos.currency, pos.basis = first.unit_price, first.currency, first.basis
@@ -221,7 +221,7 @@ def select_offers(db: Session, deal: Deal, offer_ids: list[str], user_id: str, c
             if not db.scalar(select(PositionImage.id).where(PositionImage.position_id == pos.id, PositionImage.attachment_id == aid)):
                 db.add(PositionImage(deal_id=deal.id, position_id=pos.id, attachment_id=aid, kind="photo", source="factory", has_factory_logo=True, uploaded_by=user_id))
         if first.unit_price:
-            db.add(FactoryPriceHistory(factory_id=first.factory_id, model=pos.model, unit_price=first.unit_price, currency=first.currency, basis=first.basis,
+            db.add(FactoryPriceHistory(factory_id=first.factory_id, model=pos.model, machine_type=(pos.machine_type or "").strip(), unit_price=first.unit_price, currency=first.currency, basis=first.basis,
                                        production_term=first.production_term or {}, factory_payments=first.factory_payments or [], on=msk_today(), deal_id=deal.id, source="offer"))
     first.status, first.selected_deal_id, first.selected_by = "selected", deal.id, user_id
     for o in rest:
@@ -259,7 +259,8 @@ def kp_model_name(p: Position, db: Optional[Session]) -> str:
     ex = db.get(EquipmentExecution, p.execution_id) if p.execution_id else None
     if ex and ex.brand_name:
         return ex.brand_name
-    m = db.scalar(select(EquipmentModel).where(EquipmentModel.factory_id == p.factory_id, EquipmentModel.model == p.model))
+    from .catalog_service import find_model
+    m = find_model(db, p.factory_id, p.model, p.machine_type)
     return (m.brand_name if m else "") or ""
 
 

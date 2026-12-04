@@ -43,12 +43,13 @@ def _doc_payload(db: Session, d: ModelDocument) -> dict:
 
 
 def model_docs(db: Session, model_id: str) -> list[ModelDocument]:
-    return db.scalars(select(ModelDocument).where(ModelDocument.model_id == model_id, ModelDocument.active.is_(True))
+    """Справочные документы модели в каталоге (D-269: документы позиций сделок сюда не попадают и на машины не распространяются)."""
+    return db.scalars(select(ModelDocument).where(ModelDocument.model_id == model_id, ModelDocument.position_id.is_(None), ModelDocument.active.is_(True))
                       .order_by(ModelDocument.kind, ModelDocument.language, ModelDocument.uploaded_at.desc())).all()
 
 
-def _store(db: Session, model: EquipmentModel, file: UploadFile, kind: str, language: str, version: str, title: str, comment: str,
-           user: CurrentUser, deal_id: Optional[str] = None, serial_from: str = "", serial_to: str = "") -> ModelDocument:
+def _store(db: Session, model: Optional[EquipmentModel], file: UploadFile, kind: str, language: str, version: str, title: str, comment: str,
+           user: CurrentUser, deal_id: Optional[str] = None, serial_from: str = "", serial_to: str = "", position: Optional[Position] = None) -> ModelDocument:
     if kind not in DOC_KINDS:
         raise HTTPException(422, "Вид документа: руководство, каталог запчастей, чертежи, схемы, сертификаты или прочее")
     name = safe_filename(file.filename, "document").replace("/", "-")
@@ -57,16 +58,17 @@ def _store(db: Session, model: EquipmentModel, file: UploadFile, kind: str, lang
         f.write(file.file.read())
     try:
         size = os.path.getsize(path)
-        stored = adapters.storage().upload(path, f"Каталог/{model.model.replace('/', '-')}/Документы", "07_fact",
+        folder = f"Каталог/{model.model.replace('/', '-')}/Документы" if position is None else f"Сделки/{deal_id}/Документы машины"
+        stored = adapters.storage().upload(path, folder, "07_fact",
                                            f"{kind}{('-' + language) if language else ''}{('-' + version) if version else ''} {name}")
     finally:
         os.unlink(path)
-    d = ModelDocument(model_id=model.id, kind=kind, title=title.strip() or DOC_KINDS[kind], language=language or "ru", version=version.strip(),
+    d = ModelDocument(model_id=model.id if model else None, position_id=position.id if position else None, kind=kind, title=title.strip() or DOC_KINDS[kind], language=language or "ru", version=version.strip(),
                       file_name=name, storage_path=stored.path, size=size, source_deal_id=deal_id, comment=comment, uploaded_by=user.id,
                       serial_from=serial_from.strip()[:64], serial_to=serial_to.strip()[:64])
     db.add(d)
     db.flush()
-    audit(db, user.id, deal_id, "model_document", d.id, "upload", None, {"model": model.model, "kind": kind, "language": language, "version": version, "file": name,
+    audit(db, user.id, deal_id, "model_document", d.id, "upload", None, {"model": model.model if model else (position.model if position else ""), "kind": kind, "language": language, "version": version, "file": name,
                                                                             "serial_from": d.serial_from, "serial_to": d.serial_to})
     return d
 
@@ -127,10 +129,11 @@ def position_model(db: Session, pos: Position, create: bool = False, user_id: Op
         m = db.get(EquipmentModel, pos.equipment_model_id)
         if m:
             return m
-    m = db.scalar(select(EquipmentModel).where(EquipmentModel.factory_id == pos.factory_id, EquipmentModel.model == pos.model)) if pos.model else None
+    from ..services.catalog_service import find_model, norm_name
+    m = find_model(db, pos.factory_id, pos.model, pos.machine_type)   # D-269: и по наименованию (назначению) машины
     if m is None and create:
-        if not (pos.model or "").strip():
-            raise HTTPException(422, "Укажите модель позиции — документы привязываются к модели")
+        if not (pos.model or "").strip() or not norm_name(pos.machine_type):
+            raise HTTPException(422, "Укажите наименование и модель машины в позиции")
         m = EquipmentModel(factory_id=pos.factory_id, machine_type=pos.machine_type or "", model=pos.model.strip(), trademark=pos.trademark or "",
                            status="pending", proposed_by=user_id)
         db.add(m)
@@ -151,18 +154,27 @@ def _pos(db: Session, deal_id: str, pos_id: str, user: CurrentUser) -> Position:
 @router.get("/deals/{deal_id}/positions/{pos_id}/documents")
 def pos_docs(deal_id: str, pos_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     pos = _pos(db, deal_id, pos_id, user)
-    m = position_model(db, pos)
-    return {"model_id": m.id if m else None, "model": m.model if m else pos.model, "documents": [_doc_payload(db, d) for d in model_docs(db, m.id)] if m else []}
+    return {"model_id": pos.equipment_model_id, "model": pos.model, "documents": [_doc_payload(db, d) for d in position_docs(db, pos)]}
+
+
+def position_docs(db: Session, pos: Position) -> list[ModelDocument]:
+    """D-269: документы машины этой позиции сделки (инструкция, каталог запчастей, схемы — для конкретных заводских номеров).
+    В другие сделки и на другие машины той же модели не распространяются. Прежние документы, загруженные из этой сделки, — тоже здесь."""
+    from sqlalchemy import or_, and_
+    cond = ModelDocument.position_id == pos.id
+    if pos.equipment_model_id:
+        cond = or_(cond, and_(ModelDocument.position_id.is_(None), ModelDocument.source_deal_id == pos.deal_id, ModelDocument.model_id == pos.equipment_model_id))
+    return db.scalars(select(ModelDocument).where(cond, ModelDocument.active.is_(True))
+                      .order_by(ModelDocument.kind, ModelDocument.language, ModelDocument.uploaded_at.desc())).all()
 
 
 @router.post("/deals/{deal_id}/positions/{pos_id}/documents", status_code=201)
 def pos_upload(deal_id: str, pos_id: str, file: UploadFile = File(...), kind: str = Form("manual"), language: str = Form("ru"), version: str = Form(""),
                title: str = Form(""), comment: str = Form(""), serial_from: str = Form(""), serial_to: str = Form(""),
                db: Session = Depends(get_db), user: CurrentUser = Depends(_writer)):
-    """Документ загружается из сделки, но хранится у модели — виден в каталоге и во всех сделках с этой моделью."""
+    """D-269: документ машины этой позиции (для её заводских номеров, «с … по …»). Не распространяется на другие сделки и машины той же модели."""
     pos = _pos(db, deal_id, pos_id, user)
-    m = position_model(db, pos, create=True, user_id=user.id)
-    d = _store(db, m, file, kind, language, version, title, comment, user, deal_id, serial_from, serial_to)
+    d = _store(db, None, file, kind, language, version, title, comment, user, deal_id, serial_from, serial_to, position=pos)
     db.commit()
     return _doc_payload(db, d)
 

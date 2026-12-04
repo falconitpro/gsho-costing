@@ -1,5 +1,5 @@
-"""D-242: каталог запчастей (и другие документы) — у конкретной машины по заводскому номеру;
-документ модели с диапазоном заводских номеров виден только подходящим машинам."""
+"""D-242: каталог запчастей (и другие документы) — у конкретной машины по заводскому номеру.
+D-269 (решение владельца 04.12): документы модели каталога на машины не распространяются вовсе — ни общие, ни с диапазоном номеров."""
 from __future__ import annotations
 
 import os
@@ -61,13 +61,10 @@ def test_machine_parts_catalog(client):
                           files={"file": ("parts-2000.pdf", b"%PDF-1 parts", "application/pdf")}), 201)
     assert rng["serial_from"] == "SN-2000" and rng["serial_to"] == "SN-2999"
 
-    da = _ok(client.get(f"/api/parts/fleet/machines/{a['id']}/documents", headers=H(MGR)))
-    assert [d["kind"] for d in da["model_documents"]] == ["manual"] and not da["has_parts_catalog"]
-    db_ = _ok(client.get(f"/api/parts/fleet/machines/{b['id']}/documents", headers=H(MGR)))
-    assert sorted(d["kind"] for d in db_["model_documents"]) == ["manual", "parts_catalog"] and db_["has_parts_catalog"]
-    dn = _ok(client.get(f"/api/parts/fleet/machines/{nos['id']}/documents", headers=H(MGR)))
-    pc = next(d for d in dn["model_documents"] if d["kind"] == "parts_catalog")
-    assert pc["check_serial"] is True                                   # номер машины не указан — «проверьте номер»
+    for x in (a, b, nos):                                               # D-269: документы модели машинам не показываются
+        dx = _ok(client.get(f"/api/parts/fleet/machines/{x['id']}/documents", headers=H(MGR)))
+        assert dx["model_documents"] == [] and not dx["has_parts_catalog"]
+    assert len(_ok(client.get(f"/api/catalog/models/{mid_model}/documents", headers=H(MGR)))) >= 2   # в каталоге — остаются как справка
 
     # каталог конкретной машины
     assert client.post(f"/api/parts/fleet/machines/{a['id']}/own-documents", headers=H("fd@example.com"), data={"kind": "parts_catalog"},

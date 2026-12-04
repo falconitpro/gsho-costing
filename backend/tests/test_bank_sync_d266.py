@@ -99,7 +99,7 @@ def test_sber_authorize_requires_setup():
         assert c.get("/api/finance/bank/sber/callback?code=x&state=nope", headers=H(GD), follow_redirects=False).headers["location"].endswith("bank=error")
 
 
-def test_auto_mode_posts_clean_rows_d268():
+def test_auto_mode_posts_clean_rows_d268(monkeypatch):
     """D-268: режим auto — исправная строка (контрагент по ИНН есть в справочнике, ссылки на договор нет) проводится сама,
     спорная (ссылка на договор не найдена в реестре) — в предпросмотр; уведомление называет оба числа; повтор не дублирует."""
     seed()
@@ -111,8 +111,13 @@ def test_auto_mode_posts_clean_rows_d268():
         if not any((cps.index(db, ["7728168971"]).get("7728168971") or {}).values()):
             db.add(Counterparty(name="ООО «Демо-Перевозчик»", inn="7728168971", group="logistics"))
             db.commit()
+    run = uuid.uuid4().hex[:6]
+    # предсказуемая выписка: ссылка на договор с уникальным номером (в реестре его нет) и перевозчик без ссылки
+    monkeypatch.setattr(bs.DemoProvider, "fetch", lambda self, conn, acc, day: [
+        bs.Txn(day, "in", Decimal("1000"), 'АО "Демо-Клиент"', "7707083893", f"Оплата по договору № Z-{run} от 01.11.2026", f"z-{run}-{day}-1"),
+        bs.Txn(day, "out", Decimal("500"), 'ООО "Демо-Перевозчик"', "7728168971", "Оплата за перевозку по счёту 15", f"z-{run}-{day}-2")])
     with TestClient(app) as c:
-        aid = _account(c, uuid.uuid4().hex[:6], OUR)
+        aid = _account(c, run, OUR)
         r = c.put(f"/api/finance/bank-connections/{aid}", headers=H(FD), json={"provider": "demo", "enabled": True})   # по умолчанию — auto
         assert r.status_code == 200 and r.json()["mode"] == "auto", r.text
         res = c.post(f"/api/finance/bank-connections/{aid}/sync", headers=H(ACC)).json()["result"]

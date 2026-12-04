@@ -901,13 +901,16 @@ def delete_factory(factory_id: str, db: Session = Depends(get_db), user: Current
 
 
 @router.get("/factories/{factory_id}/prices")
-def factory_prices(factory_id: str, model: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+def factory_prices(factory_id: str, model: str = "", machine_type: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """История цен и сроков завода (задача 7): видят менеджер, КД, ЗГД (настраивается в уровнях доступа)."""
     if not user.can("factory_price_history"):
         raise HTTPException(403, "История цен завода закрыта для роли")
     stmt = select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == factory_id).order_by(FactoryPriceHistory.on.desc())
     if model:
         stmt = stmt.where(FactoryPriceHistory.model == model)
+        if machine_type.strip():   # D-270: история по модели и наименованию машины
+            from ..services.catalog_service import same_type
+            stmt = stmt.where(same_type(FactoryPriceHistory.machine_type, machine_type))
     return [serialize(h) for h in db.scalars(stmt.limit(50)).all()]
 
 

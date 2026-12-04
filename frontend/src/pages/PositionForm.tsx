@@ -176,11 +176,12 @@ export default function PositionForm({ dealId, position, initial, onDone, onCanc
 
   // задача 7: справка при вводе позиции — последние цены и сроки завода (менеджер, КД, ЗГД), цены клиентам (КД, ЗГД)
   const refModel = vals["1.2"] || "";
+  const refType = vals["1.1"] || "";   // D-270: история цен — по модели и наименованию машины
   useEffect(() => {
-    if (!factoryId || !refModel) { setRef(null); return; }
-    const t = setTimeout(() => api.get<PriceRef>(`/api/catalog/price-reference?factory_id=${factoryId}&model=${encodeURIComponent(refModel)}${execId ? `&execution_id=${execId}` : ""}`).then(setRef).catch(() => setRef(null)), 400);
+    if (!factoryId || !refModel || !refType) { setRef(null); return; }
+    const t = setTimeout(() => api.get<PriceRef>(`/api/catalog/price-reference?factory_id=${factoryId}&model=${encodeURIComponent(refModel)}&machine_type=${encodeURIComponent(refType)}${execId ? `&execution_id=${execId}` : ""}`).then(setRef).catch(() => setRef(null)), 400);
     return () => clearTimeout(t);
-  }, [factoryId, refModel, execId]);
+  }, [factoryId, refModel, refType, execId]);
 
   const set = (code: string, v: string) => {
     setVals((s) => ({ ...s, [code]: v }));

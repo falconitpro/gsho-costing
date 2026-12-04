@@ -28,7 +28,7 @@ from ..models import AcceptanceUnit, Client, ClientMachine, Deal, ExecutionStage
 from ..services import acceptance_service as acs
 from ..services.deal_service import audit, notify
 from .common import get_deal_or_404, serialize
-from .model_docs import model_docs, position_model
+from .model_docs import position_docs, position_model
 from ..core.clock import today as msk_today
 
 router = APIRouter(prefix="/api/deals/{deal_id}/acceptance", tags=["acceptance"])
@@ -80,7 +80,7 @@ def _init_units(db: Session, deal: Deal) -> int:
         if not need:
             continue
         m = position_model(db, pos)
-        kinds = [d.kind for d in model_docs(db, m.id)] if m else []
+        kinds = [d.kind for d in position_docs(db, pos)]   # D-269: документы машины этой позиции, не модели
         rows = [{"name_ru": r.name_ru, "unit": r.unit, "value_ru": r.value_ru, "customer_requirement_ru": r.customer_requirement_ru, "required": r.required,
                  "local_ru": r.local_ru} for r in pos.tech_param_rows or []]
         for k in need:
@@ -101,7 +101,7 @@ def units(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depen
     total = sum(int(p.qty or 1) for p in positions.values())
     return {"units": [_unit_payload(db, u, positions.get(u.position_id)) for u in rows], "machines_total": total,
             "can_edit": user.has(*EDIT_ROLES), "decisions": acs.DECISIONS, "results": acs.RESULTS, "file_kinds": acs.FILE_KINDS,
-            "modes": acs.MODES, "to_model_kinds": list(acs.TO_MODEL_KINDS)}
+            "modes": acs.MODES, "to_model_kinds": []}
 
 
 @router.post("/init")
@@ -187,7 +187,7 @@ def update(deal_id: str, uid: str, body: UnitIn, db: Session = Depends(get_db), 
 def add_file(deal_id: str, uid: str, file: UploadFile = File(...), kind: str = Form("photo"), title: str = Form(""), language: str = Form("ru"),
              to_model: bool = Form(False), item_id: str = Form(""), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Фото, видео испытаний, документы машины (паспорт, руководство, сертификат, протоколы…) — прямо во время приёмки.
-    Документы машины видны в карточке машины в парке; руководство / каталог / сертификат можно сделать общими для модели."""
+    Документы машины видны в карточке машины в парке; D-269: только этой машины, на модель не распространяются."""
     _editor(user)
     u = _unit(db, deal_id, uid, user)
     deal = db.get(Deal, u.deal_id)
@@ -205,13 +205,7 @@ def add_file(deal_id: str, uid: str, file: UploadFile = File(...), kind: str = F
     u.files = [*(u.files or []), {"path": stored.path, "name": name, "kind": kind, "title": title.strip(),
                                    "item_id": item_id.strip() or None,
                                    "at": datetime.now(timezone.utc).isoformat(), "by": user.id, "round_no": u.round_no or 1}]
-    if to_model and kind in acs.TO_MODEL_KINDS:
-        pos = db.get(Position, u.position_id)
-        m = position_model(db, pos, create=True, user_id=user.id) if pos else None
-        if m is not None:
-            db.add(ModelDocument(model_id=m.id, kind=acs.TO_MODEL_KINDS[kind], title=title.strip() or acs.FILE_KINDS[kind], language=language or "ru",
-                                 file_name=name, storage_path=stored.path, size=size, source_deal_id=u.deal_id, comment=f"из приёмки машины № {u.unit_no}",
-                                 uploaded_by=user.id))
+    # D-269: документы из приёмки относятся к этой машине (заводскому номеру) и на модель не распространяются; to_model не используется
     db.commit()
     return _unit_payload(db, u)
 

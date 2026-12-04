@@ -217,8 +217,8 @@ function MachineCard({ m, edit, act, clients, onEdit, onKit }: { m: Machine; edi
 type MDoc = { id?: string; name: string; kind: string; kind_title: string; title: string; at: string | null; url: string; round_no?: number; language?: string; version?: string;
   serial?: string; by?: string; serial_from?: string; serial_to?: string; check_serial?: boolean };
 type MDocs = { machine_documents: MDoc[]; documents: MDoc[]; media: MDoc[]; model_documents: MDoc[]; has_parts_catalog: boolean };
-/** Документы машины (D-242): свои документы по заводскому номеру (каталог запчастей, паспорт…), из приёмки и документы модели,
- *  подходящие этому номеру. */
+/** Документы машины (D-242): свои документы по заводскому номеру (каталог запчастей, паспорт…), из приёмки и документы позиции сделки
+ *  с явно указанным номером этой машины (D-269: документы модели на машины не распространяются). */
 export function MachineDocs({ id, serial, edit }: { id: string; serial: string; edit: boolean }) {
   const [d, setD] = useState<MDocs | null>(null);
   const [err, setErr] = useState("");
@@ -251,7 +251,7 @@ export function MachineDocs({ id, serial, edit }: { id: string; serial: string; 
     {none && <div className="muted">Документов нет.</div>}
     {d.machine_documents.map(row)}
     {d.documents.length > 0 && <><div className="muted md-sub">Из приёмки на заводе:</div>{d.documents.map(row)}</>}
-    {d.model_documents.length > 0 && <><div className="muted md-sub">Документы модели (каталог), подходящие этому заводскому номеру:</div>{d.model_documents.map(row)}</>}
+    {d.model_documents.length > 0 && <><div className="muted md-sub">Документы из сделки для этого заводского номера:</div>{d.model_documents.map(row)}</>}
     {d.media.length > 0 && <div className="row md-wrap md-sub">Фото / видео приёмки:
       {d.media.map((x, i) => <a key={i} href={x.url} target="_blank" rel="noreferrer">{x.kind === "video" ? "🎬" : "📷"} {x.name}</a>)}</div>}
     {edit && (

@@ -115,7 +115,8 @@ def position_payload(p) -> dict[str, Any]:
         from sqlalchemy.orm import object_session
         from ..models import EquipmentModel
         db = object_session(p)
-        m = db.scalar(select(EquipmentModel).where(EquipmentModel.factory_id == p.factory_id, EquipmentModel.model == p.model)) if db else None
+        from ..services.catalog_service import find_model
+        m = find_model(db, p.factory_id, p.model, p.machine_type) if db else None
         if m is not None and m.default_hs_code:
             d["catalog_hs"] = {**(m.hs_info or {}), "code": m.default_hs_code}
     return d

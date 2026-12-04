@@ -17,6 +17,43 @@ from .tech_params_service import fingerprint, row_dicts
 from ..core.clock import today as msk_today
 
 
+# ------------------------------------------------------------------ D-269: модель каталога = завод + наименование (назначение) + модель
+
+def norm_name(s: Optional[str]) -> str:
+    """Наименование машины для сравнения: без регистра, лишних пробелов, «ё» = «е»."""
+    import re
+    return re.sub(r"\s+", " ", (s or "").replace("ё", "е").replace("Ё", "Е")).strip().lower()
+
+
+def find_model(db: Session, factory_id: Optional[str], model: Optional[str], machine_type: Optional[str]) -> Optional[EquipmentModel]:
+    """Модель каталога только при совпадении завода, модели И наименования (назначения) машины: у одного завода под одной маркой
+    и моделью могут быть совсем разные машины. Наименование не указано — из каталога ничего не подтягивается."""
+    if not factory_id or not (model or "").strip() or not norm_name(machine_type):
+        return None
+    want = norm_name(machine_type)
+    for m in db.scalars(select(EquipmentModel).where(EquipmentModel.factory_id == factory_id, EquipmentModel.model == model.strip())).all():
+        if norm_name(m.machine_type) == want:
+            return m
+    return None
+
+
+def same_type(col, machine_type: Optional[str]):
+    """D-270: условие SQL «наименование машины совпадает» (без регистра, лишних пробелов, «ё/е») — для историй цен."""
+    from sqlalchemy import func
+    expr = func.lower(func.btrim(func.regexp_replace(func.replace(func.replace(col, "ё", "е"), "Ё", "Е"), r"\s+", " ", "g")))
+    return expr == norm_name(machine_type)
+
+
+def position_catalog_model(db: Session, pos: Position, linked: bool = False) -> Optional[EquipmentModel]:
+    """Модель каталога позиции. linked=True — модель, уже связанная с позицией (для правок самой этой модели: исправленный тип,
+    код ТН ВЭД, регламенты); иначе — только при совпадении наименования, модели и завода (find_model)."""
+    if linked and pos.equipment_model_id:
+        m = db.get(EquipmentModel, pos.equipment_model_id)
+        if m is not None:
+            return m
+    return find_model(db, pos.factory_id, pos.model, pos.machine_type)
+
+
 # ------------------------------------------------------------------ торговые марки: сопоставление «завод → марки»
 
 def remember_trademark(factory: Optional[Factory], trademark: str) -> None:
@@ -29,14 +66,14 @@ def remember_trademark(factory: Optional[Factory], trademark: str) -> None:
         factory.trademarks = marks + [tm]
 
 
-def resolve_trademark(db: Session, factory_id: Optional[str], model: str = "", given: str = "") -> str:
-    """Торговая марка позиции: указанная явно → марка модели в каталоге → первая марка завода."""
+def resolve_trademark(db: Session, factory_id: Optional[str], model: str = "", given: str = "", machine_type: str = "") -> str:
+    """Торговая марка позиции: указанная явно → марка модели в каталоге (то же наименование машины) → первая марка завода."""
     factory = db.get(Factory, factory_id) if factory_id else None
     if (given or "").strip():
         remember_trademark(factory, given)
         return given.strip()
     if factory_id and model:
-        m = db.scalar(select(EquipmentModel).where(EquipmentModel.factory_id == factory_id, EquipmentModel.model == model))
+        m = find_model(db, factory_id, model, machine_type)
         if m is not None and m.trademark:
             return m.trademark
     return default_trademark(factory)
@@ -76,7 +113,7 @@ def record_client_prices(db: Session, deal: Deal, user_id: Optional[str]) -> Non
                 client_id=deal.client_id, deal_id=deal.id, deal_number=deal.number, version_id=ver.id if ver else None,
                 version_no=ver.version_no if ver else deal.current_version_no, kp_no=f"КП-{deal.number[2:]}" + (f"/{rev.no}" if rev else ""), variant_id=v.id,
                 variant_name="" if v.is_default else v.name, factory_id=p.factory_id, factory_name=factories.get(p.factory_id, ""),
-                model=p.model, execution_id=p.execution_id, qty=p.qty, unit_price_rub=round(share / max(p.qty, 1), 2), total_rub=round(share, 2),
+                model=p.model, machine_type=(p.machine_type or "").strip(), execution_id=p.execution_id, qty=p.qty, unit_price_rub=round(share / max(p.qty, 1), 2), total_rub=round(share, 2),
                 currency=cur, fx_rate=k,
                 payment_terms=v.client_payments or deal.client_payments or [], delivery_term=term, kp_brand=deal.kp_brand or "factory",
                 kp_path=(rev.kp_path if rev else ver.kp_path if ver else ""), manager_id=deal.manager_id, on=msk_today(), outcome=deal.outcome,
@@ -134,7 +171,7 @@ def catalog_candidates(db: Session, deal: Deal) -> list[dict]:
     """Что предлагается занести: по каждой позиции — новая модель или новое исполнение (или совпадение с существующим)."""
     out = []
     for p in deal.positions:
-        model = db.scalar(select(EquipmentModel).where(EquipmentModel.factory_id == p.factory_id, EquipmentModel.model == p.model))
+        model = find_model(db, p.factory_id, p.model, p.machine_type)
         rows = row_dicts(p)
         fp = fingerprint(rows)
         existing = None
@@ -177,9 +214,9 @@ def propose(db: Session, deal: Deal, position_ids: list[str], names: dict[str, s
     """Менеджер отметил позиции → исполнения «на проверке» и задача КД (видна и ЗГД) «Подтвердить занесение в каталог»."""
     created: list[EquipmentExecution] = []
     for p in deal.positions:
-        if p.id not in position_ids or not p.factory_id or not p.model:   # без завода и модели в каталог заносить нечего (D-069)
+        if p.id not in position_ids or not p.factory_id or not p.model or not norm_name(p.machine_type):   # без завода, наименования и модели — нечего (D-069, D-269)
             continue
-        model = db.scalar(select(EquipmentModel).where(EquipmentModel.factory_id == p.factory_id, EquipmentModel.model == p.model))
+        model = find_model(db, p.factory_id, p.model, p.machine_type)
         if model is None:
             mt = db.scalar(select(MachineType).where(MachineType.name == p.machine_type)) if p.machine_type else None
             if mt is None and p.machine_type:
@@ -344,7 +381,8 @@ def add_equipment(db: Session, data: dict, user, editor: bool) -> tuple[Equipmen
         mt = MachineType(name=mt_name, status=status, proposed_by=user.id)
         db.add(mt)
         db.flush()
-    model = db.scalar(select(EquipmentModel).where(EquipmentModel.factory_id == factory.id, EquipmentModel.model == model_name))
+    model = find_model(db, factory.id, model_name, mt_name) if mt_name else db.scalar(
+        select(EquipmentModel).where(EquipmentModel.factory_id == factory.id, EquipmentModel.model == model_name, EquipmentModel.machine_type == ""))
     if model is None:
         model = EquipmentModel(factory_id=factory.id, machine_type=mt_name, machine_type_id=mt.id if mt else None, model=model_name,
                                logistics_params=data.get("logistics_params") or {}, status=status, proposed_by=user.id)
@@ -380,7 +418,7 @@ def add_equipment(db: Session, data: dict, user, editor: bool) -> tuple[Equipmen
         term = data.get("production_term") or {}
         if not term and _num(data.get("production_days")):
             term = {"value": int(_num(data.get("production_days"))), "unit": "calendar_days"}
-        db.add(FactoryPriceHistory(factory_id=factory.id, model=model_name, execution_id=ex.id, unit_price=price,
+        db.add(FactoryPriceHistory(factory_id=factory.id, model=model_name, machine_type=model.machine_type or mt_name, execution_id=ex.id, unit_price=price,
                                    currency=(data.get("currency") or "CNY")[:3].upper(), basis=data.get("basis") or "",
                                    production_term=term, on=msk_today(), source="price_list"))
     audit(db, user.id, None, "equipment_execution", ex.id, "catalog_add" if created else "catalog_add_existing",
@@ -439,14 +477,15 @@ def model_card(db: Session, model: EquipmentModel, with_prices: bool) -> dict:
     if not with_prices:
         return out
     exec_names = {e.id: e.name for e in execs}
-    fph = db.scalars(select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == model.factory_id, FactoryPriceHistory.model == model.model)
+    fph = db.scalars(select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == model.factory_id, FactoryPriceHistory.model == model.model,
+                                                       same_type(FactoryPriceHistory.machine_type, model.machine_type))
                      .order_by(FactoryPriceHistory.on.desc())).all()
     deal_numbers = {d.id: d.number for d in db.scalars(select(Deal).where(Deal.id.in_({h.deal_id for h in fph if h.deal_id}))).all()} if fph else {}
     out["factory_prices"] = [{"on": h.on.isoformat(), "unit_price": h.unit_price, "currency": h.currency, "basis": h.basis,
                               "production_term": h.production_term or {}, "production_days": _term_days(h.production_term or {}),
                               "factory_payments": h.factory_payments or [], "source": h.source, "execution": exec_names.get(h.execution_id or "", ""),
                               "deal_id": h.deal_id, "deal_number": deal_numbers.get(h.deal_id or "", "")} for h in fph]
-    cph = db.scalars(select(ClientPriceHistory).where(ClientPriceHistory.model == model.model,
+    cph = db.scalars(select(ClientPriceHistory).where(ClientPriceHistory.model == model.model, same_type(ClientPriceHistory.machine_type, model.machine_type),
                                                       (ClientPriceHistory.factory_id == model.factory_id) | ClientPriceHistory.factory_id.is_(None))
                      .order_by(ClientPriceHistory.on.desc())).all()
     from ..models import Client
@@ -579,7 +618,8 @@ def apply_execution_to_position(db: Session, deal, pos, user_id: Optional[str]) 
             pos.machine_type = model.machine_type
     # 5. последняя цена и срок производства завода по исполнению / модели, если цена не задана
     if not pos.unit_price:
-        h = db.scalars(select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == pos.factory_id, FactoryPriceHistory.model == pos.model)
+        h = db.scalars(select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == pos.factory_id, FactoryPriceHistory.model == pos.model,
+                                                         same_type(FactoryPriceHistory.machine_type, pos.machine_type))
                        .order_by(FactoryPriceHistory.on.desc())).first()
         if h is not None:
             pos.unit_price, pos.currency = h.unit_price, h.currency

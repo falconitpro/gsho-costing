@@ -100,7 +100,7 @@ def build_checklist(model_items: Iterable[Mapping[str, Any]] = (), tech_rows: It
     have_docs = set(doc_kinds)
     for k in ("manual", "parts_catalog", "hydraulic", "electric"):
         if k in have_docs:
-            out.append({"id": _id(), "group": "Документация", "item": f"{DOC_KINDS[k]} — соответствует документу в каталоге", "expected": "", "result": "", "comment": ""})
+            out.append({"id": _id(), "group": "Документация", "item": f"{DOC_KINDS[k]} — соответствует документу в сделке", "expected": "", "result": "", "comment": ""})
     for r in tech_rows:
         name = str(r.get("name_ru") or "").strip()
         if not name or r.get("local_ru"):

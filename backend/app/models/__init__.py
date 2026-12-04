@@ -224,7 +224,7 @@ class MachineType(TimestampMixin, Base):
 class EquipmentModel(TimestampMixin, Base):
     """Каталог оборудования: производитель → тип машины → модель → исполнение. Единый источник для логиста, сервиса и КП."""
     __tablename__ = "equipment_models"
-    __table_args__ = (UniqueConstraint("factory_id", "model", name="uq_factory_model"),)
+    __table_args__ = (UniqueConstraint("factory_id", "machine_type", "model", name="uq_factory_type_model"),)   # D-269: одна модель — разные машины
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     factory_id: Mapped[str] = mapped_column(ForeignKey("factories.id"))
     machine_type: Mapped[str] = mapped_column(String(255))                   # 1.1 (текст, совместимость)
@@ -270,6 +270,7 @@ class FactoryPriceHistory(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     factory_id: Mapped[str] = mapped_column(ForeignKey("factories.id"), index=True)
     model: Mapped[str] = mapped_column(String(255), index=True)
+    machine_type: Mapped[str] = mapped_column(String(255), default="", server_default="")   # D-270: наименование машины — история по модели и наименованию
     execution_id: Mapped[Optional[str]] = mapped_column(String(36))
     configuration: Mapped[str] = mapped_column(Text, default="")
     unit_price: Mapped[float] = mapped_column(Money)
@@ -297,6 +298,7 @@ class ClientPriceHistory(Base):
     factory_id: Mapped[Optional[str]] = mapped_column(String(36))
     factory_name: Mapped[str] = mapped_column(String(255), default="")
     model: Mapped[str] = mapped_column(String(255), default="")
+    machine_type: Mapped[str] = mapped_column(String(255), default="", server_default="")   # D-270
     execution_id: Mapped[Optional[str]] = mapped_column(String(36))
     qty: Mapped[int] = mapped_column(Integer, default=1)
     unit_price_rub: Mapped[Optional[float]] = mapped_column(Money)
@@ -2590,7 +2592,8 @@ class ModelDocument(Base):
     """Документ модели каталога: руководство по эксплуатации (версии, языки), чертежи, схемы (гидравлика, электрика…), каталог запчастей."""
     __tablename__ = "model_documents"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    model_id: Mapped[str] = mapped_column(ForeignKey("equipment_models.id", ondelete="CASCADE"), index=True)
+    model_id: Mapped[Optional[str]] = mapped_column(ForeignKey("equipment_models.id", ondelete="CASCADE"), index=True)   # D-269: пусто — документ позиции сделки
+    position_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)       # D-269: документ машины позиции сделки (не модели)
     kind: Mapped[str] = mapped_column(String(24))                                    # manual | drawing | hydraulic | electric | pneumatic | scheme | parts_catalog | certificate | other
     title: Mapped[str] = mapped_column(String(255), default="")
     language: Mapped[str] = mapped_column(String(8), default="ru")
