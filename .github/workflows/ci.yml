@@ -143,6 +143,10 @@ jobs:
         run: BROWSER_EXECUTABLE="$(command -v google-chrome || command -v chromium)" python3 scripts/acceptance/acceptance.py artifacts/acceptance/new-ui
       - name: доступность и переполнение «Нового вида» — 1440 и 390 px (пакет H5, D-172)
         run: WIDTHS=1440,390 python3 scripts/e2e/a11y_sweep.py artifacts/acceptance/a11y http://localhost:5173 "$(command -v google-chrome || command -v chromium)"
+      - name: ширина ноутбука — содержимое не выходит за карточки (D-278; полный обход 14 ролей × 4 ширины — вручную)
+        run: WIDTHS=1152 USERS=evgeniy@dobrov.pro,office@example.com MAX_TABS=8 python3 scripts/e2e/laptop_sweep.py artifacts/acceptance/laptop http://localhost:5173 "$(command -v google-chrome || command -v chromium)"
+      - name: сквозной сценарий сервиса — договор, наряд, смета, резерв, закрытие, «Финансы» (D-278)
+        run: E2E_DATABASE_URL="$DATABASE_URL" python3 scripts/e2e/service_scenario.py artifacts/acceptance/service http://localhost:5173 http://localhost:8000 "$(command -v google-chrome || command -v chromium)"
       - name: журнал backend при ошибке
         if: failure()
         run: tail -100 /tmp/backend.log

@@ -118,7 +118,7 @@ export default function OfficePage({ me }: { me: Me }) {
           </div>
           {creating && <NewDoc meta={meta} kind={creating} onCancel={() => setCreating(null)} onDone={(d) => { setCreating(null); setDocId(d.id); load(); }} />}
           {docId && <DocCard id={docId} meta={meta} me={me} onClose={() => setDocId("")} onChanged={load} onOpen={setDocId} />}
-          <table className="office-table office-journal">
+          <div className="office-journal-wrap"><table className="office-table office-journal">
             <thead><tr><th>№</th><th>Дата</th><th>Вид</th><th>Тема</th><th>Контрагент</th><th>Исполнитель / подписант</th><th>Срок</th><th>Статус</th></tr></thead>
             <tbody>
               {rows.length === 0 && <tr><td colSpan={8} className="muted">Документов нет</td></tr>}
@@ -134,7 +134,7 @@ export default function OfficePage({ me }: { me: Me }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         </>
       )}
     </div>
