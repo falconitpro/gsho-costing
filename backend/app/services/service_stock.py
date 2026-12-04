@@ -157,8 +157,11 @@ def cost(db: Session, wo: WorkOrder) -> dict:
     """Себестоимость наряда: запчасти по закупочной цене (по валютам) + часы × ставка ФОТ (RUB)."""
     parts: dict[str, float] = {}
     missing_price = []
+    closed = wo.status == "closed"
     for x in plan(db, wo):
-        q = x["written_off"] or x["use"]
+        q = x["written_off"] if closed else (x["written_off"] or x["use"])   # закрыт — только фактически списанное
+        if not q:
+            continue
         if x["purchase_price"] is None:
             missing_price.append(x["title"])
             continue

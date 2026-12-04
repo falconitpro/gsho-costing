@@ -20,8 +20,9 @@ export default function ServiceStock({ orderId, status }: { orderId: string; sta
   const save = () => api.put<Data>(`/api/service/orders/${orderId}/parts-used`, { used: Object.fromEntries(d.items.map((x) => [x.line_id, Number(used[x.line_id] ?? x.use)])) })
     .then((r) => { setD(r); setUsed({}); setMsg("Сохранено — спишется при закрытии наряда"); }).catch((e) => setMsg((e as Error).message));
   const parts = Object.entries(d.cost.parts);
+  const closed = status === "closed";
   return (
-    <div className="card ss-card">
+    <div className="ss-card">
       <h3>Запчасти и деньги наряда</h3>
       {d.items.length === 0 ? <div className="muted">Запчастей в согласованной смете нет — резерва и списания не будет.</div> : <>
         <div className="pf-table-wrap"><table className="mp-plan ss-tbl">
@@ -29,10 +30,12 @@ export default function ServiceStock({ orderId, status }: { orderId: string; sta
           <tbody>{d.items.map((x) => <tr key={x.line_id}>
             <td>{x.article && <span className="muted">{x.article} </span>}{x.title}</td>
             <td className="num">{n(x.need)} {x.unit}</td>
-            <td className={"num" + (x.reserved < x.need && !x.written_off ? " ss-short" : "")}>{n(x.reserved)}{x.reserved < x.need && !x.written_off && <div className="ss-hint">не хватает {n(x.need - x.reserved)}</div>}</td>
+            <td className={"num" + (!closed && x.reserved < x.need && !x.written_off ? " ss-short" : "")}>{closed ? "—" : n(x.reserved)}
+              {!closed && x.reserved < x.need && !x.written_off && <div className="ss-hint">не хватает {n(x.need - x.reserved)}</div>}</td>
             <td className="num">{d.can_edit ? <input type="number" min={0} step="any" aria-label={`К списанию: ${x.title}`} className="ss-in" value={used[x.line_id] ?? String(x.use)}
               onChange={(e) => setUsed({ ...used, [x.line_id]: e.target.value })} /> : n(x.use)}</td>
-            <td className="num">{x.written_off ? n(x.written_off) : "—"}</td></tr>)}</tbody></table></div>
+            <td className="num">{x.written_off ? n(x.written_off) : "—"}
+              {closed && x.written_off < x.use && <div className="ss-hint">не списано {n(x.use - x.written_off)} — не было на складе</div>}</td></tr>)}</tbody></table></div>
         {d.can_edit && <div className="row"><span className="muted">Запчасти спишутся со склада при закрытии наряда. Если использовали меньше или больше, исправьте «К списанию».</span>
           {dirty && <button className="btn primary" onClick={save}>Сохранить</button>}</div>}
       </>}

@@ -963,6 +963,7 @@ a.lv-stat:hover { background: var(--accent-soft); }
 .office-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 8px 0; }
 .office-bar .push { margin-left: auto; gap: 8px; }
 .office-table { width: 100%; }
+.office-journal-wrap { overflow-x: auto; max-width: 100%; }   /* D-278: журнал не раздвигает страницу на ноутбуке (1152 px) */
 .office-table tbody tr { cursor: pointer; }
 .office-table tbody tr.sel { background: var(--accent-soft); }
 .office-table tbody tr.late td { background: var(--bad-bg); }
@@ -3077,9 +3078,10 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 
 /* D-273: запчасти и деньги наряда */
 .ss-card { margin-top: 12px; display: grid; gap: 8px; }
+.ss-card > h3 { margin: 0; }
 .ss-in { width: 90px; text-align: right; }
 .ss-short { color: var(--bad); }
-.ss-hint { color: var(--bad); font-size: 12px; }
+.ss-hint { color: var(--bad); font-size: 12px; white-space: normal; max-width: 160px; margin-left: auto; }
 .ss-money { display: grid; gap: 4px; font-size: 14px; }
 
 /* D-277: левая панель скрывается целиком (компьютер); ☰ в шапке возвращает её. На планшете и телефоне — по-прежнему выезжающее меню. */
