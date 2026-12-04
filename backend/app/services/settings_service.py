@@ -55,6 +55,8 @@ DEFAULTS: dict[str, Any] = {
     "util_base_rate_rub": 172_500.0,   # утилизационный сбор: базовая ставка (самоходная техника), ₽
     "util_coefficients": [],           # коэффициенты по виду техники и коду ТН ВЭД: [{hs_prefix, machine_type, coefficient, comment}]
     "guarantee_rate_pct": 3.0,
+    "service_labor_cost_rate": 0,      # D-273: ставка ФОТ сервиса, ₽ за час инженера (0 — не задана) — себестоимость наряда до блока «Персонал»
+    "service_payment_days": 10,        # D-273: срок оплаты сервисного акта, если в договоре не указан
     "sales_vat_pct": 22.0,             # НДС с продажи: цена предложения с НДС ↔ без НДС, цены конкурентов (D-066)
     "import_vat_in_cost": False,
     "overhead_scale": [{"up_to_rub": 50_000_000, "pct": 5.0}, {"up_to_rub": 200_000_000, "pct": 4.0}, {"up_to_rub": None, "pct": 3.0}],
@@ -281,6 +283,8 @@ META: dict[str, dict] = {
                                            "options": [{"value": "one_time_pct", "label": "разовый % от аванса"}, {"value": "annual_pct", "label": "% годовых до поставки"}, {"value": "fixed", "label": "фиксированная сумма, ₽"}]},
                                           {"key": "value", "label": "Значение"}]},
     # НДС
+    "service_labor_cost_rate": {"group": "Сервис", "title": "Ставка ФОТ инженера (себестоимость наряда)", "unit": "₽/ч", "type": "number"},
+    "service_payment_days": {"group": "Сервис", "title": "Срок оплаты сервисного акта, если в договоре не указан", "unit": "дн.", "type": "number"},
     "sales_vat_pct": {"group": "НДС", "title": "НДС с продажи", "unit": "%", "type": "number",
                       "help": "Пересчёт цены «с НДС ↔ без НДС»; в денежном потоке — НДС в оплатах клиента и платежи НДС в бюджет 28-го числа трёх месяцев после квартала (D-121)."},
     "contacts_consent_required": {"group": "Персональные данные", "title": "Требовать отметку о согласии у контактов клиентов", "type": "bool",

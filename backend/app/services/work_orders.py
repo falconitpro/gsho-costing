@@ -248,6 +248,8 @@ def _apply(db: Session, wo: WorkOrder, actor: Actor, kind: str, payload: dict, o
     if kind == "cancel" and not str(payload.get("reason") or "").strip():
         return "rejected", "Укажите причину отмены"
     wo.status = dst
+    from .service_stock import on_status   # D-273: резерв, списание запчастей и выручка
+    on_status(db, wo, kind, actor.id)
     return "applied", ""
 
 

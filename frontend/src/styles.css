@@ -3064,3 +3064,10 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .sc-warn { color: var(--bad); font-size: 13px; }
 .sc-dl { display: inline-flex; gap: 4px; flex-wrap: wrap; margin: 4px 0; }
 .sc-terms { margin-top: 12px; display: grid; gap: 6px; }
+
+/* D-273: запчасти и деньги наряда */
+.ss-card { margin-top: 12px; display: grid; gap: 8px; }
+.ss-in { width: 90px; text-align: right; }
+.ss-short { color: var(--bad); }
+.ss-hint { color: var(--bad); font-size: 12px; }
+.ss-money { display: grid; gap: 4px; font-size: 14px; }

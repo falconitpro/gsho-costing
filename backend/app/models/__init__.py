@@ -2046,6 +2046,19 @@ class PartReservation(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class ServicePartReservation(Base):
+    """D-273: резерв запчасти под наряд сервиса по строке согласованной сметы. Входит в «зарезервировано» склада (recompute_reserved)."""
+    __tablename__ = "service_part_reservations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    part_id: Mapped[str] = mapped_column(ForeignKey("parts.id"), index=True)
+    warehouse_id: Mapped[str] = mapped_column(ForeignKey("warehouses.id"), index=True)
+    work_order_id: Mapped[str] = mapped_column(ForeignKey("work_orders.id", ondelete="CASCADE"), index=True)
+    estimate_line_id: Mapped[Optional[str]] = mapped_column(String(36))
+    qty: Mapped[float] = mapped_column(Float)
+    released_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 # ------------------------------------------------------------------ запчасти: запросы цен поставщикам (ТЗ запчастей, раздел 7)
 
 class SupplierRfq(TimestampMixin, Base):
@@ -3106,6 +3119,7 @@ class WorkOrder(TimestampMixin, Base):
     warranty_case_id: Mapped[Optional[str]] = mapped_column(ForeignKey("warranty_cases.id"))   # D-258
     contract_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)          # D-271: работы за счёт клиента — только по договору
     rate_code: Mapped[str] = mapped_column(String(32), default="", server_default="")   # ставка нормо-часа из договора
+    parts_used: Mapped[dict] = mapped_column(JSONType, default=dict, server_default="{}")   # D-273: факт запчастей к списанию {строка сметы: кол-во}
 
 
 class WorkOrderEvent(Base):
