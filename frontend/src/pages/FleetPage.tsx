@@ -41,7 +41,8 @@ export default function FleetPage({ me }: { me: Me }) {
   const [lim, setLim] = useState(50);
   const edit = can(me, "client_fleet", 2);
   // D-258: вторая вкладка раздела — открытые гарантийные случаи по всему парку
-  const [view, setView] = useState<"machines" | "cases">(new URLSearchParams(window.location.search).get("view") === "cases" ? "cases" : "machines");
+  const qv = new URLSearchParams(window.location.search).get("view");
+  const [view, setView] = useState<"machines" | "cases" | "analytics">(qv === "cases" || qv === "analytics" ? qv : "machines");
   type CaseRow = { id: string; machine_id: string; number: string; machine: string; serial: string; client_name: string; component: string; symptom: string;
     stage_title: string; stage_index: number; decision_title: string; responsible_name: string; days_open: number | null; factory_waiting_days: number | null };
   const [cases, setCases] = useState<CaseRow[] | null>(null);
@@ -66,7 +67,9 @@ export default function FleetPage({ me }: { me: Me }) {
       <div className="tabs mp-tabs" role="tablist">
         <button role="tab" aria-selected={view === "machines"} className={view === "machines" ? "active" : ""} onClick={() => setView("machines")}>Машины</button>
         <button role="tab" aria-selected={view === "cases"} className={view === "cases" ? "active" : ""} onClick={() => setView("cases")}>Гарантийные случаи{c.warranty_cases ? <span className="mp-n"> {c.warranty_cases}</span> : null}</button>
+        <button role="tab" aria-selected={view === "analytics"} className={view === "analytics" ? "active" : ""} onClick={() => setView("analytics")}>Аналитика</button>
       </div>
+      {view === "analytics" && <FleetAnalytics />}
       {view === "cases" && (cases === null ? <Loading text="Собираем гарантийные случаи…" /> : cases.length === 0 ? <div className="fl-empty">Открытых гарантийных случаев нет. Случай открывается из карточки машины → «Гарантия и претензии».</div> : (
         <div className="fl-list">{cases.map((x) => (
           <Link key={x.id} to={`/fleet/${x.machine_id}/cases/${x.id}`} className="fl-row wc-row red">
@@ -128,4 +131,62 @@ export default function FleetPage({ me }: { me: Me }) {
       </>}
     </>
   );
+}
+
+
+/** D-259: аналитика парка (предложение v1, раздел 10): повторяемость дефектов по моделям и узлам, решения, затраты по плательщикам,
+ *  время ответа завода, длительность случаев, ТО. Только чтение. */
+type An = { fleet: { machines: number; on_warranty: number; by_model: [string, number][]; by_client: [string, number][] };
+  cases: { total: number; open: number; closed: number; avg_days_to_close: number | null };
+  defects: { model: string; component: string; cases: number }[]; defect_rate: { model: string; cases: number; machines: number; per_machine: number | null }[];
+  repeat_machines: { machine_id: string; machine: string; serial: string; client: string; cases: number }[]; decisions: [string, number][];
+  costs: Record<string, Record<string, number>>; factory: { factory: string; sent: number; answered: number; avg_days: number | null; overdue: number }[];
+  maintenance: { overdue: number; due_30: number; no_hours_45: number } };
+
+function FleetAnalytics() {
+  const [a, setA] = useState<An | null>(null);
+  const [err, setErr] = useState("");
+  useEffect(() => { api.get<An>("/api/fleet/analytics").then(setA).catch((e) => setErr((e as Error).message)); }, []);
+  if (!a) return err ? <ErrorState hint={err} /> : <Loading text="Считаем показатели парка…" />;
+  const k = (v: number | string | null, label: string, hint = "") => <div className="fl-kpi an-k" title={hint}><b>{v ?? "—"}</b><span>{label}</span></div>;
+  const money = (cur: Record<string, number>) => Object.entries(cur).map(([c, v]) => `${v.toLocaleString("ru-RU")} ${c}`).join(" · ");
+  return (
+    <div className="an">
+      <div className="fl-kpis">
+        {k(a.fleet.machines, "машин в парке")}{k(a.fleet.on_warranty, "на гарантии")}{k(a.cases.open, "открытых случаев")}{k(a.cases.closed, "закрытых случаев")}
+        {k(a.cases.avg_days_to_close, "дней в среднем до закрытия", "от обращения клиента до закрытия случая")}
+        {k(a.maintenance.overdue, "ТО просрочено")}{k(a.maintenance.due_30, "ТО в ближайшие 30 дн.")}{k(a.maintenance.no_hours_45, "без моточасов > 45 дн.")}
+      </div>
+      <div className="an-grid">
+        <section className="card"><h3>Повторяющиеся дефекты: модель × узел</h3>
+          {a.defects.length === 0 ? <div className="fl-empty">Гарантийных случаев пока нет.</div> : (
+            <table className="mp-plan"><tbody>{a.defects.map((d, i) => <tr key={i} className={d.cases >= 2 ? "soon" : ""}><td>{d.model}</td><td>{d.component}</td><td className="num"><b>{d.cases}</b></td></tr>)}</tbody></table>)}
+        </section>
+        <section className="card"><h3>Случаев на машину по моделям</h3>
+          {a.defect_rate.length === 0 ? <div className="fl-empty">Нет данных.</div> : (
+            <table className="mp-plan"><thead><tr><th>Модель</th><th>Случаев</th><th>Машин</th><th>На машину</th></tr></thead>
+              <tbody>{a.defect_rate.map((d) => <tr key={d.model}><td>{d.model}</td><td className="num">{d.cases}</td><td className="num">{d.machines}</td><td className="num"><b>{d.per_machine ?? "—"}</b></td></tr>)}</tbody></table>)}
+        </section>
+        <section className="card"><h3>Машины с повторными обращениями</h3>
+          {a.repeat_machines.length === 0 ? <div className="fl-empty">Машин с двумя и более случаями нет.</div> : a.repeat_machines.map((r) => (
+            <Link key={r.machine_id} to={`/fleet/${r.machine_id}?tab=warranty`} className="cn-line"><b>{r.cases}</b> · {r.machine}{r.serial && ` № ${r.serial}`} <span className="muted">· {r.client}</span></Link>))}
+        </section>
+        <section className="card"><h3>Решения по случаям</h3>
+          {a.decisions.length === 0 ? <div className="fl-empty">Нет данных.</div> : a.decisions.map(([t, n]) => <div key={t} className="mp-kv"><span>{t}</span><b>{n}</b></div>)}
+          <h3 className="mp-h3">Затраты по плательщикам</h3>
+          {Object.keys(a.costs).length === 0 ? <div className="fl-empty">Затрат не внесено.</div> : Object.entries(a.costs).map(([p, cur]) => <div key={p} className="mp-kv"><span>{p}</span><b>{money(cur)}</b></div>)}
+        </section>
+        <section className="card"><h3>Заводы: время ответа на претензии</h3>
+          {a.factory.length === 0 ? <div className="fl-empty">Отправленных претензий нет.</div> : (
+            <table className="mp-plan"><thead><tr><th>Завод</th><th>Отправлено</th><th>Ответили</th><th>Дней до ответа</th><th>Просрочен ответ</th></tr></thead>
+              <tbody>{a.factory.map((f) => <tr key={f.factory} className={f.overdue ? "over" : ""}><td>{f.factory}</td><td className="num">{f.sent}</td><td className="num">{f.answered}</td>
+                <td className="num">{f.avg_days ?? "—"}</td><td className="num">{f.overdue || ""}</td></tr>)}</tbody></table>)}
+        </section>
+        <section className="card"><h3>Парк по моделям и клиентам</h3>
+          {a.fleet.by_model.map(([t, n]) => <div key={t} className="mp-kv"><span>{t}</span><b>{n}</b></div>)}
+          <h3 className="mp-h3">Крупнейшие клиенты по парку</h3>
+          {a.fleet.by_client.map(([t, n]) => <div key={t} className="mp-kv"><span>{t}</span><b>{n}</b></div>)}
+        </section>
+      </div>
+    </div>);
 }

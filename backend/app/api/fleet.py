@@ -67,7 +67,7 @@ def overview(q: str = "", client_id: str = "", tone: str = "", warranty: str = "
         counts["no_responsible"] += not m.responsible_id
         counts["incomplete"] += d["completeness"]["level"] in ("incomplete", "base")
         nx = d["forecast"]["next"]
-        counts["to_overdue"] += 1 if nx and nx.get("due_on") and nx["due_on"] < msk_today() else 0
+        counts["to_overdue"] += 1 if (any(p["overdue"] for p in d["to_plan"]) if d["to_plan"] else (nx and nx.get("due_on") and nx["due_on"] < msk_today())) else 0
         if tone and d["light"]["tone"] != tone:
             continue
         if warranty == "on" and w["state"] not in ("active", "soon"):
@@ -86,7 +86,7 @@ def overview(q: str = "", client_id: str = "", tone: str = "", warranty: str = "
             continue
         rows.append({k: d.get(k) for k in ("id", "client_id", "client_name", "manufacturer", "model", "serial", "site_name", "deal_number", "deal_id",
                                            "delivered_on", "commissioned_on", "origin_title", "warranty", "light", "open_cases", "forecast", "factory_name",
-                                           "responsible_name", "op_status", "op_status_title", "completeness")})
+                                           "responsible_name", "op_status", "op_status_title", "completeness", "to_plan")})
     from ..models import WarrantyCase   # D-258: число открытых гарантийных случаев — для вкладки раздела
     counts["warranty_cases"] = len(db.scalars(select(WarrantyCase.id).where(WarrantyCase.closed_at.is_(None))).all())
     order = {"red": 0, "yellow": 1, "green": 2}
@@ -124,8 +124,12 @@ def warranty_confirm(mid: str, body: ConfirmIn, db: Session = Depends(get_db), u
 
 @router.get("/machines/{mid}/passport")
 def passport(mid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(_reader)):
+    from ..models import MachineComponent
     m = _m_or_404(db, mid)
     d = _payload(db, m, True)
+    comps = db.scalars(select(MachineComponent).where(MachineComponent.machine_id == m.id).order_by(MachineComponent.position, MachineComponent.name,
+                                                                                                  MachineComponent.installed_on)).all()
+    d["components"] = [_comp(x) for x in comps]
     d["timeline"] = fpp.timeline(db, m)
     d["kinds"], d["parties_titles"], d["basis_titles"] = fpp.EVENT_KINDS, fpp.PARTIES, fpp.BASIS
     d["can_edit"] = user.can("client_fleet", 2)
@@ -135,7 +139,7 @@ def passport(mid: str, db: Session = Depends(get_db), user: CurrentUser = Depend
 @router.post("/machines/{mid}/events", status_code=201)
 async def add_event(mid: str, on: date = Form(...), kind: str = Form(...), title: str = Form(""), text: str = Form(""), party: str = Form(""),
                     hours: Optional[float] = Form(None), files: list[UploadFile] = File(default=[]),
-                    case_id: str = Form(""), direction: str = Form(""), sender: str = Form(""), to_addr: str = Form(""), cc_addr: str = Form(""), subject: str = Form(""),
+                    case_id: str = Form(""), kit_id: str = Form(""), direction: str = Form(""), sender: str = Form(""), to_addr: str = Form(""), cc_addr: str = Form(""), subject: str = Form(""),
                     db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
     """Запись в ленту: переписка с клиентом или заводом, ТО, ремонт, осмотр, заметка — можно задним числом (старая история)."""
     from .. import adapters
@@ -146,6 +150,16 @@ async def add_event(mid: str, on: date = Form(...), kind: str = Form(...), title
         raise HTTPException(422, "Переписка: с клиентом, с заводом или внутри компании")
     if on > msk_today():
         raise HTTPException(422, "Дата записи не может быть в будущем")
+    if kit_id:   # D-259: выполненное ТО по комплекту — от него считается следующее
+        from ..models import MaintenanceKit
+        from .parts_fleet import kits_for_machine
+        if kind != "maintenance" or kit_id not in {k.id for k in kits_for_machine(db, m)}:
+            raise HTTPException(422, "Комплект ТО не подходит к этой машине")
+        if hours is None:
+            raise HTTPException(422, "Укажите моточасы на момент ТО — от них считается следующее")
+        if not title.strip():
+            kt = db.get(MaintenanceKit, kit_id)
+            title = f"Выполнено {kt.name}" if kt else "Выполнено ТО"
     if direction and direction not in ("in", "out"):
         raise HTTPException(422, "Письмо: входящее или исходящее")
     if case_id:
@@ -175,7 +189,7 @@ async def add_event(mid: str, on: date = Form(...), kind: str = Form(...), title
         finally:
             os.unlink(path)
     e = MachineEvent(machine_id=m.id, on=on, kind=kind, title=(title.strip() or subject.strip())[:300], text=text.strip(), party=party, hours=hours, files=stored,
-                     author_id=user.id, case_id=case_id or None, direction=direction, sender=sender.strip()[:300], to_addr=to_addr.strip()[:500],
+                     author_id=user.id, case_id=case_id or None, kit_id=kit_id or None, direction=direction, sender=sender.strip()[:300], to_addr=to_addr.strip()[:500],
                      cc_addr=cc_addr.strip()[:500], subject=subject.strip()[:300])
     db.add(e)
     db.flush()
@@ -556,3 +570,187 @@ def case_link(cid: str, body: LinkIn, db: Session = Depends(get_db), user: Curre
     _stage_event(db, c, user.id, f"привязан документ {obj.number}")
     db.commit()
     return {"ok": True}
+
+
+
+# ------------------------------------------------------------------ D-259: состав машины (узлы и компоненты)
+
+def _comp(x) -> dict:
+    return {k: getattr(x, k) for k in ("id", "name", "position", "part_number", "serial", "manufacturer", "original", "installed_on", "installed_hours",
+                                       "removed_on", "removed_hours", "removal_reason", "replaced_by_id", "case_id", "comment")}
+
+
+class ComponentIn(BaseModel):
+    name: str
+    position: str = ""
+    part_number: str = ""
+    serial: str = ""
+    manufacturer: str = ""
+    original: bool = True
+    installed_on: Optional[date] = None
+    installed_hours: Optional[float] = None
+    comment: str = ""
+
+
+def _comp_or_404(db: Session, cid: str):
+    from ..models import MachineComponent
+    x = db.get(MachineComponent, cid)
+    if x is None:
+        raise HTTPException(404, "Узел не найден")
+    return x
+
+
+def _new_comp(db: Session, machine_id: str, body: ComponentIn, user_id: str, original: Optional[bool] = None):
+    from ..models import MachineComponent
+    if not body.name.strip():
+        raise HTTPException(422, "Укажите узел")
+    if body.installed_on and body.installed_on > msk_today():
+        raise HTTPException(422, "Дата установки не может быть в будущем")
+    x = MachineComponent(machine_id=machine_id, name=body.name.strip()[:200], position=body.position.strip()[:120], part_number=body.part_number.strip()[:120],
+                         serial=body.serial.strip()[:120], manufacturer=body.manufacturer.strip()[:120], original=body.original if original is None else original,
+                         installed_on=body.installed_on, installed_hours=body.installed_hours, comment=body.comment.strip(), created_by=user_id)
+    db.add(x)
+    db.flush()
+    return x
+
+
+@router.post("/machines/{mid}/components", status_code=201)
+def add_component(mid: str, body: ComponentIn, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+    """Узел в состав машины: исходная комплектация (original) или доустановленный (модернизация)."""
+    m = _m_or_404(db, mid)
+    x = _new_comp(db, m.id, body, user.id)
+    if not x.original:
+        db.add(MachineEvent(machine_id=m.id, on=x.installed_on or msk_today(), kind="part", title=f"Установлен {x.name}" + (f" № {x.serial}" if x.serial else ""),
+                            text=x.comment, hours=x.installed_hours, author_id=user.id))
+    audit(db, user.id, m.deal_id, "machine_component", x.id, "create", None, {"machine": m.id, "name": x.name, "serial": x.serial})
+    db.commit()
+    return _comp(x)
+
+
+class ComponentFixIn(BaseModel):
+    name: Optional[str] = None
+    position: Optional[str] = None
+    part_number: Optional[str] = None
+    serial: Optional[str] = None
+    manufacturer: Optional[str] = None
+    comment: Optional[str] = None
+
+
+@router.put("/components/{cid}")
+def fix_component(cid: str, body: ComponentFixIn, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+    """Исправить опечатку в данных узла (номер, название); замена узла — отдельным действием, чтобы сохранить историю."""
+    x = _comp_or_404(db, cid)
+    if x.removed_on:
+        raise HTTPException(409, "Узел снят — его данные не меняются")
+    before = _comp(x)
+    for k in ("name", "position", "part_number", "serial", "manufacturer", "comment"):
+        v = getattr(body, k)
+        if v is not None:
+            setattr(x, k, v.strip())
+    if not x.name:
+        raise HTTPException(422, "Укажите узел")
+    audit(db, user.id, None, "machine_component", x.id, "update", {k: str(before[k]) for k in body.model_fields_set}, {k: str(getattr(x, k)) for k in body.model_fields_set})
+    db.commit()
+    return _comp(x)
+
+
+class ReplaceIn(BaseModel):
+    removed_on: date
+    removed_hours: Optional[float] = None
+    removal_reason: str
+    case_id: Optional[str] = None
+    new: Optional[ComponentIn] = None   # без нового — узел снят без замены
+
+
+@router.post("/components/{cid}/replace")
+def replace_component(cid: str, body: ReplaceIn, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+    """Замена узла (6.3): снятый — дата, моточасы, причина; установленный — новый номер. Обе записи остаются в истории."""
+    from ..models import WarrantyCase
+    x = _comp_or_404(db, cid)
+    if x.removed_on:
+        raise HTTPException(409, "Узел уже снят")
+    if not body.removal_reason.strip():
+        raise HTTPException(422, "Укажите причину снятия")
+    if body.removed_on > msk_today() or (x.installed_on and body.removed_on < x.installed_on):
+        raise HTTPException(422, "Дата снятия — не в будущем и не раньше установки")
+    if body.case_id:
+        cs = db.get(WarrantyCase, body.case_id)
+        if cs is None or cs.machine_id != x.machine_id:
+            raise HTTPException(422, "Гарантийный случай не найден у этой машины")
+    x.removed_on, x.removed_hours, x.removal_reason, x.case_id = body.removed_on, body.removed_hours, body.removal_reason.strip(), body.case_id or x.case_id
+    new = None
+    if body.new:
+        nb = body.new.model_copy(update={"name": body.new.name or x.name, "position": body.new.position or x.position,
+                                         "part_number": body.new.part_number or x.part_number, "manufacturer": body.new.manufacturer or x.manufacturer,
+                                         "installed_on": body.new.installed_on or body.removed_on, "installed_hours": body.new.installed_hours if body.new.installed_hours is not None else body.removed_hours})
+        new = _new_comp(db, x.machine_id, nb, user.id, original=False)
+        new.case_id = body.case_id or None
+        x.replaced_by_id = new.id
+    title = (f"Замена: {x.name}" + (f" № {x.serial} → № {new.serial}" if new and (x.serial or new.serial) else "")) if new else f"Снят {x.name}" + (f" № {x.serial}" if x.serial else "")
+    db.add(MachineEvent(machine_id=x.machine_id, on=body.removed_on, kind="part", title=title[:300], text=f"Причина: {x.removal_reason}", hours=body.removed_hours,
+                        case_id=body.case_id or None, author_id=user.id))
+    audit(db, user.id, None, "machine_component", x.id, "replace" if new else "remove", None, {"reason": x.removal_reason, "new": new.id if new else None})
+    db.commit()
+    return {"removed": _comp(x), "installed": _comp(new) if new else None}
+
+
+# ------------------------------------------------------------------ D-259: аналитика парка (предложение v1, раздел 10)
+
+@router.get("/analytics")
+def analytics(db: Session = Depends(get_db), user: CurrentUser = Depends(_reader)):
+    """Повторяемость дефектов по моделям и узлам, решения, затраты по плательщикам, время ответа завода, длительность случаев,
+    ТО и размер парка. Только чтение; формулы — в описании каждого показателя на экране."""
+    from collections import Counter, defaultdict
+    from ..models import Client, Factory, WarrantyCase, WarrantyClaim
+    today = msk_today()
+    machines = db.scalars(select(ClientMachine).where(ClientMachine.active.is_(True))).all()
+    title = {}
+    for m in machines:
+        d = _payload(db, m)
+        title[m.id] = (f"{d['manufacturer']} {d['model']}".strip() or "без модели", d)
+    cases = db.scalars(select(WarrantyCase)).all()
+    # дефекты: модель × узел; повторные — у машины 2+ случая
+    by_mc = Counter((title.get(c.machine_id, ("—", None))[0], (c.component or "узел не указан").strip().lower()) for c in cases)
+    per_machine = Counter(c.machine_id for c in cases)
+    repeat = [{"machine_id": mid, "machine": title[mid][0], "serial": title[mid][1]["serial"], "client": title[mid][1]["client_name"], "cases": n}
+              for mid, n in per_machine.most_common() if n >= 2 and mid in title][:15]
+    by_model = Counter(title.get(c.machine_id, ("—", None))[0] for c in cases)
+    fleet_by_model = Counter(t for t, _ in title.values())
+    defect_rate = [{"model": mdl, "cases": n, "machines": fleet_by_model.get(mdl, 0), "per_machine": round(n / fleet_by_model[mdl], 2) if fleet_by_model.get(mdl) else None}
+                   for mdl, n in by_model.most_common(10)]
+    decisions = Counter(wc.DECISIONS.get(c.decision, "решение не принято") for c in cases)
+    costs: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    for c in cases:
+        for p, cur in wc.cost_totals([x for x in c.costs or [] if not x.get("removed")]).items():
+            for k, v in cur.items():
+                costs[p][k] += v
+    closed = [c for c in cases if c.closed_at]
+    dur = [(c.closed_at.date() - (c.reported_on or c.created_at.date())).days for c in closed]
+    # завод: от отправки претензии до ответа
+    fac_names = {f.id: (f.short_name or f.name) for f in db.scalars(select(Factory)).all()}
+    fac: dict[str, dict] = defaultdict(lambda: {"sent": 0, "answered": 0, "days": [], "overdue": 0})
+    for x in db.scalars(select(WarrantyClaim).where(WarrantyClaim.sent_at.is_not(None))).all():
+        r = fac[fac_names.get(x.supplier_id, "—")]
+        r["sent"] += 1
+        if x.answered_at:
+            r["answered"] += 1
+            r["days"].append((x.answered_at - x.sent_at).days)
+        elif x.answer_due and x.answer_due < today:
+            r["overdue"] += 1
+    factory = [{"factory": k, "sent": v["sent"], "answered": v["answered"], "avg_days": round(sum(v["days"]) / len(v["days"]), 1) if v["days"] else None,
+                "overdue": v["overdue"]} for k, v in sorted(fac.items(), key=lambda kv: -kv[1]["sent"])]
+    to_over = sum(1 for _, d in title.values() if any(p["overdue"] for p in d["to_plan"]))
+    to_30 = sum(1 for _, d in title.values() if any((not p["overdue"]) and p["days_left"] is not None and p["days_left"] <= 30 for p in d["to_plan"]))
+    no_hours = sum(1 for _, d in title.values() if not d["forecast"]["last_reading"] or (today - d["forecast"]["last_reading"]["on"]).days > 45)
+    clients = dict(db.execute(select(Client.id, Client.name)).all())
+    by_client = Counter(clients.get(m.client_id, "—") for m in machines)
+    return {
+        "fleet": {"machines": len(machines), "by_model": fleet_by_model.most_common(10), "by_client": by_client.most_common(10),
+                  "on_warranty": sum(1 for _, d in title.values() if d["warranty"]["client"]["state"] in ("active", "soon"))},
+        "cases": {"total": len(cases), "open": len(cases) - len(closed), "closed": len(closed), "avg_days_to_close": round(sum(dur) / len(dur), 1) if dur else None},
+        "defects": [{"model": k[0], "component": k[1], "cases": n} for k, n in by_mc.most_common(15)],
+        "defect_rate": defect_rate, "repeat_machines": repeat, "decisions": decisions.most_common(),
+        "costs": {wc.PAYERS.get(p, p): {k: round(v, 2) for k, v in cur.items()} for p, cur in costs.items()},
+        "factory": factory,
+        "maintenance": {"overdue": to_over, "due_30": to_30, "no_hours_45": no_hours},
+    }

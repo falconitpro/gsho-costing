@@ -91,10 +91,19 @@ def warranties(m: ClientMachine, hours_now: Optional[float], today: date) -> dic
     return {"client": client, "factory": factory}
 
 
-def light(w: dict, forecast: dict, open_cases: int, today: date) -> dict:
-    """«Светофор» машины: red — нужно действовать, yellow — скоро, green — порядок; reasons — коротко почему."""
+def light(w: dict, forecast: dict, open_cases: int, today: date, plan: Optional[list] = None) -> dict:
+    """«Светофор» машины: red — нужно действовать, yellow — скоро, green — порядок; reasons — коротко почему.
+    D-259: при плане ТО по комплектам — по нему (моточасы и календарь), иначе — по прогнозу моточасов."""
     reasons_r, reasons_y = [], []
     nx = forecast.get("next") if forecast else None
+    if plan:
+        over = [p for p in plan if p["overdue"]]
+        soon = [p for p in plan if not p["overdue"] and p["days_left"] is not None and p["days_left"] <= 14]
+        if over:
+            reasons_r.append("ТО просрочено: " + ", ".join(p["name"] for p in over[:2]))
+        elif soon:
+            reasons_y.append(f"ТО через {soon[0]['days_left']} дн.")
+        nx = None
     if nx and nx.get("due_on"):
         days = (nx["due_on"] - today).days
         if days < 0:
@@ -194,4 +203,34 @@ def timeline(db: Session, m: ClientMachine) -> list[dict]:
         if p.valid_from:
             add(p.valid_from, "party", f"{fp.ROLES.get(p.role, p.role)}: {cl.name if cl else ''}", source="party", kind_title="Владелец / эксплуатант")
     out.sort(key=lambda x: (x["on"], str(x.get("created_at") or "")), reverse=True)
+    return out
+
+
+def maintenance_plan(db: Session, m: ClientMachine, kits: list, forecast: dict, today: date) -> list[dict]:
+    """D-259: план ТО по каждому комплекту модели — по моточасам и по календарю, что наступит раньше (предложение v1, 6.2).
+
+    Отсчёт — от последнего выполненного ТО этого комплекта (запись ленты «ТО» с kit_id: дата и моточасы), иначе — от ввода в
+    эксплуатацию (иначе от поставки) с нулевыми моточасами. Дата по моточасам — прогноз по средней наработке в день."""
+    from ..models import MachineEvent
+    from .parts_fleet import due_date
+    per_day, now = forecast.get("per_day"), forecast.get("hours_now")
+    start_on = m.commissioned_on or m.delivered_on
+    out = []
+    for k in kits:
+        last = db.scalars(select(MachineEvent).where(MachineEvent.machine_id == m.id, MachineEvent.kit_id == k.id, MachineEvent.voided_at.is_(None))
+                          .order_by(MachineEvent.on.desc(), MachineEvent.created_at.desc())).first()
+        base_on, base_h = (last.on, last.hours or 0.0) if last else (start_on, 0.0)
+        next_h = base_h + float(k.interval_hours) if k.interval_hours else None
+        by_hours_on = due_date(now, next_h, per_day, today) if (next_h is not None and now is not None) else None
+        by_date = add_months(base_on, k.interval_months) if (k.interval_months and base_on) else None
+        cands = [x for x in (by_hours_on, by_date) if x]
+        due = min(cands) if cands else None
+        overdue_h = next_h is not None and now is not None and now >= next_h
+        overdue = overdue_h or bool(due and due < today)
+        basis = "моточасы" if (due and due == by_hours_on and by_hours_on != by_date) else "календарь" if (due and due == by_date) else ""
+        out.append({"kit_id": k.id, "name": k.name, "interval_hours": k.interval_hours, "interval_months": k.interval_months,
+                    "last": {"on": last.on, "hours": last.hours} if last else None, "base_on": base_on, "next_hours": next_h,
+                    "by_hours_on": by_hours_on, "by_date": by_date, "due_on": due, "basis": basis, "overdue": overdue,
+                    "days_left": (due - today).days if due else None, "hours_left": round(next_h - now) if (next_h is not None and now is not None) else None})
+    out.sort(key=lambda x: (x["due_on"] is None, x["due_on"] or today))
     return out

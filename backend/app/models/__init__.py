@@ -2463,6 +2463,7 @@ class MaintenanceKit(TimestampMixin, Base):
     other_model_id: Mapped[Optional[str]] = mapped_column(ForeignKey("other_machine_models.id"), index=True)
     name: Mapped[str] = mapped_column(String(128))                                   # ТО-1, ТО-500 …
     interval_hours: Mapped[float] = mapped_column(Float)
+    interval_months: Mapped[Optional[int]] = mapped_column(Integer)   # D-259: регламент и по календарю — что наступит раньше
     lines: Mapped[list[dict]] = mapped_column(JSONType, default=list)                # [{part_id, article, name, qty}]
     source: Mapped[str] = mapped_column(String(16), default="manual")                # manual | deal_zip (ЗИП на ТО из RFQ сделки)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -2617,6 +2618,30 @@ class MachineEvent(Base):
     to_addr: Mapped[str] = mapped_column(String(500), default="", server_default="")
     cc_addr: Mapped[str] = mapped_column(String(500), default="", server_default="")
     subject: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    kit_id: Mapped[Optional[str]] = mapped_column(ForeignKey("maintenance_kits.id"))   # D-259: выполненное ТО по комплекту
+
+
+class MachineComponent(TimestampMixin, Base):
+    """D-259: узел / агрегат машины с серийным номером. original — из исходной комплектации; замена = снятие старого
+    (дата, моточасы, причина) и установка нового (replaced_by_id). Ничего не удаляется — история замен сохраняется."""
+    __tablename__ = "machine_components"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    machine_id: Mapped[str] = mapped_column(ForeignKey("client_machines.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    position: Mapped[str] = mapped_column(String(120), default="", server_default="")
+    part_number: Mapped[str] = mapped_column(String(120), default="", server_default="")
+    serial: Mapped[str] = mapped_column(String(120), default="", server_default="")
+    manufacturer: Mapped[str] = mapped_column(String(120), default="", server_default="")
+    original: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    installed_on: Mapped[Optional[date]] = mapped_column(Date)
+    installed_hours: Mapped[Optional[float]] = mapped_column(Float)
+    removed_on: Mapped[Optional[date]] = mapped_column(Date)
+    removed_hours: Mapped[Optional[float]] = mapped_column(Float)
+    removal_reason: Mapped[str] = mapped_column(Text, default="", server_default="")
+    replaced_by_id: Mapped[Optional[str]] = mapped_column(ForeignKey("machine_components.id"))
+    case_id: Mapped[Optional[str]] = mapped_column(ForeignKey("warranty_cases.id"))
+    comment: Mapped[str] = mapped_column(Text, default="", server_default="")
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
 
 
 class WarrantyCase(TimestampMixin, Base):
