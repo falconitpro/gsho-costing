@@ -45,7 +45,7 @@ import ContactsMigrationPage from "./pages/ContactsMigrationPage";
 import AssignmentsPage from "./pages/AssignmentsPage";
 import DirectionPage from "./pages/DirectionPage";
 import SideNav, { useSection } from "./components/SideNav";
-import { useNewUi, useSideCollapsed } from "./uiMode";
+import { useNewUi, useSideCollapsed, useSideHidden } from "./uiMode";
 import { PartsRequestView } from "./components/PartsRequests";
 import LoginPage from "./pages/LoginPage";
 
@@ -85,6 +85,7 @@ export default function App() {
   const [checked, setChecked] = useState(false);          // сессия проверена: до этого ничего не показываем, чтобы рабочее место не мелькало
   useNewUi();                                               // D-234: только новый вид (класс body.ui-new)
   const [sideCollapsed, setSideCollapsed] = useSideCollapsed();
+  const [sideHidden, setSideHidden] = useSideHidden();      // D-277: панель скрыта целиком (компьютер)
   const [drawer, setDrawer] = useState(false);              // «Новый вид» на планшете и телефоне: панель разделов выезжает
   const [aiOpen, setAiOpen] = useState(false);            // помощник CRM: открыт ли (черновик сохраняется, пока вкладка открыта)
   const [devUsers, setDevUsers] = useState<{ email: string; display_name: string; roles: string[] }[]>([]);
@@ -221,16 +222,18 @@ export default function App() {
   // D-159 «Новый вид» (с D-234 — единственный): тёмная боковая панель со всеми разделами роли + светлая рабочая область
   return (
     <BrowserRouter>
-      <div className={`app-shell${sideCollapsed ? " collapsed" : ""}${drawer ? " drawer-open" : ""}`}>
+      <div className={`app-shell${sideCollapsed ? " collapsed" : ""}${sideHidden ? " side-hidden" : ""}${drawer ? " drawer-open" : ""}`}>
         <aside className="app-sidebar" aria-label="Основная навигация">
           <div className="app-brand"><BrandLogo variant="full-dark" extra="mark" placement="sidebar" /></div>
-          <SideNav me={me} collapsed={sideCollapsed} onCollapse={setSideCollapsed} onNavigate={() => setDrawer(false)} />
+          <SideNav me={me} collapsed={sideCollapsed} onCollapse={setSideCollapsed} onNavigate={() => setDrawer(false)} onHide={() => setSideHidden(true)} />
         </aside>
         <button type="button" className="app-scrim" aria-label="Закрыть меню" tabIndex={drawer ? 0 : -1} onClick={() => setDrawer(false)} />
         <div className="app-main-column">
           <header className="top app-topbar">
             <div className="top-row">
               <button type="button" className="app-burger" aria-label="Меню разделов" aria-expanded={drawer} onClick={() => setDrawer(true)}>☰</button>
+              <button type="button" className="app-side-toggle" aria-label={sideHidden ? "Показать левую панель" : "Скрыть левую панель"} aria-pressed={!sideHidden}
+                title={sideHidden ? "Показать левую панель" : "Скрыть левую панель — страница во всю ширину"} onClick={() => setSideHidden(!sideHidden)}>☰</button>
               <BrandLogo variant="full-light" placement="topbar" />
               <SectionTitle me={me} />
               {me && <GlobalSearch />}

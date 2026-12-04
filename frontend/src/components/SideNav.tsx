@@ -33,6 +33,7 @@ const P: Record<string, ReactElement> = {   // 24×24, цвет — currentColor
   fleet: <>{F("M3 15h13l3-4h2v4h-1")}{L("M3 15V9h8l2 3")}<circle cx="7" cy="17" r="2" fill="none" stroke="currentColor" strokeWidth="1.8" /><circle cx="16" cy="17" r="2" fill="none" stroke="currentColor" strokeWidth="1.8" /></>,   // D-257: парк — машина
   collapse: L("M15 6l-6 6 6 6"),
   expand: L("M9 6l6 6-6 6"),
+  hide: L("M12 6l-6 6 6 6M18 6l-6 6 6 6"),   // D-277: скрыть панель целиком
   back: L("M10 6 4 12l6 6M4 12h16"),
 };
 
@@ -49,7 +50,7 @@ export function useSection(me: Me): string {
   return cur ? cur.label : "";
 }
 
-export default function SideNav({ me, collapsed, onCollapse, onNavigate }: { me: Me; collapsed: boolean; onCollapse: (v: boolean) => void; onNavigate: () => void }) {
+export default function SideNav({ me, collapsed, onCollapse, onNavigate, onHide }: { me: Me; collapsed: boolean; onCollapse: (v: boolean) => void; onNavigate: () => void; onHide?: () => void }) {
   const { items, primary } = navItems(me);
   const loc = useLocation();
   // D-212: главные разделы роли — сразу, остальные — в «Ещё» (раскрыто, если открыт раздел оттуда или сотрудник оставил раскрытым)
@@ -88,6 +89,8 @@ export default function SideNav({ me, collapsed, onCollapse, onNavigate }: { me:
       <div className="app-side-foot">
         <button type="button" className="app-side-btn app-collapse" onClick={() => onCollapse(!collapsed)} aria-pressed={collapsed} title={collapsed ? "Закрепить панель открытой (сейчас раскрывается при наведении)" : "Свернуть панель: раскрывается при наведении мыши"}>
           <Icon k={collapsed ? "expand" : "collapse"} /><span className="app-nav-label">{collapsed ? "Закрепить панель открытой" : "Свернуть панель"}</span></button>
+        {onHide && <button type="button" className="app-side-btn app-hide" onClick={onHide} title="Скрыть панель целиком — страница во всю ширину. Вернуть: ☰ в шапке">
+          <Icon k="hide" /><span className="app-nav-label">Скрыть панель</span></button>}
       </div>
     </>);
 }
