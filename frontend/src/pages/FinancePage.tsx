@@ -43,7 +43,7 @@ type Account = { id: string; title: string; currency: string; status: string; le
 type Tx = { id: string; account_id: string | null; account_title: string; direction: "in" | "out"; amount: string; currency: string; booked_at: string; value_date: string | null;
   counterparty_name: string; purpose: string; external_ref: string; status: "draft" | "needs_reconciliation" | "posted" | "reversed"; origin_type: string;
   reversal_of_id: string | null; reversed_by_id: string | null; note: string; allocated: string; unallocated: string; allocations?: Alloc[]; hidden_allocations?: number;
-  withdrawn: boolean; withdrawn_reason: string; origin_title: string; counterparty_inn?: string; counterparty?: CpMatch; contract?: { id: string; number: string; cp_number: string; unconfirmed: boolean; url: string } | null };
+  withdrawn: boolean; withdrawn_reason: string; origin_title: string; counterparty_inn?: string; counterparty?: CpMatch; cp_group_hint?: string; contract?: { id: string; number: string; cp_number: string; unconfirmed: boolean; url: string } | null };
 type List<T> = { total: number; items: T[]; totals?: Record<string, Record<string, string>>; can_edit?: boolean };
 
 /** D-226: иконки входов «Финансов» в новом виде (двухцветный набор). */
@@ -634,7 +634,8 @@ function Transactions({ meta, accounts, sp, go, stamp, onChanged }: { meta: Meta
               <tr style={{ cursor: "pointer", ...(t.status === "reversed" ? { color: "var(--muted)" } : {}) }} onClick={() => go({ tx: open === t.id ? null : t.id })}>
                 <td style={{ whiteSpace: "nowrap" }}>{dt(t.booked_at)}</td><td>{t.account_title || <span className="muted">без счёта</span>}</td>
                 <td>{t.origin_type === "reversal" ? <span className="badge">сторно</span> : t.direction === "in" ? <span className="badge ok">поступление</span> : <span className="badge bad">списание</span>}</td>
-                <td>{t.counterparty_name}<div className="muted" style={{ fontSize: 12 }}>{t.purpose}</div><TxContract c={t.contract} />{(t.counterparty || (meta.can_edit && t.origin_type === "bank_import")) && <CpCell inn={t.counterparty_inn || ""} name={t.counterparty_name} direction={t.direction} m={t.counterparty ?? null} onCreated={() => onChanged()} />}{t.origin_title && <span className="badge info" style={{ fontSize: 11 }}>{t.origin_title}</span>}</td><td>{t.external_ref || "—"}</td>
+                <td>{t.counterparty_name}<div className="muted" style={{ fontSize: 12 }}>{t.purpose}</div><TxContract c={t.contract} />{(t.counterparty || (meta.can_edit && (t.counterparty_name || t.counterparty_inn))) && <CpCell inn={t.counterparty_inn || ""} name={t.counterparty_name} direction={t.direction} m={t.counterparty ?? null} onCreated={() => onChanged()} groupHint={t.cp_group_hint}
+                  onSetInn={t.counterparty_inn ? undefined : (code) => api.post(`/api/finance/transactions/${t.id}/counterparty-inn`, { inn: code })} />}{t.origin_title && <span className="badge info" style={{ fontSize: 11 }}>{t.origin_title}</span>}</td><td>{t.external_ref || "—"}</td>
                 <td className="num"><b>{t.direction === "out" ? "−" : "+"}{fmtMoney(t.amount, t.currency)}</b></td>
                 <td className="num">{Number(t.unallocated) > 0 ? <b>{fmtMoney(t.unallocated)}</b> : "—"}</td>
                 <td>{t.withdrawn ? <span className="badge" title={t.withdrawn_reason}>отозвана</span> : <span className={`badge ${TX_STATUS[t.status][1]}`}>{TX_STATUS[t.status][0]}</span>}</td>
@@ -967,18 +968,19 @@ function LiqChart({ cur, onPick }: { cur: LiqCur; onPick: (on: string) => void }
 
 // ------------------------------------------------------------------ импорт выписки
 
-type ImpRow = { n: number; status: "valid" | "duplicate" | "error"; booked_on: string; direction: string; amount: string; counterparty: string; counterparty_inn?: string; cp_match?: CpMatch; contract?: RowContract; purpose: string; external_ref: string; errors: string[] };
+type ImpRow = { n: number; status: "valid" | "duplicate" | "error"; booked_on: string; direction: string; amount: string; counterparty: string; counterparty_inn?: string; cp_match?: CpMatch; cp_group_hint?: string; contract?: RowContract; purpose: string; external_ref: string; errors: string[] };
 type Imp = { id: string; file_name: string; status: string; rows: ImpRow[]; rows_valid: number; rows_duplicates: number; rows_errors: number; totals: { in: string; out: string };
   result: { created?: number; skipped_duplicates?: number; errors?: number; same_file_confirmed_at?: string | null; contracts_registered?: { id: string; number: string }[] }; mapping: { header_row: number | null; columns: Record<string, number>; headers: string[]; format?: string; warnings?: string[] }; fields: Record<string, string> };
 const IMP_STATUS: Record<ImpRow["status"], [string, string]> = { valid: ["к загрузке", "ok"], duplicate: ["уже есть", ""], error: ["ошибка", "bad"] };
 
 /** D-262: контрагент строки по ИНН — ссылка на карточку или «+ Новый контрагент»; клик не раскрывает строку таблицы. */
-function CpCell({ inn, name, direction, m, onCreated }: { inn: string; name: string; direction: string; m: CpMatch; onCreated: (msg: string) => void }) {
+function CpCell({ inn, name, direction, m, onCreated, groupHint, onSetInn }: { inn: string; name: string; direction: string; m: CpMatch; onCreated: (msg: string) => void;
+  groupHint?: string; onSetInn?: (inn: string) => Promise<unknown> }) {
   const canClient = (MeContext.current?.roles || []).some((r) => ["manager", "cd", "gd", "fd", "accountant", "payroll", "admin"].includes(r.code));
   if (!m && !inn && !name.trim()) return null;   // комиссия банка и т. п. — контрагента нет
   return <div className="sc-cell" onClick={(e) => e.stopPropagation()}>{m ? <CpBadge m={m} /> : <>
     {inn && <span className="muted sc-inn">ИНН {inn} — нет в справочнике</span>}
-    <NewCounterparty key={inn + name} inn={inn} name={name} direction={direction} canClient={canClient} onCreated={onCreated} /></>}</div>;
+    <NewCounterparty key={inn + name} inn={inn} name={name} direction={direction} canClient={canClient} groupHint={groupHint} onSetInn={onSetInn} onCreated={onCreated} /></>}</div>;
 }
 
 function ImportForm({ accounts, onDone }: { accounts: Account[]; onDone: () => void }) {
@@ -1056,7 +1058,8 @@ function ImportForm({ accounts, onDone }: { accounts: Account[]; onDone: () => v
           <tbody>{imp.rows.map((r) => <tr key={r.n} style={r.status !== "valid" ? { color: "var(--muted)" } : undefined}>
             <td>{r.status === "valid" && imp.status === "preview" && <input type="checkbox" checked={pick.has(r.n)} aria-label={`Загрузить строку ${r.n}`} onChange={(e) => { const s = new Set(pick); if (e.target.checked) s.add(r.n); else s.delete(r.n); setPick(s); }} />}</td>
             <td>{r.n}</td><td>{r.booked_on ? fmtDate(r.booked_on) : "—"}</td><td>{r.direction === "in" ? "поступление" : r.direction === "out" ? "списание" : "—"}</td>
-            <td className="num">{r.amount ? fmtMoney(r.amount) : "—"}</td><td>{r.counterparty}<div className="muted" style={{ fontSize: 11 }}>{r.purpose}</div><CpCell inn={r.counterparty_inn || ""} name={r.counterparty} direction={r.direction} m={r.cp_match ?? null} onCreated={cpCreated} />{r.contract && <StatementContract importId={imp.id} n={r.n} direction={r.direction} c={r.contract} preview={imp.status === "preview"} onChanged={(x, m) => { setImp(x as Imp); if (m) setCpMsg(m); }} />}</td><td>{r.external_ref || "—"}</td>
+            <td className="num">{r.amount ? fmtMoney(r.amount) : "—"}</td><td>{r.counterparty}<div className="muted" style={{ fontSize: 11 }}>{r.purpose}</div><CpCell inn={r.counterparty_inn || ""} name={r.counterparty} direction={r.direction} m={r.cp_match ?? null} onCreated={cpCreated} groupHint={r.cp_group_hint}
+              onSetInn={(code) => api.post<Imp>(`/api/finance/imports/${imp.id}/rows/${r.n}/inn`, { inn: code }).then(setImp)} />{r.contract && <StatementContract importId={imp.id} n={r.n} direction={r.direction} c={r.contract} preview={imp.status === "preview"} onChanged={(x, m) => { setImp(x as Imp); if (m) setCpMsg(m); }} />}</td><td>{r.external_ref || "—"}</td>
             <td><span className={`badge ${IMP_STATUS[r.status][1]}`}>{IMP_STATUS[r.status][0]}</span>{r.errors.length > 0 && <div style={{ fontSize: 11, color: "var(--bad)" }}>{r.errors.join("; ")}</div>}</td></tr>)}</tbody>
         </table></div>
         {imp.status === "preview" && <button className="btn" style={{ marginTop: 8 }} disabled={busy || pick.size === 0} onClick={confirm}>{busy ? "Загружаю…" : `Загрузить и провести (${pick.size})`}</button>}

@@ -5,6 +5,7 @@
     python -m scripts.prod_init reference                # справочники без демо-данных (схемы оплаты, компании группы, маршруты)
     python -m scripts.prod_init admin --email a@b --name "Фамилия Имя"   # первый пользователь (ЗГД) с временным паролем
     python -m scripts.prod_init adopt --yes              # база перенесена со стенда: сбросить пароли, коды, сессии и служебные данные
+    python -m scripts.prod_init registry [--inn 7707083893]   # проверить загрузку реквизитов по ИНН (DaData / сервис ФНС)
     python -m scripts.prod_init fx                       # заменить курсы ЦБ в базе загруженными с cbr.ru (CNY, USD, EUR с 2014 г.)
 
 Демо-данные (scripts.seed) в рабочую базу не попадают. Временный пароль печатается один раз и нигде не сохраняется;
@@ -57,8 +58,31 @@ def check() -> int:
             if not gd:
                 print("  НЕ ГОТОВО: нет ЗГД с паролем — python -m scripts.prod_init admin --email … --name …")
                 bad.append("admin")
+    registry_check()   # D-265: справочно, запуск не блокирует
     print("ИТОГ:", "готово к запуску" if not bad else f"не готово ({len(bad)})")
     return 0 if not bad else 1
+
+
+def registry_check(inn: str = "7707083893") -> bool:
+    """Реквизиты по ИНН: источник, задан ли ключ DaData (сам ключ не печатается) и проверочный запрос."""
+    from app import adapters
+    from app.core.config import get_settings
+    s = get_settings()
+    key = (s.dadata_api_key or "").strip()
+    note = ""
+    if key != (s.dadata_api_key or ""):
+        note = " (в ключе лишние пробелы)"
+    elif key[:1] in "\"'" and key:
+        note = " (ключ в кавычках — уберите их в backend/.env)"
+    print(f"реквизиты по ИНН: источник={s.company_registry_provider}, ключ DaData: {'задан, ' + str(len(key)) + ' символов' if key else 'не задан'}{note}")
+    try:
+        reg = adapters.company_registry(s)
+        found = reg.find_by_inn(inn)
+        print(f"  проверочный запрос ИНН {inn}: {'ок — ' + found[0].name if found else 'ничего не найдено'} (ответил: {getattr(reg, 'name', '')})")
+        return bool(found)
+    except Exception as e:   # noqa: BLE001 — справочная проверка
+        print(f"  проверочный запрос не прошёл: {str(e)[:200]}")
+        return False
 
 
 def schema() -> int:
@@ -210,7 +234,11 @@ def main(argv=None) -> int:
     d.add_argument("--yes", action="store_true")
     d.add_argument("--force", action="store_true")
     sub.add_parser("fx")
+    r = sub.add_parser("registry")
+    r.add_argument("--inn", default="7707083893")
     ns = ap.parse_args(argv)
+    if ns.cmd == "registry":
+        return 0 if registry_check(ns.inn) else 1
     if ns.cmd == "admin":
         return admin(ns.email, ns.name, ns.force)
     if ns.cmd == "adopt":

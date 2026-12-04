@@ -174,14 +174,36 @@ def _header_row(rows: list[list[str]]) -> int:
     raise HTTPException(422, "Не найдена строка заголовков: нужны как минимум колонки «Дата» и «Сумма» (или «Поступление»/«Списание»). Укажите сопоставление колонок вручную.")
 
 
+def _side_columns(low: list[str]) -> dict[str, int]:
+    """D-265: выписки с раздельными колонками сторон (Альфа и др.): «Плательщик», «ИНН плательщика», «Получатель», «ИНН получателя».
+    Контрагент строки — другая сторона: для поступления — плательщик, для списания — получатель."""
+    out: dict[str, int] = {}
+    for side, word in (("payer", "плательщ"), ("payee", "получател")):
+        for i, h in enumerate(low):
+            if word not in h or "/" in h.replace("ё", "е") and "плательщ" in h and "получател" in h:
+                continue   # «Плательщик / получатель» — общая колонка контрагента
+            if "инн" in h and f"{side}_inn" not in out:
+                out[f"{side}_inn"] = i
+            elif not any(w in h for w in ("инн", "кпп", "счет", "счёт", "банк", "бик")) and side not in out:
+                out[side] = i
+    return out if ("payer" in out and "payee" in out) else {}
+
+
 def detect_mapping(headers: list[str]) -> dict[str, int]:
     low = [h.strip().lower() for h in headers]
-    used: set[int] = set()
+    used: set[int] = set(_side_columns(low).values())
     out: dict[str, int] = {}
     for field in ("inflow", "outflow", "date", "amount", "direction", "currency", "counterparty_inn", "counterparty", "purpose", "external_ref"):
         for kw in HEADERS[field]:
-            idx = next((i for i, h in enumerate(low) if i not in used and kw in h and not (field == "date" and "валют" in h)
-                        and not (field == "counterparty_inn" and not h.startswith("инн"))), None)   # «Наименование / ИНН» — это контрагент
+            def ok(i: int, h: str) -> bool:
+                if i in used or kw not in h or (field == "date" and "валют" in h):
+                    return False
+                if field == "counterparty_inn":   # «ИНН контрагента», «Контрагент ИНН», «ИНН/КПП»; «Наименование / ИНН» — это контрагент
+                    return "инн" in h and not any(w in h for w in ("наимен", "назван", "фио"))
+                if field == "counterparty" and "инн" in h and any("инн" not in x and kw in x for j, x in enumerate(low) if j not in used):
+                    return False   # есть колонка без ИНН — она и есть наименование
+                return True
+            idx = next((i for i, h in enumerate(low) if ok(i, h)), None)
             if idx is not None:
                 out[field] = idx
                 used.add(idx)
@@ -245,6 +267,7 @@ def _table_rows(table: list[list[str]], mapping: Optional[dict], account: Financ
                                   "headers": headers, "detected": cols})
     # СберБизнес: контрагент — в колонке счёта другой стороны («Счёт Дебет» для поступления, «Счёт Кредит» для списания)
     low = [h.lower() for h in headers]
+    sides = {} if (mapping and mapping.get("columns")) else _side_columns([h.strip() for h in low])   # D-265: раздельные колонки сторон
     acc_debit = next((i for i, h in enumerate(low) if "счет" in h.replace("ё", "е") and "дебет" in h and i not in cols.values()), None)
     acc_credit = next((i for i, h in enumerate(low) if "счет" in h.replace("ё", "е") and "кредит" in h and i not in cols.values()), None)
     out = []
@@ -281,6 +304,10 @@ def _table_rows(table: list[list[str]], mapping: Optional[dict], account: Financ
             errs.append("сумма не распознана или равна нулю")
         cp = cell("counterparty")
         inn_raw = ""
+        if sides and direction:
+            side = "payer" if direction == "in" else "payee"
+            at = lambda k: (str(row[sides[k]]).strip() if k in sides and sides[k] < len(row) and row[sides[k]] is not None else "")   # noqa: E731
+            cp, inn_raw = cp or at(side), at(f"{side}_inn")
         if not cp and direction and acc_debit is not None and acc_credit is not None:
             other = acc_debit if direction == "in" else acc_credit
             raw = str(row[other]) if other < len(row) else ""
@@ -417,8 +444,11 @@ def dto(b: FinanceImportBatch, db: Optional[Session] = None) -> dict:
         from . import counterparties as cps
         idx = cps.index(db, (r.get("counterparty_inn") or "" for r in rows))
         from . import contract_refs as crf
+        from ..counterparty_groups import guess
         for r in rows:
             r["cp_match"] = cps.pick(idx.get(r.get("counterparty_inn") or ""), r.get("direction") or "")
+            if not r["cp_match"]:   # D-265: подсказка группы для «+ Новый контрагент» (прочий)
+                r["cp_group_hint"] = guess(r.get("purpose") or "", r.get("counterparty") or "")
             if r.get("contract_ref"):   # D-263: договор из назначения платежа — сверка с реестром на момент показа
                 r["contract"] = _contract_view(db, r)
     return {"id": b.id, "account_id": b.account_id, "file_name": b.file_name, "file_sha256": b.file_sha256, "mapping": b.mapping, "status": b.status,
@@ -438,6 +468,25 @@ def _contract_view(db: Session, r: dict) -> dict:
     if ch.get("action") in ("later", "not_contract"):
         m = {**m, "choice": ch["action"]}
     return m
+
+
+def set_inn(b: FinanceImportBatch, n: int, inn: str) -> int:
+    """D-265: ИНН указан вручную у строки предпросмотра — и у всех строк выписки с тем же контрагентом без ИНН."""
+    if b.status != "preview":
+        raise HTTPException(409, "Выписка уже проведена")
+    row = next((r for r in b.rows if r["n"] == n), None)
+    if row is None:
+        raise HTTPException(404, "Строка не найдена")
+    name = (row.get("counterparty") or "").strip().lower()
+    rows, k = [], 0
+    for r in b.rows:
+        r = dict(r)
+        if r["n"] == n or (name and not r.get("counterparty_inn") and (r.get("counterparty") or "").strip().lower() == name):
+            r["counterparty_inn"] = inn
+            k += 1
+        rows.append(r)
+    b.rows = rows
+    return k
 
 
 def set_choice(db: Session, b: FinanceImportBatch, n: int, choice: dict) -> None:

@@ -3023,3 +3023,25 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 @media (max-width: 640px) { .cc-main-img { max-width: 100%; } .mp-photo { width: 84px; height: 60px; } }
 .eq-head-photo { width: 112px; height: 64px; object-fit: contain; border-radius: 6px; }
 .eq-card-photo { display: block; width: 176px; max-width: 100%; height: 100px; object-fit: contain; }
+
+/* D-265: прочие контрагенты с группами */
+.oc-head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 6px; }
+.oc-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.dl-chip.on { border-color: var(--accent); background: var(--accent-soft); }
+.oc-note { font-size: 12px; margin: 4px 0 10px; }
+.oc-form { margin-bottom: 10px; }
+.oc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
+.oc-wide { grid-column: 1 / -1; }
+.oc-inn { display: flex; gap: 6px; }
+.oc-inn input { flex: 1; min-width: 0; }
+.oc-msg { margin: 6px 0; font-size: 13px; }
+.oc-card { margin-bottom: 10px; }
+.oc-card-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.oc-acts { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+.oc-dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 6px 16px; margin: 10px 0 0; }
+.oc-dl dt { font-size: 12px; color: var(--muted); }
+.oc-dl dd { margin: 0; }
+.oc-tbl tr { cursor: pointer; }
+.oc-tbl tr.oc-on td { background: var(--accent-soft); }
+.oc-empty { padding: 12px 0; }
+.sc-hint-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }

@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import re
+
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
@@ -265,6 +267,52 @@ def import_confirm(iid: str, body: ImportConfirmIn, idem: Optional[str] = Header
     b = imp.confirm(db, user, _import(db, iid, user), body.rows, _key(idem))
     _commit(db)
     return imp.dto(b, db)
+
+
+# ------------------------------------------------------------------ D-265: ИНН контрагента вручную (в выписке его не было)
+
+class InnIn(BaseModel):
+    inn: str
+
+
+def _valid_inn(v: str) -> str:
+    from ..adapters.company_registry import inn_valid
+    inn = re.sub(r"\D", "", v or "")
+    if not inn_valid(inn):
+        raise HTTPException(422, "ИНН неверный: 10 цифр для организации или 12 для ИП, с правильными контрольными цифрами")
+    return inn
+
+
+@router.post("/imports/{iid}/rows/{n}/inn")
+def import_row_inn(iid: str, n: int, body: InnIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    access.require_edit(user)
+    from ..services.finance import imports as imp
+    b = _import(db, iid, user)
+    k = imp.set_inn(b, n, _valid_inn(body.inn))
+    _commit(db)
+    out = imp.dto(b, db)
+    out["inn_rows"] = k
+    return out
+
+
+@router.post("/transactions/{tid}/counterparty-inn")
+def transaction_inn(tid: str, body: InnIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """ИНН у операции без ИНН — и у других операций того же контрагента (по наименованию) без ИНН; связь с карточкой — по ИНН."""
+    access.require_edit(user)
+    from ..services.deal_service import audit
+    tx = _tx_scoped(db, user, tid)
+    inn = _valid_inn(body.inn)
+    if tx.counterparty_inn and tx.counterparty_inn != inn:
+        raise HTTPException(409, "У операции уже есть ИНН из выписки")
+    same = [tx]
+    if (tx.counterparty_name or "").strip():
+        same += [t for t in db.scalars(select(FinanceTransaction).where(FinanceTransaction.counterparty_name == tx.counterparty_name,
+                                                                    FinanceTransaction.counterparty_inn == "", FinanceTransaction.id != tx.id)).all()]
+    for t in same:
+        t.counterparty_inn = inn
+    audit(db, user.id, None, "finance_transaction", tx.id, "counterparty_inn", after={"inn": inn, "operations": len(same)})
+    _commit(db)
+    return {"inn": inn, "operations": len(same)}
 
 
 # ------------------------------------------------------------------ D-263: договор из назначения платежа
@@ -557,6 +605,9 @@ def _with_counterparty(db: Session, items: list[dict]) -> None:
     cs = {c.id: c for c in db.scalars(select(Contract).where(Contract.id.in_(cids))).all()} if cids else {}
     for x in items:
         x["counterparty"] = cps.pick(idx.get(x.get("counterparty_inn") or ""), x.get("direction") or "")
+        if not x["counterparty"]:
+            from ..services.counterparty_groups import guess
+            x["cp_group_hint"] = guess(x.get("purpose") or "", x.get("counterparty_name") or "")
         c = cs.get(x.get("contract_id") or "")
         x["contract"] = {"id": c.id, "number": c.number, "cp_number": c.cp_number, "unconfirmed": bool(c.unconfirmed),
                          "url": f"/legal?tab=contracts&open={c.id}"} if c else None
