@@ -135,6 +135,7 @@ class FinanceTransaction(_Stamp, Base):
     value_date: Mapped[Optional[date]] = mapped_column(Date)
     counterparty_name: Mapped[str] = mapped_column(String(255), default="")
     counterparty_inn: Mapped[str] = mapped_column(String(12), default="", server_default="", index=True)   # D-262: ИНН другой стороны (из выписки)
+    contract_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)   # D-263: договор по ссылке в назначении платежа
     purpose: Mapped[str] = mapped_column(Text, default="")
     external_ref: Mapped[str] = mapped_column(String(128), default="", index=True)
     import_batch_id: Mapped[Optional[str]] = mapped_column(String(36))

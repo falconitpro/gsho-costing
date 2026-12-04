@@ -314,7 +314,7 @@ def tx_dto(tx: FinanceTransaction, used: Decimal, account_title: str = "", fx_le
     movable = tx.status in ("posted", "draft", "needs_reconciliation") and tx.origin_type != "reversal" and not tx.withdrawn_at and not fx_leg
     return {"id": tx.id, "account_id": tx.account_id, "account_title": account_title, "direction": tx.direction, "amount": s(tx.amount), "currency": tx.currency,
             "booked_at": tx.booked_at.isoformat(), "value_date": tx.value_date.isoformat() if tx.value_date else None,
-            "counterparty_name": tx.counterparty_name, "counterparty_inn": tx.counterparty_inn or "", "purpose": tx.purpose, "external_ref": tx.external_ref, "status": tx.status, "origin_type": tx.origin_type,
+            "counterparty_name": tx.counterparty_name, "counterparty_inn": tx.counterparty_inn or "", "contract_id": tx.contract_id, "purpose": tx.purpose, "external_ref": tx.external_ref, "status": tx.status, "origin_type": tx.origin_type,
             "reversal_of_id": tx.reversal_of_id, "reversed_by_id": tx.reversed_by_id, "note": tx.note,
             "allocated": s(used), "unallocated": s(max(tx.amount - used, ZERO)) if movable else s(ZERO),
             "posted_at": tx.posted_at.isoformat() if tx.posted_at else None,

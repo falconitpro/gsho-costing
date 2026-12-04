@@ -271,7 +271,8 @@ def payload(db: Session, c: Contract, names: Optional[dict] = None, ents: Option
     today = msk_today()
     out = {"id": c.id, "parent_id": c.parent_id, "doc_type": c.doc_type, "doc_type_title": DOC_TYPES.get(c.doc_type, c.doc_type), "kind": c.kind, "kind_title": KINDS.get(c.kind, {}).get("title", c.kind),
            "direction": c.direction, "direction_title": DIRECTIONS.get(c.direction, ""), "number": c.number, "cp_number": c.cp_number, "title": c.title, "subject": c.subject,
-           "status": c.status, "status_title": STATUSES.get(c.status, c.status), "locked": c.status in LOCKED,
+           "status": c.status, "status_title": STATUSES.get(c.status, c.status) + (" · не подтверждён" if c.unconfirmed else ""),
+           "locked": c.status in LOCKED and not c.unconfirmed, "unconfirmed": bool(c.unconfirmed), "source": c.source,
            "own_entity_id": c.own_entity_id, "own_entity_name": ents.get(c.own_entity_id or "", ""), "cp_kind": c.cp_kind, "cp_id": c.cp_id, "cp_name": cp_display(db, c), "cp_inn": c.cp_inn,
            "is_framework": bool(c.is_framework), "framework": framework_summary(db, c) if c.is_framework else None,
            "deal_id": c.deal_id, "deal_number": deal.number if deal else "", "amount": c.amount, "currency": c.currency, "vat_mode": c.vat_mode, "vat_rate": c.vat_rate, "price_type": c.price_type,
@@ -962,6 +963,8 @@ def can_see(db: Session, user, c: Contract) -> bool:
     if c.mirror_kind and not can_see_mirror_docs(user):   # договор компании группы с конечным поставщиком — цена поставщика (D-160)
         return False
     if user.has(*(Role(r) for r in CONTRACT_ALL_SEE)) or c.curator_id == user.id or c.created_by == user.id:
+        return True
+    if c.source == "bank_statement" and user.has(Role.ACCOUNTANT, Role.PAYROLL):   # D-263: договоры из выписок видит бухгалтерия
         return True
     if user.has(Role.INTL_CN):   # D-246: договоры китайской компании группы, с заводами КНР и по сделкам китайского направления
         from .china_scope import china_contract

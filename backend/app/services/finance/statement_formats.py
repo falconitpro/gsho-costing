@@ -52,7 +52,7 @@ def _acc(v: str) -> str:
     return re.sub(r"\D", "", v or "")
 
 
-def _row(booked: Optional[date], direction: str, amount: Optional[Decimal], counterparty: str, purpose: str, ref: str, currency: str = "") -> dict:
+def _row(booked: Optional[date], direction: str, amount: Optional[Decimal], counterparty: str, purpose: str, ref: str, currency: str = "", inn: str = "") -> dict:
     errs = []
     if booked is None:
         errs.append("дата не распознана")
@@ -62,7 +62,7 @@ def _row(booked: Optional[date], direction: str, amount: Optional[Decimal], coun
         errs.append("направление не определено")
     return {"booked_on": booked.isoformat() if booked else "", "direction": direction if direction in ("in", "out") else "", "amount": amount,
             "counterparty": (counterparty or "").strip()[:255], "purpose": re.sub(r"\s+", " ", purpose or "").strip()[:1000],
-            "external_ref": (ref or "").strip()[:128], "currency": (currency or "").upper(), "errors": errs}
+            "external_ref": (ref or "").strip()[:128], "currency": (currency or "").upper(), "counterparty_inn": re.sub(r"\D", "", inn or "")[:12], "errors": errs}
 
 
 # ------------------------------------------------------------------ 1С: 1CClientBankExchange
@@ -122,7 +122,7 @@ def parse_1c(content: bytes, our_account: str) -> dict:
         other = payer if direction == "in" else payee
         # номера платёжек у разных плательщиков совпадают — в ключ входит окончание счёта другой стороны
         ref = f"№ {num} от {dt}" + (f", сч. …{other[-6:]}" if other else "") if num else ""
-        rows.append(_row(booked, direction, _dec(d.get("Сумма", "")), cp, d.get("НазначениеПлатежа", ""), ref))
+        rows.append(_row(booked, direction, _dec(d.get("Сумма", "")), cp, d.get("НазначениеПлатежа", ""), ref, inn=cp_inn))   # D-262: ИНН — отдельным полем
     return {"format": "1С (1CClientBankExchange)", "rows": rows, "warnings": warnings}
 
 

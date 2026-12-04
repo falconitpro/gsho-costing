@@ -50,6 +50,8 @@ def my_tasks(db: Session = Depends(get_db), user: CurrentUser = Depends(get_curr
             out.append(d)
     from ..services.finance import questions as fin_questions   # уточнения «Финансов» — task-like элементы (D-141), без финансового контекста
     out.extend(fin_questions.task_items(db, user))
+    from ..services.finance import contract_refs   # D-263: договоры из банковских выписок — заполнить и приложить скан
+    out.extend(contract_refs.task_items(db, user))
     return out
 
 

@@ -26,7 +26,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ...models import FinanceAccount, FinanceImportBatch, FinanceTransaction
+from ...models import Contract, FinanceAccount, FinanceImportBatch, FinanceTransaction
 from ..deal_service import audit
 from .money import dec, s
 
@@ -294,6 +294,7 @@ def _table_rows(table: list[list[str]], mapping: Optional[dict], account: Financ
 
 
 def preview(db: Session, user, account: FinanceAccount, file_name: str, content: bytes, mapping: Optional[dict] = None) -> FinanceImportBatch:
+    from . import contract_refs as crf
     from . import counterparties as cps
     from . import statement_formats as sf
     if account.status != "active":
@@ -342,6 +343,10 @@ def preview(db: Session, user, account: FinanceAccount, file_name: str, content:
         if ref:
             seen_refs.setdefault(ref, n)
         r["status"] = status
+        if r["direction"] in ("in", "out"):
+            ref = crf.parse(r["purpose"])   # D-263: ссылка на договор в назначении платежа
+            if ref:
+                r["contract_ref"] = ref
         parsed.append(r)
     if not parsed:
         raise HTTPException(422, "В файле нет строк операций под заголовком")
@@ -371,6 +376,7 @@ def confirm(db: Session, user, b: FinanceImportBatch, rows: Optional[list[int]],
         raise HTTPException(409, "Счёт в архиве")
     chosen = set(rows) if rows is not None else None
     created, skipped, errors = [], 0, 0
+    pending: list[tuple[FinanceTransaction, dict]] = []
     now = datetime.now(MSK)
     for r in b.rows:
         if chosen is not None and r["n"] not in chosen:
@@ -395,8 +401,12 @@ def confirm(db: Session, user, b: FinanceImportBatch, rows: Optional[list[int]],
         db.add(tx)
         db.flush()
         created.append(tx.id)
+        if r.get("contract_ref"):
+            pending.append((tx, r))
+    registered = _link_contracts(db, user, a, pending)
     b.status, b.confirmed_at, b.idempotency_key = "confirmed", now, key
-    b.result = {**(b.result or {}), "created": len(created), "skipped_duplicates": skipped, "errors": errors, "transaction_ids": created}
+    b.result = {**(b.result or {}), "created": len(created), "skipped_duplicates": skipped, "errors": errors, "transaction_ids": created,
+                "contracts_registered": [{"id": c.id, "number": c.cp_number or c.number} for c in registered]}
     audit(db, user.id, None, "finance_import", b.id, "confirm", after={**b.result, "idempotency_key": key})
     return b
 
@@ -406,12 +416,85 @@ def dto(b: FinanceImportBatch, db: Optional[Session] = None) -> dict:
     if db is not None:   # D-262: контрагент по ИНН — клиент или поставщик из справочника; нет в справочнике — предложение завести
         from . import counterparties as cps
         idx = cps.index(db, (r.get("counterparty_inn") or "" for r in rows))
+        from . import contract_refs as crf
         for r in rows:
             r["cp_match"] = cps.pick(idx.get(r.get("counterparty_inn") or ""), r.get("direction") or "")
+            if r.get("contract_ref"):   # D-263: договор из назначения платежа — сверка с реестром на момент показа
+                r["contract"] = _contract_view(db, r)
     return {"id": b.id, "account_id": b.account_id, "file_name": b.file_name, "file_sha256": b.file_sha256, "mapping": b.mapping, "status": b.status,
             "rows_total": b.rows_total, "rows_valid": b.rows_valid, "rows_duplicates": b.rows_duplicates, "rows_errors": b.rows_errors,
             "rows": rows, "result": b.result, "fields": FIELD_TITLES,
             "totals": _totals(b.rows), "confirmed_at": b.confirmed_at.isoformat() if b.confirmed_at else None}
+
+
+def _contract_view(db: Session, r: dict) -> dict:
+    from . import contract_refs as crf
+    ch = r.get("contract_choice") or {}
+    if ch.get("contract_id"):
+        c = db.get(Contract, ch["contract_id"])
+        if c is not None:
+            return {"status": "found", "ref": r["contract_ref"], "contract": crf._brief(c), "choice": ch.get("action")}
+    m = crf.match(db, r.get("counterparty_inn") or "", r["contract_ref"]) or {}
+    if ch.get("action") in ("later", "not_contract"):
+        m = {**m, "choice": ch["action"]}
+    return m
+
+
+def set_choice(db: Session, b: FinanceImportBatch, n: int, choice: dict) -> None:
+    """Решение по договору строки до проведения; применяется ко всем строкам выписки с той же ссылкой (тот же ИНН и номер)."""
+    from . import contract_refs as crf
+    if b.status != "preview":
+        raise HTTPException(409, "Выписка уже проведена")
+    row = next((r for r in b.rows if r["n"] == n), None)
+    if row is None or not row.get("contract_ref"):
+        raise HTTPException(404, "В строке нет ссылки на договор")
+    k = crf.key(row.get("counterparty_inn") or "", row["contract_ref"])
+    rows = []
+    for r in b.rows:
+        r = dict(r)
+        if r.get("contract_ref") and crf.key(r.get("counterparty_inn") or "", r["contract_ref"]) == k:
+            r["contract_choice"] = choice
+        rows.append(r)
+    b.rows = rows   # JSON-поле: новое значение, чтобы изменение записалось
+
+
+def _link_contracts(db: Session, user, account: FinanceAccount, pending: list) -> list:
+    """D-263: проведённые операции со ссылкой на договор — к договору реестра. Найден точно или выбран — связь;
+    «Это не договор» — без связи; иначе договор вносится с отметкой «не подтверждён» (один на ссылку) и ответственному — напоминание."""
+    from . import contract_refs as crf
+    made: dict[str, Contract] = {}
+    registered = []
+    for tx, r in pending:
+        ch = r.get("contract_choice") or {}
+        if ch.get("action") == "not_contract":
+            continue
+        if ch.get("contract_id"):
+            tx.contract_id = ch["contract_id"]
+            continue
+        inn, ref = r.get("counterparty_inn") or "", r["contract_ref"]
+        m = crf.match(db, inn, ref) or {}
+        if m.get("status") == "found":
+            tx.contract_id = m["contract"]["id"]
+            continue
+        k = crf.key(inn, ref)
+        if k not in made:
+            note = ""
+            if m.get("status") == "maybe":
+                note = "При загрузке выписки найден похожий договор: " + ", ".join(f"{x['number']} (№ {x['cp_number'] or '—'})" for x in m.get("candidates", []))
+            c, new = crf.register(db, user.id, inn=inn, cp_name=_clean_cp(r.get("counterparty") or ""), direction="income" if r["direction"] == "in" else "expense",
+                             number=ref.get("number") or "", on=date.fromisoformat(ref["on"]) if ref.get("on") else None,
+                             own_entity_id=account.legal_entity_id, currency=account.currency, note=note)
+            made[k] = c
+            if new:
+                registered.append(c)
+        tx.contract_id = made[k].id
+    if registered:
+        crf.notify_registered(db, registered)
+    return registered
+
+
+def _clean_cp(name: str) -> str:
+    return re.sub(r"\(?\s*ИНН[\s:№]*\d{10,12}\s*\)?", "", name).strip()
 
 
 def _totals(rows: list[dict]) -> dict:

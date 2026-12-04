@@ -76,7 +76,8 @@ class SyncStats:
 
 
 def eligible(c: Contract) -> bool:
-    return c.doc_type != "amendment" and c.direction in DIRECTION and c.status in PROJECTED_STATUSES
+    # D-263: неподтверждённый договор из выписки в платёжный календарь не попадает, пока реквизиты не сверены со сканом
+    return c.doc_type != "amendment" and c.direction in DIRECTION and c.status in PROJECTED_STATUSES and not c.unconfirmed
 
 
 @dataclass

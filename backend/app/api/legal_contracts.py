@@ -35,6 +35,8 @@ def _can_see(db: Session, user: CurrentUser, c: Contract) -> bool:
 
 
 def _can_edit(user: CurrentUser, c: Contract) -> bool:
+    if c.unconfirmed:   # D-263: договор из выписки дозаполняют куратор, юрист, бухгалтерия, ФД, КД и ЗГД — пока не подтверждён
+        return user.has(*EDIT_ROLES, Role.ACCOUNTANT, Role.PAYROLL) or c.curator_id == user.id or c.created_by == user.id
     if c.status in svc.LOCKED:
         return user.has(Role.LAWYER, Role.GD)          # подписанный: только служебные поля (файлы, оригинал, примечание); условия — доп. соглашением
     if user.has(Role.INTL_CN):   # D-246: проект договора китайской стороны — правит руководитель международных проектов (Китай)
@@ -54,8 +56,27 @@ def _out(db: Session, user: CurrentUser, c: Contract) -> dict:
     return {**svc.payload(db, c), "can_edit": _can_edit(user, c), "can_edit_number": user.has(Role.GD, Role.CD),
             "my_steps": [x["title"] for x in svc.user_steps(c, user.roles)], "can_register": user.has(Role.LAWYER, Role.GD),
             "can_sign": user.has(Role.LAWYER, Role.GD, Role.CD, Role.FD) or mine, "can_correct": c.status in svc.LOCKED and user.has(Role.GD),
-            "can_delete": c.status not in svc.LOCKED and user.has(Role.GD),
-            "finance_url": _finance_url(user, c)}
+            "can_delete": (c.status not in svc.LOCKED or c.unconfirmed) and user.has(Role.GD),
+            "finance_url": _finance_url(user, c), **_statement_info(db, user, c)}
+
+
+def _statement_info(db: Session, user: CurrentUser, c: Contract) -> dict:
+    """D-263: отметка «не подтверждён», чего не хватает, кто ответственный, срок и платежи из выписок по договору."""
+    from ..models import FinanceAccount, FinanceTransaction
+    from ..services.finance import contract_refs as crf
+    from ..services.finance.access import can_read
+    out: dict = {"unconfirmed": bool(c.unconfirmed), "can_confirm": _can_confirm(user, c)}
+    if c.unconfirmed:
+        remind_on, escalate_on = crf.due_dates(db, c)
+        out.update({"unconfirmed_since": c.unconfirmed_since.isoformat() if c.unconfirmed_since else None, "confirm_due": remind_on.isoformat(),
+                    "escalate_on": escalate_on.isoformat(), "confirm_missing": crf.missing_for_confirm(c), "curator_name": crf._name(db, c.curator_id)})
+    if can_read(user):
+        titles = {a.id: a.title for a in db.scalars(select(FinanceAccount)).all()}
+        out["statement_payments"] = [{"id": t.id, "booked_at": t.booked_at.isoformat(), "direction": t.direction, "amount": str(t.amount), "currency": t.currency,
+                                      "purpose": t.purpose, "account_title": titles.get(t.account_id or "", ""), "url": f"/finance?tab=liquidity&tx={t.id}"}
+                                     for t in db.scalars(select(FinanceTransaction).where(FinanceTransaction.contract_id == c.id, FinanceTransaction.withdrawn_at.is_(None))
+                                                         .order_by(FinanceTransaction.booked_at)).all()]
+    return out
 
 
 def _finance_url(user: CurrentUser, c: Contract):
@@ -153,7 +174,7 @@ def contracts_catalog(db: Session = Depends(get_db), user: CurrentUser = Depends
 
 @router.get("/legal/contracts")
 def contracts_registry(kind: str = "", status: str = "", direction: str = "", entity_id: str = "", cp_id: str = "", deal_id: str = "", q: str = "", include_children: bool = False,
-                       flag: str = Query("", pattern="^(|no_scan|overdue|expiring|no_terms)$"),
+                       flag: str = Query("", pattern="^(|no_scan|overdue|expiring|no_terms|unconfirmed)$"),
                        db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Реестр договоров группы: фильтры, сводка (действуют, проекты, истекают, без скана, без условий оплаты)."""
     if not _imported["done"]:
@@ -191,10 +212,11 @@ def contracts_registry(kind: str = "", status: str = "", direction: str = "", en
     summary = {"total": len(items), "overdue": overdue, "penalties_in_rub": round(pen_in, 2), "penalties_out_rub": round(pen_out, 2), "active": sum(1 for x in items if x["status"] == "active"), "draft": sum(1 for x in items if x["status"] not in svc.LOCKED and x["status"] != "cancelled"),
                "expiring": sum(1 for x in items if x["status"] == "active" and x["days_to_expiry"] is not None and 0 <= x["days_to_expiry"] <= 30),
                "no_scan": sum(1 for x in items if x["status"] in svc.LOCKED and not x["has_scan"]),
-               "no_terms": sum(1 for x in items if x["direction"] in ("income", "expense") and not x["terms_text"])}
+               "no_terms": sum(1 for x in items if x["direction"] in ("income", "expense") and not x["terms_text"]),
+               "unconfirmed": sum(1 for x in items if x.get("unconfirmed"))}
     flt = {"no_scan": lambda x: x["status"] in svc.LOCKED and not x["has_scan"], "overdue": lambda x: bool((x.get("exec") or {}).get("overdue")),
            "expiring": lambda x: x["status"] == "active" and x["days_to_expiry"] is not None and 0 <= x["days_to_expiry"] <= 30,
-           "no_terms": lambda x: x["direction"] in ("income", "expense") and not x["terms_text"]}.get(flag)
+           "no_terms": lambda x: x["direction"] in ("income", "expense") and not x["terms_text"], "unconfirmed": lambda x: bool(x.get("unconfirmed"))}.get(flag)
     if flt:   # D-150: сводка — по всему реестру, список — по отметке
         items = [x for x in items if flt(x)]
     de = svc.default_entity(db)
@@ -309,7 +331,7 @@ def delete_contract(cid: str, db: Session = Depends(get_db), user: CurrentUser =
     if not user.has(Role.GD):
         raise HTTPException(403, "Удалять проекты договоров может ЗГД")
     c = _get(db, cid, user)
-    if c.status in svc.LOCKED:
+    if c.status in svc.LOCKED and not c.unconfirmed:   # D-263: ошибочно распознанный договор из выписки ЗГД удаляет
         raise HTTPException(409, "Договор подписан — удалить нельзя; расторжение или изменение — доп. соглашением")
     from ..models import ContractClaim
     from ..models.finance import FinanceObligation
@@ -323,6 +345,10 @@ def delete_contract(cid: str, db: Session = Depends(get_db), user: CurrentUser =
     from .common import serialize
     snap = {k: v for k, v in serialize(c).items() if k not in ("history",)}
     audit(db, user.id, c.deal_id, "contract", c.id, "delete", before=snap, after=None)
+    if c.unconfirmed:   # платежи из выписки остаются, связь с договором снимается
+        from ..models import FinanceTransaction
+        for t in db.scalars(select(FinanceTransaction).where(FinanceTransaction.contract_id == c.id)).all():
+            t.contract_id = None
     db.delete(c)
     db.commit()
     return {"ok": True, "deleted": c.number}
@@ -338,7 +364,7 @@ def update_contract(cid: str, body: ContractIn, db: Session = Depends(get_db), u
     only_number = bool(data) and all(k in NUMBER_FIELDS for k in data)
     if not (_can_edit(user, c) or (c.status in svc.LOCKED and only_number and user.has(Role.CD))):
         raise HTTPException(403, "Править договор могут куратор, юрист, ФД, КД и ЗГД; подписанный — юрист и ЗГД, условия — только доп. соглашением")
-    if c.status in svc.LOCKED:
+    if c.status in svc.LOCKED and not c.unconfirmed:   # D-263: неподтверждённый из выписки — реквизиты дозаполняются без доп. соглашения
         bad = [k for k in data if k not in LOCKED_OK and k not in NUMBER_FIELDS and getattr(c, k) != data[k]]
         if bad and not user.has(Role.GD):
             raise HTTPException(409, "Договор подписан — условия меняются доп. соглашением; ошибку в данных исправляет ЗГД")
@@ -352,7 +378,7 @@ def update_contract(cid: str, body: ContractIn, db: Session = Depends(get_db), u
         terms = [k for k in data if k in TERMS_FIELDS and getattr(c, k) != data[k]]
         if terms and not user.has(Role.LAWYER, Role.GD):
             raise HTTPException(409, "Договор на согласовании: условия меняют юрист или ЗГД. Чтобы поправить самому — верните договор на доработку")
-    correction = c.status in svc.LOCKED and user.has(Role.GD) and bool(reason)
+    correction = c.status in svc.LOCKED and not c.unconfirmed and user.has(Role.GD) and bool(reason)
     before = {k: _plain(getattr(c, k)) for k in data} if correction else {}
     changes = _apply(c, data, db)
     if correction and changes:
@@ -660,25 +686,57 @@ def inbox(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current
     return svc.inbox(db, user)
 
 
-@router.post("/legal/contracts/{cid}/files", status_code=201)
-async def upload_file(cid: str, file: UploadFile = File(...), kind: str = Form("draft"), note: str = Form(""), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    c = _get(db, cid, user)
-    if not (_can_edit(user, c) or c.curator_id == user.id or user.has(Role.LAWYER, Role.GD)):
-        raise HTTPException(403, "Загружают куратор, юрист, ФД, КД и ЗГД")
+def save_file(db: Session, c: Contract, user_id: str, filename: Optional[str], content: bytes, kind: str, note: str = "") -> dict:
+    """Файл договора: проверка вида и расширения, запись, версия, история и журнал (без commit)."""
     if kind not in svc.FILE_KINDS:
         raise HTTPException(422, "Вид файла: " + ", ".join(svc.FILE_KINDS))
-    name = safe_filename(file.filename, "file")
+    name = safe_filename(filename, "file")
     if os.path.splitext(name)[1].lower() not in (".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".docx", ".doc", ".xlsx", ".zip", ".sig", ".xml", ".p7s"):
         raise HTTPException(422, "Файл: PDF, JPG, PNG, TIFF, DOCX, XLSX, ZIP или файлы ЭДО (SIG, XML, P7S)")
     fid = uuid.uuid4().hex
     dst = os.path.join(_files_dir(c.id), f"{fid}{os.path.splitext(name)[1].lower()}")
     with open(dst, "wb") as f:
-        f.write(await file.read())
+        f.write(content)
     version = sum(1 for x in (c.files or []) if x.get("kind") == kind) + 1
-    c.files = list(c.files or []) + [{"id": fid, "kind": kind, "name": name, "size": os.path.getsize(dst), "version": version, "uploaded_by": user.id,
-                                     "uploaded_at": datetime.now(timezone.utc).isoformat(), "note": note.strip()}]
-    svc.hist(c, user.id, "file", f"{svc.FILE_KINDS[kind]} v{version}: {name}")
-    audit(db, user.id, c.deal_id, "contract", c.id, "file", after={"kind": kind, "file": name})
+    rec = {"id": fid, "kind": kind, "name": name, "size": os.path.getsize(dst), "version": version, "uploaded_by": user_id,
+           "uploaded_at": datetime.now(timezone.utc).isoformat(), "note": note.strip()}
+    c.files = list(c.files or []) + [rec]
+    svc.hist(c, user_id, "file", f"{svc.FILE_KINDS[kind]} v{version}: {name}")
+    audit(db, user_id, c.deal_id, "contract", c.id, "file", after={"kind": kind, "file": name})
+    return rec
+
+
+@router.post("/legal/contracts/{cid}/files", status_code=201)
+async def upload_file(cid: str, file: UploadFile = File(...), kind: str = Form("draft"), note: str = Form(""), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    c = _get(db, cid, user)
+    if not (_can_edit(user, c) or c.curator_id == user.id or user.has(Role.LAWYER, Role.GD)):
+        raise HTTPException(403, "Загружают куратор, юрист, ФД, КД и ЗГД")
+    save_file(db, c, user.id, file.filename, await file.read(), kind, note)
+    db.commit()
+    return _out(db, user, c)
+
+
+# ------------------------------------------------------------------ D-263: договор из банковской выписки — подтверждение реквизитов
+
+def _can_confirm(user: CurrentUser, c: Contract) -> bool:
+    """Подтверждает юрист, ЗГД или ответственный (куратор) — решение владельца 04.12."""
+    return bool(c.unconfirmed) and (user.has(Role.LAWYER, Role.GD) or c.curator_id == user.id or c.curator_id in getattr(user, "acting_for", set()))
+
+
+@router.post("/legal/contracts/{cid}/confirm")
+def confirm_statement_contract(cid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..services.finance import contract_refs as crf
+    c = _get(db, cid, user)
+    if not c.unconfirmed:
+        raise HTTPException(409, "Договор уже подтверждён")
+    if not _can_confirm(user, c):
+        raise HTTPException(403, "Подтверждают юрист, ЗГД или ответственный за договор")
+    miss = crf.missing_for_confirm(c)
+    if miss:
+        raise HTTPException(422, "Для подтверждения не хватает: " + ", ".join(miss))
+    crf.confirm(db, c, user.id)
+    audit(db, user.id, c.deal_id, "contract", c.id, "confirm_statement", after={"number": c.number, "cp_number": c.cp_number})
+    _finance_sync(db, c, user.id)   # теперь график платежей (если заполнен) попадает в «Финансы»
     db.commit()
     return _out(db, user, c)
 

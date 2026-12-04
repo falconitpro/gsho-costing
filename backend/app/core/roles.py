@@ -31,6 +31,7 @@ class Role(str, Enum):
     PAYROLL = "payroll"            # бухгалтер по заработной плате (D-205): блок «Персонал» — кадры, личные данные, оплата труда; сделок не видит
     INTL_CN = "intl_cn"            # руководитель международных проектов (Китай) (D-246): сделки, деньги и договоры китайского направления
     WARRANTY = "warranty"          # специалист по гарантии (D-257): парк, гарантийные случаи, претензии и переписка с заводом; цен и себестоимости не видит
+    ACCOUNTANT = "accountant"      # бухгалтер (D-263): банковские выписки и операции, контрагенты и договоры из выписки; себестоимости, маржи и сделок не видит
 
 
 ROLE_TITLES = {
@@ -49,6 +50,7 @@ ROLE_TITLES = {
     Role.PAYROLL: "Бухгалтер по заработной плате",
     Role.INTL_CN: "Руководитель международных проектов (Китай)",
     Role.WARRANTY: "Специалист по гарантии",
+    Role.ACCOUNTANT: "Бухгалтер",
 }
 
 NONE, READ, EDIT = 0, 1, 2
@@ -217,6 +219,14 @@ for _r, _lv in _KI.items():
 DEFAULT_MATRIX[Role.ENGINEER]["file_download"] = NONE   # файлы сделок инженеру не нужны: сделок он не видит
 # D-257: специалист по гарантии (предложение «Парк техники» v1, утверждено 04.12.2026): техника и документы поставки — да, деньги — нет
 DEFAULT_MATRIX[Role.WARRANTY].update({"tech_params": READ, "images": READ, "execution": READ, "legal_profiles": READ})
+
+# D-263: бухгалтерия (решение владельца 04.12.2026) — выписки, банковские операции и разнесение, контрагенты и договоры из выписки.
+# Бухгалтер — новая роль; бухгалтер по заработной плате получает то же в «Финансах» в дополнение к «Персоналу».
+DEFAULT_MATRIX[Role.ACCOUNTANT] = {"finance_section": READ, "execution_payments": EDIT, "execution": READ, "payment_terms": READ,
+                                   "legal_docs": READ, "legal_profiles": READ, "assistant_use": READ}
+DEFAULT_MATRIX[Role.ACCOUNTANT].setdefault("file_download", READ)
+DEFAULT_MATRIX[Role.PAYROLL].update({"finance_section": READ, "execution_payments": EDIT})
+FINANCE_BOOKKEEPING = (Role.FD, Role.GD, Role.ACCOUNTANT, Role.PAYROLL)   # D-263: вносят контрагентов и договоры из выписки
 
 PROTECTED = {Role.GD: {"access_admin", "security_admin"}, Role.ADMIN: {"access_admin"}}
 

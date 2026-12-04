@@ -1668,6 +1668,11 @@ class Contract(TimestampMixin, Base):
     approval: Mapped[dict] = mapped_column(JSONType, default=dict)                            # маршрут: {round, submitted_at, submitted_by, steps: [{code, title, decision, by, at, comment}]}
     notified: Mapped[list[str]] = mapped_column(JSONType, default=list)                       # отправленные напоминания: expiring_30, expiring_7, expired
     facts: Mapped[dict] = mapped_column(JSONType, default=dict)                               # исполнение: {pay: {no: {paid_on, amount}}, perf: {i: {done_on}}, pen: {key: {status, amount, on, comment}}}
+    # D-263: договор внесён из банковской выписки по ссылке в назначении платежа — реквизиты не подтверждены, пока нет скана и данных
+    unconfirmed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", index=True)
+    unconfirmed_since: Mapped[Optional[date]] = mapped_column(Date)
+    confirmed_by: Mapped[Optional[str]] = mapped_column(String(36))
+    confirmed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
 
 class ContractClaim(TimestampMixin, Base):

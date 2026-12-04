@@ -45,6 +45,7 @@ ROLE_BLOCKS: dict[str, list[str]] = {
     "payroll":      ["kpis", "todo", "today", "tasks", "notifications", "quick"],   # D-205: бухгалтер по зарплате — без сделок
     "intl_cn":      ["kpis", "todo", "focus", "briefing", "money", "today", "tasks", "deals", "attention", "notifications", "deadlines", "quick"],   # D-246
     "warranty":     ["kpis", "todo", "today", "tasks", "notifications", "deadlines", "quick"],   # D-257: без денег
+    "accountant":   ["kpis", "todo", "today", "tasks", "notifications", "quick"],   # D-263: бухгалтер — выписки и договоры из них
 }
 # D-097: по умолчанию на рабочем месте — «Что сделать», показатели и 1–3 блока роли; остальные скрыты (включаются в «Главная страница — блоки»).
 # Раскладка версии 2: прежние личные раскладки (до D-097) один раз сбрасываются на новую.
@@ -58,6 +59,7 @@ DEFAULT_SHOWN: dict[str, list[str]] = {
     "payroll": ["kpis", "todo", "tasks"],
     "intl_cn": ["kpis", "todo", "deals", "money"],
     "warranty": ["kpis", "todo", "tasks"],
+    "accountant": ["kpis", "todo", "tasks"],
 }
 DRAFT_STALE_DAYS = 3          # черновик без движения — напомнить менеджеру
 DRAFT_STALE_LEAD_DAYS = 7     # руководителю — сводно по черновикам старше недели
@@ -67,7 +69,7 @@ MONTHS = ["января", "февраля", "марта", "апреля", "ма�
 
 
 def _primary_role(user: CurrentUser) -> str:
-    for r in (Role.GD, Role.CD, Role.FD, Role.LAWYER, Role.MANAGER, Role.LOGISTICIAN, Role.SERVICE_HEAD, Role.PURCHASING, Role.ADMIN, Role.OBSERVER, Role.ENGINEER, Role.PAYROLL, Role.INTL_CN, Role.WARRANTY):
+    for r in (Role.GD, Role.CD, Role.FD, Role.LAWYER, Role.MANAGER, Role.LOGISTICIAN, Role.SERVICE_HEAD, Role.PURCHASING, Role.ADMIN, Role.OBSERVER, Role.ENGINEER, Role.PAYROLL, Role.INTL_CN, Role.WARRANTY, Role.ACCOUNTANT):
         if r in user.roles:
             return r.value
     return "observer"
@@ -448,7 +450,11 @@ def build(db: Session, user: CurrentUser, executive: bool = False) -> tuple[dict
     in_work_sum = sum(_price(d) or 0 for d in open_deals) + sum(p["price_rub"] for p in open_parts)
     won_sum = sum(_price(d) or 0 for d in won_q) + sum(p["price_rub"] for p in won_q_parts)
     urgent_parts = [p for p in my_open_parts if p["urgent"]]
-    if role == "payroll":   # D-205: персонал и свои задачи
+    if role == "accountant":   # D-263: бухгалтер — свои задачи (договоры из выписок) и вход в «Финансы»
+        kpis = [{"title": "Задачи на мне", "value": str(len(tasks)), "sub": "", "tone": "", "url": "/tasks"},
+                {"title": "Просрочено задач", "value": str(len(overdue_tasks)), "sub": "", "tone": "bad" if overdue_tasks else "ok", "url": "/tasks"},
+                {"title": "Финансы", "value": "→", "sub": "выписки и операции", "tone": "", "url": "/finance?tab=liquidity"}]
+    elif role == "payroll":   # D-205: персонал и свои задачи
         from ..models import HrEmployment
         on = today   # дата по Москве, посчитана выше
         working = db.scalar(select(func.count(func.distinct(HrEmployment.employee_id))).where(
