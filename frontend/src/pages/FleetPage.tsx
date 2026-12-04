@@ -40,6 +40,12 @@ export default function FleetPage({ me }: { me: Me }) {
   const [msg, setMsg] = useState("");
   const [lim, setLim] = useState(50);
   const edit = can(me, "client_fleet", 2);
+  // D-258: вторая вкладка раздела — открытые гарантийные случаи по всему парку
+  const [view, setView] = useState<"machines" | "cases">(new URLSearchParams(window.location.search).get("view") === "cases" ? "cases" : "machines");
+  type CaseRow = { id: string; machine_id: string; number: string; machine: string; serial: string; client_name: string; component: string; symptom: string;
+    stage_title: string; stage_index: number; decision_title: string; responsible_name: string; days_open: number | null; factory_waiting_days: number | null };
+  const [cases, setCases] = useState<CaseRow[] | null>(null);
+  useEffect(() => { if (view === "cases") api.get<{ items: CaseRow[] }>("/api/fleet/cases").then((r) => setCases(r.items)).catch((e) => setErr((e as Error).message)); }, [view]);
   const load = () => api.get<Data>(`/api/fleet/overview?q=${encodeURIComponent(q)}&tone=${tone}&warranty=${war}&flag=${flag}`).then((x) => { setD(x); setErr(""); }).catch((e) => setErr((e as Error).message));
   useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [q, tone, war, flag]);
   useEffect(() => { setLim(50); }, [q, tone, war, flag]);
@@ -57,6 +63,20 @@ export default function FleetPage({ me }: { me: Me }) {
             title="Машины из закрытых сделок BERGHAUS, которых ещё нет в парке">Собрать из сделок</button>
           <button className="btn primary" onClick={() => setAdding(true)}>+ Машина</button></div>}
       </div>
+      <div className="tabs mp-tabs" role="tablist">
+        <button role="tab" aria-selected={view === "machines"} className={view === "machines" ? "active" : ""} onClick={() => setView("machines")}>Машины</button>
+        <button role="tab" aria-selected={view === "cases"} className={view === "cases" ? "active" : ""} onClick={() => setView("cases")}>Гарантийные случаи{c.warranty_cases ? <span className="mp-n"> {c.warranty_cases}</span> : null}</button>
+      </div>
+      {view === "cases" && (cases === null ? <Loading text="Собираем гарантийные случаи…" /> : cases.length === 0 ? <div className="fl-empty">Открытых гарантийных случаев нет. Случай открывается из карточки машины → «Гарантия и претензии».</div> : (
+        <div className="fl-list">{cases.map((x) => (
+          <Link key={x.id} to={`/fleet/${x.machine_id}/cases/${x.id}`} className="fl-row wc-row red">
+            <span className="fl-dot red" />
+            <span className="fl-main"><b>{x.number}</b> · {x.component || x.symptom}
+              <span className="fl-sub">{x.machine}{x.serial && ` № ${x.serial}`} · {x.client_name}{x.responsible_name && ` · отв.: ${x.responsible_name}`}</span></span>
+            <span className="fl-war"><span className="fl-lbl">Этап</span>{x.stage_index + 1}/8 · {x.stage_title}{x.decision_title && <span className="fl-lbl2">{x.decision_title}</span>}</span>
+            <span className="fl-to"><span className="fl-lbl">Открыт</span>{x.days_open ?? 0} дн.{x.factory_waiting_days != null && <span className="fl-lbl2 fl-warn">ждём завод {x.factory_waiting_days} дн.</span>}</span>
+          </Link>))}</div>))}
+      {view === "machines" && <>
       {msg && <div className="alert info" role="status">{msg}</div>}
       {adding && <MachineForm onCancel={() => setAdding(false)} onSaved={(id, more) => { load(); if (more) setMsg("Машина добавлена — вносите следующую"); else { setAdding(false); nav(`/fleet/${id}`); } }} />}
 
@@ -105,6 +125,7 @@ export default function FleetPage({ me }: { me: Me }) {
         })}
       </div>
       {d.items.length > lim && <div className="tk-more"><button className="btn ghost" onClick={() => setLim(lim + 50)}>Показать ещё {Math.min(50, d.items.length - lim)} из {d.items.length - lim}</button></div>}
+      </>}
     </>
   );
 }

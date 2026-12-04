@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, fmtDate } from "../api";
 import { askPrompt } from "../components/Dialogs";
 import { Crumbs } from "../components/Levels";
@@ -75,8 +75,25 @@ export default function MachinePassport({ me }: { me: Me }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [hrs, setHrs] = useState({ on: today(), hours: "" });
   const [doc, setDoc] = useState("");
-  const load = () => api.get<P>(`/api/fleet/machines/${id}/passport`).then((x) => { setP(x); setErr(""); setDoc(x.warranty_doc || ""); }).catch((e) => setErr((e as Error).message));
+  const nav = useNavigate();
+  // D-258: гарантийные случаи машины
+  type CaseRow = { id: string; number: string; component: string; symptom: string; stage_title: string; stage_index: number; decision_title: string;
+    responsible_name: string; days_open: number | null; factory_waiting_days: number | null; closed_at: string | null; reported_on: string | null };
+  const [cases, setCases] = useState<CaseRow[]>([]);
+  const [nc, setNc] = useState<{ component: string; symptom: string; found_on: string; hours: string; contact_name: string } | null>(null);
+  const load = () => {
+    api.get<P>(`/api/fleet/machines/${id}/passport`).then((x) => { setP(x); setErr(""); setDoc(x.warranty_doc || ""); }).catch((e) => setErr((e as Error).message));
+    api.get<{ items: CaseRow[] }>(`/api/fleet/cases?open_only=false&machine_id=${id}`).then((r) => setCases(r.items)).catch(() => setCases([]));
+  };
   useEffect(() => { load(); }, [id]);
+  async function createCase() {
+    if (!nc) return;
+    try {
+      const r = await api.post<{ id: string; number: string }>(`/api/fleet/machines/${id}/cases`, { component: nc.component, symptom: nc.symptom,
+        found_on: nc.found_on || null, hours: nc.hours.trim() ? Number(nc.hours.replace(",", ".")) : null, contact_name: nc.contact_name });
+      nav(`/fleet/${id}/cases/${r.id}`);
+    } catch (e) { setMsg((e as Error).message); }
+  }
   if (!p) return err ? <ErrorState hint={err} onRetry={load} /> : <Loading text="Открываем карточку машины…" />;
   void me;
 
@@ -228,7 +245,31 @@ export default function MachinePassport({ me }: { me: Me }) {
             </div>
             <div className="mf-hint">Изменение сроков или дат гарантии в паспорте снимает отметку — сверить нужно заново.</div>
           </div>}
-          <h3 className="mp-h3">Гарантийные случаи, претензии заводу и переписка с заводом</h3>
+          <div className="row mp-casehead"><h3 className="mp-h3">Гарантийные случаи</h3>
+            {p.can_edit && !nc && <button className="btn primary" onClick={() => setNc({ component: "", symptom: "", found_on: today(), hours: p.forecast.hours_now != null ? String(p.forecast.hours_now) : "", contact_name: "" })}>+ Гарантийный случай</button>}</div>
+          {nc && (
+            <div className="card">
+              <div className="mf-grid">
+                <label>Узел / компонент<input value={nc.component} onChange={(e) => setNc({ ...nc, component: e.target.value })} /></label>
+                <label>Обнаружена<input type="date" max={today()} value={nc.found_on} onChange={(e) => setNc({ ...nc, found_on: e.target.value })} /></label>
+                <label>Моточасы<input inputMode="decimal" value={nc.hours} onChange={(e) => setNc({ ...nc, hours: e.target.value })} /></label>
+                <label>Заявитель у клиента<input value={nc.contact_name} onChange={(e) => setNc({ ...nc, contact_name: e.target.value })} /></label>
+              </div>
+              <label className="mf-comment">Что случилось (симптом)<textarea rows={3} value={nc.symptom} onChange={(e) => setNc({ ...nc, symptom: e.target.value })} /></label>
+              <div className="row mf-acts"><button className="btn primary" disabled={!(nc.component.trim() || nc.symptom.trim())} onClick={createCase}>Открыть случай</button>
+                <button className="btn ghost" onClick={() => setNc(null)}>Отмена</button></div>
+            </div>)}
+          {cases.length === 0 ? <div className="fl-empty">Гарантийных случаев не было.</div> : (
+            <div className="fl-list">{cases.map((x) => (
+              <Link key={x.id} to={`/fleet/${id}/cases/${x.id}`} className={"fl-row wc-row " + (x.closed_at ? "green" : "red")}>
+                <span className={"fl-dot " + (x.closed_at ? "green" : "red")} />
+                <span className="fl-main"><b>{x.number}</b> · {x.component || x.symptom}
+                  <span className="fl-sub">открыт {fmtDate(x.reported_on)}{x.responsible_name && ` · отв.: ${x.responsible_name}`}{x.decision_title && ` · ${x.decision_title}`}</span></span>
+                <span className="fl-war"><span className="fl-lbl">Этап</span>{x.stage_index + 1}/8 · {x.stage_title}
+                  {x.factory_waiting_days != null && <span className="fl-lbl2">ждём завод {x.factory_waiting_days} дн.</span>}</span>
+                <span className="fl-to"><span className="fl-lbl">{x.closed_at ? "Закрыт" : "Открыт"}</span>{x.closed_at ? fmtDate(x.closed_at) : `${x.days_open ?? 0} дн.`}</span>
+              </Link>))}</div>)}
+          <h3 className="mp-h3">Претензии заводу и переписка с заводом</h3>
           <Feed items={p.timeline.filter((e) => TAB_KINDS.warranty.includes(e.kind) || (e.kind === "letter" && e.party === "factory"))} empty="Гарантийных случаев не было." />
         </>)}
 

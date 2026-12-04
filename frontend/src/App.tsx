@@ -24,6 +24,7 @@ import DataQualityPage from "./pages/DataQualityPage";
 import ChinaPage from "./pages/ChinaPage";
 import FleetPage from "./pages/FleetPage";
 import MachinePassport from "./pages/MachinePassport";
+import WarrantyCasePage from "./pages/WarrantyCasePage";
 import SummaryPage from "./pages/SummaryPage";
 import FinanceQuestionPage from "./pages/FinanceQuestionPage";
 import FinancePage from "./pages/FinancePage";
@@ -189,6 +190,7 @@ export default function App() {
             <Route path="/china" element={<ChinaPage />} />
             <Route path="/fleet" element={<FleetPage me={me} />} />
             <Route path="/fleet/:id" element={<MachinePassport me={me} />} />
+            <Route path="/fleet/:id/cases/:cid" element={<WarrantyCasePage />} />
             <Route path="/whats-new" element={<WhatsNewPage me={me} />} />
             <Route path="/support/admin" element={<SupportAdmin />} />
             <Route path="/support/:id" element={<SupportTicketRoute />} />
