@@ -50,8 +50,8 @@ def test_demo_sync_flow():
     run = uuid.uuid4().hex[:6]
     with TestClient(app) as c:
         aid = _account(c, run, OUR)
-        assert c.put(f"/api/finance/bank-connections/{aid}", headers=H(ACC), json={"provider": "demo", "enabled": True}).status_code == 403   # подключают ФД и ЗГД
-        r = c.put(f"/api/finance/bank-connections/{aid}", headers=H(FD), json={"provider": "demo", "enabled": True})
+        assert c.put(f"/api/finance/bank-connections/{aid}", headers=H(ACC), json={"provider": "demo", "enabled": True, "mode": "preview"}).status_code == 403   # подключают ФД и ЗГД
+        r = c.put(f"/api/finance/bank-connections/{aid}", headers=H(FD), json={"provider": "demo", "enabled": True, "mode": "preview"})   # режим «только предпросмотр»
         assert r.status_code == 200, r.text
         lst = c.get("/api/finance/bank-connections", headers=H(ACC)).json()
         row = next(x for x in lst["items"] if x["account_id"] == aid)
@@ -97,3 +97,35 @@ def test_sber_authorize_requires_setup():
         r = c.get(f"/api/finance/bank-connections/{aid}/sber/authorize", headers=H(GD))
         assert r.status_code == 409 and "SBER_API_CLIENT_ID" in r.json()["detail"]
         assert c.get("/api/finance/bank/sber/callback?code=x&state=nope", headers=H(GD), follow_redirects=False).headers["location"].endswith("bank=error")
+
+
+def test_auto_mode_posts_clean_rows_d268():
+    """D-268: режим auto — исправная строка (контрагент по ИНН есть в справочнике, ссылки на договор нет) проводится сама,
+    спорная (ссылка на договор не найдена в реестре) — в предпросмотр; уведомление называет оба числа; повтор не дублирует."""
+    seed()
+    from app.db import SessionLocal
+    from app.models import Counterparty, NotificationLog, User
+    from app.models.finance import FinanceTransaction
+    from app.services.finance import counterparties as cps
+    with SessionLocal() as db:
+        if not any((cps.index(db, ["7728168971"]).get("7728168971") or {}).values()):
+            db.add(Counterparty(name="ООО «Демо-Перевозчик»", inn="7728168971", group="logistics"))
+            db.commit()
+    with TestClient(app) as c:
+        aid = _account(c, uuid.uuid4().hex[:6], OUR)
+        r = c.put(f"/api/finance/bank-connections/{aid}", headers=H(FD), json={"provider": "demo", "enabled": True})   # по умолчанию — auto
+        assert r.status_code == 200 and r.json()["mode"] == "auto", r.text
+        res = c.post(f"/api/finance/bank-connections/{aid}/sync", headers=H(ACC)).json()["result"]
+        nd = len(res["days"])                                             # вчера (ещё не загружено) и сегодня
+        assert res["error"] == "" and nd >= 1 and res["auto_posted"] == nd and len(res["batches"]) == nd, res
+        auto = c.get(f"/api/finance/imports/{res['auto_batches'][0]}", headers=H(ACC)).json()
+        assert auto["status"] == "confirmed" and auto["mapping"]["auto"] is True and auto["result"]["created"] == 1
+        pv = c.get(f"/api/finance/imports/{res['batches'][0]}", headers=H(ACC)).json()
+        assert pv["status"] == "preview" and pv["rows_valid"] == 1 and pv["rows_duplicates"] == 1
+        assert next(x for x in pv["rows"] if x["status"] == "valid")["contract"]["status"] == "missing"   # спорная — договор не найден
+        res2 = c.post(f"/api/finance/bank-connections/{aid}/sync", headers=H(ACC)).json()["result"]   # повтор: проведённое — дубль
+        assert res2["auto_posted"] == 0 and len(res2["batches"]) == len(res2["days"])
+    with SessionLocal() as db:
+        assert db.query(FinanceTransaction).filter(FinanceTransaction.account_id == aid, FinanceTransaction.counterparty_inn == "7728168971").count() == nd
+        fd = db.query(User).filter(User.email == FD).one()
+        assert db.query(NotificationLog).filter(NotificationLog.user_id == fd.id, NotificationLog.text.like("%проведено автоматически 1, на проверку 1%")).count() >= 1

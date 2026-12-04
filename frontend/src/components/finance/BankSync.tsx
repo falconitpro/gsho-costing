@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { api } from "../../api";
 
-/** D-266: автоматическая загрузка выписки из банка по каждому счёту. Выписка попадает в предпросмотр — проводит человек.
+/** D-266: автоматическая загрузка выписки из банка по каждому счёту. D-268: режим «авто» — исправные строки проводятся сами,
+ *  спорные (нет контрагента в справочнике, договор не найден, ошибки) — в предпросмотр; режим «проверка» — всё в предпросмотр.
  *  Подключают ФД и ЗГД; «Обновить сейчас» — все, кто вносит банковский факт. */
-type Conn = { account_id: string; account_title: string; connected: boolean; id?: string; provider?: string; provider_title?: string; enabled?: boolean;
+type Conn = { account_id: string; account_title: string; connected: boolean; id?: string; provider?: string; provider_title?: string; enabled?: boolean; mode?: string;
   provider_ready?: boolean; provider_note?: string; authorized?: boolean; needs_oauth?: boolean; loaded_through?: string | null; last_sync_at?: string | null;
   last_ok_at?: string | null; last_error?: string; last_batch_id?: string | null };
 type Data = { items: Conn[]; providers: { code: string; title: string; ready: boolean; note: string }[]; can_manage: boolean; can_sync: boolean };
@@ -17,24 +18,30 @@ export default function BankSync({ onImport }: { onImport: (batchId: string) => 
   const load = () => api.get<Data>("/api/finance/bank-connections").then(setD).catch((e) => setMsg((e as Error).message));
   useEffect(() => { load(); }, []);
   if (!d) return null;
-  const set = (c: Conn, provider: string, enabled: boolean) => {
+  const set = (c: Conn, provider: string, enabled: boolean, mode = c.mode || "auto") => {
     setBusy(c.account_id);
-    api.put(`/api/finance/bank-connections/${c.account_id}`, { provider, enabled }).then(load).catch((e) => setMsg((e as Error).message)).finally(() => setBusy(""));
+    api.put(`/api/finance/bank-connections/${c.account_id}`, { provider, enabled, mode }).then(load).catch((e) => setMsg((e as Error).message)).finally(() => setBusy(""));
   };
   const sync = (c: Conn) => {
     setBusy(c.account_id);
-    api.post<Conn & { result: { batches: string[]; error: string } }>(`/api/finance/bank-connections/${c.account_id}/sync`)
-      .then((r) => { load(); if (r.result.error) setMsg(r.result.error); else if (r.result.batches.length) { setMsg("Выписка загружена — проверьте операции и проведите"); onImport(r.result.batches[r.result.batches.length - 1]); } else setMsg("Новых операций нет"); })
+    api.post<Conn & { result: { batches: string[]; error: string; auto_posted?: number } }>(`/api/finance/bank-connections/${c.account_id}/sync`)
+      .then((r) => {
+        load();
+        const auto = r.result.auto_posted ? `Проведено автоматически: ${r.result.auto_posted}. ` : "";
+        if (r.result.error) setMsg(r.result.error);
+        else if (r.result.batches.length) { setMsg(auto + "Остальные операции — на проверку: проверьте и проведите"); onImport(r.result.batches[r.result.batches.length - 1]); }
+        else setMsg(auto ? auto + "Спорных операций нет" : "Новых операций нет");
+      })
       .catch((e) => setMsg((e as Error).message)).finally(() => setBusy(""));
   };
   const authorize = (c: Conn) => api.get<{ url: string }>(`/api/finance/bank-connections/${c.account_id}/sber/authorize`).then((r) => { window.location.href = r.url; })
     .catch((e) => setMsg((e as Error).message));
   return (
     <div className="card bs-card">
-      <div className="section-head"><h2>Автозагрузка выписок</h2><span className="muted bs-note">выписка из банка приходит в предпросмотр раз в час в рабочее время и за вчера утром; проводит бухгалтер</span></div>
+      <div className="section-head"><h2>Автозагрузка выписок</h2><span className="muted bs-note">выписка из банка загружается раз в час в рабочее время и за вчера утром; в режиме «авто» исправные операции проводятся сами, спорные — на проверку бухгалтеру</span></div>
       {msg && <div className="alert info" role="status" onClick={() => setMsg("")}>{msg}</div>}
       <div className="pf-table-wrap"><table className="mp-plan bs-tbl">
-        <thead><tr><th>Счёт</th><th>Банк</th><th>Состояние</th><th>Последняя загрузка</th><th /></tr></thead>
+        <thead><tr><th>Счёт</th><th>Банк</th><th>Режим</th><th>Состояние</th><th>Последняя загрузка</th><th /></tr></thead>
         <tbody>{d.items.map((c) => (
           <tr key={c.account_id}>
             <td>{c.account_title}</td>
@@ -42,6 +49,10 @@ export default function BankSync({ onImport }: { onImport: (batchId: string) => 
               onChange={(e) => e.target.value ? set(c, e.target.value, !!c.enabled) : undefined}>
               <option value="">— не подключён —</option>{d.providers.map((p) => <option key={p.code} value={p.code}>{p.title}</option>)}</select>
               : c.provider_title || <span className="muted">не подключён</span>}</td>
+            <td>{!c.connected ? "—" : d.can_manage ? <select aria-label={`Режим для счёта ${c.account_title}`} value={c.mode || "auto"} disabled={busy === c.account_id}
+              onChange={(e) => set(c, c.provider || "", !!c.enabled, e.target.value)}>
+              <option value="auto">авто: спорные — на проверку</option><option value="preview">всё на проверку</option></select>
+              : c.mode === "auto" ? "авто: спорные — на проверку" : "всё на проверку"}</td>
             <td>{!c.connected ? <span className="muted">загрузка файлом</span> : <>
               {!c.provider_ready ? <span className="bs-bad">банк не настроен на сервере: {c.provider_note}</span>
                 : c.needs_oauth && !c.authorized ? <span className="bs-warn">нужен вход уполномоченного лица в банк</span>

@@ -1,7 +1,11 @@
 """D-266: автоматическая загрузка банковской выписки (этап 1 — каркас и адаптер Сбера).
 
 Конвейер тот же, что у файла: строки → дубли → контрагент по ИНН (D-262) → договор из назначения (D-263) → предпросмотр.
-Проводит человек (режим preview; автопроведение — отдельным решением владельца).
+Режимы (D-268, решение владельца 04.12):
+- auto (по умолчанию) — исправные строки проводятся сами: новая операция (не дубль, без ошибок), контрагент по ИНН найден
+  в справочнике (не в архиве, не на согласовании), ссылка на договор в назначении либо отсутствует, либо однозначно найдена
+  в реестре. Остальные строки («спорные») — в предпросмотр, проводит бухгалтер;
+- preview — всё в предпросмотр, проводит человек.
 
 Расписание (задание «bank statements sync», каждый цикл ≈ раз в час):
 - за вчера — один раз после 06:00 МСК, пока вчерашний день не загружен полностью (loaded_through);
@@ -222,8 +226,28 @@ def _system_user(db: Session, conn: BankConnection):
     return SimpleNamespace(id=conn.created_by)
 
 
+def clean_rows(db: Session, b: FinanceImportBatch) -> list[int]:
+    """D-268: номера «исправных» строк пакета — их можно провести без человека (см. режим auto в шапке модуля)."""
+    from . import contract_refs as crf
+    from . import counterparties as cps
+    idx = cps.index(db, (r.get("counterparty_inn") or "" for r in b.rows))
+    out = []
+    for r in b.rows:
+        if r.get("status") != "valid" or r.get("direction") not in ("in", "out") or not r.get("counterparty_inn"):
+            continue
+        m = cps.pick(idx.get(r["counterparty_inn"]), r["direction"])
+        if not m or m.get("archived") or m.get("pending"):
+            continue
+        if r.get("contract_ref") and (crf.match(db, r["counterparty_inn"], r["contract_ref"]) or {}).get("status") != "found":
+            continue
+        out.append(r["n"])
+    return out
+
+
 def load_day(db: Session, conn: BankConnection, day: date) -> Optional[FinanceImportBatch]:
-    """Выписка за день → предпросмотр. Открытый предпросмотр этого же дня заменяется; пакет без новых строк не сохраняется."""
+    """Выписка за день → (auto: исправные строки проведены отдельным пакетом) → предпросмотр остального.
+    Открытый предпросмотр этого же дня заменяется; пакет без новых строк не сохраняется. Пакет автопроведения — в conn.last_auto."""
+    conn.last_auto = None
     from . import imports as imp
     account = db.get(FinanceAccount, conn.account_id)
     if account is None or account.status != "active":
@@ -242,7 +266,19 @@ def load_day(db: Session, conn: BankConnection, day: date) -> Optional[FinanceIm
     sha = hashlib.sha256(json.dumps([{k: str(v) for k, v in r.items()} for r in raw], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     meta = {"format": PROVIDERS.get(conn.provider, conn.provider), "header_row": None, "columns": {}, "headers": [], "source": "bank_api",
             "connection_id": conn.id, "day": day.isoformat()}
-    b = imp.build_batch(db, _system_user(db, conn), account, f"Выписка {day:%d.%m.%Y} ({PROVIDERS.get(conn.provider, conn.provider)})", sha, raw, meta)
+    title = f"Выписка {day:%d.%m.%Y} ({PROVIDERS.get(conn.provider, conn.provider)})"
+    b = imp.build_batch(db, _system_user(db, conn), account, title, sha, raw, meta)
+    if conn.mode == "auto" and b.rows_valid:
+        ok = set(clean_rows(db, b))
+        if ok:
+            db.delete(b)
+            db.flush()
+            part = [r for r in raw if r["n"] in ok]
+            a = imp.build_batch(db, _system_user(db, conn), account, title + " — проведено автоматически", hashlib.sha256((sha + ":auto").encode()).hexdigest(),
+                                part, {**meta, "auto": True, "warnings": []})
+            imp.confirm(db, _system_user(db, conn), a, None, f"bank-auto:{conn.id}:{day.isoformat()}:{sha[:24]}")
+            conn.last_auto = a
+            b = imp.build_batch(db, _system_user(db, conn), account, title, sha, raw, meta)   # проведённые теперь — дубли
     if not b.rows_valid:
         db.delete(b)   # всё уже проведено или с ошибками — пакет не нужен
         db.flush()
@@ -250,14 +286,22 @@ def load_day(db: Session, conn: BankConnection, day: date) -> Optional[FinanceIm
     return b
 
 
-def _notify(db: Session, account: FinanceAccount, b: FinanceImportBatch, day: date) -> None:
+def _notify(db: Session, account: FinanceAccount, b: Optional[FinanceImportBatch], day: date, auto: Optional[FinanceImportBatch] = None) -> None:
     from ...models import User
     from ..deal_service import notify
+    posted = (auto.result or {}).get("created", 0) if auto is not None else 0
+    if b is None and not posted:
+        return
+    head = f"Выписка из банка за {day:%d.%m.%Y} по счёту «{account.title}»: "
+    if b is None:
+        text, link = head + f"проведено автоматически {posted}", "/finance?tab=liquidity&import=" + auto.id
+    else:
+        text = head + (f"проведено автоматически {posted}, на проверку {b.rows_valid} — проверьте и проведите" if posted
+                       else f"новых операций {b.rows_valid} — проверьте и проведите")
+        link = "/finance?tab=liquidity&import=" + b.id
     users = [u for u in db.scalars(select(User).where(User.is_active.is_(True))).all() if {"fd", "accountant"} & set(u.roles or [])]
     for u in users:
-        notify(db, None, u.id, "finance", None,
-               f"Выписка из банка за {day:%d.%m.%Y} по счёту «{account.title}»: новых операций {b.rows_valid} — проверьте и проведите",
-               link="/finance?tab=liquidity&import=" + b.id)
+        notify(db, None, u.id, "finance", None, text, link=link)
 
 
 def sync(db: Session, conn: BankConnection, now: Optional[datetime] = None, force_today: bool = False) -> dict:
@@ -271,15 +315,21 @@ def sync(db: Session, conn: BankConnection, now: Optional[datetime] = None, forc
     if force_today or time(8, 0) <= now.time() <= time(20, 0):
         days.append(today)
     conn.last_sync_at = datetime.now(timezone.utc)
-    made = []
+    made: list[FinanceImportBatch] = []
+    posted: list[FinanceImportBatch] = []
     try:
         account = db.get(FinanceAccount, conn.account_id)
         for day in days:
-            b = load_day(db, conn, day)
+            with db.begin_nested():   # сбой дня откатывает только его, сессия остаётся рабочей для других счетов
+                b = load_day(db, conn, day)
+            auto = getattr(conn, "last_auto", None)
+            if auto is not None:
+                posted.append(auto)
+                conn.last_batch_id = auto.id
             if b is not None:
                 made.append(b)
                 conn.last_batch_id = b.id
-                _notify(db, account, b, day)
+            _notify(db, account, b, day, auto)
             if day < today:
                 conn.loaded_through = day
         conn.last_ok_at, conn.last_error = datetime.now(timezone.utc), ""
@@ -288,7 +338,9 @@ def sync(db: Session, conn: BankConnection, now: Optional[datetime] = None, forc
     except Exception as e:   # noqa: BLE001 — один счёт не роняет остальные
         log.exception("bank sync %s failed", conn.id)
         conn.last_error = f"Сбой загрузки: {str(e)[:300]}"
-    return {"days": [d.isoformat() for d in days], "batches": [b.id for b in made], "error": conn.last_error}
+        made, posted = [b for b in made if b in db], [a for a in posted if a in db]
+    return {"days": [d.isoformat() for d in days], "batches": [b.id for b in made], "error": conn.last_error,
+            "auto_batches": [a.id for a in posted], "auto_posted": sum((a.result or {}).get("created", 0) for a in posted)}
 
 
 def run_all(db: Session) -> int:
