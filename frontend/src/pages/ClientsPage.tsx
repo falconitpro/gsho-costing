@@ -76,7 +76,7 @@ export default function ClientsPage({ me, embedded = false }: { me: Me; embedded
   const [err, setErr] = useState("");
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [filter, setFilter] = useState({ model: "", outcome: "", factory: "", from: "", to: "" });
-  const canCreate = me.roles.some((r) => ["manager", "cd", "gd", "admin"].includes(r.code));
+  const canCreate = me.roles.some((r) => ["manager", "cd", "gd", "fd", "admin"].includes(r.code));   // D-262: ФД заводит клиентов (решение 04.12)
   // реестр клиентов: в «Новом виде» — ключевые колонки, полный набор по кнопке «Все колонки»; при открытой карточке колонки и так сокращены
   const finCols = clients.some((c) => c.stats?.sum_won_rub != null);
   const [allC, colsEl0] = useAllColumns("gsho.clientsAllCols", ["последняя сделка или заявка", "менеджер", ...(finCols ? ["суммы"] : [])]);
