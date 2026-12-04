@@ -39,20 +39,21 @@ class ClientIn(BaseModel):
     registry: dict = Field(default_factory=dict)
 
 
-_REG_CACHE: dict[str, tuple[float, list]] = {}
+_REG_CACHE: dict[tuple, tuple[float, list]] = {}
 
 
 def cached_find(reg, inn: str) -> list:
     """Ответ реестра по ИНН — 10 минут в памяти процесса: повторное открытие формы и «Заполнить по ИНН» не ходят наружу заново."""
     import time
-    hit = _REG_CACHE.get(inn)
+    key = (type(reg), getattr(reg, "name", ""), inn)   # смена источника (DaData ↔ ФНС) не отдаёт чужой ответ
+    hit = _REG_CACHE.get(key)
     if hit and time.monotonic() - hit[0] < 600:
         return hit[1]
     found = reg.find_by_inn(inn)
     if found:
         if len(_REG_CACHE) > 2000:
             _REG_CACHE.clear()
-        _REG_CACHE[inn] = (time.monotonic(), found)
+        _REG_CACHE[key] = (time.monotonic(), found)
     return found
 
 
