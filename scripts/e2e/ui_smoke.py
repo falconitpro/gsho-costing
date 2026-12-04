@@ -22,7 +22,8 @@ ROLES = [("manager@example.com", "менеджер"), ("logist@example.com", "л
          ("cd@example.com", "КД"), ("fd@example.com", "ФД"), ("evgeniy@dobrov.pro", "ЗГД"), ("admin@example.com", "администратор"),
          ("observer@example.com", "наблюдатель"), ("lawyer@example.com", "юрист"),
          ("engineer@example.com", "инженер"), ("payroll@example.com", "бухгалтер по зарплате"), ("office@example.com", "офис-менеджер"),
-         ("purchasing.ui@example.com", "закупки"), ("intl.ui@example.com", "Китай")]
+         ("purchasing.ui@example.com", "закупки"), ("intl.ui@example.com", "Китай"),
+         ("warranty@example.com", "специалист по гарантии")]
 EXTRA_USERS = [("purchasing.ui@example.com", "Закупки (проверка интерфейса)", ["purchasing"]), ("intl.ui@example.com", "Китай (проверка интерфейса)", ["intl_cn"])]
 MGR, LOG, CD = "manager@example.com", "logist@example.com", "cd@example.com"
 

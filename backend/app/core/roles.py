@@ -30,6 +30,7 @@ class Role(str, Enum):
     ENGINEER = "engineer"          # инженер сервиса (D-180, D-181): свои наряды, машины и площадки по ним; сделок, цен и себестоимости не видит
     PAYROLL = "payroll"            # бухгалтер по заработной плате (D-205): блок «Персонал» — кадры, личные данные, оплата труда; сделок не видит
     INTL_CN = "intl_cn"            # руководитель международных проектов (Китай) (D-246): сделки, деньги и договоры китайского направления
+    WARRANTY = "warranty"          # специалист по гарантии (D-257): парк, гарантийные случаи, претензии и переписка с заводом; цен и себестоимости не видит
 
 
 ROLE_TITLES = {
@@ -47,6 +48,7 @@ ROLE_TITLES = {
     Role.ENGINEER: "Инженер сервиса",
     Role.PAYROLL: "Бухгалтер по заработной плате",
     Role.INTL_CN: "Руководитель международных проектов (Китай)",
+    Role.WARRANTY: "Специалист по гарантии",
 }
 
 NONE, READ, EDIT = 0, 1, 2
@@ -195,7 +197,7 @@ for _r in (Role.CD, Role.FD):
 # K и I (D-181): стартовая матрица по таблице, согласованной владельцем 26.11.2026
 _KI = {  # роль: (контакты, площадки, парк, сервис, справочники сервиса)
     Role.MANAGER: (EDIT, EDIT, EDIT, READ, READ),
-    Role.LOGISTICIAN: (READ, READ, READ, NONE, NONE),
+    Role.LOGISTICIAN: (READ, READ, EDIT, NONE, NONE),   # D-257: парк вносит и логист (решение владельца 04.12)
     Role.SERVICE_HEAD: (EDIT, EDIT, EDIT, EDIT, EDIT),
     Role.CD: (EDIT, EDIT, EDIT, READ, READ),
     Role.FD: (READ, READ, READ, READ, NONE),
@@ -204,14 +206,17 @@ _KI = {  # роль: (контакты, площадки, парк, сервис
     Role.OBSERVER: (NONE, READ, NONE, NONE, NONE),
     Role.PURCHASING: (READ, READ, READ, NONE, NONE),
     Role.LAWYER: (READ, READ, NONE, NONE, NONE),
-    Role.CLERK: (READ, NONE, NONE, NONE, NONE),
-    Role.ENGINEER: (READ, READ, READ, READ, READ),   # только по своим нарядам; закрывает свои наряды (решение 5)
+    Role.CLERK: (READ, READ, EDIT, NONE, NONE),   # D-257: парк вносит и офис-менеджер; площадки — чтобы выбрать при вводе
+    Role.ENGINEER: (READ, READ, EDIT, READ, READ),   # наряды — только свои (решение 5); парк вносит (D-257, 04.12)
+    Role.WARRANTY: (READ, READ, EDIT, READ, READ),   # D-257: специалист по гарантии — ведёт парк и гарантийные дела, наряды видит
 }
 for _r, _lv in _KI.items():
     for _g, _l in zip(("client_contacts", "client_sites", "client_fleet", "service_orders", "service_refs"), _lv):
         if _l:
             DEFAULT_MATRIX[_r][_g] = _l
 DEFAULT_MATRIX[Role.ENGINEER]["file_download"] = NONE   # файлы сделок инженеру не нужны: сделок он не видит
+# D-257: специалист по гарантии (предложение «Парк техники» v1, утверждено 04.12.2026): техника и документы поставки — да, деньги — нет
+DEFAULT_MATRIX[Role.WARRANTY].update({"tech_params": READ, "images": READ, "execution": READ, "legal_profiles": READ})
 
 PROTECTED = {Role.GD: {"access_admin", "security_admin"}, Role.ADMIN: {"access_admin"}}
 

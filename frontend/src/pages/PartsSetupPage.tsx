@@ -43,14 +43,15 @@ export default function SupplyPage({ me }: { me: Me }) {
   const has = (...r: string[]) => me.roles.some((x) => r.includes(x.code));
   const poReader = has("manager", "purchasing", "cd", "gd", "fd", "logistician", "admin");
   const fleetReader = has("manager", "service_head", "cd", "gd", "admin", "fd", "logistician", "purchasing");
-  const TABS: [T, string, boolean][] = [["po", "Заказы поставщикам", poReader], ["batches", "Партии", poReader], ["stock", "Склад", poReader], ["claims", "Гарантия", fleetReader], ["reports", "Отчёты", fleetReader]];
+  const claimsReader = fleetReader || has("warranty");   // D-257: специалист по гарантии — претензии заводу
+  const TABS: [T, string, boolean][] = [["po", "Заказы поставщикам", poReader], ["batches", "Партии", poReader], ["stock", "Склад", poReader], ["claims", "Гарантия", claimsReader], ["reports", "Отчёты", fleetReader]];
   const visible = TABS.filter((t) => t[2]);
   const asked = new URLSearchParams(loc.search).get("tab") as T;
   // «Новый вид»: /supply без ?tab= — обзор: ключевые счётчики и входы в подразделы; «прежний вид» — сразу первая вкладка
   const overview = !asked && visible.length > 0;
   const tab: T | undefined = overview ? undefined : visible.some(([k]) => k === asked) ? asked : visible[0]?.[0];
   const ov = useFetched({ po: poReader ? "/api/parts/po?open_only=true" : null, batches: poReader ? "/api/parts/batches" : null, recv: poReader ? "/api/parts/stock/receivable" : null,
-    dev: poReader ? "/api/parts/stock/deviations?open_only=true" : null, claims: fleetReader ? "/api/parts/claims?open_only=true" : null }, overview);
+    dev: poReader ? "/api/parts/stock/deviations?open_only=true" : null, claims: claimsReader ? "/api/parts/claims?open_only=true" : null }, overview);
   const n = (k: string) => (Array.isArray(ov[k]) ? (ov[k] as unknown[]).length : null);
   const HINTS: Record<T, string> = { po: "заказы поставщикам, кандидаты в заказ, документы", batches: "партии поставки, состав, расходы", stock: "приёмка, остатки, движения, инвентаризации, пополнение",
     claims: "гарантийные случаи и претензии поставщикам", reports: "отчёты по закупкам, складу и парку машин" };

@@ -2406,6 +2406,25 @@ class ClientMachine(TimestampMixin, Base):
     site_id: Mapped[Optional[str]] = mapped_column(ForeignKey("client_sites.id", ondelete="SET NULL"), index=True)   # D-182
     origin: Mapped[str] = mapped_column(String(24), default="unknown")   # berghaus | third_party | rental | other | unknown
     warranty_until: Mapped[Optional[date]] = mapped_column(Date)
+    # D-257: паспорт машины — поставка и два гарантийных срока (клиенту; от завода — по умолчанию такой же)
+    delivered_on: Mapped[Optional[date]] = mapped_column(Date)
+    warranty_basis: Mapped[str] = mapped_column(String(16), default="delivery", server_default="delivery")   # delivery | commissioning
+    warranty_months: Mapped[Optional[int]] = mapped_column(Integer, default=12)
+    warranty_hours: Mapped[Optional[float]] = mapped_column(Float)
+    fw_same: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    fw_basis: Mapped[str] = mapped_column(String(16), default="delivery", server_default="delivery")
+    fw_months: Mapped[Optional[int]] = mapped_column(Integer, default=12)
+    fw_hours: Mapped[Optional[float]] = mapped_column(Float)
+    fw_until: Mapped[Optional[date]] = mapped_column(Date)
+    factory_id: Mapped[Optional[str]] = mapped_column(ForeignKey("factories.id"))
+    responsible_id: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))   # ответственный за координацию по машине
+    op_status: Mapped[str] = mapped_column(String(16), default="unknown", server_default="unknown")
+    warranty_confirmed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")   # условия сверены с договором
+    warranty_confirmed_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    warranty_confirmed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    warranty_doc: Mapped[str] = mapped_column(String(300), default="", server_default="")   # основание: договор, пункт
+    data_source: Mapped[str] = mapped_column(String(16), default="manual", server_default="manual")
+    year_made: Mapped[Optional[int]] = mapped_column(Integer)
 
 
 class MachineParty(TimestampMixin, Base):
@@ -2570,6 +2589,26 @@ class MachineDocument(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     uploaded_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class MachineEvent(Base):
+    """D-257: событие в ленте машины (только дописывается; ошибочную запись отменяют с причиной, она остаётся видна)."""
+    __tablename__ = "machine_events"
+    __table_args__ = (Index("ix_machine_events_machine_on", "machine_id", "on"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    machine_id: Mapped[str] = mapped_column(ForeignKey("client_machines.id", ondelete="CASCADE"))
+    on: Mapped[date] = mapped_column("on", Date)
+    kind: Mapped[str] = mapped_column(String(24))
+    title: Mapped[str] = mapped_column(String(300), default="")
+    text: Mapped[str] = mapped_column(Text, default="")
+    party: Mapped[str] = mapped_column(String(16), default="")   # переписка: client | factory | internal
+    hours: Mapped[Optional[float]] = mapped_column(Float)
+    files: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    author_id: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    voided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    voided_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    void_reason: Mapped[str] = mapped_column(Text, default="")
 
 
 class AcceptanceUnit(TimestampMixin, Base):

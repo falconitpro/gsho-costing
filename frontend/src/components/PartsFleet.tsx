@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, fmtDate } from "../api";
-import type { Me } from "../types";
+import { can, type Me } from "../types";
 import MachineArt, { machineKind } from "./MachineArt";
 import { DOC_KINDS, LANGS } from "./PositionExtras";
 import { askConfirm } from "./Dialogs";
@@ -31,7 +31,7 @@ type Party = { id: string; client_id: string; client_name: string; role: string;
 const PARTY_ROLES: [string, string][] = [["owner", "Собственник"], ["lessor", "Лизингодатель"], ["operator", "Эксплуатант"], ["other", "Другое"]];
 
 export default function PartsFleet({ me, fixedClient }: { me: Me; fixedClient?: string }) {
-  const edit = me.roles.some((r) => ["manager", "service_head", "cd", "gd", "admin"].includes(r.code));
+  const edit = can(me, "client_fleet", 2);   // D-257: по группе доступа (вносят также инженер, офис-менеджер, логист)
   const [list, setList] = useState<Machine[]>([]);
   const [rem, setRem] = useState<Reminder[]>([]);
   const [clients, setClients] = useState<Ref[]>([]);
@@ -219,7 +219,7 @@ type MDoc = { id?: string; name: string; kind: string; kind_title: string; title
 type MDocs = { machine_documents: MDoc[]; documents: MDoc[]; media: MDoc[]; model_documents: MDoc[]; has_parts_catalog: boolean };
 /** Документы машины (D-242): свои документы по заводскому номеру (каталог запчастей, паспорт…), из приёмки и документы модели,
  *  подходящие этому номеру. */
-function MachineDocs({ id, serial, edit }: { id: string; serial: string; edit: boolean }) {
+export function MachineDocs({ id, serial, edit }: { id: string; serial: string; edit: boolean }) {
   const [d, setD] = useState<MDocs | null>(null);
   const [err, setErr] = useState("");
   const [f, setF] = useState({ kind: "parts_catalog", language: "ru", version: "", title: "" });

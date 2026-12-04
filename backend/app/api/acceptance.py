@@ -240,7 +240,7 @@ def _to_park(db: Session, u: AcceptanceUnit, pos: Position, user: CurrentUser) -
         ClientMachine.deal_id == deal.id, ClientMachine.position_id == pos.id, ClientMachine.unit_no == u.unit_no)).first()
     if m is None:
         f = db.get(Factory, pos.factory_id)
-        m = ClientMachine(client_id=deal.client_id, deal_id=deal.id, position_id=pos.id, unit_no=u.unit_no, equipment_model_id=pos.equipment_model_id,
+        m = ClientMachine(client_id=deal.client_id, deal_id=deal.id, position_id=pos.id, unit_no=u.unit_no, data_source="deal", equipment_model_id=pos.equipment_model_id,
                           manufacturer=pos.trademark or ((f.short_name or f.name) if f else ""), model=pos.model, created_by=user.id, origin="berghaus")
         db.add(m)
     m.serial = u.serial

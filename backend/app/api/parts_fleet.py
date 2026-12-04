@@ -31,7 +31,8 @@ router = APIRouter(prefix="/api/parts/fleet", tags=["parts-fleet"])
 
 
 def _engineer_only(user: CurrentUser) -> bool:
-    return bool(user.roles) and all(r == Role.ENGINEER for r in user.roles)
+    """D-257: решение владельца 04.12.2026 — парк вносят и инженеры, ограничение «только по своим нарядам» для парка снято."""
+    return False
 
 
 def _reader(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
@@ -42,7 +43,7 @@ def _reader(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
 
 def _editor(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
     if not user.can("client_fleet", EDIT) or _engineer_only(user):
-        raise HTTPException(403, "Парк машин ведут менеджеры, сервис, КД и ЗГД")
+        raise HTTPException(403, "Парк машин ведут сервис, инженеры, менеджеры, КД, ЗГД, офис-менеджер и логист")
     return user
 
 
@@ -99,6 +100,22 @@ def _payload(db: Session, m: ClientMachine, full: bool = False) -> dict:
     site_obj = db.get(ClientSite, m.site_id) if m.site_id else None   # D-182: площадка из справочника, иначе — прежний текст
     d["site_name"] = site_obj.name if site_obj else m.site
     d["origin_title"] = ORIGINS.get(m.origin or "unknown", "")
+    from ..services import fleet_passport as fpp   # D-257: гарантии и «светофор»
+    today = msk_today()
+    d["warranty"] = fpp.warranties(m, d["forecast"]["hours_now"], today)
+    d["open_cases"] = fpp.open_cases(db, m.id)
+    d["light"] = fpp.light(d["warranty"], d["forecast"], d["open_cases"], today)
+    if m.factory_id:
+        f = db.get(Factory, m.factory_id)
+        d["factory_name"] = (f.short_name or f.name) if f else ""
+    resp = db.get(User, m.responsible_id) if m.responsible_id else None
+    d["responsible_name"] = resp.display_name if resp else ""
+    d["op_status_title"] = fpp.OP_STATUSES.get(m.op_status or "unknown", "")
+    d["data_source_title"] = fpp.DATA_SOURCES.get(m.data_source or "manual", "")
+    from ..models import MachineEvent
+    has_hist = db.scalar(select(MachineEvent.id).where(MachineEvent.machine_id == m.id, MachineEvent.voided_at.is_(None)).limit(1)) is not None \
+        or db.scalar(select(MachineDocument.id).where(MachineDocument.machine_id == m.id, MachineDocument.active.is_(True)).limit(1)) is not None
+    d["completeness"] = fpp.completeness(m, d["forecast"]["last_reading"] is not None, has_hist)
     if full:
         d["parties"] = _parties_payload(db, m)
         d["readings"] = [serialize(h) for h in db.scalars(select(MachineHours).where(MachineHours.machine_id == m.id).order_by(MachineHours.on.desc())).all()]
@@ -166,9 +183,38 @@ class MachineIn(BaseModel):
     site_id: Optional[str] = None         # D-182: площадка клиента из справочника
     origin: str = Field(default="unknown", pattern="^(berghaus|third_party|rental|other|unknown)$")
     warranty_until: Optional[date] = None
+    # D-257: поставка и две гарантии (клиенту и от завода)
+    delivered_on: Optional[date] = None
+    warranty_basis: str = Field(default="delivery", pattern="^(delivery|commissioning)$")
+    warranty_months: Optional[int] = Field(default=12, ge=0, le=240)
+    warranty_hours: Optional[float] = Field(default=None, ge=0)
+    fw_same: bool = True
+    fw_basis: str = Field(default="delivery", pattern="^(delivery|commissioning)$")
+    fw_months: Optional[int] = Field(default=12, ge=0, le=240)
+    fw_hours: Optional[float] = Field(default=None, ge=0)
+    fw_until: Optional[date] = None
+    factory_id: Optional[str] = None
+    responsible_id: Optional[str] = None
+    op_status: str = Field(default="unknown", pattern="^(working|idle|repair|reserve|decommissioned|unknown)$")
+    data_source: str = Field(default="manual", pattern="^(contract|shipping|act|deal|client|manual|import)$")
+    year_made: Optional[int] = Field(default=None, ge=1950, le=2100)
+    warranty_doc: str = Field(default="", max_length=300)
+
+
+WARRANTY_FIELDS = ("delivered_on", "warranty_basis", "warranty_months", "warranty_hours", "fw_same", "fw_basis", "fw_months", "fw_hours", "fw_until", "factory_id",
+                   "responsible_id", "op_status", "data_source", "year_made", "warranty_doc")
+# изменение условий гарантии снимает отметку «сверено с договором» — сверять нужно заново (утверждено 04.12)
+WARRANTY_TERMS = ("delivered_on", "commissioned_on", "warranty_basis", "warranty_months", "warranty_hours", "warranty_until", "fw_same", "fw_basis", "fw_months", "fw_hours", "fw_until")
 
 
 def _apply(db: Session, m: ClientMachine, body: MachineIn) -> None:
+    before_terms = tuple(getattr(m, k, None) for k in WARRANTY_TERMS)
+    _apply_fields(db, m, body)
+    if m.warranty_confirmed and tuple(getattr(m, k, None) for k in WARRANTY_TERMS) != before_terms:
+        m.warranty_confirmed, m.warranty_confirmed_by, m.warranty_confirmed_at = False, None, None
+
+
+def _apply_fields(db: Session, m: ClientMachine, body: MachineIn) -> None:
     if db.get(Client, body.client_id) is None:
         raise HTTPException(422, "Выберите клиента")
     if m.id and m.client_id and m.client_id != body.client_id:
@@ -210,6 +256,15 @@ def _apply(db: Session, m: ClientMachine, body: MachineIn) -> None:
         m.origin = body.origin
     if "warranty_until" in sent:
         m.warranty_until = body.warranty_until
+    for k in WARRANTY_FIELDS:   # D-257: прежние экраны этих полей не передают — значения не затираются
+        if k in sent:
+            if k == "factory_id" and body.factory_id and db.get(Factory, body.factory_id) is None:
+                raise HTTPException(422, "Завод не найден")
+            if k == "responsible_id" and body.responsible_id:
+                u = db.get(User, body.responsible_id)
+                if u is None or not u.is_active:
+                    raise HTTPException(422, "Ответственный не найден или отключён")
+            setattr(m, k, getattr(body, k))
 
 
 @router.post("/machines", status_code=201)
@@ -394,7 +449,7 @@ def sync_from_deals(db: Session, deal_id: Optional[str] = None, user_id: Optiona
             for unit in range(1, int(pos.qty or 1) + 1):
                 if unit in have:
                     continue
-                nm = ClientMachine(client_id=deal.client_id, deal_id=deal.id, position_id=pos.id, unit_no=unit, origin="berghaus", equipment_model_id=pos.equipment_model_id,
+                nm = ClientMachine(client_id=deal.client_id, deal_id=deal.id, position_id=pos.id, unit_no=unit, origin="berghaus", data_source="deal", equipment_model_id=pos.equipment_model_id,
                                    manufacturer=(f.short_name or f.name) if f else "", model=pos.model, commissioned_on=deal.execution_closed_at,
                                    created_by=user_id, comment="из сделки ГШО — укажите серийный номер")
                 db.add(nm)
