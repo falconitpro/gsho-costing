@@ -254,10 +254,10 @@ function Undated({ stamp }: { stamp: number }) {
 
 function MiniTable({ rows, empty }: { rows: Obligation[]; empty: string }) {
   if (!rows.length) return <div className="muted">{empty}</div>;
-  return <table style={{ fontSize: 13 }}><thead><tr><th>Срок</th><th>Документ</th><th>Контрагент</th><th className="num">Остаток</th></tr></thead>
+  return <div className="fin-mini"><table style={{ fontSize: 13 }}><thead><tr><th>Срок</th><th>Документ</th><th>Контрагент</th><th className="num">Остаток</th></tr></thead>
     <tbody>{rows.map((o) => <tr key={o.id}><td style={{ whiteSpace: "nowrap" }}>{fmtDate(o.legal_due_on || o.forecast_on)}{!o.legal_due_on && <div className="muted" style={{ fontSize: 11 }}>ожидаемая</div>}</td>
       <td>{o.contract ? o.contract.number : o.source.type_title}{o.deal && <div className="muted" style={{ fontSize: 11 }}>{o.deal.number}</div>}</td>
-      <td>{dir(o.direction)} {o.counterparty.name}</td><td className="num"><b>{fmtMoney(o.remaining, o.currency)}</b></td></tr>)}</tbody></table>;
+      <td>{dir(o.direction)} {o.counterparty.name}</td><td className="num"><b>{fmtMoney(o.remaining, o.currency)}</b></td></tr>)}</tbody></table></div>;
 }
 
 // ------------------------------------------------------------------ Платёжный календарь
