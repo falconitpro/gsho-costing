@@ -192,9 +192,6 @@ def model_patch(model_id: str, body: ModelPatch, db: Session = Depends(get_db), 
         data["model"] = data["model"].strip()
         if not data["model"]:
             raise HTTPException(422, "Укажите наименование модели")
-        if data["model"] != m.model and db.scalar(select(EquipmentModel).where(EquipmentModel.factory_id == m.factory_id, EquipmentModel.model == data["model"],
-                                                                               EquipmentModel.id != m.id)):
-            raise HTTPException(409, "У этого завода уже есть модель с таким наименованием — объедините дубли")
     if "machine_type_id" in data:
         mt = db.get(MachineType, data["machine_type_id"])
         if mt:
@@ -207,6 +204,12 @@ def model_patch(model_id: str, body: ModelPatch, db: Session = Depends(get_db), 
             db.add(mt)
             db.flush()
         data["machine_type"], data["machine_type_id"] = name, mt.id
+    if "model" in data or "machine_type" in data:   # D-269: одна машина = завод + наименование + модель
+        from ..services.catalog_service import norm_name
+        new_model, new_type = data.get("model", m.model), data.get("machine_type", m.machine_type)
+        if any(norm_name(x.machine_type) == norm_name(new_type) for x in db.scalars(
+                select(EquipmentModel).where(EquipmentModel.factory_id == m.factory_id, EquipmentModel.model == new_model, EquipmentModel.id != m.id)).all()):
+            raise HTTPException(409, "У этого завода уже есть машина с таким наименованием и моделью — объедините дубли")
     if "maintenance_regulations" in data:
         data["maintenance_regulations"] = [r for r in data["maintenance_regulations"] if str(r.get("name") or "").strip() and float(r.get("interval_hours") or 0) > 0]
     if "acceptance_checklist" in data:

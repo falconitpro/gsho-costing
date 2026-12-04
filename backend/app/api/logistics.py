@@ -266,7 +266,8 @@ def update_position_logistics(deal_id: str, pos_id: str, body: PositionLogistics
         from ..models import EquipmentModel
         import re as _re2
         code_ = _re2.sub(r"\D", "", body.hs_code)
-        m = db.scalar(select(EquipmentModel).where(EquipmentModel.factory_id == pos.factory_id, EquipmentModel.model == pos.model))
+        from ..services.catalog_service import find_model
+        m = find_model(db, pos.factory_id, pos.model, pos.machine_type)
         if m is not None and len(code_) == 10:
             m.default_hs_code = code_
             m.hs_info = {"code": code_, "description": body.hs_description.strip() or (ref_row.description if ref else ""),

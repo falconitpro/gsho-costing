@@ -45,13 +45,12 @@ def test_acceptance_flow():
             {"assembly": "Двигатель", "article": "F-1", "name": "Фильтр масляный", "qty": 2, "unit": "шт", "price": 15, "currency": "usd", "kind": "supply", "lead_days": 30},
             {"assembly": "Гидравлика", "article": "H-1", "name": "Фильтр гидравлический", "qty": 1, "interval_hours": 500, "kind": "to"}, {"name": ""}]}))
         assert len(z["items"]) == 2 and z["items"][0]["currency"] == "USD"
-        # документы модели — из сделки, хранятся у модели
+        # D-269: документы из сделки — документы машины этой позиции, не модели (в каталог не попадают)
         doc = _ok(c.post(f"/api/deals/{d['id']}/positions/{p['id']}/documents", headers=H(MGR), files={"file": ("manual.pdf", b"%PDF-1.4 test")},
                          data={"kind": "manual", "language": "ru", "version": "v1"}), 201)
         assert doc["kind_title"].startswith("Руководство") and doc["version"] == "v1"
         docs = _ok(c.get(f"/api/deals/{d['id']}/positions/{p['id']}/documents", headers=H(CD)))
-        assert docs["model_id"] and [x["id"] for x in docs["documents"]] == [doc["id"]]
-        assert _ok(c.get(f"/api/catalog/models/{docs['model_id']}/documents", headers=H(CD)))[0]["file_name"] == "manual.pdf"
+        assert [x["id"] for x in docs["documents"]] == [doc["id"]] and doc["position_id"] == p["id"] and doc["model_id"] is None
         assert c.get(doc["url"], headers=H(LOG)).content == b"%PDF-1.4 test"
         # приёмка: карточки на каждую машину
         assert c.post(f"/api/deals/{d['id']}/acceptance/init", headers=H(LOG)).status_code == 403
@@ -60,7 +59,7 @@ def test_acceptance_flow():
         u1, u2 = a["units"]
         items = {(x["group"], x["item"]) for x in u1["checklist"]}
         assert ("Комплектность: ЗИП в комплекте поставки", "F-1 Фильтр масляный") in items and not any("H-1" in i for _, i in items)
-        assert any(g == "Документация" and "каталоге" in i for g, i in items)
+        assert any(g == "Документация" and "сделке" in i for g, i in items)
         assert _ok(c.post(f"/api/deals/{d['id']}/acceptance/init", headers=H(MGR)))["created"] == 0
         r = c.post(f"/api/deals/{d['id']}/acceptance/{u1['id']}/decision", headers=H(MGR), json={"decision": "accepted"})
         assert r.status_code == 422 and "заводской номер" in r.text
@@ -126,7 +125,7 @@ def test_acceptance_flow():
         db = SessionLocal()
         assert position_accepted(db, p["id"]) is True
         db.close()
-        # документы машины при приёмке → карточка машины в парке; руководство — общим документом модели
+        # документы машины при приёмке → карточка машины в парке; D-269: «общим для модели» больше не становятся
         _ok(c.post(f"/api/deals/{d['id']}/acceptance/{u1['id']}/files", headers=H(MGR), files={"file": ("passport.pdf", b"%PDF passport")},
                    data={"kind": "passport", "title": "Паспорт машины"}), 201)
         _ok(c.post(f"/api/deals/{d['id']}/acceptance/{u1['id']}/files", headers=H(MGR), files={"file": ("ru-manual.pdf", b"%PDF manual")},
@@ -136,6 +135,6 @@ def test_acceptance_flow():
         assert ph["files"][-1]["item_id"] == u1["checklist"][0]["id"]
         md = _ok(c.get(f"/api/parts/fleet/machines/{x['machine_id']}/documents", headers=H(MGR)))
         assert {"passport", "manual"} <= {z["kind"] for z in md["documents"]} and any(z["name"] == "leak.jpg" for z in md["media"])
-        assert any(z["name"] == "ru-manual.pdf" for z in md["model_documents"])
+        assert not any(z["name"] == "ru-manual.pdf" for z in md["model_documents"]) and any(z["name"] == "ru-manual.pdf" for z in md["documents"])
         pas = next(z for z in md["documents"] if z["kind"] == "passport")
         assert c.get(pas["url"], headers=H(MGR)).content == b"%PDF passport"

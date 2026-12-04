@@ -329,8 +329,8 @@ def sync_position(db: Session, pos: Position) -> dict:
         pos.logistics_params = lp
     if "machine_type" in changed:   # исправленный тип машины — и в модель каталога, созданную автоматически при импорте RFQ
         from ..models import EquipmentModel
-        from .catalog_service import sync_model_from_position
-        cat = db.scalar(select(EquipmentModel).where(EquipmentModel.factory_id == pos.factory_id, EquipmentModel.model == pos.model))
+        from .catalog_service import position_catalog_model, sync_model_from_position
+        cat = position_catalog_model(db, pos, linked=True)
         if cat is not None:
             sync_model_from_position(db, cat, pos, None)
     return changed

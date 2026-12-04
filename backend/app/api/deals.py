@@ -436,7 +436,7 @@ def add_position(deal_id: str, body: PositionIn, db: Session = Depends(get_db), 
         data["production_term"] = {"value": data["production_days"], "unit": "calendar_days"}
     term_src = "manager"
     from ..services.catalog_service import resolve_trademark
-    data["trademark"] = resolve_trademark(db, body.factory_id, body.model, body.trademark)
+    data["trademark"] = resolve_trademark(db, body.factory_id, body.model, body.trademark, machine_type=getattr(body, "machine_type", "") or "")
     if body.execution_id and not body.unit_price:   # из каталога без цены — последняя цена и срок завода по модели
         h = db.scalars(select(FactoryPriceHistory).where(FactoryPriceHistory.factory_id == body.factory_id, FactoryPriceHistory.model == body.model)
                        .order_by(FactoryPriceHistory.on.desc())).first()
@@ -528,7 +528,7 @@ def update_position(deal_id: str, pos_id: str, body: dict, db: Session = Depends
         raise HTTPException(422, {"message": "Заполните обязательные поля: " + ", ".join(miss), "missing": miss})
     if "trademark" in body or "factory_id" in body:   # смена завода — марка по сопоставлению, если не указана явно
         from ..services.catalog_service import resolve_trademark
-        pos.trademark = resolve_trademark(db, pos.factory_id, pos.model, body.get("trademark") or "")
+        pos.trademark = resolve_trademark(db, pos.factory_id, pos.model, body.get("trademark") or "", machine_type=pos.machine_type or "")
     if "factory_payments" in body:
         pos.factory_payments_offer = body["factory_payments"] or []
         if user.can("payment_terms", 2):
@@ -566,8 +566,8 @@ def update_position(deal_id: str, pos_id: str, body: dict, db: Session = Depends
         _init(db, pos, user.id)
         apply_custom_rows(db, pos, body.get("custom_rows") or [], body.get("row_order") or [], user.id)
     if {"machine_type", "trademark"} & set(body) or "form_rows" in body:   # исправленные тип / марка — в модель каталога, созданную импортом
-        from ..services.catalog_service import sync_model_from_position
-        cat = db.scalar(select(EquipmentModel).where(EquipmentModel.factory_id == pos.factory_id, EquipmentModel.model == pos.model))
+        from ..services.catalog_service import position_catalog_model, sync_model_from_position
+        cat = position_catalog_model(db, pos, linked=True)
         if cat is not None:
             sync_model_from_position(db, cat, pos, user.id)
     if "unit_price" in body and pos.factory_id and pos.unit_price:
@@ -755,11 +755,15 @@ async def rfq_import(deal_id: str, file: UploadFile = File(...), price_comment: 
     if deal.service_flag and not deal.target_hours and parsed.zip_target_hours:
         deal.target_hours = parsed.zip_target_hours
     # каталог оборудования: новая модель или различия с каталогом
-    cat = db.scalar(select(EquipmentModel).where(EquipmentModel.factory_id == factory.id, EquipmentModel.model == pos.model)) if factory and pos.model else None
+    from ..services.catalog_service import find_model, norm_name
+    cat = find_model(db, factory.id, pos.model, pos.machine_type) if factory and pos.model else None   # D-269: и по наименованию машины
     catalog_diff = {}
-    if cat is None and factory and pos.model:
-        db.add(EquipmentModel(factory_id=factory.id, machine_type=pos.machine_type, model=pos.model, trademark=pos.trademark, tech_params=parsed.tech_params,
-                              logistics_params=parsed.logistics_params))
+    if cat is None and factory and pos.model and norm_name(pos.machine_type):
+        cat_new = EquipmentModel(factory_id=factory.id, machine_type=pos.machine_type.strip(), model=pos.model, trademark=pos.trademark, tech_params=parsed.tech_params,
+                                 logistics_params=parsed.logistics_params)
+        db.add(cat_new)
+        db.flush()
+        pos.equipment_model_id = cat_new.id
     elif cat is not None:
         for code, f in {**parsed.tech_params, **parsed.logistics_params}.items():
             old = (cat.tech_params.get(code) or cat.logistics_params.get(code) or {}).get("value")
@@ -785,9 +789,10 @@ def catalog_update(deal_id: str, pos_id: str, codes: list[str], db: Session = De
     """Менеджер выбрал: обновить каталог значениями из RFQ по указанным кодам (иначе значения остаются только в сделке)."""
     deal = get_deal_or_404(db, deal_id, user)
     pos = db.get(Position, pos_id)
-    cat = db.scalar(select(EquipmentModel).where(EquipmentModel.factory_id == pos.factory_id, EquipmentModel.model == pos.model))
+    from ..services.catalog_service import find_model
+    cat = find_model(db, pos.factory_id, pos.model, pos.machine_type) if pos else None
     if cat is None:
-        raise HTTPException(404)
+        raise HTTPException(404, "В каталоге нет машины с таким наименованием, заводом и моделью")
     tp, lp = dict(cat.tech_params), dict(cat.logistics_params)
     for code in codes:
         if code in pos.logistics_params:

@@ -73,7 +73,7 @@ def duplicate_deal(db: Session, deal: Deal, user_id: str, offer_id: Optional[str
                                        "comment": "ответ завода при копировании", "fixed": False}
             if offer.factory_id != p.factory_id:
                 from .catalog_service import resolve_trademark
-                np_.trademark = resolve_trademark(db, offer.factory_id, np_.model)
+                np_.trademark = resolve_trademark(db, offer.factory_id, np_.model, machine_type=np_.machine_type or "")
             np_.factory_payments_offer = offer.factory_payments or []
             np_.offer_id = offer.id
             np_.price_reference = {}
@@ -205,7 +205,7 @@ def select_offers(db: Session, deal: Deal, offer_ids: list[str], user_id: str, c
     if pos is not None:
         if first.factory_id != pos.factory_id:
             from .catalog_service import resolve_trademark
-            pos.trademark = resolve_trademark(db, first.factory_id, first.model or pos.model)
+            pos.trademark = resolve_trademark(db, first.factory_id, first.model or pos.model, machine_type=pos.machine_type or "")
         pos.factory_id, pos.model = first.factory_id, first.model or pos.model
         if first.unit_price:
             pos.unit_price, pos.currency, pos.basis = first.unit_price, first.currency, first.basis
@@ -259,7 +259,8 @@ def kp_model_name(p: Position, db: Optional[Session]) -> str:
     ex = db.get(EquipmentExecution, p.execution_id) if p.execution_id else None
     if ex and ex.brand_name:
         return ex.brand_name
-    m = db.scalar(select(EquipmentModel).where(EquipmentModel.factory_id == p.factory_id, EquipmentModel.model == p.model))
+    from .catalog_service import find_model
+    m = find_model(db, p.factory_id, p.model, p.machine_type)
     return (m.brand_name if m else "") or ""
 
 

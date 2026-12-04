@@ -47,7 +47,8 @@ def defaults(deal_id: str, pos_id: str, db: Session = Depends(get_db), user: Cur
     if pos is None or pos.deal_id != deal.id:
         raise HTTPException(404)
     s = settings_service.get_all(db)
-    cat = db.scalar(select(EquipmentModel).where(EquipmentModel.factory_id == pos.factory_id, EquipmentModel.model == pos.model))
+    from ..services.catalog_service import find_model
+    cat = find_model(db, pos.factory_id, pos.model, pos.machine_type)
     return {
         "machine_type": pos.machine_type, "model": pos.model, "qty": pos.qty, "target_hours": deal.target_hours or 10000,
         "hours_per_month": (cat.default_hours_per_month if cat and cat.default_hours_per_month else None)
@@ -97,7 +98,8 @@ def calc(deal_id: str, pos_id: str, body: ServiceCalcIn, db: Session = Depends(g
     pos.service_calc = {**(pos.service_calc or {}), "input": inp.model_dump(mode="json"), "result": res.model_dump(mode="json"),
                         "show_in_kp": body.show_in_kp}
     if body.save_regulations_to_catalog:
-        cat = db.scalar(select(EquipmentModel).where(EquipmentModel.factory_id == pos.factory_id, EquipmentModel.model == pos.model))
+        from ..services.catalog_service import find_model
+        cat = find_model(db, pos.factory_id, pos.model, pos.machine_type)
         if cat:
             cat.maintenance_regulations = [r.model_dump() for r in body.regulations]
             cat.default_hours_per_month = inp.hours_per_month

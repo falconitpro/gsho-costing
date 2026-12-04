@@ -329,11 +329,13 @@ def machine_documents(mid: str, db: Session = Depends(get_db), user: CurrentUser
                     "version": d.version, "serial": d.serial, "at": d.uploaded_at.isoformat() if d.uploaded_at else None, "by": names.get(d.uploaded_by, ""),
                     "comment": d.comment, "url": f"/api/parts/fleet/machines/{m.id}/own-documents/{d.id}"})
     model_docs = []
-    if m.equipment_model_id:
-        for d in db.scalars(select(ModelDocument).where(ModelDocument.model_id == m.equipment_model_id, ModelDocument.active.is_(True))).all():
+    if m.deal_id and m.position_id and m.serial:
+        # D-269: документы модели на машины не распространяются. Из сделки машины — только документы её позиции,
+        # где диапазон заводских номеров явно включает номер этой машины.
+        for d in db.scalars(select(ModelDocument).where(ModelDocument.position_id == m.position_id, ModelDocument.active.is_(True))).all():
             fit = serial_in_range(m.serial, d.serial_from, d.serial_to)
-            if fit is False:
-                continue   # D-242: документ модели для других заводских номеров — этой машине не показывается
+            if fit is not True or not (d.serial_from or d.serial_to):
+                continue
             model_docs.append({"name": d.file_name, "kind": d.kind, "kind_title": acs.DOC_KINDS.get(d.kind, d.kind), "title": d.title, "language": d.language,
                                "version": d.version, "at": d.uploaded_at.isoformat() if d.uploaded_at else None, "url": f"/api/catalog/documents/{d.id}",
                                "serial_from": d.serial_from, "serial_to": d.serial_to, "check_serial": fit is None})

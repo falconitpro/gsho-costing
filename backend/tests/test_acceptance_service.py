@@ -17,7 +17,7 @@ def test_checklist():
     assert ("Соответствие техническим характеристикам", "Цвет", "жёлтый") in items
     assert not any(i[1].startswith("Без требований") or i[1].startswith("Пожаротушение") for i in items)
     assert ("Комплектность: ЗИП в комплекте поставки", "Фильтр", "2 шт") in items and not any("Масло" in i[1] for i in items)
-    assert any(i[0] == "Документация" and "Руководство" in i[1] and "каталоге" in i[1] for i in items)
+    assert any(i[0] == "Документация" and "Руководство" in i[1] and "сделке" in i[1] for i in items)
     own = build_checklist(model_items=[{"group": "Кузов", "item": "Футеровка"}, {"item": "Прочее"}])
     assert [(x["group"], x["item"]) for x in own] == [("Кузов", "Футеровка"), ("Проверки", "Прочее")]
 
