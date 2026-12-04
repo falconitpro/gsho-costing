@@ -8,7 +8,7 @@ import CatalogCard from "../components/CatalogCard";
 import CatalogAdd from "../components/CatalogAdd";
 import { askPrompt } from "../components/Dialogs";
 
-type Tree = { factory_id: string; factory: string; types: { machine_type: string; models: { id: string; model: string; trademark?: string; brand_name: string; status: string; executions: { id: string; name: string; brand_name: string; status: string; params: number; images: number; source_deal_id: string | null }[] }[] }[] }[];
+type Tree = { factory_id: string; factory: string; types: { machine_type: string; models: { id: string; model: string; trademark?: string; brand_name: string; status: string; image_url?: string; executions: { id: string; name: string; brand_name: string; status: string; params: number; images: number; source_deal_id: string | null }[] }[] }[] }[];
 type Exec = { id: string; name: string; brand_name: string; status: string; tech_params: { no: number; name_ru: string; unit: string; value_ru: string; required: boolean; local_ru: boolean }[]; images: unknown[];
   model: { id: string; model: string; trademark?: string; brand_name: string; machine_type: string; factory_id: string } | null; source_deal_id: string | null;
   factory_prices?: { on: string; unit_price: number; currency: string; production_term: { value?: number; unit?: string }; source: string; deal_id: string }[];
@@ -78,7 +78,8 @@ export default function CatalogPage({ me, embedded, openModelId }: { me: Me; emb
             <>
               <div className="eq-head card">
                 <button type="button" className="btn ghost eq-back" onClick={() => { setModelId(""); setExec(null); }}>← Все модели</button>
-                {curModel && machineKind(curModel.machine_type) && <span className="eq-head-art" aria-hidden="true"><MachineArt type={curModel.machine_type} width={112} /></span>}
+                {curModel?.image_url ? <img className="eq-head-photo" src={curModel.image_url} alt="" />   /* D-264: основная картинка машины вместо силуэта */
+                  : curModel && machineKind(curModel.machine_type) && <span className="eq-head-art" aria-hidden="true"><MachineArt type={curModel.machine_type} width={112} /></span>}
                 {curModel && <div className="eq-head-t"><span className="muted">{curModel.machine_type} · {curModel.factory}</span>
                   <b>{designation(curModel)}{curModel.brand_name && <span className="badge accent">{curModel.brand_name}</span>}{curModel.status === "pending" && <span className="badge warn">на проверке</span>}</b></div>}
                 {curModel && curModel.executions.length > 0 && <div className="eq-execs" role="group" aria-label="Исполнения">
@@ -215,7 +216,7 @@ function PendingTypes({ types, reload }: { types: { id: string; name: string; st
 }
 
 
-type EqModel = { id: string; model: string; trademark?: string; brand_name: string; status: string; machine_type: string; factory: string;
+type EqModel = { id: string; image_url?: string; model: string; trademark?: string; brand_name: string; status: string; machine_type: string; factory: string;
   executions: { id: string; name: string; brand_name: string; status: string; params: number; images: number }[] };
 
 /** «Новый вид» (D-169): каталог оборудования как витрина — слева типы техники, сверху бренды и поиск, справа карточки моделей
@@ -257,7 +258,8 @@ function EqBrowser({ models, empty, onOpen }: { models: EqModel[]; empty: boolea
             return (
               <button key={m.id} type="button" className="eq-card" onClick={() => onOpen(m.id)}>
                 <span className="eq-card-top"><span>{m.machine_type || "без типа"}</span>{pend && <i className="badge warn">на проверке</i>}</span>
-                {machineKind(m.machine_type) && <span className="eq-card-art" aria-hidden="true"><MachineArt type={m.machine_type} width={176} /></span>}
+                {m.image_url ? <span className="eq-card-art"><img className="eq-card-photo" src={m.image_url} alt="" loading="lazy" /></span>
+                  : machineKind(m.machine_type) && <span className="eq-card-art" aria-hidden="true"><MachineArt type={m.machine_type} width={176} /></span>}
                 <b className="eq-card-title">{designation(m)}</b>
                 {m.brand_name && <span className="eq-card-brand">под брендом: {m.brand_name}</span>}
                 <span className="eq-card-fac">{m.factory}</span>

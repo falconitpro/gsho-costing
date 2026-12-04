@@ -29,6 +29,9 @@ export default function CatalogAdd({ editor, onAdded }: { editor: boolean; onAdd
   const [allNotes, setAllNotes] = useState(false);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [photo, setPhoto] = useState<File | null>(null);   // D-264: основная картинка машины
+  const [photoUrl, setPhotoUrl] = useState("");
+  useEffect(() => { if (!photo) { setPhotoUrl(""); return; } const u = URL.createObjectURL(photo); setPhotoUrl(u); return () => URL.revokeObjectURL(u); }, [photo]);
   const history = useUndoHistory({ form, rows }, (st) => { setForm(st.form); setRows(st.rows); });
 
   const loadTemplate = (mtId = "") => api.get<{ rows: { no: number; code: string; name_ru: string; unit: string; section: string; required: boolean }[] }>(`/api/refs/tech-param-templates?machine_type_id=${mtId}`)
@@ -76,14 +79,19 @@ export default function CatalogAdd({ editor, onAdded }: { editor: boolean; onAdd
   async function add() {
     setBusy(true); setErr("");
     try {
-      const r = await api.post<{ message: string }>("/api/catalog/equipment", {
+      const r = await api.post<{ message: string; model_id: string }>("/api/catalog/equipment", {
         factory_id: form.factory_id || null, factory_name: form.factory_name, factory_address: form.factory_address, machine_type: form.machine_type, trademark: form.trademark, model: form.model,
         execution_name: form.execution_name, brand_name: form.brand_name, unit_price: form.unit_price ? Number(form.unit_price.replace(/\s/g, "").replace(",", ".")) : null,
         currency: form.currency, basis: form.basis, comment: form.comment,
         production_term: form.term_value ? { value: Number(form.term_value), unit: form.term_unit } : {},
         tech_params: rows.filter((r) => r.name_ru.trim()).map((r, i) => ({ ...r, no: i + 1 })),
       });
-      onAdded(`${designation(form)}: ${r.message}`); setForm({ ...EMPTY }); loadTemplate(); setNotes([]); setFile(null);
+      let pm = "";
+      if (photo && r.model_id) {
+        try { await api.upload(`/api/catalog/models/${r.model_id}/main-image`, photo); pm = "; картинка машины сохранена"; }
+        catch (e) { pm = `; картинку сохранить не удалось: ${(e as Error).message}`; }
+      }
+      onAdded(`${designation(form)}: ${r.message}${pm}`); setForm({ ...EMPTY }); loadTemplate(); setNotes([]); setFile(null); setPhoto(null);
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
   const updRow = (i: number, p: Partial<Row>) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...p } : r)));
@@ -143,6 +151,9 @@ export default function CatalogAdd({ editor, onAdded }: { editor: boolean; onAdd
           <label className="f">Срок производства<div className="row"><input type="number" value={form.term_value} style={{ width: 80 }} onChange={(e) => set({ term_value: e.target.value })} />
             <select value={form.term_unit} onChange={(e) => set({ term_unit: e.target.value })}>{["calendar_days", "working_days", "weeks"].map((u) => <option key={u} value={u}>{TERM_UNITS[u]}</option>)}</select></div></label>
           <label className="f">Комментарий<input value={form.comment} onChange={(e) => set({ comment: e.target.value })} /></label>
+          <label className="f">Основная картинка машины<input type="file" accept=".jpg,.jpeg,.png,.webp" onChange={(e) => setPhoto(e.target.files?.[0] || null)} />
+            <span className="muted ca-hint">фото общего вида — JPG, PNG или WEBP до 10 МБ; показывается в каталоге, карточке и паспорте машины</span>
+            {photoUrl && <img className="ca-photo" src={photoUrl} alt="Предпросмотр картинки машины" />}</label>
         </div>
         <div style={{ marginTop: 8, maxHeight: 480, overflow: "auto" }}>
           <table><thead><tr><th style={{ width: 60 }}>Код</th><th>Параметр</th><th style={{ width: 80 }}>Ед.</th><th>Значение</th><th /></tr></thead>
