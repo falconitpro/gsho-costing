@@ -754,3 +754,57 @@ def analytics(db: Session = Depends(get_db), user: CurrentUser = Depends(_reader
         "factory": factory,
         "maintenance": {"overdue": to_over, "due_30": to_30, "no_hours_45": no_hours},
     }
+
+
+# ------------------------------------------------------------------ D-260: ИИ — сводка и черновик претензии (ничего не сохраняет)
+
+def _ai(fn):
+    from ..adapters.llm import LLMNotConfigured, LLMProviderError
+    from ..services import ai_gateway as gw
+    try:
+        return fn()
+    except gw.AiBlocked as e:
+        raise HTTPException(409, str(e))
+    except LLMNotConfigured as e:
+        raise HTTPException(409, f"ИИ не подключён: {e}")
+    except LLMProviderError as e:
+        raise HTTPException(502, f"Модель не ответила: {str(e)[:300]}")
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@router.post("/machines/{mid}/ai-summary")
+def machine_ai_summary(mid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+    from ..services import fleet_ai
+    m = _m_or_404(db, mid)
+    return _ai(lambda: fleet_ai.machine_summary(db, user.id, m))
+
+
+@router.post("/cases/{cid}/ai-draft")
+def case_ai_draft(cid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+    from ..services import fleet_ai
+    c = _case_or_404(db, cid)
+    return _ai(lambda: fleet_ai.case_draft(db, user.id, c))
+
+
+# ------------------------------------------------------------------ D-261: загрузка парка из Excel
+
+@router.get("/import/template")
+def import_template(user: CurrentUser = Depends(_editor)):
+    from fastapi.responses import Response
+    from ..services import fleet_import as fi
+    return Response(fi.template_bytes(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": "attachment; filename*=UTF-8''%D0%9F%D0%B0%D1%80%D0%BA_%D1%88%D0%B0%D0%B1%D0%BB%D0%BE%D0%BD.xlsx"})
+
+
+@router.post("/import")
+async def import_fleet(file: UploadFile = File(...), apply: bool = Form(False), db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+    from ..services import fleet_import as fi
+    name = (file.filename or "").lower()
+    if not name.endswith((".xlsx", ".xlsm")):
+        raise HTTPException(422, "Нужен файл Excel (.xlsx) по шаблону")
+    data = await file.read(fi.MAX_BYTES + 1)
+    try:
+        return fi.run(db, user.id, data, apply)
+    except ValueError as e:
+        raise HTTPException(422, str(e))

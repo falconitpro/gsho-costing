@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, fmtDate } from "../api";
 import { askPrompt } from "../components/Dialogs";
 import { Crumbs } from "../components/Levels";
+import AiPanel from "../components/fleet/AiPanel";
 import { ErrorState, Loading } from "../components/States";
 
 /** D-258: гарантийный случай — маршрут из 8 шагов (предложение «Парк техники» v1, раздел 5): клиент сообщил → диагностика → претензия заводу →
@@ -100,6 +101,7 @@ export default function WarrantyCasePage() {
         </ol>
       </header>
       {msg && <div className="alert info" role="status">{msg}</div>}
+      {c.can_edit && <AiPanel url={`/api/fleet/cases/${c.id}/ai-draft`} label="Сводка и черновик претензии (ИИ)" claim />}
 
       {close.open && !c.closed_at && (
         <div className="card">

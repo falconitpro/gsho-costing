@@ -4,6 +4,7 @@ import { api, fmtDate } from "../api";
 import { Crumbs } from "../components/Levels";
 import { ErrorState, Loading } from "../components/States";
 import MachineForm from "../components/fleet/MachineForm";
+import FleetImport from "../components/fleet/FleetImport";
 import { can, type Me } from "../types";
 
 /** D-257: «Парк» — вся поставленная и обслуживаемая техника со «светофором»: гарантия, ТО, открытые случаи. */
@@ -38,6 +39,7 @@ export default function FleetPage({ me }: { me: Me }) {
   const [flag, setFlag] = useState("");
   const [adding, setAdding] = useState(false);
   const [msg, setMsg] = useState("");
+  const [importing, setImporting] = useState(false);
   const [lim, setLim] = useState(50);
   const edit = can(me, "client_fleet", 2);
   // D-258: вторая вкладка раздела — открытые гарантийные случаи по всему парку
@@ -62,6 +64,7 @@ export default function FleetPage({ me }: { me: Me }) {
         {edit && <div className="row fl-head-acts">
           <button className="btn ghost" onClick={() => api.post<{ created: number }>("/api/parts/fleet/sync-deals").then((r) => { setMsg(`Из сделок добавлено машин: ${r.created}`); load(); }).catch((e) => setMsg((e as Error).message))}
             title="Машины из закрытых сделок BERGHAUS, которых ещё нет в парке">Собрать из сделок</button>
+          <button className="btn ghost" onClick={() => { setImporting(true); setView("machines"); }} title="Загрузить список машин из файла Excel по шаблону">Из Excel</button>
           <button className="btn primary" onClick={() => setAdding(true)}>+ Машина</button></div>}
       </div>
       <div className="tabs mp-tabs" role="tablist">
@@ -81,6 +84,7 @@ export default function FleetPage({ me }: { me: Me }) {
           </Link>))}</div>))}
       {view === "machines" && <>
       {msg && <div className="alert info" role="status">{msg}</div>}
+      {importing && <FleetImport onClose={() => setImporting(false)} onDone={(n) => { setMsg(`Загружено машин из Excel: ${n}`); load(); }} />}
       {adding && <MachineForm onCancel={() => setAdding(false)} onSaved={(id, more) => { load(); if (more) setMsg("Машина добавлена — вносите следующую"); else { setAdding(false); nav(`/fleet/${id}`); } }} />}
 
       <div className="fl-kpis">

@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { api, fmtDate } from "../api";
 import { askPrompt } from "../components/Dialogs";
 import { Crumbs } from "../components/Levels";
+import AiPanel from "../components/fleet/AiPanel";
 import { ErrorState, Loading } from "../components/States";
 import MachineForm, { type MachineData } from "../components/fleet/MachineForm";
 import { MachineDocs } from "../components/PartsFleet";
@@ -199,6 +200,7 @@ export default function MachinePassport({ me }: { me: Me }) {
           </div>
         </header>)}
       {msg && <div className="alert info" role="status">{msg}</div>}
+      {p.can_edit && !editing && <AiPanel url={`/api/fleet/machines/${p.id}/ai-summary`} label="Сводка по машине (ИИ)" />}
 
       {adding && (
         <div className="card mp-add">

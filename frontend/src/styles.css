@@ -2964,3 +2964,20 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .an-grid h3 { margin: 0 0 8px; font-size: 15px; }
 .an-k { cursor: default; }
 @media (max-width: 640px) { .an-grid { grid-template-columns: minmax(0, 1fr); } .mp-plan { display: block; overflow-x: auto; } }
+
+/* D-260/D-261: подсказка ИИ по парку, загрузка парка из Excel */
+.ai-start { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 0 0 12px; }
+.ai-panel { margin: 0 0 12px; }
+.ai-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.ai-head h2 { margin: 0; font-size: 16px; }
+.ai-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.ai-block h3 { margin: 0 0 4px; font-size: 13px; color: var(--muted); font-weight: 500; }
+.ai-block ul { margin: 0; padding-left: 18px; }
+.ai-claim { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; }
+.ai-claim textarea { width: 100%; font: inherit; }
+.fi-card { margin: 0 0 12px; }
+.fi-steps { margin: 0 0 10px; padding-left: 20px; }
+.fi-tpl { padding: 0 6px; }
+.fi-only { display: flex; gap: 6px; align-items: center; margin: 8px 0; font-size: 13px; }
+.fi-tbl tr.fi-bad td { background: var(--bad-bg); }
+.fi-err { color: var(--bad); font-size: 12px; }
