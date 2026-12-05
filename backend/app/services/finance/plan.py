@@ -30,6 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ...models import FinPlanLine, FinPlanVersion
+from ...core.clock import msk_date
 from ..deal_service import audit
 from .money import ZERO, dec, rate as to_rate, s
 
@@ -126,7 +127,7 @@ def fact_rows(db: Session, user, year: int) -> list[dict]:
                         note="" if amt is not None else "нет цены строки заявки"))
     # --- сервис: закрытые наряды за счёт клиента
     for wo in db.scalars(select(WorkOrder).where(WorkOrder.status == "closed", WorkOrder.billing == "client", WorkOrder.closed_at.is_not(None))).all():
-        on = wo.closed_at.astimezone(timezone.utc).date() if wo.closed_at.tzinfo else wo.closed_at.date()
+        on = msk_date(wo.closed_at)
         if not (y0 <= on <= y1):
             continue
         est = approved_estimate(db, wo)
