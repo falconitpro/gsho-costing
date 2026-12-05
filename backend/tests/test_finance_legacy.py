@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 import tempfile
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 
 import pytest
 
@@ -53,7 +53,7 @@ def _account(c, ent_id):
     bank = c.post(f"/api/legal/profiles/{prof['id']}/banks", headers=H(GD), json={"title": f"RUB {RUN}", "currency": "RUB", "bank_name": "Банк", "account": f"40702{RUN}"}).json()
     a = c.post("/api/finance/accounts", headers=H(FD), json={"legal_entity_id": ent_id, "bank_profile_id": bank["id"]}).json()
     c.post(f"/api/finance/accounts/{a['id']}/balance-snapshots", headers=H(FD, f"snap-{RUN}"),
-           json={"as_of": (datetime.now(timezone.utc) - timedelta(days=30)).isoformat(), "amount": "1000000.00"})
+           json={"as_of": datetime(2026, 11, 1, tzinfo=timezone.utc).isoformat(), "amount": "1000000.00"})   # до дат платежей теста (05–06.11); «сейчас − 30 дней» с 05.12 стало позже них
     return a
 
 
