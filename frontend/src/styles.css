@@ -3095,3 +3095,43 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 
 /* D-279: состояние сервера на странице «Ошибки системы» */
 .server-health-facts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 4px; font-size: 12px; }
+
+/* D-280: левая панель раскрывается плавно (решение владельца 05.12).
+   Логотип: полный и знак лежат друг на друге в одной ячейке и сменяются прозрачностью; высота блока не меняется, центр логотипа
+   плавно сдвигается вместе с шириной панели — без скачков. Пункты меню в свёрнутой панели не меняют положение значков при раскрытии,
+   подписи проявляются. Полоса прокрутки списка — тонкая и почти прозрачная, заметнее при наведении. */
+.brand-sidebar { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; align-items: center; width: 100%; }
+.brand-sidebar > .brand-img { grid-area: 1 / 1; transition: opacity .18s ease; }
+.brand-sidebar .brand-img-mark { display: block; opacity: 0; pointer-events: none; }
+.app-shell.collapsed .brand-sidebar { padding: 6px 0; }
+.app-shell.collapsed .brand-sidebar .brand-img-full-dark { display: block; opacity: 0; }
+.app-shell.collapsed .brand-sidebar .brand-img-mark { display: block; opacity: 1; }
+.app-brand { overflow: hidden; }
+@media (max-width: 1024px) {
+  .app-shell.collapsed .brand-sidebar .brand-img-full-dark { opacity: 1; }
+  .app-shell.collapsed .brand-sidebar .brand-img-mark { opacity: 0; }
+}
+@media (min-width: 1025px) {
+  .app-shell { transition: grid-template-columns .18s ease; }
+}
+@media (min-width: 1025px) and (hover: hover) {
+  .app-shell.collapsed .app-sidebar { transition: width .18s ease, box-shadow .18s ease; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) .brand-sidebar { padding: 6px 0; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) .brand-sidebar .brand-img-full-dark { display: block; opacity: 1; transition-delay: .12s; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) .brand-sidebar .brand-img-mark { display: block; opacity: 0; }
+  /* значки стоят на месте: пункт шириной 44 px, значок 20 px — отступ 12 px слева и в свёрнутой, и в раскрытой панели */
+  .app-shell.collapsed .app-sidebar :is(.app-nav a, .app-side-btn, .app-nav-more),
+  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) :is(.app-nav a, .app-side-btn, .app-nav-more) { justify-content: flex-start; padding-inline: 12px; }
+  .app-shell.collapsed .app-sidebar .app-nav-label { display: inline; opacity: 0; transition: opacity .12s ease; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) .app-nav-label { opacity: 1; transition-delay: .14s; }
+  .app-shell.collapsed .app-nav-rest { margin-left: 4px; padding-left: 0; }
+}
+.app-nav { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .14) transparent; scrollbar-gutter: auto; }
+.app-nav:hover, .app-nav:focus-within { scrollbar-color: rgba(255, 255, 255, .32) transparent; }
+.app-nav::-webkit-scrollbar { width: 6px; }
+.app-nav::-webkit-scrollbar-track { background: transparent; }
+.app-nav::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .14); border-radius: 3px; }
+.app-nav:hover::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .32); }
+@media (prefers-reduced-motion: reduce) {
+  .app-shell, .brand-sidebar > .brand-img, .app-shell.collapsed .app-sidebar .app-nav-label { transition: none; }
+}
