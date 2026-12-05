@@ -256,19 +256,19 @@ def s01(_):
 
 # ------------------------------------------------------------------ А. Пульт и показатели
 
-@case("A01", "ЗГД", "Пульт: шапка, 6 показателей, очередь", "6 карточек; у каждой период, время расчёта, методика; переключатель вида; очередь видна; нет ошибок страницы",
+@case("A01", "ЗГД", "Пульт: шапка, 7 показателей, очередь", "7 карточек (первая — «Выручка план/факт»); у каждой период, время расчёта, методика; переключатель вида; очередь видна; нет ошибок страницы",
       needs=("S01",), group="А", retry=True)
 def a01(_):
     e = ex()
-    assert [k["key"] for k in e["kpis"]] == ["active", "risk", "won", "margin", "receivable", "exec"]
+    assert [k["key"] for k in e["kpis"]] == ["revenue_plan", "active", "risk", "won", "margin", "receivable", "exec"]   # D-284: «Выручка план/факт» первой (решение владельца 05.12)
     for k in e["kpis"]:
         assert k["period"] and k["calculated_at"] and k["method"] and k["data_quality"] in ("confirmed", "partial", "stale", "unavailable", "unverified"), k["key"]
         if k["value"] is None:
             assert k["data_quality"] == "unavailable" and k["quality_note"], f"{k['key']}: нет данных без причины"
     p = pult(X.page(GD))
-    assert p.locator(":is(.wp-exec-kpi, .wpx-kpi)").count() == 6
+    assert p.locator(":is(.wp-exec-kpi, .wpx-kpi)").count() == 7
     assert p.locator(".wp-exec-switch").is_visible() and p.locator("text=Создать поручение").first.is_visible()
-    assert p.locator(".wp-exec-kpi-foot").count() == 6
+    assert p.locator(".wp-exec-kpi-foot").count() == 7
     X.shot(p, "A01")
 
 

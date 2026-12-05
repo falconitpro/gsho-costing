@@ -116,7 +116,7 @@ def test_executive_workplace_gd_only_and_shape():
         r = c.get("/api/workplace/executive", headers=H(GD))
         assert r.status_code == 200
         ex = r.json()["executive"]
-        assert [k["key"] for k in ex["kpis"]] == ["active", "risk", "won", "margin", "receivable", "exec"]
+        assert [k["key"] for k in ex["kpis"]] == ["revenue_plan", "active", "risk", "won", "margin", "receivable", "exec"]   # D-284: «Выручка план/факт» первой (решение владельца 05.12)
         for k in ex["kpis"]:
             assert k["url"].startswith("/") and k["source"]
             if k["value"] is None:

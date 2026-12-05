@@ -326,3 +326,42 @@ class BankConnection(_Stamp, Base):
     last_error: Mapped[str] = mapped_column(Text, default="")
     last_batch_id: Mapped[Optional[str]] = mapped_column(String(36))
     created_by: Mapped[Optional[str]] = mapped_column(String(36))
+
+
+class FinPlanVersion(_Stamp, Base):
+    """D-284: версия финансового плана на год (план продаж, выручки, поступлений). Утверждённая версия не меняется —
+    правка только новой версией с причиной. Суммы плана — в рублях без НДС (поступления — с НДС, как придут деньги);
+    валютные планы пересчитаны по бюджетному курсу версии (fx_rates)."""
+    __tablename__ = "fin_plan_versions"
+    __table_args__ = (CheckConstraint("status in ('draft','approved','archived')", name="ck_fin_plan_status"),
+                      Index("ix_fin_plan_year_status", "year", "status"))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    year: Mapped[int] = mapped_column()
+    title: Mapped[str] = mapped_column(String(255), default="")
+    kind: Mapped[str] = mapped_column(String(16), default="budget")           # budget | reforecast
+    status: Mapped[str] = mapped_column(String(16), default="draft")
+    fx_rates: Mapped[dict] = mapped_column(JSONType, default=dict)             # бюджетный курс: {"USD": "92.5", "CNY": "12.8", ...}
+    based_on_id: Mapped[Optional[str]] = mapped_column(String(36))
+    reason: Mapped[str] = mapped_column(Text, default="")                      # причина новой версии
+    comment: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[Optional[str]] = mapped_column(String(36))
+    approved_by: Mapped[Optional[str]] = mapped_column(String(36))
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class FinPlanLine(Base):
+    """Строка плана: показатель × бизнес-направление × месяц (опционально — компания группы и менеджер)."""
+    __tablename__ = "fin_plan_lines"
+    __table_args__ = (
+        UniqueConstraint("version_id", "metric", "line", "entity_key", "manager_key", "month", name="uq_fin_plan_line"),
+        CheckConstraint("month between 1 and 12", name="ck_fin_plan_month"),
+        CheckConstraint("amount >= 0", name="ck_fin_plan_amount"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    version_id: Mapped[str] = mapped_column(ForeignKey("fin_plan_versions.id", ondelete="CASCADE"), index=True)
+    metric: Mapped[str] = mapped_column(String(16))                            # contracting | revenue | receipts
+    line: Mapped[str] = mapped_column(String(16))                              # gsho | parts | service
+    entity_key: Mapped[str] = mapped_column(String(36), default="")            # id компании группы или "" — все
+    manager_key: Mapped[str] = mapped_column(String(36), default="")           # id менеджера или "" — направление целиком
+    month: Mapped[int] = mapped_column()
+    amount: Mapped[Decimal] = mapped_column(MONEY)                             # рубли

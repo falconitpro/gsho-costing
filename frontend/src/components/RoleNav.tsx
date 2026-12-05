@@ -19,6 +19,7 @@ const ITEMS: Item[] = [
   { key: "china", to: "/china", label: "Китай" },   // D-251
   { key: "fleet", to: "/fleet", label: "Парк" },     // D-257
   { key: "finance", to: "/finance", label: "Финансы" },
+  { key: "plan", to: "/plan", label: "План и бюджет" },   // D-284
   { key: "legal", to: "/legal", label: "Юридический блок" },
   { key: "office", to: "/office", label: "Канцелярия" },
   { key: "service", to: "/service", label: "Сервис" },
@@ -63,6 +64,7 @@ export function navItems(me: Me): { items: NavItem[]; primary: Set<string> } {
     quality: has("gd", "admin", "fd", "cd", "lawyer", "purchasing"),   // D-249: каждый видит свой участок проверок
     summary: has("cd", "fd", "gd", "logistician", "service_head", "purchasing", "manager"),
     finance: perm("finance_section"),
+    plan: perm("fin_plan"),   // D-284: финансовое планирование
     supply: has("cd", "fd", "gd", "admin", "logistician", "manager", "purchasing", "service_head", "warranty"),   // D-257: специалисту по гарантии — вкладка «Гарантия»
     office: perm("office") || perm("office_hr"),
     hr: perm("hr_core") && isNewUi(),   // D-205: «Персонал» — только в новом виде

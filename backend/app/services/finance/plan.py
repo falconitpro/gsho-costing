@@ -1,0 +1,331 @@
+"""D-284: финансовое планирование, этап 1 — план продаж, выручки и поступлений по месяцам и «Выручка план/факт».
+
+Решение владельца 05.12.2026 («Обязательно делаем “Выручка план/факт”… начинай делать финансовый блок»); предложение —
+проект «Финансовое планирование и “Выручка план/факт” — предложение (2026-12-05)». Пока владелец не ответил на вопросы
+предложения, действуют рекомендованные там значения: выручка — по отгрузке, без НДС; направления — ГШО, запчасти, сервис.
+
+Определения (одни для плитки пульта, таблицы и расшифровки):
+- **Контрактация** — действующая цена сделки ГШО без НДС (как в «Выиграно за квартал») по дате подписания контракта;
+  заявки на запчасти — сумма заявки по дате выигрыша. Сервис контрактацию не планирует.
+- **Выручка (отгрузка)**:
+  * ГШО — если по сделке внесено признание выручки по документу (УПД, акт), берутся документы (сумма в рублях из события);
+    иначе оперативно: цена сделки без НДС делится поровну на этапы «Доставка клиенту» и признаётся по фактической дате
+    каждого этапа. Отметка качества «оперативно, без документа».
+  * Запчасти — отгрузки клиенту (дата отгрузки × цена строки заявки в рублях).
+  * Сервис — закрытые наряды за счёт клиента: утверждённая смета без НДС на дату закрытия (валюта — по курсу ЦБ на дату).
+- **Поступления** — оплаты клиентов: разнесения (подтверждённые и временные) на входящие обязательства клиентов по дате операции,
+  в рублях (валюта — по курсу разнесения, иначе ЦБ на дату операции). С НДС — как пришли деньги.
+- **План** — утверждённая версия года; если утверждённой нет — последний черновик с отметкой «план не утверждён».
+- Пустое не равно нулю: нет плана — «план не задан», нет цены у сделки — сделка в списке «без цены», сумма частичная.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from typing import Optional
+
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ...models import FinPlanLine, FinPlanVersion
+from ..deal_service import audit
+from .money import ZERO, dec, rate as to_rate, s
+
+METRICS = {"contracting": "Контрактация", "revenue": "Выручка (отгрузка)", "receipts": "Поступления"}
+LINES = {"gsho": "ГШО", "parts": "Запчасти", "service": "Сервис"}
+METRIC_LINES = {"contracting": ("gsho", "parts"), "revenue": ("gsho", "parts", "service"), "receipts": ("gsho", "parts", "service")}
+MONTHS = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
+
+
+# ---------------------------------------------------------------- курс
+def _rate(db: Session, currency: str, on: date) -> Optional[Decimal]:
+    from ...models import FxRate
+    c = (currency or "RUB").upper()
+    if c in ("RUB", "RUR"):
+        return Decimal(1)
+    memo = db.info.setdefault("fin_plan_fx", {})
+    k = (c, on)
+    if k not in memo:
+        r = db.scalar(select(FxRate.rate).where(FxRate.currency == c, FxRate.on <= on).order_by(FxRate.on.desc(), FxRate.source).limit(1))
+        memo[k] = Decimal(str(r)) if r else None
+    return memo[k]
+
+
+def _rub(db: Session, amount, currency: str, on: date) -> Optional[Decimal]:
+    a, r = dec(amount), _rate(db, currency, on)
+    return (a * r).quantize(Decimal("0.01")) if a is not None and r is not None else None
+
+
+# ---------------------------------------------------------------- факт
+def _row(metric, line, on: date, amount: Optional[Decimal], title: str, url: str, manager: Optional[str] = None, quality: str = "confirmed", note: str = "") -> dict:
+    return {"metric": metric, "line": line, "on": on, "amount": amount, "title": title, "url": url, "manager_id": manager, "quality": quality, "note": note}
+
+
+def fact_rows(db: Session, user, year: int) -> list[dict]:
+    """Все фактические строки года (с суммой или с пометкой «нет суммы»). Видимость — по праву «Финансовое планирование»."""
+    from ...models import Deal, ExecutionStage, FinanceRecognitionEvent, PartRequest, PartRequestLine, PartShipment, PartShipmentLine, WorkOrder
+    from ..service_stock import approved_estimate
+    from ...core.workflow import POST_WIN_STATUSES
+    from ...api.workplace import _price
+    y0, y1 = date(year, 1, 1), date(year, 12, 31)
+    out: list[dict] = []
+    deals = db.scalars(select(Deal).where(Deal.archived_at.is_(None), Deal.deleted_at.is_(None))).all()
+    won = [d for d in deals if d.status in POST_WIN_STATUSES]
+    # --- контрактация ГШО
+    for d in won:
+        if d.contract_signed_at and y0 <= d.contract_signed_at <= y1:
+            p = _price(d)
+            out.append(_row("contracting", "gsho", d.contract_signed_at, dec(p) if p is not None else None, f"{d.number} · {d.client.name if d.client else ''}",
+                            f"/deals/{d.id}", d.manager_id, note="" if p is not None else "нет цены (нет утверждённого расчёта)"))
+    # --- выручка ГШО: документы, иначе оперативно по «Доставке клиенту»
+    by_deal_events: dict[str, list] = defaultdict(list)
+    for ev in db.scalars(select(FinanceRecognitionEvent).where(FinanceRecognitionEvent.kind == "revenue", FinanceRecognitionEvent.status == "posted",
+                                                                FinanceRecognitionEvent.deal_id.is_not(None))).all():
+        by_deal_events[ev.deal_id].append(ev)
+    stages = defaultdict(list)
+    for st in db.scalars(select(ExecutionStage).where(ExecutionStage.code == "delivery")).all():
+        stages[st.deal_id].append(st)
+    for d in won:
+        name = f"{d.number} · {d.client.name if d.client else ''}"
+        if by_deal_events.get(d.id):
+            for ev in by_deal_events[d.id]:
+                if y0 <= ev.recognized_on <= y1:
+                    out.append(_row("revenue", "gsho", ev.recognized_on, dec(ev.amount_rub), f"{name} · {ev.document_type} {ev.document_number}".strip(),
+                                    f"/deals/{d.id}?tab=execution", d.manager_id, note="по документу"))
+            continue
+        sts = stages.get(d.id) or []
+        done = [x for x in sts if x.actual_on and y0 <= x.actual_on <= y1]
+        if not done:
+            continue
+        p = _price(d)
+        share = (dec(p) / len(sts)).quantize(Decimal("0.01")) if p is not None else None
+        for x in done:
+            out.append(_row("revenue", "gsho", x.actual_on, share, f"{name} · {x.title}", f"/deals/{d.id}?tab=execution", d.manager_id, "operational",
+                            ("оперативно: доставка клиенту, без УПД" + (f" · 1/{len(sts)} цены сделки" if len(sts) > 1 else "")) if p is not None
+                            else "нет цены (нет утверждённого расчёта)"))
+    # --- запчасти: контрактация (выигранные заявки) и выручка (отгрузки)
+    from .. import parts_deals
+    for r in parts_deals.rows(db, user):
+        if r.get("block") == "won":
+            on = parts_deals.as_of(r)
+            if y0 <= on <= y1:
+                pr = r.get("price_rub")
+                out.append(_row("contracting", "parts", on, dec(pr) if pr else None, f"{r.get('number', '')} · {r.get('client_name', '')}".strip(" ·"),
+                                r.get("url") or f"/deals/parts/{r.get('id')}", r.get("manager_id"), note="" if pr else "нет цены в строках заявки"))
+    q = (select(PartShipment, PartShipmentLine, PartRequestLine, PartRequest)
+         .join(PartShipmentLine, PartShipmentLine.shipment_id == PartShipment.id)
+         .join(PartRequestLine, PartRequestLine.id == PartShipmentLine.request_line_id)
+         .join(PartRequest, PartRequest.id == PartShipment.request_id)
+         .where(PartShipment.shipped_on >= y0, PartShipment.shipped_on <= y1))
+    for sh, sl, rl, req in db.execute(q).all():
+        pr = (rl.calc or {}).get("price_rub")
+        amt = (dec(pr) * dec(sl.qty)).quantize(Decimal("0.01")) if pr is not None and sl.qty else None
+        out.append(_row("revenue", "parts", sh.shipped_on, amt, f"{sh.number} · заявка {req.number}", f"/deals/parts/{req.id}", req.manager_id,
+                        note="" if amt is not None else "нет цены строки заявки"))
+    # --- сервис: закрытые наряды за счёт клиента
+    for wo in db.scalars(select(WorkOrder).where(WorkOrder.status == "closed", WorkOrder.billing == "client", WorkOrder.closed_at.is_not(None))).all():
+        on = wo.closed_at.astimezone(timezone.utc).date() if wo.closed_at.tzinfo else wo.closed_at.date()
+        if not (y0 <= on <= y1):
+            continue
+        est = approved_estimate(db, wo)
+        amt = _rub(db, est.total_net, est.currency, on) if est is not None and est.total_net is not None else None
+        out.append(_row("revenue", "service", on, amt, f"Наряд {wo.number}", f"/service?order={wo.id}", None,
+                        note="" if amt is not None else ("нет утверждённой сметы" if est is None else "нет курса валюты сметы")))
+    out.extend(_receipts(db, year))
+    return out
+
+
+def _receipts(db: Session, year: int) -> list[dict]:
+    from ...models import FinanceAllocation, FinanceObligation, FinanceTransaction
+    from .planfact import tx_date
+    y0, y1 = date(year, 1, 1), date(year, 12, 31)
+    q = (select(FinanceAllocation, FinanceObligation, FinanceTransaction)
+         .join(FinanceObligation, FinanceObligation.id == FinanceAllocation.obligation_id)
+         .join(FinanceTransaction, FinanceTransaction.id == FinanceAllocation.transaction_id)
+         .where(FinanceAllocation.status.in_(("provisional", "confirmed")), FinanceObligation.direction == "in",
+                FinanceObligation.counterparty_kind == "client", FinanceTransaction.status.in_(("posted", "needs_reconciliation"))))
+    out = []
+    for al, ob, tx in db.execute(q).all():
+        if tx.withdrawn_at is not None:
+            continue
+        on = tx_date(tx)
+        if not (y0 <= on <= y1):
+            continue
+        cur = (ob.currency or "RUB").upper()
+        amt = dec(al.amount_obligation) * dec(al.fx_rate) if al.fx_rate and cur != "RUB" else _rub(db, al.amount_obligation, cur, on)
+        line = "parts" if ob.source_type == "part_request" else "service" if ob.source_type == "service_order" else "gsho"
+        out.append(_row("receipts", line, on, amt.quantize(Decimal("0.01")) if amt is not None else None,
+                        f"{ob.counterparty_name_snapshot} · {ob.title}".strip(" ·"), f"/finance?tab=liquidity&tx={tx.id}", None,
+                        "confirmed" if al.status == "confirmed" else "provisional",
+                        ("" if al.status == "confirmed" else "временное разнесение") if amt is not None else "нет курса"))
+    return out
+
+
+# ---------------------------------------------------------------- план
+def current_version(db: Session, year: int) -> Optional[FinPlanVersion]:
+    v = db.scalar(select(FinPlanVersion).where(FinPlanVersion.year == year, FinPlanVersion.status == "approved").order_by(FinPlanVersion.approved_at.desc()).limit(1))
+    return v or db.scalar(select(FinPlanVersion).where(FinPlanVersion.year == year, FinPlanVersion.status == "draft").order_by(FinPlanVersion.created_at.desc()).limit(1))
+
+
+def plan_grid(db: Session, v: Optional[FinPlanVersion]) -> dict:
+    """{metric: {line: [12 сумм | None]}} — только строки направления целиком (без менеджеров и компаний)."""
+    grid = {m: {ln: [None] * 12 for ln in METRIC_LINES[m]} for m in METRICS}
+    if v is None:
+        return grid
+    for pl in db.scalars(select(FinPlanLine).where(FinPlanLine.version_id == v.id, FinPlanLine.entity_key == "", FinPlanLine.manager_key == "")).all():
+        if pl.metric in grid and pl.line in grid[pl.metric]:
+            grid[pl.metric][pl.line][pl.month - 1] = dec(pl.amount)
+    return grid
+
+
+def version_dto(db: Session, v: FinPlanVersion) -> dict:
+    from ...models import User
+    nm = lambda uid: (db.get(User, uid).display_name if uid and db.get(User, uid) else "")   # noqa: E731
+    return {"id": v.id, "year": v.year, "title": v.title or f"План {v.year}", "kind": v.kind, "status": v.status,
+            "status_title": {"draft": "черновик", "approved": "утверждён", "archived": "в архиве"}[v.status], "fx_rates": v.fx_rates or {},
+            "reason": v.reason, "comment": v.comment, "created_by": nm(v.created_by), "approved_by": nm(v.approved_by),
+            "approved_at": v.approved_at.isoformat() if v.approved_at else None, "created_at": v.created_at.isoformat() if v.created_at else None,
+            "based_on_id": v.based_on_id}
+
+
+def create_version(db: Session, user, year: int, title: str, based_on_id: Optional[str], reason: str, fx_rates: dict) -> FinPlanVersion:
+    if not (2020 <= year <= 2100):
+        raise HTTPException(422, "Год плана указан неверно")
+    base = db.get(FinPlanVersion, based_on_id) if based_on_id else None
+    if based_on_id and (base is None or base.year != year):
+        raise HTTPException(422, "Версия-основа не найдена или другого года")
+    if base is not None and base.status == "approved" and not reason.strip():
+        raise HTTPException(422, "Укажите причину новой версии утверждённого плана")
+    v = FinPlanVersion(year=year, title=title.strip()[:255] or f"План {year}", kind="reforecast" if base is not None and base.status == "approved" else "budget",
+                       fx_rates=_clean_fx(fx_rates or (base.fx_rates if base is not None else {})), based_on_id=base.id if base is not None else None,
+                       reason=reason.strip(), created_by=user.id)
+    db.add(v)
+    db.flush()
+    if base is not None:
+        for pl in db.scalars(select(FinPlanLine).where(FinPlanLine.version_id == base.id)).all():
+            db.add(FinPlanLine(version_id=v.id, metric=pl.metric, line=pl.line, entity_key=pl.entity_key, manager_key=pl.manager_key, month=pl.month, amount=pl.amount))
+    audit(db, user.id, None, "fin_plan", v.id, "create", after={"year": year, "based_on": v.based_on_id, "reason": v.reason})
+    return v
+
+
+def _clean_fx(fx: dict) -> dict:
+    out = {}
+    for k, val in (fx or {}).items():
+        c = str(k).upper().strip()[:3]
+        try:
+            r = to_rate(val)
+        except ValueError:
+            continue
+        if len(c) == 3 and c != "RUB" and r is not None and r > 0:
+            out[c] = format(r.normalize(), "f")
+    return out
+
+
+def save_lines(db: Session, user, v: FinPlanVersion, cells: list[dict], fx_rates: Optional[dict], comment: Optional[str]) -> int:
+    """Правка черновика: ячейки {metric, line, month, amount|null}. Пустая сумма — строка удаляется (план не задан)."""
+    if v.status != "draft":
+        raise HTTPException(409, "Утверждённый план не меняется — создайте новую версию с причиной")
+    n = 0
+    for c in cells or []:
+        m, ln, mo = str(c.get("metric") or ""), str(c.get("line") or ""), int(c.get("month") or 0)
+        if m not in METRICS or ln not in METRIC_LINES[m] or not 1 <= mo <= 12:
+            raise HTTPException(422, f"Неверная ячейка плана: {m} / {ln} / {mo}")
+        raw = c.get("amount")
+        amt = dec(raw) if raw not in (None, "") else None
+        if amt is not None and amt < 0:
+            raise HTTPException(422, "План не может быть отрицательным")
+        row = db.scalar(select(FinPlanLine).where(FinPlanLine.version_id == v.id, FinPlanLine.metric == m, FinPlanLine.line == ln,
+                                                  FinPlanLine.entity_key == "", FinPlanLine.manager_key == "", FinPlanLine.month == mo))
+        if amt is None:
+            if row is not None:
+                db.delete(row)
+                n += 1
+        elif row is None:
+            db.add(FinPlanLine(version_id=v.id, metric=m, line=ln, month=mo, amount=amt.quantize(Decimal("0.01"))))
+            n += 1
+        elif dec(row.amount) != amt:
+            row.amount = amt.quantize(Decimal("0.01"))
+            n += 1
+    if fx_rates is not None:
+        v.fx_rates = _clean_fx(fx_rates)
+    if comment is not None:
+        v.comment = comment.strip()
+    v.updated_at = datetime.now(timezone.utc)
+    audit(db, user.id, None, "fin_plan", v.id, "lines", after={"changed": n})
+    return n
+
+
+def approve(db: Session, user, v: FinPlanVersion) -> FinPlanVersion:
+    if v.status != "draft":
+        raise HTTPException(409, "Утвердить можно только черновик")
+    if not db.scalar(select(FinPlanLine.id).where(FinPlanLine.version_id == v.id).limit(1)):
+        raise HTTPException(422, "В плане нет ни одной суммы")
+    for old in db.scalars(select(FinPlanVersion).where(FinPlanVersion.year == v.year, FinPlanVersion.status == "approved")).all():
+        old.status = "archived"
+    v.status, v.approved_by, v.approved_at = "approved", user.id, datetime.now(timezone.utc)
+    audit(db, user.id, None, "fin_plan", v.id, "approve", after={"year": v.year})
+    return v
+
+
+# ---------------------------------------------------------------- отчёт план/факт
+def report(db: Session, user, year: int, today: date, manager_id: Optional[str] = None) -> dict:
+    v = current_version(db, year)
+    grid = plan_grid(db, v)
+    rows = fact_rows(db, user, year)
+    if manager_id:
+        rows = [r for r in rows if r["manager_id"] == manager_id]
+    fact = {m: {ln: [ZERO] * 12 for ln in METRIC_LINES[m]} for m in METRICS}
+    missing = {m: 0 for m in METRICS}
+    operational = {m: 0 for m in METRICS}
+    for r in rows:
+        if r["amount"] is None:
+            missing[r["metric"]] += 1
+            continue
+        if r["line"] in fact[r["metric"]]:
+            fact[r["metric"]][r["line"]][r["on"].month - 1] += r["amount"]
+        if r["quality"] in ("operational", "provisional"):
+            operational[r["metric"]] += 1
+    cur_m = today.month if today.year == year else (12 if today.year > year else 0)
+    out_metrics = {}
+    for m, title in METRICS.items():
+        lines = []
+        for ln in METRIC_LINES[m]:
+            plan_m, fact_m = grid[m][ln], fact[m][ln]
+            lines.append({"line": ln, "title": LINES[ln], "plan": [s(x) for x in plan_m], "fact": [s(x) if i < cur_m else None for i, x in enumerate(fact_m)],
+                          **_totals(plan_m, fact_m, cur_m, today)})
+        tot_plan = [_sum([grid[m][ln][i] for ln in METRIC_LINES[m]]) for i in range(12)]
+        tot_fact = [sum((fact[m][ln][i] for ln in METRIC_LINES[m]), ZERO) for i in range(12)]
+        out_metrics[m] = {"title": title, "lines": lines, "total": {"plan": [s(x) for x in tot_plan], "fact": [s(x) if i < cur_m else None for i, x in enumerate(tot_fact)],
+                                                                    **_totals(tot_plan, tot_fact, cur_m, today)},
+                          "missing_amount": missing[m], "operational": operational[m]}
+    return {"year": year, "months": MONTHS, "current_month": cur_m, "version": version_dto(db, v) if v else None,
+            "plan_state": "approved" if v is not None and v.status == "approved" else ("draft" if v is not None else "none"),
+            "metrics": out_metrics, "definitions": DEFINITIONS}
+
+
+def _sum(vals: list) -> Optional[Decimal]:
+    have = [x for x in vals if x is not None]
+    return sum(have, ZERO) if have else None
+
+
+def _totals(plan: list, fact: list, cur_m: int, today: date) -> dict:
+    """Итоги: месяц, квартал и год к дате; % выполнения — только если план задан и больше нуля."""
+    q = (today.month - 1) // 3 if cur_m else 0
+    spans = {"month": (cur_m - 1, cur_m) if cur_m else (0, 0), "quarter": (q * 3, q * 3 + 3), "ytd": (0, cur_m), "year": (0, 12)}
+    out = {}
+    for k, (a, b) in spans.items():
+        p = _sum(plan[a:b])
+        f = sum(fact[a:min(b, cur_m)], ZERO) if cur_m else ZERO
+        out[k] = {"plan": s(p), "fact": s(f), "pct": float(round(f / p * 100, 1)) if p else None, "deviation": s(f - p) if p is not None else None}
+    return out
+
+
+DEFINITIONS = {
+    "contracting": "Цена подписанных договоров без НДС: сделки ГШО — по дате контракта (действующая цена, как в «Выиграно за квартал»); заявки на запчасти — по дате выигрыша.",
+    "revenue": "Отгрузка клиенту без НДС: ГШО — по УПД или акту, если внесены, иначе оперативно по факту «Доставка клиенту» (цена сделки поровну на доставки); "
+               "запчасти — отгрузки по цене строк заявки; сервис — закрытые наряды за счёт клиента по утверждённой смете.",
+    "receipts": "Оплаты клиентов по дате операции, с НДС: подтверждённые и временные разнесения на входящие обязательства клиентов.",
+    "plan": "Утверждённая версия плана года; если её нет — последний черновик с отметкой «план не утверждён». Пустая ячейка — «план не задан», не ноль.",
+}
