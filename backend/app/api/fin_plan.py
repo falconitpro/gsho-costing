@@ -112,3 +112,10 @@ def facts(year: Optional[int] = None, metric: str = Query("revenue"), line: Opti
     rows.sort(key=lambda r: (r["on"], r["title"]))
     return {"items": [{**r, "on": r["on"].isoformat(), "amount": str(r["amount"]) if r["amount"] is not None else None, "line_title": svc.LINES.get(r["line"], r["line"])}
                       for r in rows], "definition": svc.DEFINITIONS[metric]}
+
+
+@router.get("/forecast")
+def forecast(year: Optional[int] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(_reader)):
+    """D-284, этап 3: портфель и прогноз выполнения плана (три сценария), что влияет на выполнение квартала."""
+    today = msk_today()
+    return svc.forecast(db, user, year or today.year, today)

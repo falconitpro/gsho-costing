@@ -3184,3 +3184,9 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .fp-fx { display: flex; gap: 12px; flex-wrap: wrap; }
 .fp-fx label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
 .fp-fx input { width: 110px; }
+
+.fp-fc { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.fp-fc-col h3 { margin: 0 0 4px; font-size: 15px; }
+.fp-fc-row { display: grid; grid-template-columns: 120px 110px minmax(0, 1fr); gap: 8px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.fp-fc-row b { font-size: 16px; }
+.fp-fc-row.ok b { color: var(--ok); } .fp-fc-row.warn b { color: var(--warn); } .fp-fc-row.bad b { color: var(--bad); }

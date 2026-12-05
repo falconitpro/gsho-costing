@@ -103,3 +103,31 @@ def test_revenue_fact_by_document_and_cockpit_tile(c):
             for x in db.query(FinPlanVersion).filter(FinPlanVersion.title == "тест D-284").all():
                 db.delete(x)
             db.commit()
+
+
+def test_forecast_overdue_delivery_and_scenarios(c):
+    """Этап 3: просроченная доставка выигранной сделки — в «выручка зависла»; три сценария; без права — 403."""
+    from datetime import timedelta
+    from app.models import ExecutionStage
+    today = msk_today()
+    cl = c.get("/api/refs/clients", headers=H(MGR)).json()[0]
+    did = c.post("/api/deals", headers=H(MGR), json={"client_id": cl["id"], "site": f"fc-{uuid.uuid4().hex[:6]}"}).json()["id"]
+    with SessionLocal() as db:
+        d = db.get(Deal, did)
+        d.status, d.contract_signed_at = DealStatus.EXECUTION, today - timedelta(days=60)
+        st = ExecutionStage(deal_id=did, code="delivery", title="Доставка клиенту", sort=120, planned_on=today - timedelta(days=5))
+        db.add(st)
+        db.commit()
+        sid = st.id
+    try:
+        fc = c.get("/api/finance/plan/forecast", headers=H(FD)).json()
+        assert fc["available"] and {"cautious", "base", "optimistic"} <= set(fc["quarter"]["revenue"]) and fc["year"]["contracting"]["base"]
+        row = next(x for x in fc["overdue"] if x["url"].startswith(f"/deals/{did}"))
+        assert "просрочена" in row["note"] and row["amount"] is None and fc["no_price"] >= 1   # без цены — в прогноз не входит, но видна
+        assert fc["weights_state"].startswith("черновик")
+        assert c.get("/api/finance/plan/forecast", headers=H(MGR)).status_code == 403
+        assert c.get("/api/finance/plan/forecast?year=2091", headers=H(FD)).json()["available"] is False
+    finally:
+        with SessionLocal() as db:
+            db.delete(db.get(ExecutionStage, sid))
+            db.commit()
