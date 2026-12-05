@@ -298,3 +298,46 @@ def test_plan_excel_roundtrip(c):
     assert c.post(f"/api/finance/plan/versions/{v['id']}/xlsx", headers=H(MGR), files=files).status_code == 403
     c.post(f"/api/finance/plan/versions/{v['id']}/approve", headers=H(GD))
     assert c.post(f"/api/finance/plan/versions/{v['id']}/xlsx", headers=H(FD), files=files).status_code == 409
+
+
+def test_sales_docs_manual_and_1c_import(c):
+    """D-290: УПД вручную (бухгалтер), загрузка из 1С с подбором по договору, повтор не дублирует, сторно; менеджер — 403."""
+    import io
+    from openpyxl import Workbook
+    today = msk_today()
+    cl = c.get("/api/refs/clients", headers=H(MGR)).json()[0]
+    did = c.post("/api/deals", headers=H(MGR), json={"client_id": cl["id"], "site": f"upd-{uuid.uuid4().hex[:6]}"}).json()["id"]
+    contract = f"Д-{uuid.uuid4().hex[:6]}"
+    with SessionLocal() as db:
+        d = db.get(Deal, did)
+        d.status, d.contract_number = DealStatus.EXECUTION, contract
+        db.commit()
+    assert c.get("/api/finance/plan/documents", headers=H(MGR)).status_code == 403
+    r = c.post("/api/finance/plan/documents", headers=H(ACC), json={"deal_id": did, "type": "УПД", "number": "101", "date": str(today), "amount_net": "1000000"})
+    assert r.status_code == 201, r.text
+    again = c.post("/api/finance/plan/documents", headers=H(ACC), json={"deal_id": did, "type": "УПД", "number": "101", "date": str(today), "amount_net": "1000000"})
+    assert again.json()["id"] == r.json()["id"]                       # повтор того же документа не дублирует
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Реализация товаров и услуг"])
+    ws.append(["Дата", "Номер", "Контрагент", "ИНН", "Договор", "Сумма", "НДС", "Валюта"])
+    ws.append([today.strftime("%d.%m.%Y"), "УТ-555", "ООО Клиент", "", f"Договор поставки {contract} от 01.10", "1 220 000,00", "220000", "руб."])
+    ws.append([today.strftime("%d.%m.%Y"), "УТ-556", "ООО Неизвестный", "1234567890", "Дог. 999", "500000", "0", "RUB"])
+    ws.append(["", "", "", "", "", "", "", ""])
+    buf = io.BytesIO()
+    wb.save(buf)
+    pv = c.post("/api/finance/plan/documents/import", headers=H(ACC), files={"file": ("real.xlsx", buf.getvalue(), "application/octet-stream")}).json()
+    row = next(x for x in pv["rows"] if x["number"] == "УТ-555")
+    assert row["deal_id"] == did and row["match"] == "по договору" and row["amount_net"] == "1000000.00" and row["status"] == "ready"
+    assert next(x for x in pv["rows"] if x["number"] == "УТ-556")["status"] == "no_deal"
+    assert c.post("/api/finance/plan/documents/import/apply", headers=H(ACC), json={"rows": pv["rows"]}).json()["created"] == 1
+    pv2 = c.post("/api/finance/plan/documents/import", headers=H(ACC), files={"file": ("real.xlsx", buf.getvalue(), "application/octet-stream")}).json()
+    assert next(x for x in pv2["rows"] if x["number"] == "УТ-555")["status"] == "exists"
+    reg = c.get("/api/finance/plan/documents", headers=H(FD)).json()["items"]
+    mine = [x for x in reg if x["deal_url"] and x["deal_url"].startswith(f"/deals/{did}")]
+    assert {x["source"] for x in mine} == {"вручную", "из 1С"}
+    # в отчёте план/факт эта сделка — по документам
+    f = c.get(f"/api/finance/plan/facts?metric=revenue&line=gsho&month={today.month}", headers=H(FD)).json()["items"]
+    assert sum(Decimal(x["amount"]) for x in f if x["url"].startswith(f"/deals/{did}")) == Decimal("2000000")
+    assert c.post(f"/api/finance/plan/documents/{mine[0]['id']}/reverse", headers=H(ACC), json={"reason": "ошибка"}).json()["ok"]
+    assert c.post("/api/finance/plan/documents/import", headers=H(ACC), files={"file": ("x.csv", "ничего;нет\n1;2".encode(), "text/csv")}).status_code == 422

@@ -25,7 +25,7 @@ from ..deal_service import audit, notify
 from . import plan as fp
 from .money import ZERO, dec, s
 
-THRESHOLD_PCT = Decimal("10")
+THRESHOLD_PCT = Decimal("10")   # утверждено владельцем 05.12 (вопрос 6): 10 % и 3 млн ₽, срок — 5-е число
 THRESHOLD_RUB = Decimal("3000000")
 REASONS = {"volume": "меньше сделок или машин", "price": "цена и скидки", "fx": "курс валюты", "shift": "сдвиг сроков (уехало в следующий месяц)",
            "lost": "сделка сорвалась (проиграна, отменена)", "other": "другое"}
