@@ -39,7 +39,8 @@ export default function FinancePlanPage({ me }: { me: Me }) {
   const canSee = (me.perms?.fin_plan ?? 0) >= 1;
   const codes = me.roles.map((r) => r.code);
   const bookkeeper = (me.perms?.fin_plan ?? 0) >= 2 || ((me.perms?.finance_section ?? 0) >= 1 && codes.some((c) => ["accountant", "payroll", "fd", "gd"].includes(c)));
-  const [view, setView] = useState<"report" | "input" | "explain" | "pnl">(sp.get("view") === "explain" ? "explain" : sp.get("view") === "pnl" || (!canSee && bookkeeper) ? "pnl" : !canSee ? "explain" : "report");
+  const finSec = (me.perms?.finance_section ?? 0) >= 1;
+  const [view, setView] = useState<"report" | "input" | "explain" | "pnl" | "cash">(sp.get("view") === "cash" && canSee && finSec ? "cash" : sp.get("view") === "explain" ? "explain" : sp.get("view") === "pnl" || (!canSee && bookkeeper) ? "pnl" : !canSee ? "explain" : "report");
   const [metric, setMetric] = useState("revenue");
   const [rep, setRep] = useState<Report | null>(null);
   const [err, setErr] = useState("");
@@ -58,6 +59,7 @@ export default function FinancePlanPage({ me }: { me: Me }) {
           {canSee && <button className={view === "report" ? "active" : ""} onClick={() => setView("report")}>План / факт</button>}
           {canSee && <button className={view === "input" ? "active" : ""} onClick={() => setView("input")}>Ввод плана</button>}
           {(canSee || bookkeeper) && <button className={view === "pnl" ? "active" : ""} onClick={() => setView("pnl")}>Доходы и расходы (БДР)</button>}
+          {canSee && finSec && <button className={view === "cash" ? "active" : ""} onClick={() => setView("cash")}>Движение денег (БДДС)</button>}
           <button className={view === "explain" ? "active" : ""} onClick={() => setView("explain")}>Отклонения и объяснения</button>
         </div>
       </div>
@@ -67,6 +69,7 @@ export default function FinancePlanPage({ me }: { me: Me }) {
       {view === "input" && canSee && <InputView year={year} onSaved={() => setStamp((x) => x + 1)} />}
       {view === "explain" && <ExplainView year={year} focus={sp.get("id") || ""} />}
       {view === "pnl" && canSee && <PnlView year={year} stamp={stamp} />}
+      {view === "cash" && canSee && finSec && <CashView year={year} stamp={stamp} />}
       {view === "pnl" && bookkeeper && <AssignPanel year={year} onDone={() => setStamp((x) => x + 1)} />}
       {cell && rep && <FactsModal year={year} metric={metric} metricTitle={rep.metrics[metric].title} cell={cell} onClose={() => setCell(null)} />}
     </>
@@ -446,6 +449,43 @@ function AssignPanel({ year, onDone }: { year: number; onDone: () => void }) {
               {x.suggested && <div className="muted">как раньше у контрагента</div>}</td></tr>)}</tbody></table></div>
         <label className="fp-check"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Запомнить статью для контрагента — новые операции получат её сами</label>
         <div className="asg-actions"><button className="btn" disabled={!Object.values(pick).some(Boolean)} onClick={save}>Присвоить статьи</button></div></>}
+    </div>
+  );
+}
+
+/** D-288: бюджет движения денег — план, факт по банку и платёжный календарь по месяцам. */
+type CashRow = { key: string; title: string; kind: string; level: number; plan: (string | null)[]; fact: (string | null)[]; calendar: (string | null)[]; year_plan: string | null; ytd_fact: string | null };
+type Cash = { year: number; months: string[]; current_month: number; rows: CashRow[]; no_rate: number; plan_state: string; method: string };
+
+function CashView({ year, stamp }: { year: number; stamp: number }) {
+  const [d, setD] = useState<Cash | null>(null);
+  const [err, setErr] = useState("");
+  useEffect(() => { setD(null); api.get<Cash>(`/api/finance/plan/cash?year=${year}`).then(setD).catch((e) => setErr((e as Error).message)); }, [year, stamp]);
+  if (err) return <ErrorState hint={err} />;
+  if (!d) return <Loading card />;
+  const cm = d.current_month;
+  return (
+    <div className="card fp-card">
+      <p className="muted fp-def">{d.method}</p>
+      {d.no_rate > 0 && <div className="alert warn">Операций без курса ЦБ: {d.no_rate} — в итоги не вошли.</div>}
+      <p className="muted fp-note">В каждой ячейке: прошедшие месяцы — факт по банку; текущий и будущие — по платёжному календарю. Ниже серым — план.</p>
+      <div className="fp-wrap"><table className="tbl fp-tbl fp-pnl">
+        <thead><tr><th>Статья, млн ₽</th>{d.months.map((m, i) => <th key={m} className={i + 1 === cm ? "fp-cur" : ""}>{m}</th>)}<th>Факт с начала года</th><th>План года</th></tr></thead>
+        <tbody>{d.rows.map((r) => (
+          <tr key={r.key} className={r.level === 0 ? `fp-total fp-k-${r.kind === "net" ? "gross" : r.kind}` : ""}>
+            <td><span className={r.level ? "fp-sub" : ""}>{r.title}</span></td>
+            {d.months.map((m, i) => {
+              const f = i + 1 < cm ? r.fact[i] : null;
+              const c = i + 1 >= cm ? r.calendar[i] : null;
+              const curFact = i + 1 === cm ? r.fact[i] : null;
+              return <td key={m} className={`fp-cell ${i + 1 === cm ? "fp-cur" : ""}`}>
+                {f != null ? <b>{mln(f)}</b> : c != null ? <b className="fp-cal">{mln(c)}</b> : <span className="muted">—</span>}
+                {curFact != null && Number(curFact) !== 0 && <small>факт {mln(curFact)}</small>}
+                <small className="muted">{r.plan[i] != null ? `план ${mln(r.plan[i])}` : ""}</small></td>;
+            })}
+            <td className="fp-cell"><b>{mln(r.ytd_fact)}</b></td><td className="fp-cell">{mln(r.year_plan)}</td>
+          </tr>))}</tbody></table></div>
+      <p className="muted fp-def">Остатки на счетах, минимальный остаток и кассовый разрыв — в «Финансах» → «Ликвидность и валюта».</p>
     </div>
   );
 }

@@ -260,7 +260,7 @@ def save_lines(db: Session, user, v: FinPlanVersion, cells: list[dict], fx_rates
 
 
 # D-287: в плане также себестоимость по направлениям (cogs) и постоянные расходы по статьям бюджета (opex)
-PLAN_EXTRA = {"cogs": "Себестоимость проданного", "opex": "Расходы по статьям"}
+PLAN_EXTRA = {"cogs": "Себестоимость проданного", "opex": "Расходы по статьям", "cash": "Движение денег (БДДС)"}
 
 
 def _valid_cell(db: Session, m: str, ln: str) -> bool:
@@ -268,6 +268,9 @@ def _valid_cell(db: Session, m: str, ln: str) -> bool:
         return ln in METRIC_LINES[m]
     if m == "cogs":
         return ln in METRIC_LINES["revenue"]
+    if m == "cash":
+        from .plan_cash import ITEMS
+        return ln in ITEMS
     if m == "opex":
         from ...models import FinBudgetItem
         it = db.get(FinBudgetItem, ln)
@@ -277,11 +280,12 @@ def _valid_cell(db: Session, m: str, ln: str) -> bool:
 
 def extra_grid(db: Session, v: Optional[FinPlanVersion]) -> dict:
     """План себестоимости и статей расходов: {"cogs": {line: [12]}, "opex": {code: [12]}}."""
+    from .plan_cash import ITEMS as CASH
     from .plan_pnl import items
-    out = {"cogs": {ln: [None] * 12 for ln in METRIC_LINES["revenue"]}, "opex": {i.code: [None] * 12 for i in items(db)}}
+    out = {"cogs": {ln: [None] * 12 for ln in METRIC_LINES["revenue"]}, "opex": {i.code: [None] * 12 for i in items(db)}, "cash": {k: [None] * 12 for k in CASH}}
     if v is None:
         return out
-    for pl in db.scalars(select(FinPlanLine).where(FinPlanLine.version_id == v.id, FinPlanLine.metric.in_(("cogs", "opex")),
+    for pl in db.scalars(select(FinPlanLine).where(FinPlanLine.version_id == v.id, FinPlanLine.metric.in_(("cogs", "opex", "cash")),
                                                    FinPlanLine.entity_key == "", FinPlanLine.manager_key == "")).all():
         if pl.line in out[pl.metric]:
             out[pl.metric][pl.line][pl.month - 1] = dec(pl.amount)

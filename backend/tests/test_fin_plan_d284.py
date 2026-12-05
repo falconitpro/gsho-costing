@@ -234,3 +234,31 @@ def test_pnl_budget_items_assign_and_rule(c):
                     db.query(FinanceTransaction).filter_by(id=t).delete()
             db.query(FinBudgetRule).filter(FinBudgetRule.cp_key == f"inn:{inn}").delete()
             db.commit()
+
+
+def test_cash_budget_rights_and_rows(c):
+    """Этап 6 (D-288): БДДС — ФД видит (раздел «Финансы»), КД — нет (403), строки и план статьи движения."""
+    from datetime import datetime, timezone
+    from app.models import FinanceTransaction
+    today = msk_today()
+    with SessionLocal() as db:
+        t = FinanceTransaction(direction="in", amount=Decimal("777000"), currency="RUB", booked_at=datetime.now(timezone.utc), status="posted",
+                               counterparty_name="Прочий плательщик", purpose="возврат", idempotency_key=uuid.uuid4().hex)
+        db.add(t)
+        db.commit()
+        tid = t.id
+    try:
+        assert c.get("/api/finance/plan/cash", headers=H(CD)).status_code == 403
+        d = c.get("/api/finance/plan/cash", headers=H(FD)).json()
+        keys = [r["key"] for r in d["rows"]]
+        assert keys[0] == "in" and "out_opex" in keys and keys[-1] == "net"
+        other = next(r for r in d["rows"] if r["key"] == "in_other")
+        assert Decimal(other["fact"][today.month - 1]) >= Decimal("777000")
+        v = c.post("/api/finance/plan/versions", headers=H(FD), json={"year": YEAR + 2, "title": "тест D-288"}).json()
+        assert c.put(f"/api/finance/plan/versions/{v['id']}", headers=H(FD), json={"cells": [{"metric": "cash", "line": "out_factory", "month": 2, "amount": "1"}]}).json()["changed"] == 1
+        assert c.put(f"/api/finance/plan/versions/{v['id']}", headers=H(CD), json={"cells": [{"metric": "cash", "line": "out_factory", "month": 3, "amount": "1"}]}).status_code == 403
+        assert "cash" not in c.get(f"/api/finance/plan/versions/{v['id']}", headers=H(CD)).json()["grid"]
+    finally:
+        with SessionLocal() as db:
+            db.query(FinanceTransaction).filter_by(id=tid).delete()
+            db.commit()
