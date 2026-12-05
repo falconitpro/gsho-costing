@@ -230,7 +230,7 @@ def save_lines(db: Session, user, v: FinPlanVersion, cells: list[dict], fx_rates
     n = 0
     for c in cells or []:
         m, ln, mo = str(c.get("metric") or ""), str(c.get("line") or ""), int(c.get("month") or 0)
-        if m not in METRICS or ln not in METRIC_LINES[m] or not 1 <= mo <= 12:
+        if not _valid_cell(db, m, ln) or not 1 <= mo <= 12:
             raise HTTPException(422, f"Неверная ячейка плана: {m} / {ln} / {mo}")
         raw = c.get("amount")
         amt = dec(raw) if raw not in (None, "") else None
@@ -244,6 +244,7 @@ def save_lines(db: Session, user, v: FinPlanVersion, cells: list[dict], fx_rates
                 n += 1
         elif row is None:
             db.add(FinPlanLine(version_id=v.id, metric=m, line=ln, month=mo, amount=amt.quantize(Decimal("0.01"))))
+            db.flush()
             n += 1
         elif dec(row.amount) != amt:
             row.amount = amt.quantize(Decimal("0.01"))
@@ -255,6 +256,35 @@ def save_lines(db: Session, user, v: FinPlanVersion, cells: list[dict], fx_rates
     v.updated_at = datetime.now(timezone.utc)
     audit(db, user.id, None, "fin_plan", v.id, "lines", after={"changed": n})
     return n
+
+
+# D-287: в плане также себестоимость по направлениям (cogs) и постоянные расходы по статьям бюджета (opex)
+PLAN_EXTRA = {"cogs": "Себестоимость проданного", "opex": "Расходы по статьям"}
+
+
+def _valid_cell(db: Session, m: str, ln: str) -> bool:
+    if m in METRICS:
+        return ln in METRIC_LINES[m]
+    if m == "cogs":
+        return ln in METRIC_LINES["revenue"]
+    if m == "opex":
+        from ...models import FinBudgetItem
+        it = db.get(FinBudgetItem, ln)
+        return it is not None and it.is_active
+    return False
+
+
+def extra_grid(db: Session, v: Optional[FinPlanVersion]) -> dict:
+    """План себестоимости и статей расходов: {"cogs": {line: [12]}, "opex": {code: [12]}}."""
+    from .plan_pnl import items
+    out = {"cogs": {ln: [None] * 12 for ln in METRIC_LINES["revenue"]}, "opex": {i.code: [None] * 12 for i in items(db)}}
+    if v is None:
+        return out
+    for pl in db.scalars(select(FinPlanLine).where(FinPlanLine.version_id == v.id, FinPlanLine.metric.in_(("cogs", "opex")),
+                                                   FinPlanLine.entity_key == "", FinPlanLine.manager_key == "")).all():
+        if pl.line in out[pl.metric]:
+            out[pl.metric][pl.line][pl.month - 1] = dec(pl.amount)
+    return out
 
 
 def approve(db: Session, user, v: FinPlanVersion) -> FinPlanVersion:

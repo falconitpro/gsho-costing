@@ -394,3 +394,32 @@ class FinPlanExplanation(_Stamp, Base):
     reviewed_by: Mapped[Optional[str]] = mapped_column(String(36))
     reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     review_comment: Mapped[str] = mapped_column(Text, default="")
+
+
+class FinBudgetItem(Base):
+    """D-287: статья бюджета (БДР) — постоянные и прочие расходы. Справочник ведут ФД и ЗГД."""
+    __tablename__ = "fin_budget_items"
+    code: Mapped[str] = mapped_column(String(16), primary_key=True)
+    title: Mapped[str] = mapped_column(String(255))
+    kind: Mapped[str] = mapped_column(String(16), default="opex")          # opex — постоянные расходы | other — прочие (не в операционной прибыли)
+    sort: Mapped[int] = mapped_column(default=100)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class FinTxBudget(Base):
+    """Статья бюджета банковской операции-расхода (без разнесения на обязательства). Операция не меняется."""
+    __tablename__ = "fin_tx_budget"
+    transaction_id: Mapped[str] = mapped_column(ForeignKey("finance_transactions.id", ondelete="CASCADE"), primary_key=True)
+    item_code: Mapped[str] = mapped_column(ForeignKey("fin_budget_items.code"), index=True)
+    auto: Mapped[bool] = mapped_column(Boolean, default=False)
+    assigned_by: Mapped[Optional[str]] = mapped_column(String(36))
+    assigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class FinBudgetRule(Base):
+    """Запомненная статья для контрагента (ИНН, иначе название) — подставляется новым операциям сама."""
+    __tablename__ = "fin_budget_rules"
+    cp_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    item_code: Mapped[str] = mapped_column(ForeignKey("fin_budget_items.code"))
+    created_by: Mapped[Optional[str]] = mapped_column(String(36))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

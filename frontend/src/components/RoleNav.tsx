@@ -64,7 +64,7 @@ export function navItems(me: Me): { items: NavItem[]; primary: Set<string> } {
     quality: has("gd", "admin", "fd", "cd", "lawyer", "purchasing"),   // D-249: каждый видит свой участок проверок
     summary: has("cd", "fd", "gd", "logistician", "service_head", "purchasing", "manager"),
     finance: perm("finance_section"),
-    plan: perm("fin_plan"),   // D-284: финансовое планирование
+    plan: perm("fin_plan") || (perm("finance_section") && has("accountant", "payroll")),   // D-284: финансовое планирование; D-287: бухгалтер — статьи расходов
     supply: has("cd", "fd", "gd", "admin", "logistician", "manager", "purchasing", "service_head", "warranty"),   // D-257: специалисту по гарантии — вкладка «Гарантия»
     office: perm("office") || perm("office_hr"),
     hr: perm("hr_core") && isNewUi(),   // D-205: «Персонал» — только в новом виде

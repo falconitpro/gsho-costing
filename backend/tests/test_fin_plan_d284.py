@@ -28,6 +28,7 @@ from scripts.seed import run as seed  # noqa: E402
 
 H = lambda email: {"X-Dev-User": email}   # noqa: E731
 GD, FD, CD, MGR, LAW = "evgeniy@dobrov.pro", "fd@example.com", "cd@example.com", "manager@example.com", "lawyer@example.com"
+ACC = "accountant@example.com"
 YEAR = 2091   # отдельный год: план не пересекается с другими тестами
 
 
@@ -185,4 +186,51 @@ def test_deviation_explanation_flow(c):
         with SessionLocal() as db:
             db.query(FinPlanExplanation).filter(FinPlanExplanation.year == y, FinPlanExplanation.month == m).delete()
             db.delete(db.get(FinPlanVersion, vid))
+            db.commit()
+
+
+def test_pnl_budget_items_assign_and_rule(c):
+    """Этап 5 (D-287): списание без разнесения → «без статьи»; бухгалтер присваивает статью и запоминает для контрагента;
+    новая операция того же контрагента получает статью сама; БДР показывает расход; без права — 403."""
+    from datetime import datetime, timezone
+    from app.models import FinanceTransaction, FinBudgetRule, FinTxBudget
+    today = msk_today()
+    inn = "77" + uuid.uuid4().hex[:8].translate(str.maketrans("abcdef", "123456"))
+    def tx(amount):
+        with SessionLocal() as db:
+            t = FinanceTransaction(direction="out", amount=Decimal(amount), currency="RUB", booked_at=datetime.now(timezone.utc), status="posted",
+                                   counterparty_name="ООО «Аренда-Тест»", counterparty_inn=inn, purpose="аренда офиса за месяц", idempotency_key=uuid.uuid4().hex)
+            db.add(t)
+            db.commit()
+            return t.id
+    t1 = tx("150000")
+    try:
+        assert c.get("/api/finance/plan/budget/unassigned", headers=H(MGR)).status_code == 403
+        un = c.get("/api/finance/plan/budget/unassigned", headers=H(ACC)).json()
+        assert any(x["id"] == t1 for x in un["items"])
+        assert c.post("/api/finance/plan/budget/assign", headers=H(ACC), json={"tx_ids": [t1], "item_code": "nope"}).status_code == 422
+        assert c.post("/api/finance/plan/budget/assign", headers=H(ACC), json={"tx_ids": [t1], "item_code": "rent", "remember": True}).json()["assigned"] == 1
+        t2 = tx("150000")
+        p = c.get("/api/finance/plan/pnl", headers=H(FD)).json()
+        rent = next(r for r in p["rows"] if r["key"] == "opex:rent")
+        assert Decimal(rent["fact"][today.month - 1]) >= Decimal("300000")          # вторая операция — по запомненной статье
+        assert {r["key"] for r in p["rows"]} >= {"revenue", "cogs", "gross", "opex", "ebit", "other"} and p["can_cost"]
+        with SessionLocal() as db:
+            assert db.get(FinTxBudget, t2).auto is True
+        # справочник ведут ФД и ЗГД; КД — нет
+        assert c.put("/api/finance/plan/budget/items", headers=H(CD), json={"code": "z_test", "title": "Тест"}).status_code == 403
+        assert c.put("/api/finance/plan/budget/items", headers=H(FD), json={"code": "Плохой", "title": "x"}).status_code == 422
+        # план статьи вводится в черновик; неизвестная статья — 422
+        v = c.post("/api/finance/plan/versions", headers=H(FD), json={"year": YEAR + 1, "title": "тест D-287"}).json()
+        assert c.put(f"/api/finance/plan/versions/{v['id']}", headers=H(FD), json={"cells": [{"metric": "opex", "line": "rent", "month": 1, "amount": "200000"}]}).json()["changed"] == 1
+        assert c.put(f"/api/finance/plan/versions/{v['id']}", headers=H(FD), json={"cells": [{"metric": "opex", "line": "nope", "month": 1, "amount": "1"}]}).status_code == 422
+        g = c.get(f"/api/finance/plan/versions/{v['id']}", headers=H(FD)).json()["grid"]
+        assert g["opex"]["rent"][0] == "200000.00" and "cogs" in g
+    finally:
+        with SessionLocal() as db:
+            for t in (t1, locals().get("t2")):
+                if t:
+                    db.query(FinTxBudget).filter_by(transaction_id=t).delete()
+                    db.query(FinanceTransaction).filter_by(id=t).delete()
+            db.query(FinBudgetRule).filter(FinBudgetRule.cp_key == f"inn:{inn}").delete()
             db.commit()
