@@ -696,3 +696,55 @@ def fx_hint(db: Session, today: date) -> dict:
         cur = max(rows, key=lambda r: r.on)
         out[c] = {"cbr": str(round(Decimal(str(cur.rate)), 4)), "on": cur.on.isoformat(), "avg90": str(round(sum(Decimal(str(r.rate)) for r in rows) / len(rows), 4))}
     return out
+
+
+
+# ---------------------------------------------------------------- D-295: предложение бюджетного курса от ИИ (решение владельца 05.12, вопрос 8)
+def fx_ai_suggest(db: Session, user, year: int, today: date) -> dict:
+    """ИИ предлагает бюджетный курс на год по **открытым** данным: среднемесячные курсы ЦБ за 24 месяца. Никаких данных компании
+    (сделок, сумм, контрагентов) в запрос не уходит. Ответ проверяется: курс не дальше ±40 % от текущего курса ЦБ, иначе отбрасывается.
+    Утверждают ФД и ЗГД — предложение только подставляется в поле, сохраняется вручную."""
+    import json as _json
+    from datetime import timedelta
+    from ...models import FxRate
+    from .. import ai_gateway as gw
+    series: dict[str, list] = {}
+    current: dict[str, Decimal] = {}
+    for c in ("USD", "EUR", "CNY"):
+        rows = db.scalars(select(FxRate).where(FxRate.currency == c, FxRate.source == "cbr", FxRate.on >= today - timedelta(days=730), FxRate.on <= today)
+                          .order_by(FxRate.on)).all()
+        if not rows:
+            continue
+        by = defaultdict(list)
+        for r in rows:
+            by[r.on.strftime("%Y-%m")].append(Decimal(str(r.rate)))
+        series[c] = [{"month": k, "avg": float(round(sum(v) / len(v), 4))} for k, v in sorted(by.items())]
+        current[c] = Decimal(str(rows[-1].rate))
+    if not series:
+        raise HTTPException(409, "Нет курсов ЦБ за последние два года — загрузите курсы и повторите")
+    system = ("Ты финансовый аналитик. По среднемесячным официальным курсам ЦБ РФ предложи консервативный бюджетный курс рубля на указанный год "
+              "для планирования (курс, который компания закладывает в бюджет, с умеренным запасом на ослабление рубля). "
+              "Ответь строго JSON: {\"USD\": {\"rate\": число, \"comment\": \"коротко, почему\"}, ...} только по валютам из данных. Без текста вне JSON.")
+    user_msg = _json.dumps({"budget_year": year, "today": today.isoformat(), "cbr_monthly_avg": series,
+                            "current_cbr": {k: float(v) for k, v in current.items()}}, ensure_ascii=False)
+    llm = gw.llm_for(db, user.id, "fin_fx_hint")
+    try:
+        raw = llm.complete_json(system, user_msg)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"ИИ не ответил: {str(e)[:200]}")
+    out, dropped = {}, []
+    for c, v in (raw or {}).items() if isinstance(raw, dict) else []:
+        c = str(c).upper()[:3]
+        if c not in current or not isinstance(v, dict):
+            continue
+        try:
+            r = Decimal(str(v.get("rate"))).quantize(Decimal("0.0001"))
+        except Exception:  # noqa: BLE001
+            dropped.append(c)
+            continue
+        if not (current[c] * Decimal("0.6") <= r <= current[c] * Decimal("1.4")):
+            dropped.append(c)
+            continue
+        out[c] = {"rate": str(r), "comment": str(v.get("comment") or "")[:300], "cbr_now": str(round(current[c], 4))}
+    return {"year": year, "suggest": out, "dropped": dropped, "source": "среднемесячные курсы ЦБ РФ за 24 месяца; данные компании в ИИ не передавались",
+            "note": "Это предложение. Бюджетный курс утверждают ФД и ЗГД — подставьте и сохраните план."}

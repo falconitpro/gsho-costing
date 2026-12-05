@@ -29,6 +29,7 @@ type FcRow = { title: string; url: string; amount: string | null; on?: string | 
 type Forecast = { available: boolean; reason?: string; quarter: FcSpan; year: FcSpan; overdue: FcRow[]; dated: FcRow[]; pipeline: FcRow[];
   portfolio_by_month: { months: (string | null)[]; later: string | null; undated: string | null }; no_price: number; method: string; weights_state: string;
   weights: Record<string, number>; weight_titles: Record<string, string> };
+type FxAi = { year: number; suggest: Record<string, { rate: string; comment: string; cbr_now: string }>; dropped: string[]; source: string; note: string };
 type Meta = { items: Version[]; can_edit: boolean; can_approve: boolean; metrics: Record<string, string>; lines: Record<string, string>; metric_lines: Record<string, string[]>; months: string[];
   entities: Ent[]; can_fx: boolean; fx_hint: Record<string, { cbr: string; on: string; avg90: string }> };
 
@@ -166,6 +167,7 @@ function InputView({ year, onSaved }: { year: number; onSaved: () => void }) {
   const [xl, setXl] = useState<{ changed: number; errors: string[] } | null>(null);
   const [xlFile, setXlFile] = useState<File | null>(null);
   const [ient, setIent] = useState("");
+  const [fxAi, setFxAi] = useState<FxAi | null>(null);
   const loadMeta = (pick?: string) => api.get<Meta>(`/api/finance/plan/versions?year=${year}`).then((r) => {
     setMeta(r);
     const cur = pick || r.items.find((v) => v.status === "draft")?.id || r.items.find((v) => v.status === "approved")?.id || "";
@@ -227,6 +229,10 @@ function InputView({ year, onSaved }: { year: number; onSaved: () => void }) {
       setGrid(r.grid); setVer(r); onSaved();
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
+  async function suggestFx() {
+    setErr(""); setBusy(true);
+    try { setFxAi(await api.post<FxAi>(`/api/finance/plan/fx-suggest?year=${year}`)); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  }
   const approved = meta.items.find((v) => v.status === "approved");
   const hasDraft = meta.items.some((v) => v.status === "draft");
   return (
@@ -276,7 +282,15 @@ function InputView({ year, onSaved }: { year: number; onSaved: () => void }) {
           onChange={(e) => setFx((x) => ({ ...x, [c]: e.target.value.replace(",", ".") }))} />
           {meta.fx_hint[c] && <small className="muted">ЦБ {meta.fx_hint[c].cbr} · ср. 90 дн. {meta.fx_hint[c].avg90}
             {ver?.can_edit && meta.can_fx && <> · <button type="button" className="linkbtn" onClick={() => setFx((x) => ({ ...x, [c]: meta.fx_hint[c].avg90 }))}>подставить среднее</button></>}</small>}</label>)}</div>
-        {!meta.can_fx && <p className="muted fp-note">Курс задают ФД и ЗГД.</p>}</section>}
+        {!meta.can_fx && <p className="muted fp-note">Курс задают ФД и ЗГД.</p>}
+        {meta.can_fx && ver?.can_edit && <div className="fp-xlsx"><button className="btn ghost" disabled={busy} onClick={suggestFx}>Предложение ИИ по курсам ЦБ</button>
+          <span className="muted">В ИИ уходят только открытые курсы ЦБ, без данных компании.</span></div>}
+        {fxAi && <div className="alert info">
+          {Object.keys(fxAi.suggest).length === 0 ? <>ИИ не дал пригодного предложения{fxAi.dropped.length ? ` (отброшено: ${fxAi.dropped.join(", ")})` : ""}.</> : <>
+            <b>Предложение ИИ на {fxAi.year} год</b> — {fxAi.source}.
+            <ul>{Object.entries(fxAi.suggest).map(([c, x]) => <li key={c}><b>{c}: {x.rate}</b> (ЦБ сейчас {x.cbr_now}) — {x.comment} <button type="button" className="linkbtn" onClick={() => setFx((f) => ({ ...f, [c]: x.rate }))}>подставить</button></li>)}</ul>
+            <span className="muted">{fxAi.note}</span></>}
+          <button type="button" className="linkbtn" onClick={() => setFxAi(null)}>закрыть</button></div>}</section>}
       {ver && (ver.can_edit || ver.can_approve) && <div className="asg-actions">
         {ver.can_edit && <button className="btn" disabled={busy} onClick={save}>Сохранить</button>}
         {ver.can_approve && <button className="btn ghost" disabled={busy} onClick={approve}>Утвердить план</button>}

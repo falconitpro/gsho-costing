@@ -391,3 +391,15 @@ def documents_import_apply(body: ImportApplyIn, db: Session = Depends(get_db), u
     n = sd.apply(db, user, body.rows)
     db.commit()
     return {"created": n}
+
+
+
+# ---------------------------------------------------------------- D-295: предложение бюджетного курса от ИИ
+@router.post("/fx-suggest")
+def fx_suggest(year: Optional[int] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(_reader)):
+    if not user.has(Role.FD, Role.GD):
+        raise HTTPException(403, "Бюджетный курс утверждают ФД и ЗГД")
+    today = msk_today()
+    out = svc.fx_ai_suggest(db, user, year or today.year + 1, today)
+    db.commit()   # учёт обращения к ИИ
+    return out
