@@ -66,8 +66,18 @@ def run() -> None:
                     u.password_hash = hash_password(TEST_PASSWORD if u.email == TEST_LOGIN else DEV_PASSWORD)
         mgr = db.scalar(select(User).where(User.email == "manager@example.com"))
         if not db.scalar(select(Client).where(Client.inn == "7701234567")):
-            db.add(Client(name="ООО «Рудник Северный»", inn="7701234567", address="г. Норильск", sites=[{"name": "Месторождение Северное", "region": "Красноярский край"}],
-                          contacts=[{"name": "Главный механик", "email": "mech@rudnik.example", "phone": "+7 900 000-00-00"}], manager_id=mgr.id))
+            cl = Client(name="ООО «Рудник Северный»", inn="7701234567", address="г. Норильск", sites=[{"name": "Месторождение Северное", "region": "Красноярский край"}],
+                        contacts=[], manager_id=mgr.id)
+            db.add(cl)
+            db.flush()
+        # D-281: контакты клиента — только в едином справочнике (и на уже заполненном стенде)
+        from app.models import ClientContact, ClientContactLink
+        cl = db.scalar(select(Client).where(Client.inn == "7701234567"))
+        if cl and not db.scalar(select(ClientContact.id).where(ClientContact.client_id == cl.id, ClientContact.work_email == "mech@rudnik.example")):
+            cc = ClientContact(client_id=cl.id, full_name="Главный механик", work_email="mech@rudnik.example", work_phone="+7 900 000-00-00")
+            db.add(cc)
+            db.flush()
+            db.add(ClientContactLink(contact_id=cc.id, client_id=cl.id, is_primary=True))
         for name, addr in (("Xuzhou XCMG Mining Machinery Co., Ltd", "Xuzhou, Jiangsu"), ("Shandong Tiangong Mining Equipment Co., Ltd", "Jinan, Shandong")):
             if not db.scalar(select(Factory).where(Factory.name == name)):
                 db.add(Factory(name=name, address=addr, typical_production_days=120))
