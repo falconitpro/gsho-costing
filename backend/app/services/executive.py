@@ -438,6 +438,10 @@ def revenue_tile(db: Session, user, today: date, now: str, period: str):
     from .finance import plan as fp
     rep = fp.report(db, user, today.year, today)
     m = rep["metrics"]["revenue"]
+    try:
+        fc = fp.forecast(db, user, today.year, today, rep)
+    except Exception:   # noqa: BLE001 — прогноз не должен ронять пульт
+        fc = {"available": False}
     tq = m["total"]["quarter"]
     fact, plan = float(tq["fact"] or 0), (float(tq["plan"]) if tq["plan"] is not None else None)
     state = rep["plan_state"]
@@ -445,6 +449,9 @@ def revenue_tile(db: Session, user, today: date, now: str, period: str):
         value = f"{tq['pct']:.0f} %".replace(".", ",")
         sub = f"{_money(fact)} из {_money(plan)}" + ("" if state == "approved" else " · план не утверждён")
         tone = "ok" if tq["pct"] >= 100 else ("warn" if tq["pct"] >= 80 else "bad")
+        fb = (fc.get("quarter") or {}).get("revenue", {}).get("base") if fc.get("available") else None
+        if fb and fb.get("pct") is not None:
+            sub += f" · прогноз квартала {fb['pct']:.0f} %".replace(".", ",")
     else:
         value = _money(fact) if fact else None
         sub = "план на квартал не задан — без % к плану"
@@ -465,6 +472,10 @@ def revenue_tile(db: Session, user, today: date, now: str, period: str):
         q = ln["quarter"]
         rows.append({"title": ln["title"], "url": "/plan", "value": (f"{q['pct']:.0f} %".replace(".", ",") if q["pct"] is not None else _money(float(q["fact"] or 0))),
                      "note": f"факт {_money(float(q['fact'] or 0))}" + (f" из плана {_money(float(q['plan']))}" if q["plan"] is not None else " · план не задан")})
+    if fc.get("available"):
+        fq = fc["quarter"]["revenue"]
+        rows.append({"title": "Прогноз квартала (базовый)", "url": "/plan", "value": (f"{fq['base']['pct']:.0f} %".replace(".", ",") if fq["base"]["pct"] is not None else _money(float(fq["base"]["amount"] or 0))),
+                     "note": f"осторожный {_money(float(fq['cautious']['amount'] or 0))} · базовый {_money(float(fq['base']['amount'] or 0))} · оптимистичный {_money(float(fq['optimistic']['amount'] or 0))}"})
     y = m["total"]["ytd"]
     rows.append({"title": f"С начала года", "url": "/plan", "value": (f"{y['pct']:.0f} %".replace(".", ",") if y["pct"] is not None else _money(float(y["fact"] or 0))),
                  "note": f"факт {_money(float(y['fact'] or 0))}" + (f" из плана {_money(float(y['plan']))}" if y["plan"] is not None else "")})

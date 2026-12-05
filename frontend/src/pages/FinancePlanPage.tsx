@@ -19,6 +19,13 @@ type Version = { id: string; year: number; title: string; kind: string; status: 
 type Report = { year: number; months: string[]; current_month: number; version: Version | null; plan_state: "approved" | "draft" | "none";
   metrics: Record<string, Metric>; definitions: Record<string, string> };
 type Fact = { on: string; amount: string | null; title: string; url: string; note: string; quality: string; line_title: string };
+type Sc = { amount: string | null; pct: number | null; gap: string | null };
+type FcSpan = { end: string; revenue: { plan: string | null; fact: string | null; cautious: Sc; base: Sc; optimistic: Sc };
+  contracting: { plan: string | null; fact: string | null; cautious: Sc; base: Sc; optimistic: Sc } };
+type FcRow = { title: string; url: string; amount: string | null; on?: string | null; note?: string; stage_title?: string; weight?: number; weighted?: string | null };
+type Forecast = { available: boolean; reason?: string; quarter: FcSpan; year: FcSpan; overdue: FcRow[]; dated: FcRow[]; pipeline: FcRow[];
+  portfolio_by_month: { months: (string | null)[]; later: string | null; undated: string | null }; no_price: number; method: string; weights_state: string;
+  weights: Record<string, number>; weight_titles: Record<string, string> };
 type Meta = { items: Version[]; can_edit: boolean; can_approve: boolean; metrics: Record<string, string>; lines: Record<string, string>; metric_lines: Record<string, string[]>; months: string[] };
 
 const n = (v: string | null | undefined) => (v == null ? null : Number(v));
@@ -52,6 +59,7 @@ export default function FinancePlanPage({ me }: { me: Me }) {
       </div>
       {err && <ErrorState hint={err} onRetry={() => setStamp((x) => x + 1)} />}
       {view === "report" && (rep ? <ReportView rep={rep} metric={metric} setMetric={setMetric} onCell={setCell} toInput={() => setView("input")} /> : !err && <Loading card />)}
+      {view === "report" && rep && (metric === "revenue" || metric === "contracting") && year === thisYear && <ForecastBlock year={year} metric={metric} stamp={stamp} />}
       {view === "input" && <InputView year={year} onSaved={() => setStamp((x) => x + 1)} />}
       {cell && rep && <FactsModal year={year} metric={metric} metricTitle={rep.metrics[metric].title} cell={cell} onClose={() => setCell(null)} />}
     </>
@@ -219,5 +227,56 @@ function InputView({ year, onSaved }: { year: number; onSaved: () => void }) {
         {ver.can_approve && <button className="btn ghost" disabled={busy} onClick={approve}>Утвердить план</button>}
         {!ver.can_approve && ver.version.status === "draft" && <span className="muted">Утверждает ЗГД.</span>}</div>}
     </div>
+  );
+}
+
+/** D-284, этап 3: прогноз выполнения плана — три сценария на конец квартала и года, что влияет на выполнение. */
+function ForecastBlock({ year, metric, stamp }: { year: number; metric: "revenue" | "contracting" | string; stamp: number }) {
+  const [fc, setFc] = useState<Forecast | null>(null);
+  const [err, setErr] = useState("");
+  useEffect(() => { setFc(null); api.get<Forecast>(`/api/finance/plan/forecast?year=${year}`).then(setFc).catch((e) => setErr((e as Error).message)); }, [year, stamp]);
+  if (err) return <div className="card"><div className="alert error">Прогноз: {err}</div></div>;
+  if (!fc) return <Loading card />;
+  if (!fc.available) return null;
+  const key = metric === "contracting" ? "contracting" : "revenue";
+  const sc = ([["cautious", "Осторожный"], ["base", "Базовый"], ["optimistic", "Оптимистичный"]] as const);
+  return (
+    <div className="card fp-card">
+      <div className="section-head"><h2>Закроем ли план? — прогноз</h2></div>
+      <p className="muted fp-def">{fc.method}</p>
+      <div className="fp-fc">
+        {([["quarter", "Конец квартала"], ["year", "Конец года"]] as const).map(([sp, t]) => {
+          const x = fc[sp][key];
+          return <div key={sp} className="fp-fc-col"><h3>{t}</h3>
+            <div className="muted fp-note">план {mln(x.plan)} · факт {mln(x.fact)}</div>
+            {sc.map(([k, tt]) => <div key={k} className={`fp-fc-row ${pctTone(x[k].pct)}`}><span>{tt}</span><b>{mln(x[k].amount)}</b>
+              <span>{x[k].pct != null ? `${fmtRub(x[k].pct, 0)} %` : "план не задан"}{x[k].gap != null && Number(x[k].gap) < 0 ? ` · не хватает ${mln(String(-Number(x[k].gap)))}` : ""}</span></div>)}
+          </div>;
+        })}
+      </div>
+      {key === "contracting" && <p className="muted fp-note">Вероятности этапов ({fc.weights_state}): {Object.entries(fc.weights).map(([k, w]) => `${fc.weight_titles[k]} — ${Math.round(w * 100)} %`).join(", ")}.</p>}
+      {fc.no_price > 0 && <p className="muted fp-note">Без цены и в прогноз не вошли: {fc.no_price}.</p>}
+      {key === "revenue" ? <>
+        <FcList title="Просроченные доставки — выручка «зависла»" hint="Дата доставки прошла, факта нет. Отметьте доставку или уточните дату." rows={fc.overdue} />
+        <FcList title="Ожидается до конца квартала" hint="Доставки ГШО с плановой или уточнённой датой." rows={fc.dated} />
+        <section className="fp-sec"><h3>Портфель по месяцам ожидаемой отгрузки</h3>
+          <div className="fp-wrap"><table className="tbl fp-tbl"><thead><tr>{MONTHS_SHORT.map((m) => <th key={m}>{m}</th>)}<th>позже</th><th>без даты</th></tr></thead>
+            <tbody><tr>{fc.portfolio_by_month.months.map((v, i) => <td key={i}>{Number(v) ? mln(v) : "—"}</td>)}<td>{Number(fc.portfolio_by_month.later) ? mln(fc.portfolio_by_month.later) : "—"}</td>
+              <td>{Number(fc.portfolio_by_month.undated) ? mln(fc.portfolio_by_month.undated) : "—"}</td></tr></tbody></table></div></section>
+      </> : <FcList title="Воронка — что дожать" hint="Сделки до подписания, по взвешенной сумме." rows={fc.pipeline} />}
+    </div>
+  );
+}
+
+const MONTHS_SHORT = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+
+function FcList({ title, hint, rows }: { title: string; hint: string; rows: FcRow[] }) {
+  return (
+    <section className="fp-sec"><h3>{title}</h3><p className="muted fp-note">{hint}</p>
+      {rows.length === 0 ? <p className="muted">Нет.</p> :
+        <ul className="wp-exec-drill">{rows.map((r, i) => <li key={i}><Link to={r.url}>{r.title}</Link>
+          <b>{r.weighted != null ? `${mln(r.weighted)} из ${mln(r.amount)}` : mln(r.amount)}</b>
+          <span className="muted">{[r.on ? new Date(r.on).toLocaleDateString("ru-RU") : "", r.stage_title ? `${r.stage_title} · ${Math.round((r.weight || 0) * 100)} %` : "", r.note || ""].filter(Boolean).join(" · ")}</span></li>)}</ul>}
+    </section>
   );
 }

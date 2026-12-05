@@ -329,3 +329,142 @@ DEFINITIONS = {
     "receipts": "Оплаты клиентов по дате операции, с НДС: подтверждённые и временные разнесения на входящие обязательства клиентов.",
     "plan": "Утверждённая версия плана года; если её нет — последний черновик с отметкой «план не утверждён». Пустая ячейка — «план не задан», не ноль.",
 }
+
+
+# ---------------------------------------------------------------- этап 3: портфель и прогноз выполнения
+# Черновые вероятности этапов воронки (предложение 05.12, вопрос 5) — до утверждения владельцем. Только для прогноза контрактации.
+PIPELINE_WEIGHTS = {"kp_sent": Decimal("0.10"), "approved": Decimal("0.05"), "negotiation": Decimal("0.25"), "contract": Decimal("0.60")}
+PIPELINE_TITLES = {"approved": "утверждено, КП не отправлено", "kp_sent": "КП отправлено", "negotiation": "торги и переговоры", "contract": "заключение контракта"}
+
+
+def portfolio_rows(db: Session, user, today: date) -> list[dict]:
+    """Подписано (выиграно), но ещё не отгружено. ГШО — доли цены по неисполненным «Доставкам клиенту» с плановой
+    (уточнённой) датой; запчасти — заказано клиентом, не отгружено (без даты); сервис — открытые наряды за счёт клиента со сметой (без даты)."""
+    from ...core.workflow import POST_WIN_STATUSES
+    from ...models import Deal, ExecutionStage, FinanceRecognitionEvent, WorkOrder
+    from ...api.workplace import _price
+    from ..service_stock import approved_estimate
+    from .. import parts_deals
+    out = []
+    with_docs = set(db.scalars(select(FinanceRecognitionEvent.deal_id).where(FinanceRecognitionEvent.kind == "revenue", FinanceRecognitionEvent.status == "posted")).all())
+    stages = defaultdict(list)
+    for st in db.scalars(select(ExecutionStage).where(ExecutionStage.code == "delivery")).all():
+        stages[st.deal_id].append(st)
+    for d in db.scalars(select(Deal).where(Deal.archived_at.is_(None), Deal.deleted_at.is_(None))).all():
+        if d.status not in POST_WIN_STATUSES or d.id in with_docs or not d.contract_signed_at:
+            continue
+        sts = stages.get(d.id) or []
+        rest = [x for x in sts if not x.actual_on]
+        if not rest:
+            continue
+        p = _price(d)
+        share = (dec(p) / len(sts)).quantize(Decimal("0.01")) if p is not None else None
+        for x in rest:
+            on = x.refined_on or x.planned_on
+            out.append({"line": "gsho", "on": on, "amount": share, "overdue": bool(on and on < today), "title": f"{d.number} · {d.client.name if d.client else ''} · {x.title}",
+                        "url": f"/deals/{d.id}?tab=execution", "manager_id": d.manager_id,
+                        "note": ("доставка просрочена — дата прошла, факта нет" if on and on < today else ("уточнённая дата" if x.refined_on else "плановая дата")) if on else "даты доставки нет"})
+    for r in parts_deals.rows(db, user, include_closed=False):
+        if r.get("ordered_rub"):
+            out.append({"line": "parts", "on": None, "amount": dec(r["ordered_rub"]), "overdue": False, "title": f"{r['number']} · {r.get('client_name', '')}",
+                        "url": r.get("url"), "manager_id": r.get("manager_id"), "note": "заказано клиентом, не отгружено"})
+    for wo in db.scalars(select(WorkOrder).where(WorkOrder.billing == "client", WorkOrder.status.notin_(("closed", "cancelled", "draft")))).all():
+        est = approved_estimate(db, wo)
+        if est is not None and est.total_net:
+            out.append({"line": "service", "on": None, "amount": _rub(db, est.total_net, est.currency, today), "overdue": False, "title": f"Наряд {wo.number}",
+                        "url": f"/service?order={wo.id}", "manager_id": None, "note": "открытый наряд, смета утверждена"})
+    return out
+
+
+def pipeline_rows(db: Session, user) -> list[dict]:
+    """Воронка до подписания: сделки ГШО (утверждено, КП, торги, заключение контракта) с действующей ценой и черновой вероятностью."""
+    from ...core.workflow import DealStatus
+    from ...models import Deal
+    from ...api.workplace import _price
+    out = []
+    for d in db.scalars(select(Deal).where(Deal.archived_at.is_(None), Deal.deleted_at.is_(None))).all():
+        if d.status == DealStatus.CONTRACT and not d.contract_signed_at:
+            stage = "contract"
+        elif d.status == DealStatus.KP_SENT:
+            stage = "negotiation" if d.negotiation_info else "kp_sent"
+        elif d.status == DealStatus.APPROVED:
+            stage = "approved"
+        else:
+            continue
+        p = _price(d)
+        w = PIPELINE_WEIGHTS[stage]
+        out.append({"line": "gsho", "stage": stage, "stage_title": PIPELINE_TITLES[stage], "weight": float(w), "amount": dec(p) if p is not None else None,
+                    "weighted": (dec(p) * w).quantize(Decimal("0.01")) if p is not None else None,
+                    "title": f"{d.number} · {d.client.name if d.client else ''}", "url": f"/deals/{d.id}", "manager_id": d.manager_id})
+    return out
+
+
+def forecast(db: Session, user, year: int, today: date, rep: Optional[dict] = None) -> dict:
+    """Прогноз на конец квартала и года по выручке и контрактации — три сценария, одна методика:
+    - осторожный: факт + портфель с датой в оставшейся части периода (ГШО);
+    - базовый: осторожный + просроченные доставки (дата прошла, факта нет — ожидаются сейчас) + запчасти и сервис «заказано, не отгружено»;
+    - оптимистичный: базовый + доставки без даты.
+    Контрактация: осторожный — факт; базовый — + взвешенная воронка; оптимистичный — + воронка целиком (без взвешивания)."""
+    rep = rep or report(db, user, year, today)
+    if today.year != year:
+        return {"available": False, "reason": "прогноз строится только для текущего года"}
+    q = (today.month - 1) // 3
+    q_end = date(year, q * 3 + 3, [31, 30, 30, 31][q])
+    y_end = date(year, 12, 31)
+    port = portfolio_rows(db, user, today)
+    pipe = pipeline_rows(db, user)
+    res: dict = {"available": True, "weights": {k: float(v) for k, v in PIPELINE_WEIGHTS.items()}, "weights_state": "черновик — до утверждения владельцем",
+                 "weight_titles": PIPELINE_TITLES}
+    for span, end in (("quarter", q_end), ("year", y_end)):
+        rv = rep["metrics"]["revenue"]["total"][span]
+        fact = dec(rv["fact"]) or ZERO
+        dated = sum((x["amount"] for x in port if x["amount"] is not None and x["on"] and today <= x["on"] <= end), ZERO)
+        overdue = sum((x["amount"] for x in port if x["amount"] is not None and x["overdue"]), ZERO)
+        undated_other = sum((x["amount"] for x in port if x["amount"] is not None and x["on"] is None and x["line"] != "gsho"), ZERO)
+        undated_gsho = sum((x["amount"] for x in port if x["amount"] is not None and x["on"] is None and x["line"] == "gsho"), ZERO)
+        plan = dec(rv["plan"])
+        sc = {"cautious": fact + dated, "base": fact + dated + overdue + undated_other, "optimistic": fact + dated + overdue + undated_other + undated_gsho}
+        cv = rep["metrics"]["contracting"]["total"][span]
+        cfact = dec(cv["fact"]) or ZERO
+        w = sum((x["weighted"] for x in pipe if x["weighted"] is not None), ZERO)
+        full = sum((x["amount"] for x in pipe if x["amount"] is not None), ZERO)
+        cplan = dec(cv["plan"])
+        csc = {"cautious": cfact, "base": cfact + w, "optimistic": cfact + full}
+        res[span] = {"end": end.isoformat(),
+                     "revenue": {"plan": s(plan), "fact": s(fact), **{k: {"amount": s(v), "pct": float(round(v / plan * 100, 1)) if plan else None,
+                                                                         "gap": s(v - plan) if plan is not None else None} for k, v in sc.items()},
+                                 "parts": {"dated": s(dated), "overdue": s(overdue), "undated_other": s(undated_other), "undated_gsho": s(undated_gsho)}},
+                     "contracting": {"plan": s(cplan), "fact": s(cfact), **{k: {"amount": s(v), "pct": float(round(v / cplan * 100, 1)) if cplan else None,
+                                                                              "gap": s(v - cplan) if cplan is not None else None} for k, v in csc.items()}}}
+    # что влияет на выполнение квартала: просроченные доставки и крупнейшие сделки воронки
+    res["overdue"] = sorted(({**x, "on": x["on"].isoformat() if x["on"] else None, "amount": s(x["amount"])} for x in port if x["overdue"]),
+                            key=lambda x: -(float(x["amount"] or 0)))[:20]
+    res["dated"] = sorted(({**x, "on": x["on"].isoformat(), "amount": s(x["amount"])} for x in port if x["on"] and today <= x["on"] <= q_end),
+                          key=lambda x: x["on"])[:30]
+    res["pipeline"] = sorted(({**x, "amount": s(x["amount"]), "weighted": s(x["weighted"])} for x in pipe if x["amount"] is not None),
+                             key=lambda x: -float(x["weighted"] or 0))[:20]
+    res["portfolio_by_month"] = _by_month(port, year)
+    res["no_price"] = sum(1 for x in port + pipe if x["amount"] is None)
+    res["method"] = FORECAST_METHOD
+    return res
+
+
+def _by_month(port: list[dict], year: int) -> dict:
+    m = [ZERO] * 12
+    later = undated = ZERO
+    for x in port:
+        if x["amount"] is None:
+            continue
+        if x["on"] is None:
+            undated += x["amount"]
+        elif x["on"].year == year:
+            m[x["on"].month - 1] += x["amount"]
+        elif x["on"].year > year:
+            later += x["amount"]
+    return {"months": [s(v) for v in m], "later": s(later), "undated": s(undated)}
+
+
+FORECAST_METHOD = ("Выручка: осторожный прогноз — факт плюс доставки ГШО с плановой датой до конца периода; базовый — плюс просроченные доставки "
+                   "(дата прошла, факта нет) и заказанные, но не отгруженные запчасти и сервис; оптимистичный — плюс доставки без даты. "
+                   "Контрактация: осторожный — факт; базовый — плюс воронка, взвешенная по вероятностям этапов (черновик до утверждения владельцем); "
+                   "оптимистичный — плюс вся воронка. Суммы без НДС; сделки без цены в прогноз не входят.")
