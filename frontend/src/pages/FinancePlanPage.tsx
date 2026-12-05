@@ -500,7 +500,8 @@ function AssignPanel({ year, onDone }: { year: number; onDone: () => void }) {
 
 /** D-288: бюджет движения денег — план, факт по банку и платёжный календарь по месяцам. */
 type CashRow = { key: string; title: string; kind: string; level: number; plan: (string | null)[]; fact: (string | null)[]; calendar: (string | null)[]; year_plan: string | null; ytd_fact: string | null };
-type Cash = { year: number; months: string[]; current_month: number; rows: CashRow[]; no_rate: number; plan_state: string; method: string };
+type Cash = { year: number; months: string[]; current_month: number; rows: CashRow[]; no_rate: number; plan_state: string; method: string;
+  vat: { months: string[]; next12: { month: string; amount: string }[]; rows: { title: string; on: string; amount: string; url: string; note: string }[]; method: string } };
 
 function CashView({ year, stamp }: { year: number; stamp: number }) {
   const [d, setD] = useState<Cash | null>(null);
@@ -530,6 +531,11 @@ function CashView({ year, stamp }: { year: number; stamp: number }) {
             })}
             <td className="fp-cell"><b>{mln(r.ytd_fact)}</b></td><td className="fp-cell">{mln(r.year_plan)}</td>
           </tr>))}</tbody></table></div>
+      <section className="fp-sec"><h3>НДС к уплате — прогноз</h3><p className="muted fp-note">{d.vat.method}</p>
+        {d.vat.next12.length === 0 ? <p className="muted">На 12 месяцев вперёд платежей НДС по расчётам сделок нет.</p> : <>
+          <div className="fp-wrap"><table className="tbl fp-tbl"><thead><tr>{d.vat.next12.map((x) => <th key={x.month}>{new Date(`${x.month}-01`).toLocaleDateString("ru-RU", { month: "short", year: "2-digit" })}</th>)}</tr></thead>
+            <tbody><tr>{d.vat.next12.map((x) => <td key={x.month}>{mln(x.amount)}</td>)}</tr></tbody></table></div>
+          <FcList title="Крупнейшие платежи" hint="Платежи этого года входят в строку «Налоги в бюджет» таблицы." rows={d.vat.rows.map((r) => ({ title: r.title, url: r.url, amount: r.amount, on: r.on, note: r.note }))} /></>}</section>
       <p className="muted fp-def">Остатки на счетах, минимальный остаток и кассовый разрыв — в «Финансах» → «Ликвидность и валюта».</p>
     </div>
   );
