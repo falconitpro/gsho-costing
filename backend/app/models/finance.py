@@ -365,3 +365,32 @@ class FinPlanLine(Base):
     manager_key: Mapped[str] = mapped_column(String(36), default="")           # id менеджера или "" — направление целиком
     month: Mapped[int] = mapped_column()
     amount: Mapped[Decimal] = mapped_column(MONEY)                             # рубли
+
+
+class FinPlanExplanation(_Stamp, Base):
+    """D-286: объяснение отклонения факта от плана за месяц по показателю и направлению («блок ответов»).
+    Запрос создаётся сам после закрытия месяца, если отклонение больше порога; ответственный объясняет до 5-го числа, ЗГД принимает или возвращает."""
+    __tablename__ = "fin_plan_explanations"
+    __table_args__ = (UniqueConstraint("year", "month", "metric", "line", name="uq_fin_plan_expl"),
+                      CheckConstraint("status in ('requested','answered','accepted','returned')", name="ck_fin_plan_expl_status"))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    year: Mapped[int] = mapped_column()
+    month: Mapped[int] = mapped_column()
+    metric: Mapped[str] = mapped_column(String(16))
+    line: Mapped[str] = mapped_column(String(16))
+    plan: Mapped[Decimal] = mapped_column(MONEY)
+    fact: Mapped[Decimal] = mapped_column(MONEY)
+    factors: Mapped[dict] = mapped_column(JSONType, default=dict)            # автоматическая часть: {"shift": сумма сдвинутых доставок, ...}
+    responsible_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    due_on: Mapped[date] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(16), default="requested")
+    reason_code: Mapped[str] = mapped_column(String(16), default="")         # volume | price | fx | shift | lost | other
+    comment: Mapped[str] = mapped_column(Text, default="")
+    expected_on: Mapped[Optional[date]] = mapped_column(Date)
+    expected_amount: Mapped[Optional[Decimal]] = mapped_column(MONEY)
+    measure: Mapped[str] = mapped_column(Text, default="")
+    answered_by: Mapped[Optional[str]] = mapped_column(String(36))
+    answered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    reviewed_by: Mapped[Optional[str]] = mapped_column(String(36))
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    review_comment: Mapped[str] = mapped_column(Text, default="")

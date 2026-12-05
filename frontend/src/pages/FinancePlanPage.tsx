@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, fmtRub } from "../api";
 import { askConfirm } from "../components/Dialogs";
 import { Crumbs } from "../components/Levels";
@@ -35,15 +35,15 @@ const pctTone = (p: number | null) => (p == null ? "" : p >= 100 ? "ok" : p >= 8
 export default function FinancePlanPage({ me }: { me: Me }) {
   const thisYear = new Date().getFullYear();
   const [year, setYear] = useState(thisYear);
-  const [view, setView] = useState<"report" | "input">("report");
+  const [sp] = useSearchParams();
+  const canSee = (me.perms?.fin_plan ?? 0) >= 1;
+  const [view, setView] = useState<"report" | "input" | "explain">(sp.get("view") === "explain" || !canSee ? "explain" : "report");
   const [metric, setMetric] = useState("revenue");
   const [rep, setRep] = useState<Report | null>(null);
   const [err, setErr] = useState("");
   const [stamp, setStamp] = useState(0);
   const [cell, setCell] = useState<{ line?: string; month?: number; title: string } | null>(null);
-  useEffect(() => { setRep(null); setErr(""); api.get<Report>(`/api/finance/plan/report?year=${year}`).then(setRep).catch((e) => setErr((e as Error).message)); }, [year, stamp]);
-  const canSee = (me.perms?.fin_plan ?? 0) >= 1;
-  if (!canSee) return <div className="card"><p>Нет доступа к финансовому планированию.</p></div>;
+  useEffect(() => { if (!canSee) return; setRep(null); setErr(""); api.get<Report>(`/api/finance/plan/report?year=${year}`).then(setRep).catch((e) => setErr((e as Error).message)); }, [year, stamp, canSee]);
   return (
     <>
       <Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "План и бюджет" }]} />
@@ -53,14 +53,16 @@ export default function FinancePlanPage({ me }: { me: Me }) {
           {[thisYear - 1, thisYear, thisYear + 1].map((y) => <button key={y} type="button" className={y === year ? "on" : ""} onClick={() => setYear(y)}>{y}</button>)}
         </div>
         <div className="tabs fp-tabs">
-          <button className={view === "report" ? "active" : ""} onClick={() => setView("report")}>План / факт</button>
-          <button className={view === "input" ? "active" : ""} onClick={() => setView("input")}>Ввод плана</button>
+          {canSee && <button className={view === "report" ? "active" : ""} onClick={() => setView("report")}>План / факт</button>}
+          {canSee && <button className={view === "input" ? "active" : ""} onClick={() => setView("input")}>Ввод плана</button>}
+          <button className={view === "explain" ? "active" : ""} onClick={() => setView("explain")}>Отклонения и объяснения</button>
         </div>
       </div>
       {err && <ErrorState hint={err} onRetry={() => setStamp((x) => x + 1)} />}
       {view === "report" && (rep ? <ReportView rep={rep} metric={metric} setMetric={setMetric} onCell={setCell} toInput={() => setView("input")} /> : !err && <Loading card />)}
       {view === "report" && rep && (metric === "revenue" || metric === "contracting") && year === thisYear && <ForecastBlock year={year} metric={metric} stamp={stamp} />}
-      {view === "input" && <InputView year={year} onSaved={() => setStamp((x) => x + 1)} />}
+      {view === "input" && canSee && <InputView year={year} onSaved={() => setStamp((x) => x + 1)} />}
+      {view === "explain" && <ExplainView year={year} focus={sp.get("id") || ""} />}
       {cell && rep && <FactsModal year={year} metric={metric} metricTitle={rep.metrics[metric].title} cell={cell} onClose={() => setCell(null)} />}
     </>
   );
@@ -278,5 +280,81 @@ function FcList({ title, hint, rows }: { title: string; hint: string; rows: FcRo
           <b>{r.weighted != null ? `${mln(r.weighted)} из ${mln(r.amount)}` : mln(r.amount)}</b>
           <span className="muted">{[r.on ? new Date(r.on).toLocaleDateString("ru-RU") : "", r.stage_title ? `${r.stage_title} · ${Math.round((r.weight || 0) * 100)} %` : "", r.note || ""].filter(Boolean).join(" · ")}</span></li>)}</ul>}
     </section>
+  );
+}
+
+/** D-286: отклонения факта от плана и объяснения ответственных («блок ответов»). */
+type Expl = { id: string; month_title: string; metric_title: string; line_title: string; plan: string; fact: string; deviation: string; deviation_pct: number | null;
+  factors: Record<string, string>; responsible: string; due_on: string; overdue: boolean; status: string; status_title: string; reason_code: string; reason_title: string;
+  comment: string; expected_on: string | null; expected_amount: string | null; measure: string; answered_by: string; reviewed_by: string; review_comment: string;
+  can_answer: boolean; can_review: boolean };
+
+function ExplainView({ year, focus }: { year: number; focus: string }) {
+  const [d, setD] = useState<{ items: Expl[]; reasons: Record<string, string>; threshold: { pct: number; rub: string; state: string } } | null>(null);
+  const [err, setErr] = useState("");
+  const load = () => api.get<{ items: Expl[]; reasons: Record<string, string>; threshold: { pct: number; rub: string; state: string } }>(`/api/finance/plan/explanations?year=${year}`)
+    .then(setD).catch((e) => setErr((e as Error).message));
+  useEffect(() => { setD(null); load(); }, [year]);
+  if (err) return <ErrorState hint={err} />;
+  if (!d) return <Loading card />;
+  return (
+    <div className="card fp-card">
+      <p className="muted fp-def">После закрытия месяца по утверждённому плану: если факт ниже плана больше чем на {d.threshold.pct} % и {mln(d.threshold.rub)} ({d.threshold.state}),
+        ответственный объясняет причину до 5-го числа — что случилось, когда и сколько ожидается, какая мера. ЗГД принимает объяснение или возвращает с вопросом.</p>
+      {d.items.length === 0 ? <p className="muted">Отклонений, требующих объяснения, за {year} год нет.</p> :
+        d.items.map((e) => <ExplCard key={e.id} e={e} reasons={d.reasons} open={e.id === focus || e.can_answer || e.can_review} onDone={load} />)}
+    </div>
+  );
+}
+
+function ExplCard({ e, reasons, open, onDone }: { e: Expl; reasons: Record<string, string>; open: boolean; onDone: () => void }) {
+  const [reason, setReason] = useState(e.reason_code || "");
+  const [comment, setComment] = useState(e.comment || "");
+  const [expOn, setExpOn] = useState(e.expected_on || "");
+  const [expAmt, setExpAmt] = useState(e.expected_amount ? String(Math.round(Number(e.expected_amount) / 1e4) / 100) : "");
+  const [measure, setMeasure] = useState(e.measure || "");
+  const [rc, setRc] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function send() {
+    setErr(""); setBusy(true);
+    try {
+      await api.post(`/api/finance/plan/explanations/${e.id}/answer`, { reason_code: reason, comment, expected_on: expOn || null,
+        expected_amount: expAmt ? (Math.round(Number(expAmt.replace(",", ".")) * 1e8) / 100).toFixed(2) : null, measure });
+      toast("Объяснение отправлено ЗГД"); onDone();
+    } catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
+  }
+  async function review(accept: boolean) {
+    setErr(""); setBusy(true);
+    try { await api.post(`/api/finance/plan/explanations/${e.id}/review`, { accept, comment: rc }); toast(accept ? "Объяснение принято" : "Возвращено с вопросом"); onDone(); }
+    catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
+  }
+  return (
+    <details className={`fp-expl ${e.overdue ? "overdue" : ""}`} open={open}>
+      <summary><b>{e.metric_title} · {e.line_title} · {e.month_title}</b>
+        <span className="txt-bad">факт {mln(e.fact)} из плана {mln(e.plan)}{e.deviation_pct != null ? ` (${fmtRub(e.deviation_pct, 0)} %)` : ""}</span>
+        <span className={`badge ${e.status === "accepted" ? "ok" : e.overdue ? "bad" : "warn"}`}>{e.overdue ? "просрочено" : e.status_title}</span>
+        <span className="muted">{e.responsible || "ответственный не назначен"} · срок {new Date(e.due_on).toLocaleDateString("ru-RU")}</span></summary>
+      {e.factors.shift && Number(e.factors.shift) > 0 && <p className="muted fp-note">Автоматически: доставки ГШО, запланированные на этот месяц и не выполненные (сдвиг сроков), — {mln(e.factors.shift)}.</p>}
+      {err && <div className="alert error">{err}</div>}
+      {e.reason_code && <div className="fp-ans">
+        <div><b>Причина:</b> {e.reason_title}</div><div>{e.comment}</div>
+        {(e.expected_on || e.expected_amount) && <div><b>Ожидается:</b> {e.expected_amount ? mln(e.expected_amount) : ""}{e.expected_on ? ` к ${new Date(e.expected_on).toLocaleDateString("ru-RU")}` : ""}</div>}
+        {e.measure && <div><b>Мера:</b> {e.measure}</div>}
+        <div className="muted">Объяснил: {e.answered_by}{e.reviewed_by ? ` · проверил: ${e.reviewed_by}${e.review_comment ? ` — «${e.review_comment}»` : ""}` : ""}</div></div>}
+      {e.can_answer && <div className="fp-form">
+        {e.status === "returned" && e.review_comment && <div className="alert warn">Вопрос ЗГД: {e.review_comment}</div>}
+        <label>Причина<select value={reason} onChange={(x) => setReason(x.target.value)}><option value="">— выберите —</option>
+          {Object.entries(reasons).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
+        <label>Что случилось<textarea rows={3} value={comment} onChange={(x) => setComment(x.target.value)} placeholder="Например: две машины задержаны на границе, ДТ выпущена 28.11, доставка 03.12" /></label>
+        <div className="fp-form-row"><label>Ожидается к дате<input type="date" value={expOn} onChange={(x) => setExpOn(x.target.value)} /></label>
+          <label>Сумма, млн ₽<input inputMode="decimal" value={expAmt} onChange={(x) => setExpAmt(x.target.value)} /></label></div>
+        <label>Мера<input value={measure} onChange={(x) => setMeasure(x.target.value)} placeholder="Что делаем, чтобы догнать план" /></label>
+        <div className="asg-actions"><button className="btn" disabled={busy} onClick={send}>Отправить объяснение</button></div></div>}
+      {e.can_review && <div className="fp-form">
+        <label>Комментарий ЗГД (обязателен при возврате)<input value={rc} onChange={(x) => setRc(x.target.value)} /></label>
+        <div className="asg-actions"><button className="btn" disabled={busy} onClick={() => review(true)}>Принять</button>
+          <button className="btn ghost" disabled={busy} onClick={() => review(false)}>Вернуть с вопросом</button></div></div>}
+    </details>
   );
 }
