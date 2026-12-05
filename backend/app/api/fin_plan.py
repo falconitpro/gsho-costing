@@ -119,3 +119,60 @@ def forecast(year: Optional[int] = None, db: Session = Depends(get_db), user: Cu
     """D-284, этап 3: портфель и прогноз выполнения плана (три сценария), что влияет на выполнение квартала."""
     today = msk_today()
     return svc.forecast(db, user, year or today.year, today)
+
+
+# ---------------------------------------------------------------- D-286: отклонения и объяснения («блок ответов»)
+from datetime import date as _date  # noqa: E402
+
+from ..models import FinPlanExplanation  # noqa: E402
+from ..services.finance import plan_explain as ex  # noqa: E402
+
+
+@router.get("/explanations")
+def explanations(year: Optional[int] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Все объяснения — по праву «Финансовое планирование»; ответственный без права видит только свои."""
+    q = select(FinPlanExplanation).order_by(FinPlanExplanation.year.desc(), FinPlanExplanation.month.desc(), FinPlanExplanation.metric)
+    if year:
+        q = q.where(FinPlanExplanation.year == year)
+    rows = db.scalars(q).all()
+    if not user.can("fin_plan", 1):
+        mine = {user.id} | set(user.acting_for or set())
+        rows = [e for e in rows if e.responsible_id in mine]
+    return {"items": [ex.dto(db, e, user) for e in rows], "reasons": ex.REASONS,
+            "threshold": {"pct": float(ex.THRESHOLD_PCT), "rub": str(ex.THRESHOLD_RUB), "state": "черновик — до утверждения владельцем"}}
+
+
+def _expl(db: Session, eid: str) -> FinPlanExplanation:
+    e = db.get(FinPlanExplanation, eid)
+    if e is None:
+        raise HTTPException(404, "Объяснение не найдено")
+    return e
+
+
+class AnswerIn(BaseModel):
+    reason_code: str
+    comment: str = ""
+    expected_on: Optional[_date] = None
+    expected_amount: Optional[str] = None
+    measure: str = ""
+
+
+@router.post("/explanations/{eid}/answer")
+def answer(eid: str, body: AnswerIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    e = ex.answer(db, user, _expl(db, eid), body.reason_code, body.comment, body.expected_on, body.expected_amount, body.measure)
+    db.commit()
+    return ex.dto(db, e, user)
+
+
+class ReviewIn(BaseModel):
+    accept: bool
+    comment: str = ""
+
+
+@router.post("/explanations/{eid}/review")
+def review(eid: str, body: ReviewIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    if not user.has(Role.GD):
+        raise HTTPException(403, "Объяснения проверяет ЗГД")
+    e = ex.review(db, user, _expl(db, eid), body.accept, body.comment)
+    db.commit()
+    return ex.dto(db, e, user)

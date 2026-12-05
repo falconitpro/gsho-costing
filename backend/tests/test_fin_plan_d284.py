@@ -131,3 +131,58 @@ def test_forecast_overdue_delivery_and_scenarios(c):
         with SessionLocal() as db:
             db.delete(db.get(ExecutionStage, sid))
             db.commit()
+
+
+def test_deviation_explanation_flow(c):
+    """Этап 4 (D-286): отклонение больше порога за прошлый месяц → запрос ответственному; ответ; возврат и принятие ЗГД; просрочка — на пульте."""
+    from datetime import date as _d, timedelta
+    from app.models import FinPlanExplanation, FinPlanLine, FinPlanVersion
+    from app.services.finance import plan_explain as pe
+    today = msk_today()
+    y, m = (today.year, today.month - 1) if today.month > 1 else (today.year - 1, 12)
+    with SessionLocal() as db:
+        for old in db.query(FinPlanVersion).filter(FinPlanVersion.year == y, FinPlanVersion.status == "approved").all():
+            old.status = "archived"
+        v = FinPlanVersion(year=y, title="тест D-286", status="approved")
+        db.add(v)
+        db.flush()
+        db.add(FinPlanLine(version_id=v.id, metric="receipts", line="service", month=m, amount=Decimal("90000000000")))
+        db.query(FinPlanExplanation).filter(FinPlanExplanation.year == y, FinPlanExplanation.month == m).delete()
+        db.commit()
+        vid = v.id
+    try:
+        pe._LAST_RUN.clear()
+        with SessionLocal() as db:
+            assert pe.check(db, today) >= 1
+            db.commit()
+            pe._LAST_RUN.clear()
+            assert pe.check(db, today) == 0          # повтор не дублирует
+            db.commit()
+            e = db.query(FinPlanExplanation).filter_by(year=y, month=m, metric="receipts", line="service").one()
+            eid, resp = e.id, e.responsible_id
+        fd_items = c.get("/api/finance/plan/explanations", headers=H(FD)).json()["items"]
+        it = next(x for x in fd_items if x["id"] == eid)
+        assert it["responsible"] and it["status"] == "requested" and it["can_answer"]          # ФД — ответственный за поступления
+        assert c.get("/api/finance/plan/explanations", headers=H(MGR)).json()["items"] == []   # чужие не видны
+        bad = c.post(f"/api/finance/plan/explanations/{eid}/answer", headers=H(FD), json={"reason_code": "xx", "comment": "длинный комментарий"})
+        assert bad.status_code == 422
+        r = c.post(f"/api/finance/plan/explanations/{eid}/answer", headers=H(FD), json={"reason_code": "shift", "comment": "оплаты сдвинулись на начало месяца",
+                                                                                     "expected_on": str(today), "expected_amount": "5000000", "measure": "звонок клиенту"})
+        assert r.json()["status"] == "answered"
+        assert c.post(f"/api/finance/plan/explanations/{eid}/review", headers=H(FD), json={"accept": True}).status_code == 403
+        assert c.post(f"/api/finance/plan/explanations/{eid}/review", headers=H(GD), json={"accept": False}).status_code == 422
+        assert c.post(f"/api/finance/plan/explanations/{eid}/review", headers=H(GD), json={"accept": False, "comment": "какой клиент?"}).json()["status"] == "returned"
+        # просрочка ответа → сигнал на пульте ЗГД
+        with SessionLocal() as db:
+            db.get(FinPlanExplanation, eid).due_on = today - timedelta(days=2)
+            db.commit()
+        esc = c.get("/api/workplace/executive?fresh=1", headers=H(GD)).json()["executive"]["escalations"]
+        assert any(x["key"] == f"fin_plan_explain:{eid}" for x in esc)
+        c.post(f"/api/finance/plan/explanations/{eid}/answer", headers=H(FD), json={"reason_code": "shift", "comment": "клиент АО «Рудник», оплата 03.12"})
+        assert c.post(f"/api/finance/plan/explanations/{eid}/review", headers=H(GD), json={"accept": True}).json()["status"] == "accepted"
+        assert resp
+    finally:
+        with SessionLocal() as db:
+            db.query(FinPlanExplanation).filter(FinPlanExplanation.year == y, FinPlanExplanation.month == m).delete()
+            db.delete(db.get(FinPlanVersion, vid))
+            db.commit()

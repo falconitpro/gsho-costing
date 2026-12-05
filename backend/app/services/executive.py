@@ -268,6 +268,20 @@ def build(db: Session, user, *, today: date, names: dict, fin: bool, open_deals:
                 reason=f"срок ответа истёк {cl.answer_due:%d.%m}, {days} дн. назад", impact=None, owner="юрист", owner_role="юр. блок",
                 next_action="Решить: суд, повторное требование или закрытие" if cl.direction == "outgoing" else "Ответить контрагенту",
                 url=f"/legal?tab=claims&open={cl.id}", due=cl.answer_due.isoformat(), days=days, source="претензия")
+    # D-286: не дано объяснение отклонения от плана
+    if user.can("fin_plan", 1):
+        try:
+            from .finance import plan as _fp, plan_explain as _pe
+            for e in _pe.overdue_for_cockpit(db, today):
+                days = (today - e.due_on).days
+                who = (db.get(User, e.responsible_id).display_name if e.responsible_id and db.get(User, e.responsible_id) else "не назначен")
+                add(f"fin_plan_explain:{e.id}", obj=("план", f"{_fp.MONTHS[e.month - 1]} {e.year}"), dir="finance", priority="high",
+                    title=f"Не дано объяснение отклонения: {_fp.METRICS[e.metric]} · {_fp.LINES[e.line]} за {_fp.MONTHS[e.month - 1]} {e.year}",
+                    reason=f"факт {_money(float(e.fact))} из плана {_money(float(e.plan))}; срок был {e.due_on:%d.%m}", impact=None, owner=who,
+                    owner_role="ответственный за направление", next_action="Получить объяснение и меру", url=f"/plan?view=explain&id={e.id}",
+                    due=e.due_on.isoformat(), days=days, source="план")
+        except Exception:  # noqa: BLE001 — план не ломает пульт
+            pass
     from ..services.office_watch import control
     try:
         ctl = control(db, today)
