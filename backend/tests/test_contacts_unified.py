@@ -145,3 +145,22 @@ def test_mobile_phone(client):  # noqa: F811
     from app.models import ClientContact
     with SessionLocal() as db:
         assert db.get(ClientContact, p["id"]).mobile_phone == ""
+
+
+def test_legacy_card_list_is_not_offered_for_kp(client):  # noqa: F811
+    """D-281 (этап 5): перенос завершён — адрес из прежнего списка карточки клиента в адресаты КП не попадает
+    и отправить на него нельзя; адресаты только из единого справочника."""
+    from app.db import SessionLocal
+    from app.models import Client
+    did, _, _ = _approved(client)
+    deal = _ok(client.get(f"/api/deals/{did}", headers=H(CD)))
+    old = f"old.{uuid.uuid4().hex[:6]}@x.example"
+    with SessionLocal() as db:
+        cl = db.get(Client, deal["client_id"])
+        cl.contacts = [*(cl.contacts or []), {"name": "Из прежнего списка", "email": old}]
+        db.commit()
+    rc = _ok(client.get(f"/api/deals/{did}/kp/recipients", headers=H(MGR)))
+    assert old not in {e for c in rc["candidates"] for e in c["emails"]}
+    assert all(c["source"] == "справочник" for c in rc["candidates"])
+    r = client.post(f"/api/deals/{did}/kp/recipients/preview", headers=H(MGR), json={"to": [old]})
+    assert r.status_code == 422 and r.json()["detail"]["unknown"] == [old]

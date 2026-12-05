@@ -30,14 +30,7 @@ def candidates(db: Session, deal: Deal) -> list[dict]:
                 out.append({"contact_id": c.id, "link_id": link.id, "name": c.full_name, "position": c.position, "roles": link.roles or [],
                             "roles_titles": [CONTACT_ROLES.get(r, r) for r in (link.roles or [])], "is_primary": link.is_primary,
                             "emails": ems, "phone": c.work_phone or c.mobile_phone, "source": "справочник"})
-    known = {e for x in out for e in x["emails"]}
-    # переходный период: прежний список карточки клиента, если адреса нет в справочнике
-    for x in ((deal.client.contacts if deal.client else None) or []):
-        em = str((x or {}).get("email") or "").strip().lower() if isinstance(x, dict) else ""
-        if em and em not in known:
-            known.add(em)
-            out.append({"contact_id": None, "link_id": None, "name": x.get("name") or "", "position": x.get("position") or "", "roles": [],
-                        "roles_titles": [], "is_primary": False, "emails": [em], "phone": x.get("phone") or "", "source": "прежний список карточки"})
+    # D-281 (этап 5, решение владельца 05.12): перенос завершён — адресаты КП только из справочника; прежний список карточки только для чтения
     return out
 
 
