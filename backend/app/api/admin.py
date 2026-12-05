@@ -731,6 +731,13 @@ def jobs_status(user: CurrentUser = Depends(_errors_viewer)):
     return jobs.status()
 
 
+@router.get("/server-health")
+def server_health(db: Session = Depends(get_db), user: CurrentUser = Depends(_errors_viewer)):
+    """D-279: состояние сервера — соединения с базой, диск, ошибки за сутки, задания, копии, перезапуски сторожем."""
+    from ..services.server_health import report
+    return report(db)
+
+
 @router.post("/app-errors/{error_id}/resolve")
 def app_error_resolve(error_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(_errors_viewer)):
     """«Исправлено»: запись уходит в исправленные; если ошибка повторится — откроется снова и придёт уведомление."""

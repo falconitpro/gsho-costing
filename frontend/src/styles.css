@@ -3092,3 +3092,6 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
   .app-shell.side-hidden .app-sidebar { display: none; }
 }
 @media (max-width: 1024px) { .app-hide { display: none; } }
+
+/* D-279: состояние сервера на странице «Ошибки системы» */
+.server-health-facts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 4px; font-size: 12px; }

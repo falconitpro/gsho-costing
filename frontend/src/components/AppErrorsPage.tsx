@@ -35,6 +35,36 @@ function JobsBox() {
   );
 }
 
+/** D-279: состояние сервера — соединения с базой, диск, ошибки за сутки, резервные копии, перезапуски сторожем. */
+type Health = { ok: boolean; warnings: string[]; checked_at: string; errors_24h: number; restarts_7d: number;
+  pool: { size: number; in_use: number; overflow: number; capacity: number } | null;
+  db: { by_state: Record<string, { count: number; longest_s: number }>; max_connections: number } | null;
+  disks: { path: string; total_gb: number; free_gb: number; free_pct: number; warn: boolean }[];
+  backup: { state: string; last_ok: string | null } | null };
+const BACKUP_STATE: Record<string, string> = { ok: "в порядке", failed: "ошибка", stale: "давно не было", running: "идёт", warning: "есть замечания", not_configured: "не настроена" };
+
+function ServerHealthBox() {
+  const [h, setH] = useState<Health | null>(null);
+  const load = () => api.get<Health>("/api/admin/server-health").then(setH).catch(() => setH(null));
+  useEffect(() => { load(); }, []);
+  if (!h) return null;
+  const conns = h.db ? Object.values(h.db.by_state).reduce((a, x) => a + x.count, 0) : null;
+  return (
+    <div className={"alert " + (h.ok ? "ok" : "warn") + " jobs-box server-health"}>
+      <div><b>Состояние сервера</b>: {h.ok ? "в порядке" : h.warnings.join("; ")}
+        {" "}<a href="#" onClick={(e) => { e.preventDefault(); load(); }}>обновить</a></div>
+      <div className="server-health-facts muted">
+        {h.pool && <span>соединения приложения: {h.pool.in_use} из {h.pool.capacity}</span>}
+        {conns != null && h.db && <span>соединений с базой: {conns} из {h.db.max_connections}</span>}
+        {h.disks.map((d) => <span key={d.path} className={d.warn ? "txt-bad" : ""}>диск {d.path}: свободно {d.free_gb} из {d.total_gb} ГБ</span>)}
+        <span className={h.errors_24h ? "txt-bad" : ""}>ошибок за сутки: {h.errors_24h}</span>
+        {h.backup && <span>резервная копия: {BACKUP_STATE[h.backup.state] || h.backup.state}{h.backup.last_ok ? `, последняя ${fmtDate(h.backup.last_ok)}` : ""}</span>}
+        <span>перезапусков сторожем за неделю: {h.restarts_7d}</span>
+      </div>
+    </div>
+  );
+}
+
 export default function AppErrorsPage() {
   const [status, setStatus] = useState<"open" | "resolved">("open");
   const [rows, setRows] = useState<Row[] | null>(null);
@@ -49,6 +79,7 @@ export default function AppErrorsPage() {
   }
   return (
     <div className="card">
+      <ServerHealthBox />
       <JobsBox />
       <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
         <div className="seg" role="group" aria-label="Ошибки">
