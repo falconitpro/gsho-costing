@@ -40,7 +40,8 @@ export default function FinancePlanPage({ me }: { me: Me }) {
   const codes = me.roles.map((r) => r.code);
   const bookkeeper = (me.perms?.fin_plan ?? 0) >= 2 || ((me.perms?.finance_section ?? 0) >= 1 && codes.some((c) => ["accountant", "payroll", "fd", "gd"].includes(c)));
   const finSec = (me.perms?.finance_section ?? 0) >= 1;
-  const [view, setView] = useState<"report" | "input" | "explain" | "pnl" | "cash">(sp.get("view") === "cash" && canSee && finSec ? "cash" : sp.get("view") === "explain" ? "explain" : sp.get("view") === "pnl" || (!canSee && bookkeeper) ? "pnl" : !canSee ? "explain" : "report");
+  const docsAccess = canSee || codes.some((c) => ["accountant", "payroll", "fd", "gd"].includes(c));
+  const [view, setView] = useState<"report" | "input" | "explain" | "pnl" | "cash" | "docs">(sp.get("view") === "docs" && docsAccess ? "docs" : sp.get("view") === "cash" && canSee && finSec ? "cash" : sp.get("view") === "explain" ? "explain" : sp.get("view") === "pnl" || (!canSee && bookkeeper) ? "pnl" : !canSee ? "explain" : "report");
   const [metric, setMetric] = useState("revenue");
   const [rep, setRep] = useState<Report | null>(null);
   const [err, setErr] = useState("");
@@ -60,6 +61,7 @@ export default function FinancePlanPage({ me }: { me: Me }) {
           {canSee && <button className={view === "input" ? "active" : ""} onClick={() => setView("input")}>Ввод плана</button>}
           {(canSee || bookkeeper) && <button className={view === "pnl" ? "active" : ""} onClick={() => setView("pnl")}>Доходы и расходы (БДР)</button>}
           {canSee && finSec && <button className={view === "cash" ? "active" : ""} onClick={() => setView("cash")}>Движение денег (БДДС)</button>}
+          {docsAccess && <button className={view === "docs" ? "active" : ""} onClick={() => setView("docs")}>УПД и акты</button>}
           <button className={view === "explain" ? "active" : ""} onClick={() => setView("explain")}>Отклонения и объяснения</button>
         </div>
       </div>
@@ -70,6 +72,7 @@ export default function FinancePlanPage({ me }: { me: Me }) {
       {view === "explain" && <ExplainView year={year} focus={sp.get("id") || ""} />}
       {view === "pnl" && canSee && <PnlView year={year} stamp={stamp} />}
       {view === "cash" && canSee && finSec && <CashView year={year} stamp={stamp} />}
+      {view === "docs" && docsAccess && <DocsView year={year} onChanged={() => setStamp((x) => x + 1)} />}
       {view === "pnl" && bookkeeper && <AssignPanel year={year} onDone={() => setStamp((x) => x + 1)} />}
       {cell && rep && <FactsModal year={year} metric={metric} metricTitle={rep.metrics[metric].title} cell={cell} onClose={() => setCell(null)} />}
     </>
@@ -511,6 +514,95 @@ function CashView({ year, stamp }: { year: number; stamp: number }) {
             <td className="fp-cell"><b>{mln(r.ytd_fact)}</b></td><td className="fp-cell">{mln(r.year_plan)}</td>
           </tr>))}</tbody></table></div>
       <p className="muted fp-def">Остатки на счетах, минимальный остаток и кассовый разрыв — в «Финансах» → «Ликвидность и валюта».</p>
+    </div>
+  );
+}
+
+/** D-290: реестр «УПД и акты» — признание выручки по первичным документам: ручной ввод и загрузка из 1С. */
+type Doc = { id: string; on: string; type: string; number: string; date: string | null; amount: string; currency: string; amount_rub: string; deal: string;
+  deal_url: string | null; status: string; source: string; reversal_reason: string; comment: string };
+type ImpRow = { row: number; date: string | null; number: string; type: string; counterparty: string; inn: string; contract: string; amount_net: string | null;
+  currency: string; deal_id: string | null; deal: string; match: string; key: string; status: string; error: string };
+type DealOpt = { id: string; title: string; contract: string };
+
+function DocsView({ year, onChanged }: { year: number; onChanged: () => void }) {
+  const [d, setD] = useState<{ items: Doc[]; can_enter: boolean; types: string[] } | null>(null);
+  const [err, setErr] = useState("");
+  const [form, setForm] = useState({ deal_id: "", type: "УПД", number: "", date: new Date().toISOString().slice(0, 10), amount_net: "", currency: "RUB", comment: "" });
+  const [q, setQ] = useState("");
+  const [deals, setDeals] = useState<DealOpt[]>([]);
+  const [imp, setImp] = useState<{ rows: ImpRow[]; ready: number; no_deal: number; exists: number; errors: number } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => api.get<{ items: Doc[]; can_enter: boolean; types: string[] }>(`/api/finance/plan/documents?year=${year}`).then(setD).catch((e) => setErr((e as Error).message));
+  useEffect(() => { load(); }, [year]);
+  useEffect(() => { const t = setTimeout(() => api.get<{ items: DealOpt[] }>(`/api/finance/plan/documents/deals?q=${encodeURIComponent(q)}`).then((r) => setDeals(r.items)).catch(() => setDeals([])), 250); return () => clearTimeout(t); }, [q]);
+  if (err && !d) return <ErrorState hint={err} />;
+  if (!d) return <Loading card />;
+  async function add() {
+    setErr(""); setBusy(true);
+    try { await api.post("/api/finance/plan/documents", { ...form, amount_net: form.amount_net.replace(/\s/g, "").replace(",", ".") }); toast("Документ внесён"); setForm((f) => ({ ...f, number: "", amount_net: "", comment: "" })); load(); onChanged(); }
+    catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  }
+  async function reverse(x: Doc) {
+    if (!(await askConfirm(`Сторнировать ${x.type} № ${x.number}? Выручка по нему уйдёт из факта, запись останется в истории.`))) return;
+    try { await api.post(`/api/finance/plan/documents/${x.id}/reverse`, { reason: "сторно в реестре УПД и актов" }); load(); onChanged(); } catch (e) { setErr((e as Error).message); }
+  }
+  async function upload(f: File) {
+    setErr(""); setBusy(true);
+    try { setImp(await api.upload("/api/finance/plan/documents/import", f)); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  }
+  async function applyImp() {
+    if (!imp) return;
+    setBusy(true);
+    try { const r = await api.post<{ created: number }>("/api/finance/plan/documents/import/apply", { rows: imp.rows }); toast(`Загружено документов: ${r.created}`); setImp(null); load(); onChanged(); }
+    catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  }
+  return (
+    <div className="card fp-card">
+      <p className="muted fp-def">Документ выручки (УПД, акт) по выигранной сделке ГШО. Сумма — без НДС. Пока по сделке нет документов, выручка считается оперативно по «Доставке клиенту»;
+        с первым документом сделка считается по документам. Выручка запчастей и сервиса берётся из отгрузок и закрытых нарядов.</p>
+      {err && <div className="alert error">{err}</div>}
+      {d.can_enter && <section className="fp-sec"><h3>Внести вручную</h3>
+        <div className="fp-form-row">
+          <label>Сделка<input placeholder="номер, клиент или договор" value={q} onChange={(e) => setQ(e.target.value)} />
+            <select value={form.deal_id} onChange={(e) => setForm({ ...form, deal_id: e.target.value })}><option value="">— выберите сделку —</option>
+              {deals.map((x) => <option key={x.id} value={x.id}>{x.title}{x.contract ? ` · дог. ${x.contract}` : ""}</option>)}</select></label>
+          <label>Вид<select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })}>{d.types.map((t) => <option key={t}>{t}</option>)}</select></label>
+          <label>Номер<input value={form.number} onChange={(e) => setForm({ ...form, number: e.target.value })} /></label>
+          <label>Дата<input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} /></label>
+          <label>Сумма без НДС<input inputMode="decimal" value={form.amount_net} onChange={(e) => setForm({ ...form, amount_net: e.target.value })} /></label>
+          <label>Валюта<select value={form.currency} onChange={(e) => setForm({ ...form, currency: e.target.value })}>{["RUB", "USD", "EUR", "CNY"].map((c) => <option key={c}>{c}</option>)}</select></label>
+        </div>
+        <div className="asg-actions"><button className="btn" disabled={busy || !form.deal_id || !form.number || !form.amount_net} onClick={add}>Внести документ</button></div></section>}
+      {d.can_enter && <section className="fp-sec"><h3>Загрузить из 1С</h3>
+        <p className="muted fp-note">В 1С откройте журнал или отчёт «Реализация (акты, накладные, УПД)» за период и сохраните в Excel. Нужны колонки «Дата», «Номер», «Контрагент», «ИНН»,
+          «Договор» и «Сумма» с «НДС» (или «Сумма без НДС»). Сделка подбирается по номеру договора, иначе по ИНН — если у клиента одна сделка. Повторная загрузка не дублирует.</p>
+        <label className="btn ghost">Выбрать файл Excel или CSV<input type="file" accept=".xlsx,.csv" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) upload(f); }} /></label>
+        {imp && <div className="fp-imp">
+          <p>Готово к загрузке: <b>{imp.ready}</b> · без сделки: {imp.no_deal} · уже загружены: {imp.exists} · с ошибками: {imp.errors}</p>
+          <div className="fp-wrap"><table className="tbl"><thead><tr><th>Стр.</th><th>Документ</th><th>Контрагент</th><th>Договор</th><th>Без НДС</th><th>Сделка</th></tr></thead>
+            <tbody>{imp.rows.map((r, i) => <tr key={r.row}>
+              <td>{r.row}</td><td>{r.type} № {r.number}<div className="muted">{r.date ? new Date(r.date).toLocaleDateString("ru-RU") : "—"}</div></td>
+              <td>{r.counterparty}{r.inn && <div className="muted">ИНН {r.inn}</div>}</td><td>{r.contract}</td>
+              <td className="fp-yr">{r.amount_net ? `${fmtRub(Number(r.amount_net), 2)} ${r.currency}` : "—"}</td>
+              <td>{r.status === "exists" ? <span className="muted">уже загружен</span> : r.status === "error" ? <span className="txt-bad">{r.error}</span> :
+                <><select aria-label="Сделка" value={r.deal_id || ""} onChange={(e) => setImp((p) => p && { ...p, rows: p.rows.map((x, k) => k === i ? { ...x, deal_id: e.target.value || null, status: e.target.value ? "ready" : "no_deal" } : x) })}>
+                  <option value="">— без сделки, не загружать —</option>{r.deal_id && !deals.some((x) => x.id === r.deal_id) && <option value={r.deal_id}>{r.deal}</option>}
+                  {deals.map((x) => <option key={x.id} value={x.id}>{x.title}</option>)}</select>{r.match && <div className="muted">{r.match}</div>}</>}</td></tr>)}</tbody></table></div>
+          <div className="asg-actions"><button className="btn" disabled={busy || !imp.rows.some((r) => r.status === "ready" && r.deal_id)} onClick={applyImp}>Загрузить отмеченные ({imp.rows.filter((r) => r.status === "ready" && r.deal_id).length})</button>
+            <button className="linkbtn" onClick={() => setImp(null)}>Отмена</button></div>
+          <p className="muted fp-note">Сделку для строки «без сделки» можно выбрать в списке; поиск сделки — в поле «Сделка» выше.</p>
+        </div>}
+        <p className="muted fp-note">Обмен с ЭДО: после подключения оператора отправленные клиентам УПД будут подтягиваться сюда сами, тем же способом.</p></section>}
+      <section className="fp-sec"><h3>Реестр за {year} год · {d.items.length}</h3>
+        {d.items.length === 0 ? <p className="muted">Документов пока нет.</p> :
+          <div className="fp-wrap"><table className="tbl"><thead><tr><th>Дата</th><th>Документ</th><th>Сделка</th><th>Без НДС</th><th>В рублях</th><th>Источник</th><th /></tr></thead>
+            <tbody>{d.items.map((x) => <tr key={x.id} className={x.status === "reversed" ? "muted" : ""}>
+              <td>{new Date(x.on).toLocaleDateString("ru-RU")}</td><td>{x.type} № {x.number}{x.status === "reversed" && <div>сторно: {x.reversal_reason}</div>}</td>
+              <td>{x.deal_url ? <Link to={x.deal_url}>{x.deal}</Link> : x.deal}</td><td className="fp-yr">{fmtRub(Number(x.amount), 2)} {x.currency}</td>
+              <td className="fp-yr">{fmtRub(Number(x.amount_rub), 0)} ₽</td><td>{x.source}</td>
+              <td>{d.can_enter && x.status !== "reversed" && x.source !== "из план/факта" && <button className="linkbtn" onClick={() => reverse(x)}>Сторно</button>}</td></tr>)}</tbody></table></div>}
+      </section>
     </div>
   );
 }

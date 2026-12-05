@@ -3208,3 +3208,5 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .fp-cal { color: var(--info); }
 
 .fp-xlsx { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+
+.fp-imp { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }

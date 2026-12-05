@@ -156,7 +156,7 @@ def explanations(year: Optional[int] = None, db: Session = Depends(get_db), user
         mine = {user.id} | set(user.acting_for or set())
         rows = [e for e in rows if e.responsible_id in mine]
     return {"items": [ex.dto(db, e, user) for e in rows], "reasons": ex.REASONS,
-            "threshold": {"pct": float(ex.THRESHOLD_PCT), "rub": str(ex.THRESHOLD_RUB), "state": "черновик — до утверждения владельцем"}}
+            "threshold": {"pct": float(ex.THRESHOLD_PCT), "rub": str(ex.THRESHOLD_RUB), "state": "утверждён владельцем 05.12"}}
 
 
 def _expl(db: Session, eid: str) -> FinPlanExplanation:
@@ -313,3 +313,74 @@ async def version_xlsx_upload(vid: str, file: UploadFile = File(...), apply: boo
         svc.save_lines(db, user, v, res["cells"], None, None)
         db.commit()
     return {**res, "applied": bool(apply)}
+
+
+# ---------------------------------------------------------------- D-290: реестр «УПД и акты», загрузка из 1С
+from ..services.finance import sales_docs as sd  # noqa: E402
+
+
+def _docs_viewer(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+    if not sd.can_view(user):
+        raise HTTPException(403, "Нет доступа к реестру УПД и актов")
+    return user
+
+
+@router.get("/documents")
+def documents(year: Optional[int] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(_docs_viewer)):
+    return {"items": sd.register(db, year or msk_today().year), "can_enter": sd.can_enter(user), "types": list(sd.DOC_TYPES)}
+
+
+@router.get("/documents/deals")
+def documents_deals(q: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(_docs_viewer)):
+    return {"items": sd.deal_options(db, q)}
+
+
+class DocIn(BaseModel):
+    deal_id: str
+    type: str = "УПД"
+    number: str
+    date: _date
+    amount_net: str
+    currency: str = "RUB"
+    comment: str = ""
+
+
+@router.post("/documents", status_code=201)
+def document_create(body: DocIn, db: Session = Depends(get_db), user: CurrentUser = Depends(_docs_viewer)):
+    from ..services.finance import recognition as rec
+    ev = sd.create(db, user, body.deal_id, body.type, body.number, body.date, body.amount_net, body.currency, body.comment)
+    db.commit()
+    return rec.dto(ev)
+
+
+@router.post("/documents/{eid}/reverse")
+def document_reverse(eid: str, body: dict, db: Session = Depends(get_db), user: CurrentUser = Depends(_docs_viewer)):
+    from ..models import FinanceRecognitionEvent
+    ev = db.get(FinanceRecognitionEvent, eid)
+    if ev is None:
+        raise HTTPException(404, "Документ не найден")
+    sd.reverse(db, user, ev, str(body.get("reason") or ""))
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/documents/import")
+async def documents_import(file: UploadFile = File(...), db: Session = Depends(get_db), user: CurrentUser = Depends(_docs_viewer)):
+    """Предпросмотр загрузки из 1С: строки, подобранные сделки, «без сделки», уже загруженные, ошибки. Ничего не пишет."""
+    if not sd.can_enter(user):
+        raise HTTPException(403, "Загружает бухгалтерия, ФД или ЗГД")
+    data = await file.read()
+    if len(data) > 10 * 1024 * 1024:
+        raise HTTPException(413, "Файл больше 10 МБ")
+    return sd.rows_to_preview(db, sd.read_table(data, file.filename or ""))
+
+
+class ImportApplyIn(BaseModel):
+    rows: list[dict] = Field(default_factory=list)
+
+
+@router.post("/documents/import/apply")
+def documents_import_apply(body: ImportApplyIn, db: Session = Depends(get_db), user: CurrentUser = Depends(_docs_viewer)):
+    n = sd.apply(db, user, body.rows)
+    db.commit()
+    return {"created": n}

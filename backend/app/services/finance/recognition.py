@@ -156,8 +156,9 @@ def check_create(user, deal, kind: str, code: Optional[str]) -> None:
     if deal.plan_fact_closed and not user.has(Role.FD):
         raise HTTPException(403, "План/факт закрыт — изменения вносит только ФД")
     if kind == "revenue":
-        if not (user.has(Role.FD, Role.GD) and user.can("execution_payments", EDIT)):
-            raise HTTPException(403, "Выручку признают ФД и ЗГД")
+        # D-290 (решение владельца 05.12): УПД и акты вносят также бухгалтер и бухгалтер по зарплате
+        if not ((user.has(Role.FD, Role.GD) and user.can("execution_payments", EDIT)) or user.has(Role.ACCOUNTANT, Role.PAYROLL)):
+            raise HTTPException(403, "Выручку признают ФД, ЗГД, бухгалтер и бухгалтер по зарплате")
     elif kind == "expense":
         if code not in _allowed_items(user):
             t = next((t for _, k, t in COST_ITEMS if k == code), code or "—")
