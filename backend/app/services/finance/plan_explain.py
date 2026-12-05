@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from ...core.roles import Role
 from ...models import FinPlanExplanation, FinPlanVersion, User
+from ...core.clock import today as msk_today
 from ..deal_service import audit, notify
 from . import plan as fp
 from .money import ZERO, dec, s
@@ -60,7 +61,6 @@ def _shift(db: Session, user, year: int, month: int, today: date) -> Decimal:
 
 def check(db: Session, today: Optional[date] = None) -> int:
     """Фоновое задание: запросы объяснений за прошлый месяц и напоминание ЗГД о просрочке. Повтор безопасен."""
-    from ...core.clock import today as msk_today
     today = today or msk_today()
     y, m = (today.year, today.month - 1) if today.month > 1 else (today.year - 1, 12)
     v = db.scalar(select(FinPlanVersion).where(FinPlanVersion.year == y, FinPlanVersion.status == "approved").limit(1))
@@ -122,7 +122,7 @@ def dto(db: Session, e: FinPlanExplanation, user) -> dict:
     return {"id": e.id, "year": e.year, "month": e.month, "month_title": f"{fp.MONTHS[e.month - 1]} {e.year}", "metric": e.metric, "metric_title": fp.METRICS.get(e.metric, e.metric),
             "line": e.line, "line_title": fp.LINES.get(e.line, e.line), "plan": s(plan), "fact": s(fact), "deviation": s(fact - plan),
             "deviation_pct": float(round((fact - plan) / plan * 100, 1)) if plan else None, "factors": {k: v for k, v in (e.factors or {}).items() if k != "overdue_notified"},
-            "responsible": nm(e.responsible_id), "responsible_id": e.responsible_id, "due_on": e.due_on.isoformat(), "overdue": e.status in ("requested", "returned") and e.due_on < date.today(),
+            "responsible": nm(e.responsible_id), "responsible_id": e.responsible_id, "due_on": e.due_on.isoformat(), "overdue": e.status in ("requested", "returned") and e.due_on < msk_today(),
             "status": e.status, "status_title": STATUS_TITLES[e.status], "reason_code": e.reason_code, "reason_title": REASONS.get(e.reason_code, ""),
             "comment": e.comment, "expected_on": e.expected_on.isoformat() if e.expected_on else None, "expected_amount": s(dec(e.expected_amount)) if e.expected_amount is not None else None,
             "measure": e.measure, "answered_by": nm(e.answered_by), "answered_at": e.answered_at.isoformat() if e.answered_at else None,
