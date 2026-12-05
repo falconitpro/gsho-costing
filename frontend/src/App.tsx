@@ -74,6 +74,13 @@ function LoginRoute({ onLoggedIn }: { onLoggedIn: () => Promise<void> }) {
   return <LoginPage onLoggedIn={async () => { setDevUser(""); await onLoggedIn(); nav(next.startsWith("/") && !next.startsWith("//") ? next : "/", { replace: true }); }} />;
 }
 
+/** D-283: раздел страницы — для плотности таблиц (финансы и запчасти компактнее, решение владельца 05.12). */
+function SectionMark() {
+  const loc = useLocation();
+  useEffect(() => { document.body.dataset.section = loc.pathname.split("/")[1] || "home"; }, [loc.pathname]);
+  return null;
+}
+
 /** D-117: ошибка одного экрана не роняет шапку и меню; при переходе на другой адрес экран открывается заново. */
 function RouteBoundary({ children }: { children: React.ReactNode }) {
   const loc = useLocation();
@@ -222,6 +229,7 @@ export default function App() {
   // D-159 «Новый вид» (с D-234 — единственный): тёмная боковая панель со всеми разделами роли + светлая рабочая область
   return (
     <BrowserRouter>
+      <SectionMark />
       <div className={`app-shell${sideCollapsed ? " collapsed" : ""}${sideHidden ? " side-hidden" : ""}${drawer ? " drawer-open" : ""}`}>
         <aside className="app-sidebar" aria-label="Основная навигация">
           <div className="app-brand"><BrandLogo variant="full-dark" extra="mark" placement="sidebar" /></div>
