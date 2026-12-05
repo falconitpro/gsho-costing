@@ -125,7 +125,7 @@ def test_forecast_overdue_delivery_and_scenarios(c):
         assert fc["available"] and {"cautious", "base", "optimistic"} <= set(fc["quarter"]["revenue"]) and fc["year"]["contracting"]["base"]
         row = next(x for x in fc["overdue"] if x["url"].startswith(f"/deals/{did}"))
         assert "просрочена" in row["note"] and row["amount"] is None and fc["no_price"] >= 1   # без цены — в прогноз не входит, но видна
-        assert fc["weights_state"].startswith("черновик")
+        assert fc["weights_state"].startswith("утверждены владельцем")
         assert c.get("/api/finance/plan/forecast", headers=H(MGR)).status_code == 403
         assert c.get("/api/finance/plan/forecast?year=2091", headers=H(FD)).json()["available"] is False
     finally:
