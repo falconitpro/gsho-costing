@@ -1,0 +1,105 @@
+"""D-284: финансовое планирование, этап 1 — версии плана, ввод, утверждение ЗГД, «Выручка план/факт» на пульте."""
+from __future__ import annotations
+
+import os
+import tempfile
+import uuid
+from datetime import date
+from decimal import Decimal
+
+import pytest
+
+if not os.environ.get("DATABASE_URL"):
+    pytest.skip("DATABASE_URL не задан — тест API на живой БД пропущен", allow_module_level=True)
+
+os.environ.setdefault("APP_ENV", "dev")
+os.environ.setdefault("AUTH_PROVIDER", "dev")
+os.environ.setdefault("STORAGE_PROVIDER", "local")
+os.environ.setdefault("STORAGE_LOCAL_ROOT", tempfile.mkdtemp())
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.core.clock import today as msk_today  # noqa: E402
+from app.core.workflow import DealStatus  # noqa: E402
+from app.db import SessionLocal  # noqa: E402
+from app.main import app  # noqa: E402
+from app.models import Deal, FinanceRecognitionEvent  # noqa: E402
+from scripts.seed import run as seed  # noqa: E402
+
+H = lambda email: {"X-Dev-User": email}   # noqa: E731
+GD, FD, CD, MGR, LAW = "evgeniy@dobrov.pro", "fd@example.com", "cd@example.com", "manager@example.com", "lawyer@example.com"
+YEAR = 2091   # отдельный год: план не пересекается с другими тестами
+
+
+@pytest.fixture(scope="module")
+def c():
+    seed()
+    with TestClient(app) as cl:
+        yield cl
+
+
+def test_plan_rights_draft_approve_and_new_version(c):
+    assert c.get("/api/finance/plan/versions", headers=H(MGR)).status_code == 403
+    assert c.get("/api/finance/plan/versions", headers=H(LAW)).status_code == 403
+    v = c.post("/api/finance/plan/versions", headers=H(FD), json={"year": YEAR, "fx_rates": {"cny": "12.5", "rub": "1", "usd": "-1"}}).json()
+    assert v["status"] == "draft" and v["fx_rates"] == {"CNY": "12.5"}
+    cells = [{"metric": "revenue", "line": "gsho", "month": m, "amount": "1000000"} for m in (1, 2, 3)]
+    r = c.put(f"/api/finance/plan/versions/{v['id']}", headers=H(CD), json={"cells": cells + [{"metric": "contracting", "line": "service", "month": 1, "amount": "5"}]})
+    assert r.status_code == 422                                   # сервис контрактацию не планирует
+    assert c.put(f"/api/finance/plan/versions/{v['id']}", headers=H(CD), json={"cells": cells}).json()["changed"] == 3
+    assert c.put(f"/api/finance/plan/versions/{v['id']}", headers=H(CD), json={"cells": [{"metric": "revenue", "line": "gsho", "month": 4, "amount": "-1"}]}).status_code == 422
+    # пустая ячейка — «план не задан», не ноль
+    c.put(f"/api/finance/plan/versions/{v['id']}", headers=H(CD), json={"cells": [{"metric": "revenue", "line": "gsho", "month": 3, "amount": None}]})
+    g = c.get(f"/api/finance/plan/versions/{v['id']}", headers=H(FD)).json()["grid"]["revenue"]["gsho"]
+    assert g[:4] == ["1000000.00", "1000000.00", None, None]
+    # утверждает только ЗГД; утверждённый не меняется
+    assert c.post(f"/api/finance/plan/versions/{v['id']}/approve", headers=H(FD)).status_code == 403
+    assert c.post(f"/api/finance/plan/versions/{v['id']}/approve", headers=H(GD)).json()["status"] == "approved"
+    assert c.put(f"/api/finance/plan/versions/{v['id']}", headers=H(CD), json={"cells": cells}).status_code == 409
+    # новая версия утверждённого — только с причиной; копирует строки; при утверждении прежняя уходит в архив
+    assert c.post("/api/finance/plan/versions", headers=H(FD), json={"year": YEAR, "based_on_id": v["id"]}).status_code == 422
+    v2 = c.post("/api/finance/plan/versions", headers=H(FD), json={"year": YEAR, "based_on_id": v["id"], "reason": "пересмотр после I квартала"}).json()
+    assert v2["kind"] == "reforecast" and v2["fx_rates"] == {"CNY": "12.5"}
+    assert c.get(f"/api/finance/plan/versions/{v2['id']}", headers=H(FD)).json()["grid"]["revenue"]["gsho"][0] == "1000000.00"
+    c.post(f"/api/finance/plan/versions/{v2['id']}/approve", headers=H(GD))
+    st = {x["id"]: x["status"] for x in c.get(f"/api/finance/plan/versions?year={YEAR}", headers=H(GD)).json()["items"]}
+    assert st[v["id"]] == "archived" and st[v2["id"]] == "approved"
+
+
+def test_revenue_fact_by_document_and_cockpit_tile(c):
+    today = msk_today()
+    cl = c.get("/api/refs/clients", headers=H(MGR)).json()[0]
+    did = c.post("/api/deals", headers=H(MGR), json={"client_id": cl["id"], "site": f"plan-{uuid.uuid4().hex[:6]}"}).json()["id"]
+    with SessionLocal() as db:
+        d = db.get(Deal, did)
+        old = d.status
+        d.status = DealStatus.EXECUTION
+        ev = FinanceRecognitionEvent(kind="revenue", deal_id=d.id, amount=Decimal("2500000"), currency="RUB", amount_rub=Decimal("2500000"),
+                                     recognized_on=today, basis_type="primary_document", document_type="УПД", document_number=f"T-{uuid.uuid4().hex[:6]}",
+                                     document_date=today, source_type="manual", source_id=uuid.uuid4().hex)
+        db.add(ev)
+        db.commit()
+        deal_id, ev_id = d.id, ev.id
+    try:
+        v = c.post("/api/finance/plan/versions", headers=H(FD), json={"year": today.year, "title": "тест D-284"}).json()
+        c.put(f"/api/finance/plan/versions/{v['id']}", headers=H(FD), json={"cells": [{"metric": "revenue", "line": "gsho", "month": today.month, "amount": "100000000000"}]})
+        rep = c.get("/api/finance/plan/report", headers=H(FD)).json()
+        gs = next(x for x in rep["metrics"]["revenue"]["lines"] if x["line"] == "gsho")
+        assert Decimal(gs["fact"][today.month - 1]) >= Decimal("2500000") and gs["month"]["plan"] is not None
+        f = c.get(f"/api/finance/plan/facts?metric=revenue&line=gsho&month={today.month}", headers=H(FD)).json()["items"]
+        assert any(x["url"].startswith(f"/deals/{deal_id}") and x["note"] == "по документу" for x in f)
+        # пульт ЗГД: первая плитка — «Выручка план/факт», с расшифровкой по направлениям
+        wp = c.get("/api/workplace/executive?fresh=1", headers=H(GD)).json()["executive"]
+        k = wp["kpis"][0]
+        assert k["key"] == "revenue_plan" and k["drilldown"]["list"] == "revenue_plan" and k["url"] == "/plan"
+        assert {r["title"] for r in wp["drill"]["revenue_plan"]["rows"]} >= {"ГШО", "Запчасти", "Сервис", "С начала года"}
+        # у кого нет права — плитки нет
+        assert c.get("/api/finance/plan/report", headers=H(MGR)).status_code == 403
+    finally:
+        with SessionLocal() as db:
+            db.delete(db.get(FinanceRecognitionEvent, ev_id))
+            db.get(Deal, deal_id).status = old
+            from app.models import FinPlanVersion
+            for x in db.query(FinPlanVersion).filter(FinPlanVersion.title == "тест D-284").all():
+                db.delete(x)
+            db.commit()

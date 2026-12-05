@@ -210,6 +210,12 @@ def build(db: Session, user, *, today: date, names: dict, fin: bool, open_deals:
                        + (" (" + ", ".join(f"{x['currency']} {x['rate']:.4f}".replace(".", ",") for x in rub_ref["rates"]) + ")" if rub_ref else "")} if fin else None,
         "margin": {"title": "Маржа выигранных за квартал", "rows": margin_rows} if can_cost else None,
     }
+    # D-284: «Выручка план/факт» — первой плиткой (решение владельца 05.12: критический показатель)
+    if user.can("fin_plan", 1):
+        rv = revenue_tile(db, user, today, now, period)
+        if rv:
+            kpis.insert(0, rv[0])
+            drill["revenue_plan"] = rv[1]
 
     # ---------------- требует вмешательства: одна очередь, без повторов (ключ — источник + правило)
     esc: dict[str, dict] = {}
@@ -425,3 +431,43 @@ def build(db: Session, user, *, today: date, names: dict, fin: bool, open_deals:
     return {"meta": {"generated_at": now, "today": today.isoformat(), "period": period, "timezone": "Europe/Moscow", "quality_titles": {"confirmed": "подтверждено", "partial": "частичные данные", "stale": "устарело", "unavailable": "нет данных", "unverified": "не подтверждено"}},
             "kpis": kpis, "escalations": escalations, "directions": directions, "assignments": assignments, "drill": drill, "deadlines": deadlines,
             "can_assign": user.has(Role.GD)}
+
+
+def revenue_tile(db: Session, user, today: date, now: str, period: str):
+    """D-284: плитка «Выручка план/факт» за квартал — отгрузка без НДС против утверждённого плана; расшифровка по направлениям."""
+    from .finance import plan as fp
+    rep = fp.report(db, user, today.year, today)
+    m = rep["metrics"]["revenue"]
+    tq = m["total"]["quarter"]
+    fact, plan = float(tq["fact"] or 0), (float(tq["plan"]) if tq["plan"] is not None else None)
+    state = rep["plan_state"]
+    if plan:
+        value = f"{tq['pct']:.0f} %".replace(".", ",")
+        sub = f"{_money(fact)} из {_money(plan)}" + ("" if state == "approved" else " · план не утверждён")
+        tone = "ok" if tq["pct"] >= 100 else ("warn" if tq["pct"] >= 80 else "bad")
+    else:
+        value = _money(fact) if fact else None
+        sub = "план на квартал не задан — без % к плану"
+        tone = ""
+    quality = "confirmed"
+    note = ""
+    if m["operational"]:
+        quality, note = "partial", f"{m['operational']} отгрузок ГШО — оперативно по доставке, без УПД"
+    if m["missing_amount"]:
+        quality, note = "partial", (note + "; " if note else "") + f"{m['missing_amount']} без суммы (нет цены)"
+    if state == "draft" and plan:
+        quality = "unverified" if quality == "confirmed" else quality
+        note = (note + "; " if note else "") + "план — черновик, не утверждён"
+    rows = []
+    for ln in m["lines"]:
+        q = ln["quarter"]
+        rows.append({"title": ln["title"], "url": "/plan", "value": (f"{q['pct']:.0f} %".replace(".", ",") if q["pct"] is not None else _money(float(q["fact"] or 0))),
+                     "note": f"факт {_money(float(q['fact'] or 0))}" + (f" из плана {_money(float(q['plan']))}" if q["plan"] is not None else " · план не задан")})
+    y = m["total"]["ytd"]
+    rows.append({"title": f"С начала года", "url": "/plan", "value": (f"{y['pct']:.0f} %".replace(".", ",") if y["pct"] is not None else _money(float(y["fact"] or 0))),
+                 "note": f"факт {_money(float(y['fact'] or 0))}" + (f" из плана {_money(float(y['plan']))}" if y["plan"] is not None else "")})
+    k = _kpi("revenue_plan", "Выручка план/факт", value, sub, "/plan", tone, quality=quality, period=period,
+             source="отгрузка клиентам без НДС (УПД/акт, иначе факт «Доставка клиенту»; отгрузки запчастей; закрытые наряды) против утверждённого плана",
+             unit="" if plan else "", currency="RUB", note=note, calculated_at=now, drill=True)
+    k["method"] = fp.DEFINITIONS["revenue"] + " " + fp.DEFINITIONS["plan"]
+    return k, {"title": f"Выручка план/факт · {period}", "rows": rows}

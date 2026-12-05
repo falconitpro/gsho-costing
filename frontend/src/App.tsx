@@ -42,6 +42,7 @@ import ServicePage from "./pages/ServicePage";
 import HrPage from "./pages/HrPage";
 import ClientsPage from "./pages/ClientsPage";
 import ContactsMigrationPage from "./pages/ContactsMigrationPage";
+import FinancePlanPage from "./pages/FinancePlanPage";
 import AssignmentsPage from "./pages/AssignmentsPage";
 import DirectionPage from "./pages/DirectionPage";
 import SideNav, { useSection } from "./components/SideNav";
@@ -180,6 +181,7 @@ export default function App() {
             <Route path="/board" element={<BoardPage />} />
             <Route path="/summary" element={<SummaryPage me={me} />} />
             <Route path="/finance" element={<FinancePage me={me} />} />
+            <Route path="/plan" element={<FinancePlanPage me={me} />} />
             <Route path="/counterparties" element={<CounterpartiesRedirect />} />
             <Route path="/legal" element={<LegalPage me={me} />} />
             <Route path="/clients" element={<ClientsPage me={me} />} />

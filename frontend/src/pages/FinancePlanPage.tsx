@@ -1,0 +1,223 @@
+import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import { api, fmtRub } from "../api";
+import { askConfirm } from "../components/Dialogs";
+import { Crumbs } from "../components/Levels";
+import SecurityModal from "../components/SecurityModal";
+import { ErrorState, Loading } from "../components/States";
+import { toast } from "../toast";
+import type { Me } from "../types";
+
+/** D-284: «План и бюджет» — план продаж, выручки и поступлений по месяцам и сравнение с фактом (этап 1 финансового планирования).
+ *  Права — группа «Финансовое планирование»; утверждает ЗГД. Определения — на сервере (services/finance/plan.py), экран ничего не считает. */
+
+type Span = { plan: string | null; fact: string | null; pct: number | null; deviation: string | null };
+type Line = { line: string; title: string; plan: (string | null)[]; fact: (string | null)[]; month: Span; quarter: Span; ytd: Span; year: Span };
+type Metric = { title: string; lines: Line[]; total: Omit<Line, "line" | "title">; missing_amount: number; operational: number };
+type Version = { id: string; year: number; title: string; kind: string; status: "draft" | "approved" | "archived"; status_title: string; fx_rates: Record<string, string>;
+  reason: string; comment: string; created_by: string; approved_by: string; approved_at: string | null; created_at: string | null; based_on_id: string | null };
+type Report = { year: number; months: string[]; current_month: number; version: Version | null; plan_state: "approved" | "draft" | "none";
+  metrics: Record<string, Metric>; definitions: Record<string, string> };
+type Fact = { on: string; amount: string | null; title: string; url: string; note: string; quality: string; line_title: string };
+type Meta = { items: Version[]; can_edit: boolean; can_approve: boolean; metrics: Record<string, string>; lines: Record<string, string>; metric_lines: Record<string, string[]>; months: string[] };
+
+const n = (v: string | null | undefined) => (v == null ? null : Number(v));
+const mln = (v: string | null | undefined) => { const x = n(v); return x == null ? "—" : `${fmtRub(x / 1e6, 1)} млн`; };
+const pctTone = (p: number | null) => (p == null ? "" : p >= 100 ? "ok" : p >= 80 ? "warn" : "bad");
+
+export default function FinancePlanPage({ me }: { me: Me }) {
+  const thisYear = new Date().getFullYear();
+  const [year, setYear] = useState(thisYear);
+  const [view, setView] = useState<"report" | "input">("report");
+  const [metric, setMetric] = useState("revenue");
+  const [rep, setRep] = useState<Report | null>(null);
+  const [err, setErr] = useState("");
+  const [stamp, setStamp] = useState(0);
+  const [cell, setCell] = useState<{ line?: string; month?: number; title: string } | null>(null);
+  useEffect(() => { setRep(null); setErr(""); api.get<Report>(`/api/finance/plan/report?year=${year}`).then(setRep).catch((e) => setErr((e as Error).message)); }, [year, stamp]);
+  const canSee = (me.perms?.fin_plan ?? 0) >= 1;
+  if (!canSee) return <div className="card"><p>Нет доступа к финансовому планированию.</p></div>;
+  return (
+    <>
+      <Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "План и бюджет" }]} />
+      <div className="fp-head">
+        <h1>План и бюджет</h1>
+        <div className="seg" role="group" aria-label="Год">
+          {[thisYear - 1, thisYear, thisYear + 1].map((y) => <button key={y} type="button" className={y === year ? "on" : ""} onClick={() => setYear(y)}>{y}</button>)}
+        </div>
+        <div className="tabs fp-tabs">
+          <button className={view === "report" ? "active" : ""} onClick={() => setView("report")}>План / факт</button>
+          <button className={view === "input" ? "active" : ""} onClick={() => setView("input")}>Ввод плана</button>
+        </div>
+      </div>
+      {err && <ErrorState hint={err} onRetry={() => setStamp((x) => x + 1)} />}
+      {view === "report" && (rep ? <ReportView rep={rep} metric={metric} setMetric={setMetric} onCell={setCell} toInput={() => setView("input")} /> : !err && <Loading card />)}
+      {view === "input" && <InputView year={year} onSaved={() => setStamp((x) => x + 1)} />}
+      {cell && rep && <FactsModal year={year} metric={metric} metricTitle={rep.metrics[metric].title} cell={cell} onClose={() => setCell(null)} />}
+    </>
+  );
+}
+
+function ReportView({ rep, metric, setMetric, onCell, toInput }: { rep: Report; metric: string; setMetric: (m: string) => void;
+  onCell: (c: { line?: string; month?: number; title: string }) => void; toInput: () => void }) {
+  const m = rep.metrics[metric];
+  const cm = rep.current_month;
+  return (
+    <div className="card fp-card">
+      {rep.plan_state === "none" && <div className="alert warn">План на {rep.year} год не задан — факт показан без сравнения. <button className="linkbtn" onClick={toInput}>Ввести план</button></div>}
+      {rep.plan_state === "draft" && <div className="alert warn">План на {rep.year} год — черновик «{rep.version?.title}», ещё не утверждён ЗГД. Сравнение — с черновиком.</div>}
+      {rep.plan_state === "approved" && rep.version && <p className="muted fp-note">Утверждённый план: «{rep.version.title}», утвердил {rep.version.approved_by}{rep.version.approved_at ? ` ${new Date(rep.version.approved_at).toLocaleDateString("ru-RU")}` : ""}.</p>}
+      <div className="seg fp-metrics" role="group" aria-label="Показатель">
+        {Object.entries(rep.metrics).map(([k, x]) => <button key={k} type="button" className={k === metric ? "on" : ""} onClick={() => setMetric(k)}>{x.title}</button>)}
+      </div>
+      <p className="muted fp-def">{rep.definitions[metric]}</p>
+      {(m.operational > 0 || m.missing_amount > 0) && <div className="alert info">
+        {m.operational > 0 && <>{metric === "receipts" ? `Временных разнесений: ${m.operational}. ` : `Оперативный факт (по доставке, без УПД): ${m.operational} записей. `}</>}
+        {m.missing_amount > 0 && <>Без суммы (нет цены) и в итог не вошли: {m.missing_amount}.</>}</div>}
+      <div className="fp-summary">
+        {([["month", "Текущий месяц"], ["quarter", "Квартал"], ["ytd", "С начала года"], ["year", "Год"]] as const).map(([k, t]) => {
+          const x = m.total[k];
+          return <div key={k} className={`fp-sum ${pctTone(x.pct)}`}><small>{t}</small><b>{x.pct != null ? `${fmtRub(x.pct, 0)} %` : mln(x.fact)}</b>
+            <span>факт {mln(x.fact)}{x.plan != null ? ` · план ${mln(x.plan)}` : " · план не задан"}</span>
+            {x.deviation != null && <span className={Number(x.deviation) < 0 ? "txt-bad" : "fp-ok"}>{Number(x.deviation) < 0 ? "отставание " : "опережение "}{mln(String(Math.abs(Number(x.deviation))))}</span>}</div>;
+        })}
+      </div>
+      <div className="fp-wrap"><table className="tbl fp-tbl">
+        <thead><tr><th>Направление</th>{rep.months.map((mo, i) => <th key={mo} className={i + 1 === cm ? "fp-cur" : ""}>{mo}</th>)}<th>Квартал</th><th>Год</th></tr></thead>
+        <tbody>
+          {[...m.lines, { ...m.total, line: "", title: "Итого" } as Line].map((ln) => (
+            <tr key={ln.line || "total"} className={ln.line ? "" : "fp-total"}>
+              <td>{ln.title}</td>
+              {rep.months.map((mo, i) => {
+                const p = n(ln.plan[i]); const f = n(ln.fact[i]); const pct = p && f != null ? Math.round((f / p) * 100) : null;
+                return <td key={mo} className={`fp-cell ${i + 1 === cm ? "fp-cur" : ""}`}>
+                  {f != null ? <button type="button" className="fp-fact linkbtn" title="Расшифровка факта" onClick={() => onCell({ line: ln.line || undefined, month: i + 1, title: `${ln.title} · ${mo} ${rep.year}` })}>{mln(ln.fact[i])}</button>
+                    : <span className="muted">—</span>}
+                  <small className="muted">{p != null ? `план ${mln(ln.plan[i])}` : "план —"}</small>
+                  {pct != null && <small className={`fp-pct ${pctTone(pct)}`}>{pct} %</small>}
+                </td>;
+              })}
+              <td className="fp-cell"><b>{mln(ln.quarter.fact)}</b><small className="muted">{ln.quarter.plan != null ? `план ${mln(ln.quarter.plan)}` : "план —"}</small>{ln.quarter.pct != null && <small className={`fp-pct ${pctTone(ln.quarter.pct)}`}>{fmtRub(ln.quarter.pct, 0)} %</small>}</td>
+              <td className="fp-cell"><b>{mln(ln.ytd.fact)}</b><small className="muted">{ln.year.plan != null ? `план года ${mln(ln.year.plan)}` : "план —"}</small>{ln.year.pct != null && <small className={`fp-pct ${pctTone(ln.year.pct)}`}>{fmtRub(ln.year.pct, 0)} %</small>}</td>
+            </tr>))}
+        </tbody>
+      </table></div>
+      <p className="muted fp-def">{rep.definitions.plan} Нажмите на сумму факта — откроется список сделок, отгрузок, нарядов или оплат.</p>
+    </div>
+  );
+}
+
+function FactsModal({ year, metric, metricTitle, cell, onClose }: { year: number; metric: string; metricTitle: string; cell: { line?: string; month?: number; title: string }; onClose: () => void }) {
+  const [rows, setRows] = useState<Fact[] | null>(null);
+  useEffect(() => {
+    const qs = new URLSearchParams({ year: String(year), metric, ...(cell.line ? { line: cell.line } : {}), ...(cell.month ? { month: String(cell.month) } : {}) });
+    api.get<{ items: Fact[] }>(`/api/finance/plan/facts?${qs}`).then((r) => setRows(r.items)).catch(() => setRows([]));
+  }, [year, metric, cell]);
+  return (
+    <SecurityModal title={`${metricTitle}: ${cell.title}`} onClose={onClose} width={720}>
+      {rows === null ? <Loading /> : rows.length === 0 ? <p className="muted">Записей нет.</p> :
+        <ul className="wp-exec-drill">{rows.map((r, i) => (
+          <li key={i}><Link to={r.url}>{r.title}</Link><b>{r.amount != null ? `${fmtRub(Number(r.amount), 0)} ₽` : "нет суммы"}</b>
+            <span className="muted">{new Date(r.on).toLocaleDateString("ru-RU")} · {r.line_title}{r.note ? ` · ${r.note}` : ""}</span></li>))}</ul>}
+    </SecurityModal>
+  );
+}
+
+function InputView({ year, onSaved }: { year: number; onSaved: () => void }) {
+  const [meta, setMeta] = useState<Meta | null>(null);
+  const [vid, setVid] = useState("");
+  const [grid, setGrid] = useState<Record<string, Record<string, (string | null)[]>> | null>(null);
+  const [ver, setVer] = useState<{ version: Version; can_edit: boolean; can_approve: boolean } | null>(null);
+  const [fx, setFx] = useState<Record<string, string>>({});
+  const [dirty, setDirty] = useState<Record<string, string | null>>({});
+  const [reason, setReason] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const loadMeta = (pick?: string) => api.get<Meta>(`/api/finance/plan/versions?year=${year}`).then((r) => {
+    setMeta(r);
+    const cur = pick || r.items.find((v) => v.status === "draft")?.id || r.items.find((v) => v.status === "approved")?.id || "";
+    setVid(cur);
+  }).catch((e) => setErr((e as Error).message));
+  useEffect(() => { setMeta(null); setVid(""); loadMeta(); }, [year]);
+  useEffect(() => {
+    setGrid(null); setVer(null); setDirty({});
+    if (!vid) return;
+    api.get<{ version: Version; grid: Record<string, Record<string, (string | null)[]>>; can_edit: boolean; can_approve: boolean }>(`/api/finance/plan/versions/${vid}`)
+      .then((r) => { setGrid(r.grid); setVer(r); setFx(r.version.fx_rates || {}); }).catch((e) => setErr((e as Error).message));
+  }, [vid]);
+  const totals = useMemo(() => {
+    if (!grid) return {} as Record<string, number>;
+    const out: Record<string, number> = {};
+    for (const [m, lines] of Object.entries(grid)) for (const [ln, vals] of Object.entries(lines))
+      out[`${m}|${ln}`] = vals.reduce((a, v, i) => { const d = dirty[`${m}|${ln}|${i + 1}`]; return a + (d !== undefined ? Number(d || 0) : Number(v || 0) / 1e6); }, 0);
+    return out;
+  }, [grid, dirty]);
+  if (!meta) return err ? <ErrorState hint={err} /> : <Loading card />;
+  // ввод — в миллионах рублей (как думают о плане); на сервер уходят рубли
+  const val = (m: string, ln: string, i: number) => { const k = `${m}|${ln}|${i + 1}`; if (dirty[k] !== undefined) return dirty[k] ?? ""; const v = grid?.[m]?.[ln]?.[i]; return v == null ? "" : String(Math.round(Number(v) / 1e4) / 100); };
+  async function create(basedOn?: Version) {
+    setErr(""); setBusy(true);
+    try {
+      const v = await api.post<Version>("/api/finance/plan/versions", { year, title: basedOn ? `${basedOn.title} (пересмотр)` : `План ${year}`, based_on_id: basedOn?.id || null, reason: basedOn ? reason : "" });
+      setReason(""); await loadMeta(v.id);
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  }
+  async function save() {
+    setErr(""); setBusy(true);
+    try {
+      const cells = Object.entries(dirty).map(([k, v]) => { const [metric, line, month] = k.split("|"); return { metric, line, month: Number(month), amount: v === "" || v == null ? null : (Math.round(Number(v) * 1e8) / 100).toFixed(2) }; });
+      const bad = cells.find((c) => c.amount != null && !Number.isFinite(Number(c.amount)));
+      if (bad) { setErr("В ячейке не число — исправьте"); setBusy(false); return; }
+      await api.put(`/api/finance/plan/versions/${vid}`, { cells, fx_rates: fx });
+      toast("План сохранён"); setDirty({}); const r = await api.get<{ version: Version; grid: Record<string, Record<string, (string | null)[]>>; can_edit: boolean; can_approve: boolean }>(`/api/finance/plan/versions/${vid}`);
+      setGrid(r.grid); setVer(r); onSaved();
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  }
+  async function approve() {
+    if (Object.keys(dirty).length) { setErr("Сначала сохраните изменения"); return; }
+    if (!(await askConfirm(`Утвердить «${ver?.version.title}»? После утверждения план не меняется — правка только новой версией с причиной. Прежний утверждённый план ${year} года уйдёт в архив.`))) return;
+    setBusy(true);
+    try { await api.post(`/api/finance/plan/versions/${vid}/approve`); await loadMeta(vid); onSaved(); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  }
+  const approved = meta.items.find((v) => v.status === "approved");
+  const hasDraft = meta.items.some((v) => v.status === "draft");
+  return (
+    <div className="card fp-card">
+      {err && <div className="alert error">{err}</div>}
+      <div className="fp-ver">
+        <label>Версия плана {year}
+          <select value={vid} onChange={(e) => setVid(e.target.value)} disabled={!meta.items.length}>
+            {!meta.items.length && <option value="">— версий нет —</option>}
+            {meta.items.map((v) => <option key={v.id} value={v.id}>{v.title} · {v.status_title}</option>)}
+          </select></label>
+        {meta.can_edit && !meta.items.length && <button className="btn" disabled={busy} onClick={() => create()}>Создать план {year}</button>}
+        {meta.can_edit && approved && !hasDraft && <span className="fp-new">
+          <input placeholder="Причина пересмотра (обязательно)" value={reason} onChange={(e) => setReason(e.target.value)} aria-label="Причина пересмотра" />
+          <button className="btn ghost" disabled={busy || !reason.trim()} onClick={() => create(approved)}>Новая версия на основе утверждённой</button></span>}
+      </div>
+      {ver && <p className="muted fp-note">«{ver.version.title}» — {ver.version.status_title}{ver.version.created_by ? `, создал ${ver.version.created_by}` : ""}
+        {ver.version.reason ? `. Причина: ${ver.version.reason}` : ""}{". Суммы — в миллионах рублей; выручка и контрактация — без НДС, поступления — с НДС."}</p>}
+      {grid && meta && Object.entries(meta.metric_lines).map(([m, lines]) => (
+        <section key={m} className="fp-sec">
+          <h3>{meta.metrics[m]}</h3>
+          <div className="fp-wrap"><table className="tbl fp-in">
+            <thead><tr><th>Направление, млн ₽</th>{meta.months.map((mo) => <th key={mo}>{mo}</th>)}<th>Год</th></tr></thead>
+            <tbody>{lines.map((ln) => (
+              <tr key={ln}><td>{meta.lines[ln]}</td>
+                {meta.months.map((mo, i) => <td key={mo}>
+                  <input inputMode="decimal" aria-label={`${meta.metrics[m]}, ${meta.lines[ln]}, ${mo}`} value={val(m, ln, i)} disabled={!ver?.can_edit}
+                    onChange={(e) => setDirty((d) => ({ ...d, [`${m}|${ln}|${i + 1}`]: e.target.value.replace(/\s/g, "").replace(",", ".") }))} /></td>)}
+                <td className="fp-yr">{fmtRub(totals[`${m}|${ln}`] || 0, 1)}</td></tr>))}
+            </tbody></table></div>
+        </section>))}
+      {grid && <section className="fp-sec"><h3>Бюджетный курс</h3>
+        <p className="muted">Курс, по которому пересчитаны валютные планы. Факт считается по курсу ЦБ на дату события; разница — «влияние курса» (следующий этап).</p>
+        <div className="fp-fx">{["USD", "EUR", "CNY"].map((c) => <label key={c}>{c}<input inputMode="decimal" value={fx[c] || ""} disabled={!ver?.can_edit}
+          onChange={(e) => { setFx((x) => ({ ...x, [c]: e.target.value.replace(",", ".") })); setDirty((d) => ({ ...d })); }} /></label>)}</div></section>}
+      {ver && (ver.can_edit || ver.can_approve) && <div className="asg-actions">
+        {ver.can_edit && <button className="btn" disabled={busy} onClick={save}>Сохранить</button>}
+        {ver.can_approve && <button className="btn ghost" disabled={busy} onClick={approve}>Утвердить план</button>}
+        {!ver.can_approve && ver.version.status === "draft" && <span className="muted">Утверждает ЗГД.</span>}</div>}
+    </div>
+  );
+}
