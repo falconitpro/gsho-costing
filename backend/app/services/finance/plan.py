@@ -26,7 +26,7 @@ from decimal import Decimal
 from typing import Optional
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import String, select
 from sqlalchemy.orm import Session
 
 from ...models import FinPlanLine, FinPlanVersion
@@ -404,11 +404,15 @@ DEFINITIONS = {
 
 
 # ---------------------------------------------------------------- этап 3: портфель и прогноз выполнения
-# Вероятности этапов воронки — утверждены владельцем 05.12 (вопрос 5). Только для прогноза контрактации.
-# Этап определяется по статусу сделки, а не по документам: типовой договор, пришедший вместе с тендерной документацией,
-# вероятность не повышает (решение владельца 05.12) — «заключение контракта» (60 %) только после выигрыша, статус «Контракт».
-PIPELINE_WEIGHTS = {"kp_sent": Decimal("0.10"), "approved": Decimal("0.05"), "negotiation": Decimal("0.25"), "contract": Decimal("0.60")}
-PIPELINE_TITLES = {"approved": "утверждено, КП не отправлено", "kp_sent": "КП отправлено", "negotiation": "торги и переговоры", "contract": "заключение контракта"}
+# Вероятности этапов воронки — решения владельца 05.12 (вопрос 5 и уточнение вечером 05.12). Только для прогноза контрактации.
+# Этап определяется по статусу сделки и отправкам КП, а не по документам: типовой договор, пришедший вместе с тендерной
+# документацией, вероятность не повышает. «Уточнённое КП» — клиенту отправлена вторая и следующая редакция КП (журнал отправок КП);
+# «договор прислан» — сделка выиграна и в статусе «Контракт» (договор на подписание), ещё не подписан.
+# Итог владельца 05.12, 21:10: четыре ступени, все — события у клиента. «Утверждено, КП не отправлено» в сумму прогноза не входит
+# (вероятность 0), но остаётся в списке «что дожать» с пометкой.
+PIPELINE_WEIGHTS = {"kp_sent": Decimal("0.10"), "negotiation": Decimal("0.25"), "kp_refined": Decimal("0.50"), "contract": Decimal("0.80")}
+PIPELINE_TITLES = {"approved": "утверждено, КП не отправлено — в прогноз не входит", "kp_sent": "КП отправлено", "negotiation": "торги и переговоры",
+                   "kp_refined": "отправлено уточнённое (новое) КП", "contract": "договор прислан на согласование"}
 
 
 def portfolio_rows(db: Session, user, today: date) -> list[dict]:
@@ -452,21 +456,24 @@ def portfolio_rows(db: Session, user, today: date) -> list[dict]:
 
 def pipeline_rows(db: Session, user) -> list[dict]:
     """Воронка до подписания: сделки ГШО (утверждено, КП, торги, заключение контракта) с действующей ценой и черновой вероятностью."""
+    from sqlalchemy import func as sa_func
     from ...core.workflow import DealStatus
-    from ...models import Deal
+    from ...models import Deal, KpDispatch
     from ...api.workplace import _price
     out = []
+    revisions = dict(db.execute(select(KpDispatch.deal_id, sa_func.count(sa_func.distinct(sa_func.coalesce(KpDispatch.version_id, sa_func.cast(KpDispatch.revision_no, String)))))
+                                .group_by(KpDispatch.deal_id)).all())
     for d in db.scalars(select(Deal).where(Deal.archived_at.is_(None), Deal.deleted_at.is_(None))).all():
         if d.status == DealStatus.CONTRACT and not d.contract_signed_at:
             stage = "contract"
         elif d.status == DealStatus.KP_SENT:
-            stage = "negotiation" if d.negotiation_info else "kp_sent"
+            stage = "kp_refined" if (revisions.get(d.id) or 0) >= 2 else ("negotiation" if d.negotiation_info else "kp_sent")
         elif d.status == DealStatus.APPROVED:
             stage = "approved"
         else:
             continue
         p = _price(d)
-        w = PIPELINE_WEIGHTS[stage]
+        w = PIPELINE_WEIGHTS.get(stage, Decimal(0))
         out.append({"line": "gsho", "stage": stage, "stage_title": PIPELINE_TITLES[stage], "weight": float(w), "amount": dec(p) if p is not None else None,
                     "weighted": (dec(p) * w).quantize(Decimal("0.01")) if p is not None else None,
                     "title": f"{d.number} · {d.client.name if d.client else ''}", "url": f"/deals/{d.id}", "manager_id": d.manager_id})
@@ -487,7 +494,7 @@ def forecast(db: Session, user, year: int, today: date, rep: Optional[dict] = No
     y_end = date(year, 12, 31)
     port = portfolio_rows(db, user, today)
     pipe = pipeline_rows(db, user)
-    res: dict = {"available": True, "weights": {k: float(v) for k, v in PIPELINE_WEIGHTS.items()}, "weights_state": "утверждены владельцем 05.12; типовой договор из тендерной документации вероятность не повышает",
+    res: dict = {"available": True, "weights": {k: float(v) for k, v in PIPELINE_WEIGHTS.items()}, "weights_state": "утверждены владельцем 05.12: КП 10 %, торги 25 %, уточнённое КП 50 %, договор на согласовании 80 %; неотправленное КП и типовой договор из тендера вероятность не дают",
                  "weight_titles": PIPELINE_TITLES}
     for span, end in (("quarter", q_end), ("year", y_end)):
         rv = rep["metrics"]["revenue"]["total"][span]
