@@ -234,9 +234,19 @@ def main(argv=None) -> int:
     d.add_argument("--yes", action="store_true")
     d.add_argument("--force", action="store_true")
     sub.add_parser("fx")
+    nt = sub.add_parser("notify")   # D-279: сторож сервера сообщает администраторам и ЗГД в системе
+    nt.add_argument("--text", required=True)
     r = sub.add_parser("registry")
     r.add_argument("--inn", default="7707083893")
     ns = ap.parse_args(argv)
+    if ns.cmd == "notify":
+        from app.db import SessionLocal
+        from app.services.server_health import notify_admins
+        with SessionLocal() as db:
+            n = notify_admins(db, ns.text)
+            db.commit()
+        print(f"уведомлено: {n}")
+        return 0
     if ns.cmd == "registry":
         return 0 if registry_check(ns.inn) else 1
     if ns.cmd == "admin":

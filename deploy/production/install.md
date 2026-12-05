@@ -105,6 +105,20 @@ sudo bash /opt/gsho-costing/deploy/production/update.sh
 
 Скрипт показывает, что изменится, спрашивает подтверждение, делает копию, применяет новые SQL, обновляет версию и печатает проверку. Если копия не создана — ничего не меняется.
 
+## 9а. Сторож сервера (D-279, по желанию)
+
+Раз в минуту проверяет, что CRM отвечает. После 3 неудачных проверок подряд перезапускает backend и worker (база и файлы не трогаются) и присылает уведомление администратору и ЗГД. Перезапуск не чаще раза в 15 минут.
+
+```bash
+sudo bash /opt/gsho-costing/deploy/production/watchdog.sh install    # включить
+sudo bash /opt/gsho-costing/deploy/production/watchdog.sh status     # последние записи
+sudo bash /opt/gsho-costing/deploy/production/watchdog.sh uninstall  # выключить
+```
+
+Журнал: `/var/log/gsho-watchdog.log`, вывод backend перед перезапуском: `/var/lib/gsho-watchdog/backend-before-restart.log`. Состояние сервера видно в «Настройки → Ошибки системы».
+
+Сторож работает на том же сервере: если сервер выключен или пропала сеть, он не сообщит. Для этого стоит завести бесплатную внешнюю проверку доступности (например, UptimeRobot или аналог): адрес `https://crm.dobrov.pro/api/health`, интервал 5 минут, оповещение на почту или в Telegram.
+
 ## 10. Чего на рабочем сервере быть не должно
 
 | Что | Как проверить |
