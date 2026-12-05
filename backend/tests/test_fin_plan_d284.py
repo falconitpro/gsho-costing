@@ -262,3 +262,39 @@ def test_cash_budget_rights_and_rows(c):
         with SessionLocal() as db:
             db.query(FinanceTransaction).filter_by(id=tid).delete()
             db.commit()
+
+
+def test_plan_excel_roundtrip(c):
+    """D-289: выгрузка плана в Excel, правка, предпросмотр и загрузка в черновик; ошибки — без записи; утверждённый — 409."""
+    import io
+    from openpyxl import load_workbook
+    v = c.post("/api/finance/plan/versions", headers=H(FD), json={"year": YEAR + 3, "title": "тест D-289"}).json()
+    c.put(f"/api/finance/plan/versions/{v['id']}", headers=H(FD), json={"cells": [{"metric": "revenue", "line": "gsho", "month": 1, "amount": "2000000"}]})
+    r = c.get(f"/api/finance/plan/versions/{v['id']}/xlsx", headers=H(FD))
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/vnd.openxmlformats")
+    wb = load_workbook(io.BytesIO(r.content))
+    ws = wb["План"]
+    rows = {(x[0].value, x[1].value): x for x in ws.iter_rows(min_row=2)}
+    assert rows[("revenue", "gsho")][4].value == 2.0 and ("cash", "out_factory") in rows and ("opex", "rent") in rows
+    rows[("revenue", "gsho")][5].value = 1.5          # фев — 1,5 млн
+    rows[("revenue", "gsho")][4].value = None         # янв — план снят
+    rows[("opex", "rent")][6].value = "0,25"          # мар — 250 тыс., запятая
+    buf = io.BytesIO()
+    wb.save(buf)
+    files = {"file": ("plan.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
+    pv = c.post(f"/api/finance/plan/versions/{v['id']}/xlsx", headers=H(FD), files=files).json()
+    assert pv["changed"] == 3 and not pv["errors"] and pv["applied"] is False
+    assert c.get(f"/api/finance/plan/versions/{v['id']}", headers=H(FD)).json()["grid"]["revenue"]["gsho"][0] == "2000000.00"   # предпросмотр не пишет
+    assert c.post(f"/api/finance/plan/versions/{v['id']}/xlsx?apply=true", headers=H(FD), files=files).json()["applied"] is True
+    g = c.get(f"/api/finance/plan/versions/{v['id']}", headers=H(FD)).json()["grid"]
+    assert g["revenue"]["gsho"][:2] == [None, "1500000.00"] and g["opex"]["rent"][2] == "250000.00"
+    # ошибка — ничего не пишется
+    rows[("revenue", "gsho")][7].value = "много"
+    buf2 = io.BytesIO()
+    wb.save(buf2)
+    bad = c.post(f"/api/finance/plan/versions/{v['id']}/xlsx?apply=true", headers=H(FD), files={"file": ("p.xlsx", buf2.getvalue(), "application/octet-stream")})
+    assert bad.status_code == 422
+    assert c.post(f"/api/finance/plan/versions/{v['id']}/xlsx", headers=H(FD), files={"file": ("x.xlsx", b"not excel", "application/octet-stream")}).status_code == 422
+    assert c.post(f"/api/finance/plan/versions/{v['id']}/xlsx", headers=H(MGR), files=files).status_code == 403
+    c.post(f"/api/finance/plan/versions/{v['id']}/approve", headers=H(GD))
+    assert c.post(f"/api/finance/plan/versions/{v['id']}/xlsx", headers=H(FD), files=files).status_code == 409
