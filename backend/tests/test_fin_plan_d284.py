@@ -341,3 +341,31 @@ def test_sales_docs_manual_and_1c_import(c):
     assert sum(Decimal(x["amount"]) for x in f if x["url"].startswith(f"/deals/{did}")) == Decimal("2000000")
     assert c.post(f"/api/finance/plan/documents/{mine[0]['id']}/reverse", headers=H(ACC), json={"reason": "ошибка"}).json()["ok"]
     assert c.post("/api/finance/plan/documents/import", headers=H(ACC), files={"file": ("x.csv", "ничего;нет\n1;2".encode(), "text/csv")}).status_code == 422
+
+
+def test_entity_split_payments_and_fx_rights(c):
+    """D-291: план и факт по компании группы (доп. разрез); оплата по договорам в отчёте; бюджетный курс — только ФД и ЗГД."""
+    from app.models import LegalEntity
+    with SessionLocal() as db:
+        ents = db.query(LegalEntity).order_by(LegalEntity.code).all()
+        if not ents:
+            db.add(LegalEntity(code="ru", name="Берг-Хаус", country="Россия", currency="RUB", sells_to_clients=True))
+            db.commit()
+            ents = db.query(LegalEntity).all()
+        eid = ents[0].id
+    v = c.post("/api/finance/plan/versions", headers=H(FD), json={"year": YEAR + 4, "title": "тест D-291"}).json()
+    assert c.post("/api/finance/plan/versions", headers=H(CD), json={"year": YEAR + 4, "fx_rates": {"USD": "90"}}).status_code == 403
+    assert c.put(f"/api/finance/plan/versions/{v['id']}", headers=H(CD), json={"cells": [], "fx_rates": {"USD": "90"}}).status_code == 403
+    assert c.put(f"/api/finance/plan/versions/{v['id']}", headers=H(FD), json={"cells": [], "fx_rates": {"USD": "90"}}).status_code == 200
+    # план компании — отдельно от плана группы
+    assert c.put(f"/api/finance/plan/versions/{v['id']}", headers=H(CD), json={"entity_id": eid, "cells": [{"metric": "revenue", "line": "gsho", "month": 1, "amount": "700000"}]}).json()["changed"] == 1
+    assert c.put(f"/api/finance/plan/versions/{v['id']}", headers=H(CD), json={"entity_id": eid, "cells": [{"metric": "opex", "line": "rent", "month": 1, "amount": "1"}]}).status_code == 422
+    g_ent = c.get(f"/api/finance/plan/versions/{v['id']}?entity_id={eid}", headers=H(FD)).json()["grid"]
+    g_all = c.get(f"/api/finance/plan/versions/{v['id']}", headers=H(FD)).json()["grid"]
+    assert g_ent["revenue"]["gsho"][0] == "700000.00" and g_all["revenue"]["gsho"][0] is None
+    meta = c.get(f"/api/finance/plan/versions?year={YEAR + 4}", headers=H(CD)).json()
+    assert meta["entities"] and meta["can_fx"] is False
+    rep = c.get(f"/api/finance/plan/report?entity_id={eid}", headers=H(FD)).json()
+    assert rep["entity_id"] == eid and rep["payments"] is not None and {"due", "paid", "overdue", "rows"} <= set(rep["payments"])
+    wp = c.get("/api/workplace/executive?fresh=1", headers=H(GD)).json()["executive"]
+    assert wp["kpis"][0]["key"] == "revenue_plan"

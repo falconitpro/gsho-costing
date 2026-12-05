@@ -53,7 +53,8 @@ def versions(year: Optional[int] = None, db: Session = Depends(get_db), user: Cu
     mlines = {**svc.METRIC_LINES, **({"cogs": list(svc.METRIC_LINES["revenue"])} if user.can("cost", 1) else {}), "opex": [i.code for i in its], **({"cash": list(CASH)} if fin else {})}
     db.commit()
     return {"items": [svc.version_dto(db, v) for v in db.scalars(q).all()], "can_edit": user.can("fin_plan", 2), "can_approve": user.has(Role.GD),
-            "metrics": metrics, "lines": {**svc.LINES, **{i.code: i.title for i in its}, **CASH}, "metric_lines": mlines, "months": svc.MONTHS}
+            "metrics": metrics, "lines": {**svc.LINES, **{i.code: i.title for i in its}, **CASH}, "metric_lines": mlines, "months": svc.MONTHS,
+            "entities": svc.entities(db), "can_fx": user.has(Role.FD, Role.GD), "fx_hint": svc.fx_hint(db, msk_today())}
 
 
 class VersionIn(BaseModel):
@@ -72,10 +73,10 @@ def create(body: VersionIn, db: Session = Depends(get_db), user: CurrentUser = D
 
 
 @router.get("/versions/{vid}")
-def get_version(vid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(_reader)):
+def get_version(vid: str, entity_id: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(_reader)):
     v = _version(db, vid)
-    grid = svc.plan_grid(db, v)
-    extra = svc.extra_grid(db, v)
+    grid = svc.plan_grid(db, v, entity_id)
+    extra = svc.extra_grid(db, v) if not entity_id else {}   # по компании группы — только продажи, выручка и поступления
     if not user.can("cost", 1):
         extra.pop("cogs", None)   # план себестоимости — только при праве «Себестоимость»
     if not user.can("finance_section", 1):
@@ -86,6 +87,7 @@ def get_version(vid: str, db: Session = Depends(get_db), user: CurrentUser = Dep
 
 
 class LinesIn(BaseModel):
+    entity_id: str = ""
     cells: list[dict] = Field(default_factory=list)
     fx_rates: Optional[dict] = None
     comment: Optional[str] = None
@@ -98,7 +100,9 @@ def save(vid: str, body: LinesIn, db: Session = Depends(get_db), user: CurrentUs
         raise HTTPException(403, "План себестоимости — при праве «Себестоимость»")
     if not user.can("finance_section", 1) and any(str(c.get("metric")) == "cash" for c in body.cells):
         raise HTTPException(403, "План движения денег — при доступе к разделу «Финансы»")
-    n = svc.save_lines(db, user, v, body.cells, body.fx_rates, body.comment)
+    if body.entity_id and any(str(c.get("metric")) not in svc.METRICS for c in body.cells):
+        raise HTTPException(422, "По компании группы планируются контрактация, выручка и поступления")
+    n = svc.save_lines(db, user, v, body.cells, body.fx_rates, body.comment, body.entity_id)
     db.commit()
     return {"changed": n, "version": svc.version_dto(db, v)}
 
@@ -113,19 +117,22 @@ def approve(vid: str, db: Session = Depends(get_db), user: CurrentUser = Depends
 
 
 @router.get("/report")
-def report(year: Optional[int] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(_reader)):
+def report(year: Optional[int] = None, entity_id: Optional[str] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(_reader)):
     today = msk_today()
-    return svc.report(db, user, year or today.year, today)
+    out = svc.report(db, user, year or today.year, today, entity_id=entity_id or None)
+    out["entities"] = svc.entities(db)
+    return out
 
 
 @router.get("/facts")
-def facts(year: Optional[int] = None, metric: str = Query("revenue"), line: Optional[str] = None, month: Optional[int] = None,
+def facts(year: Optional[int] = None, metric: str = Query("revenue"), line: Optional[str] = None, month: Optional[int] = None, entity_id: Optional[str] = None,
           db: Session = Depends(get_db), user: CurrentUser = Depends(_reader)):
     """Расшифровка факта: строки-первоисточники со ссылками (сделка, отгрузка, наряд, операция)."""
     if metric not in svc.METRICS:
         raise HTTPException(422, "Неизвестный показатель")
     y = year or msk_today().year
-    rows = [r for r in svc.fact_rows(db, user, y) if r["metric"] == metric and (not line or r["line"] == line) and (not month or r["on"].month == month)]
+    rows = [r for r in svc.fact_rows(db, user, y) if r["metric"] == metric and (not line or r["line"] == line) and (not month or r["on"].month == month)
+            and (not entity_id or r.get("entity_id") == entity_id)]
     rows.sort(key=lambda r: (r["on"], r["title"]))
     return {"items": [{**r, "on": r["on"].isoformat(), "amount": str(r["amount"]) if r["amount"] is not None else None, "line_title": svc.LINES.get(r["line"], r["line"])}
                       for r in rows], "definition": svc.DEFINITIONS[metric]}

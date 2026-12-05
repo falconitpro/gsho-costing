@@ -135,7 +135,35 @@ def fact_rows(db: Session, user, year: int) -> list[dict]:
         out.append(_row("revenue", "service", on, amt, f"Наряд {wo.number}", f"/service?order={wo.id}", None,
                         note="" if amt is not None else ("нет утверждённой сметы" if est is None else "нет курса валюты сметы")))
     out.extend(_receipts(db, year))
+    _assign_entities(db, out)
     return out
+
+
+# ---------------------------------------------------------------- D-291: разрез по компаниям группы
+def default_entity_id(db: Session) -> Optional[str]:
+    from ...models import LegalEntity
+    e = db.scalar(select(LegalEntity).where(LegalEntity.sells_to_clients.is_(True)).order_by(LegalEntity.code).limit(1))
+    return e.id if e else None
+
+
+def entities(db: Session) -> list[dict]:
+    from ...models import LegalEntity
+    return [{"id": e.id, "code": e.code, "name": e.name} for e in db.scalars(select(LegalEntity).order_by(LegalEntity.code)).all()]
+
+
+def _assign_entities(db: Session, rows: list[dict]) -> None:
+    """Компания группы строки факта: продавец по договору с клиентом (юр. блок), иначе — компания, продающая клиентам (РФ).
+    Поступления — компания обязательства."""
+    from ...models import Contract
+    default = default_entity_id(db)
+    by_deal = {}
+    for c in db.scalars(select(Contract).where(Contract.deal_id.is_not(None), Contract.cp_kind == "client", Contract.own_entity_id.is_not(None))).all():
+        by_deal.setdefault(c.deal_id, c.own_entity_id)
+    for r in rows:
+        if r.get("entity_id"):
+            continue
+        did = r["url"].split("/")[2].split("?")[0] if r["url"].startswith("/deals/") and not r["url"].startswith("/deals/parts") else None
+        r["entity_id"] = by_deal.get(did) or default
 
 
 def _receipts(db: Session, year: int) -> list[dict]:
@@ -157,10 +185,10 @@ def _receipts(db: Session, year: int) -> list[dict]:
         cur = (ob.currency or "RUB").upper()
         amt = dec(al.amount_obligation) * dec(al.fx_rate) if al.fx_rate and cur != "RUB" else _rub(db, al.amount_obligation, cur, on)
         line = "parts" if ob.source_type == "part_request" else "service" if ob.source_type == "service_order" else "gsho"
-        out.append(_row("receipts", line, on, amt.quantize(Decimal("0.01")) if amt is not None else None,
+        out.append({**_row("receipts", line, on, amt.quantize(Decimal("0.01")) if amt is not None else None,
                         f"{ob.counterparty_name_snapshot} · {ob.title}".strip(" ·"), f"/finance?tab=liquidity&tx={tx.id}", None,
                         "confirmed" if al.status == "confirmed" else "provisional",
-                        ("" if al.status == "confirmed" else "временное разнесение") if amt is not None else "нет курса"))
+                        ("" if al.status == "confirmed" else "временное разнесение") if amt is not None else "нет курса"), "entity_id": ob.legal_entity_id})
     return out
 
 
@@ -170,12 +198,12 @@ def current_version(db: Session, year: int) -> Optional[FinPlanVersion]:
     return v or db.scalar(select(FinPlanVersion).where(FinPlanVersion.year == year, FinPlanVersion.status == "draft").order_by(FinPlanVersion.created_at.desc()).limit(1))
 
 
-def plan_grid(db: Session, v: Optional[FinPlanVersion]) -> dict:
-    """{metric: {line: [12 сумм | None]}} — только строки направления целиком (без менеджеров и компаний)."""
+def plan_grid(db: Session, v: Optional[FinPlanVersion], entity_key: str = "") -> dict:
+    """{metric: {line: [12 сумм | None]}} — план группы целиком (entity_key="") или компании группы (D-291), без менеджеров."""
     grid = {m: {ln: [None] * 12 for ln in METRIC_LINES[m]} for m in METRICS}
     if v is None:
         return grid
-    for pl in db.scalars(select(FinPlanLine).where(FinPlanLine.version_id == v.id, FinPlanLine.entity_key == "", FinPlanLine.manager_key == "")).all():
+    for pl in db.scalars(select(FinPlanLine).where(FinPlanLine.version_id == v.id, FinPlanLine.entity_key == entity_key, FinPlanLine.manager_key == "")).all():
         if pl.metric in grid and pl.line in grid[pl.metric]:
             grid[pl.metric][pl.line][pl.month - 1] = dec(pl.amount)
     return grid
@@ -197,6 +225,9 @@ def create_version(db: Session, user, year: int, title: str, based_on_id: Option
     base = db.get(FinPlanVersion, based_on_id) if based_on_id else None
     if based_on_id and (base is None or base.year != year):
         raise HTTPException(422, "Версия-основа не найдена или другого года")
+    from ...core.roles import Role
+    if _clean_fx(fx_rates or {}) and not user.has(Role.FD, Role.GD):
+        raise HTTPException(403, "Бюджетный курс утверждают ФД и ЗГД")
     if base is not None and base.status == "approved" and not reason.strip():
         raise HTTPException(422, "Укажите причину новой версии утверждённого плана")
     v = FinPlanVersion(year=year, title=title.strip()[:255] or f"План {year}", kind="reforecast" if base is not None and base.status == "approved" else "budget",
@@ -224,7 +255,7 @@ def _clean_fx(fx: dict) -> dict:
     return out
 
 
-def save_lines(db: Session, user, v: FinPlanVersion, cells: list[dict], fx_rates: Optional[dict], comment: Optional[str]) -> int:
+def save_lines(db: Session, user, v: FinPlanVersion, cells: list[dict], fx_rates: Optional[dict], comment: Optional[str], entity_key: str = "") -> int:
     """Правка черновика: ячейки {metric, line, month, amount|null}. Пустая сумма — строка удаляется (план не задан)."""
     if v.status != "draft":
         raise HTTPException(409, "Утверждённый план не меняется — создайте новую версию с причиной")
@@ -238,19 +269,22 @@ def save_lines(db: Session, user, v: FinPlanVersion, cells: list[dict], fx_rates
         if amt is not None and amt < 0:
             raise HTTPException(422, "План не может быть отрицательным")
         row = db.scalar(select(FinPlanLine).where(FinPlanLine.version_id == v.id, FinPlanLine.metric == m, FinPlanLine.line == ln,
-                                                  FinPlanLine.entity_key == "", FinPlanLine.manager_key == "", FinPlanLine.month == mo))
+                                                  FinPlanLine.entity_key == entity_key, FinPlanLine.manager_key == "", FinPlanLine.month == mo))
         if amt is None:
             if row is not None:
                 db.delete(row)
                 n += 1
         elif row is None:
-            db.add(FinPlanLine(version_id=v.id, metric=m, line=ln, month=mo, amount=amt.quantize(Decimal("0.01"))))
+            db.add(FinPlanLine(version_id=v.id, metric=m, line=ln, entity_key=entity_key, month=mo, amount=amt.quantize(Decimal("0.01"))))
             db.flush()
             n += 1
         elif dec(row.amount) != amt:
             row.amount = amt.quantize(Decimal("0.01"))
             n += 1
-    if fx_rates is not None:
+    if fx_rates is not None and _clean_fx(fx_rates) != (v.fx_rates or {}):
+        from ...core.roles import Role
+        if not user.has(Role.FD, Role.GD):   # D-291 (решение владельца 05.12, вопрос 8): курс утверждают ФД и ЗГД
+            raise HTTPException(403, "Бюджетный курс утверждают ФД и ЗГД")
         v.fx_rates = _clean_fx(fx_rates)
     if comment is not None:
         v.comment = comment.strip()
@@ -305,12 +339,14 @@ def approve(db: Session, user, v: FinPlanVersion) -> FinPlanVersion:
 
 
 # ---------------------------------------------------------------- отчёт план/факт
-def report(db: Session, user, year: int, today: date, manager_id: Optional[str] = None) -> dict:
+def report(db: Session, user, year: int, today: date, manager_id: Optional[str] = None, entity_id: Optional[str] = None) -> dict:
     v = current_version(db, year)
-    grid = plan_grid(db, v)
+    grid = plan_grid(db, v, entity_id or "")
     rows = fact_rows(db, user, year)
     if manager_id:
         rows = [r for r in rows if r["manager_id"] == manager_id]
+    if entity_id:
+        rows = [r for r in rows if r.get("entity_id") == entity_id]
     fact = {m: {ln: [ZERO] * 12 for ln in METRIC_LINES[m]} for m in METRICS}
     missing = {m: 0 for m in METRICS}
     operational = {m: 0 for m in METRICS}
@@ -335,7 +371,8 @@ def report(db: Session, user, year: int, today: date, manager_id: Optional[str] 
         out_metrics[m] = {"title": title, "lines": lines, "total": {"plan": [s(x) for x in tot_plan], "fact": [s(x) if i < cur_m else None for i, x in enumerate(tot_fact)],
                                                                     **_totals(tot_plan, tot_fact, cur_m, today)},
                           "missing_amount": missing[m], "operational": operational[m]}
-    return {"year": year, "months": MONTHS, "current_month": cur_m, "version": version_dto(db, v) if v else None,
+    return {"year": year, "months": MONTHS, "current_month": cur_m, "version": version_dto(db, v) if v else None, "entity_id": entity_id,
+            "payments": contract_payments(db, today, entity_id) if today.year == year else None,
             "plan_state": "approved" if v is not None and v.status == "approved" else ("draft" if v is not None else "none"),
             "metrics": out_metrics, "definitions": DEFINITIONS}
 
@@ -597,3 +634,56 @@ def from_xlsx(db: Session, user, v: FinPlanVersion, data: bytes) -> dict:
             if (old is None) != (val is None) or (old is not None and val is not None and dec(old) != val):
                 cells.append({"metric": m, "line": ln, "month": k + 1, "amount": str(val) if val is not None else None})
     return {"cells": cells, "changed": len(cells), "errors": errors[:50]}
+
+
+
+# ---------------------------------------------------------------- D-291: оплата по условиям договора (решение владельца 05.12, вопрос 1)
+def contract_payments(db: Session, today: date, entity_id: Optional[str] = None) -> dict:
+    """Клиентские обязательства (строятся из условий оплаты договора/сделки) со сроком в текущем квартале: к оплате, получено, просрочено.
+    Источник — существующий реестр обязательств; суммы в рублях по курсу ЦБ на сегодня, с НДС."""
+    from ...models import FinanceAllocation, FinanceObligation
+    from .obligations import effective_on
+    q = (today.month - 1) // 3
+    q0, q1 = date(today.year, q * 3 + 1, 1), date(today.year, q * 3 + 3, [31, 30, 30, 31][q])
+    paid = defaultdict(lambda: ZERO)
+    for al in db.scalars(select(FinanceAllocation).where(FinanceAllocation.status.in_(("provisional", "confirmed")))).all():
+        paid[al.obligation_id] += dec(al.amount_obligation) or ZERO
+    default = default_entity_id(db)
+    due = got = overdue = ZERO
+    rows = []
+    for o in db.scalars(select(FinanceObligation).where(FinanceObligation.direction == "in", FinanceObligation.counterparty_kind == "client",
+                                                        FinanceObligation.is_active.is_(True), FinanceObligation.superseded_by_id.is_(None))).all():
+        on = effective_on(o)
+        if on is None or not (q0 <= on <= q1):
+            continue
+        if entity_id and (o.legal_entity_id or default) != entity_id:
+            continue
+        amt, p = _rub(db, o.amount, o.currency, today), _rub(db, min(paid[o.id], dec(o.amount) or ZERO), o.currency, today)
+        if amt is None or p is None:
+            continue
+        due += amt
+        got += p
+        rest = amt - p
+        if rest > 0 and on < today:
+            overdue += rest
+        if rest > 0:
+            rows.append({"title": f"{o.counterparty_name_snapshot} · {o.title}".strip(" ·"), "on": on.isoformat(), "amount": s(rest), "overdue": on < today,
+                         "url": f"/deals/{o.deal_id}?tab=payments" if o.deal_id else "/finance?tab=calendar"})
+    rows.sort(key=lambda x: (not x["overdue"], x["on"]))
+    return {"quarter_from": q0.isoformat(), "quarter_to": q1.isoformat(), "due": s(due), "paid": s(got), "rest": s(due - got), "overdue": s(overdue),
+            "pct": float(round(got / due * 100, 1)) if due else None, "rows": rows[:30],
+            "method": "Оплаты клиентов со сроком в текущем квартале по условиям договора (график платежей сделки и договора), с НДС; получено — разнесённые оплаты."}
+
+
+def fx_hint(db: Session, today: date) -> dict:
+    """Подсказка для бюджетного курса: курс ЦБ сегодня и средний за 90 дней. Утверждают ФД и ЗГД (вопрос 8)."""
+    from datetime import timedelta
+    from ...models import FxRate
+    out = {}
+    for c in ("USD", "EUR", "CNY"):
+        rows = db.scalars(select(FxRate).where(FxRate.currency == c, FxRate.on >= today - timedelta(days=90), FxRate.on <= today, FxRate.source == "cbr")).all()
+        if not rows:
+            continue
+        cur = max(rows, key=lambda r: r.on)
+        out[c] = {"cbr": str(round(Decimal(str(cur.rate)), 4)), "on": cur.on.isoformat(), "avg90": str(round(sum(Decimal(str(r.rate)) for r in rows) / len(rows), 4))}
+    return out

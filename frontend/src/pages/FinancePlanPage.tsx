@@ -16,8 +16,11 @@ type Line = { line: string; title: string; plan: (string | null)[]; fact: (strin
 type Metric = { title: string; lines: Line[]; total: Omit<Line, "line" | "title">; missing_amount: number; operational: number };
 type Version = { id: string; year: number; title: string; kind: string; status: "draft" | "approved" | "archived"; status_title: string; fx_rates: Record<string, string>;
   reason: string; comment: string; created_by: string; approved_by: string; approved_at: string | null; created_at: string | null; based_on_id: string | null };
+type Ent = { id: string; code: string; name: string };
+type Pay = { quarter_from: string; quarter_to: string; due: string; paid: string; rest: string; overdue: string; pct: number | null; method: string;
+  rows: { title: string; on: string; amount: string; overdue: boolean; url: string }[] };
 type Report = { year: number; months: string[]; current_month: number; version: Version | null; plan_state: "approved" | "draft" | "none";
-  metrics: Record<string, Metric>; definitions: Record<string, string> };
+  metrics: Record<string, Metric>; definitions: Record<string, string>; entities: Ent[]; entity_id: string | null; payments: Pay | null };
 type Fact = { on: string; amount: string | null; title: string; url: string; note: string; quality: string; line_title: string };
 type Sc = { amount: string | null; pct: number | null; gap: string | null };
 type FcSpan = { end: string; revenue: { plan: string | null; fact: string | null; cautious: Sc; base: Sc; optimistic: Sc };
@@ -26,7 +29,8 @@ type FcRow = { title: string; url: string; amount: string | null; on?: string | 
 type Forecast = { available: boolean; reason?: string; quarter: FcSpan; year: FcSpan; overdue: FcRow[]; dated: FcRow[]; pipeline: FcRow[];
   portfolio_by_month: { months: (string | null)[]; later: string | null; undated: string | null }; no_price: number; method: string; weights_state: string;
   weights: Record<string, number>; weight_titles: Record<string, string> };
-type Meta = { items: Version[]; can_edit: boolean; can_approve: boolean; metrics: Record<string, string>; lines: Record<string, string>; metric_lines: Record<string, string[]>; months: string[] };
+type Meta = { items: Version[]; can_edit: boolean; can_approve: boolean; metrics: Record<string, string>; lines: Record<string, string>; metric_lines: Record<string, string[]>; months: string[];
+  entities: Ent[]; can_fx: boolean; fx_hint: Record<string, { cbr: string; on: string; avg90: string }> };
 
 const n = (v: string | null | undefined) => (v == null ? null : Number(v));
 const mln = (v: string | null | undefined) => { const x = n(v); return x == null ? "—" : `${fmtRub(x / 1e6, 1)} млн`; };
@@ -47,7 +51,8 @@ export default function FinancePlanPage({ me }: { me: Me }) {
   const [err, setErr] = useState("");
   const [stamp, setStamp] = useState(0);
   const [cell, setCell] = useState<{ line?: string; month?: number; title: string } | null>(null);
-  useEffect(() => { if (!canSee) return; setRep(null); setErr(""); api.get<Report>(`/api/finance/plan/report?year=${year}`).then(setRep).catch((e) => setErr((e as Error).message)); }, [year, stamp, canSee]);
+  const [ent, setEnt] = useState("");
+  useEffect(() => { if (!canSee) return; setRep(null); setErr(""); api.get<Report>(`/api/finance/plan/report?year=${year}${ent ? `&entity_id=${ent}` : ""}`).then(setRep).catch((e) => setErr((e as Error).message)); }, [year, stamp, canSee, ent]);
   return (
     <>
       <Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "План и бюджет" }]} />
@@ -66,7 +71,11 @@ export default function FinancePlanPage({ me }: { me: Me }) {
         </div>
       </div>
       {err && <ErrorState hint={err} onRetry={() => setStamp((x) => x + 1)} />}
+      {view === "report" && rep && rep.entities.length > 1 && <div className="seg fp-ent" role="group" aria-label="Компания группы">
+        <button type="button" className={!ent ? "on" : ""} onClick={() => setEnt("")}>Вся группа</button>
+        {rep.entities.map((x) => <button key={x.id} type="button" className={ent === x.id ? "on" : ""} onClick={() => setEnt(x.id)}>{x.name}</button>)}</div>}
       {view === "report" && (rep ? <ReportView rep={rep} metric={metric} setMetric={setMetric} onCell={setCell} toInput={() => setView("input")} /> : !err && <Loading card />)}
+      {view === "report" && rep?.payments && metric === "revenue" && <PaymentsBlock p={rep.payments} />}
       {view === "report" && rep && (metric === "revenue" || metric === "contracting") && year === thisYear && <ForecastBlock year={year} metric={metric} stamp={stamp} />}
       {view === "input" && canSee && <InputView year={year} onSaved={() => setStamp((x) => x + 1)} />}
       {view === "explain" && <ExplainView year={year} focus={sp.get("id") || ""} />}
@@ -74,7 +83,7 @@ export default function FinancePlanPage({ me }: { me: Me }) {
       {view === "cash" && canSee && finSec && <CashView year={year} stamp={stamp} />}
       {view === "docs" && docsAccess && <DocsView year={year} onChanged={() => setStamp((x) => x + 1)} />}
       {view === "pnl" && bookkeeper && <AssignPanel year={year} onDone={() => setStamp((x) => x + 1)} />}
-      {cell && rep && <FactsModal year={year} metric={metric} metricTitle={rep.metrics[metric].title} cell={cell} onClose={() => setCell(null)} />}
+      {cell && rep && <FactsModal year={year} metric={metric} metricTitle={rep.metrics[metric].title} cell={cell} entity={ent} onClose={() => setCell(null)} />}
     </>
   );
 }
@@ -128,12 +137,12 @@ function ReportView({ rep, metric, setMetric, onCell, toInput }: { rep: Report; 
   );
 }
 
-function FactsModal({ year, metric, metricTitle, cell, onClose }: { year: number; metric: string; metricTitle: string; cell: { line?: string; month?: number; title: string }; onClose: () => void }) {
+function FactsModal({ year, metric, metricTitle, cell, entity, onClose }: { year: number; metric: string; metricTitle: string; cell: { line?: string; month?: number; title: string }; entity: string; onClose: () => void }) {
   const [rows, setRows] = useState<Fact[] | null>(null);
   useEffect(() => {
-    const qs = new URLSearchParams({ year: String(year), metric, ...(cell.line ? { line: cell.line } : {}), ...(cell.month ? { month: String(cell.month) } : {}) });
+    const qs = new URLSearchParams({ year: String(year), metric, ...(cell.line ? { line: cell.line } : {}), ...(cell.month ? { month: String(cell.month) } : {}), ...(entity ? { entity_id: entity } : {}) });
     api.get<{ items: Fact[] }>(`/api/finance/plan/facts?${qs}`).then((r) => setRows(r.items)).catch(() => setRows([]));
-  }, [year, metric, cell]);
+  }, [year, metric, cell, entity]);
   return (
     <SecurityModal title={`${metricTitle}: ${cell.title}`} onClose={onClose} width={720}>
       {rows === null ? <Loading /> : rows.length === 0 ? <p className="muted">Записей нет.</p> :
@@ -156,6 +165,7 @@ function InputView({ year, onSaved }: { year: number; onSaved: () => void }) {
   const [busy, setBusy] = useState(false);
   const [xl, setXl] = useState<{ changed: number; errors: string[] } | null>(null);
   const [xlFile, setXlFile] = useState<File | null>(null);
+  const [ient, setIent] = useState("");
   const loadMeta = (pick?: string) => api.get<Meta>(`/api/finance/plan/versions?year=${year}`).then((r) => {
     setMeta(r);
     const cur = pick || r.items.find((v) => v.status === "draft")?.id || r.items.find((v) => v.status === "approved")?.id || "";
@@ -165,9 +175,9 @@ function InputView({ year, onSaved }: { year: number; onSaved: () => void }) {
   useEffect(() => {
     setGrid(null); setVer(null); setDirty({});
     if (!vid) return;
-    api.get<{ version: Version; grid: Record<string, Record<string, (string | null)[]>>; can_edit: boolean; can_approve: boolean }>(`/api/finance/plan/versions/${vid}`)
+    api.get<{ version: Version; grid: Record<string, Record<string, (string | null)[]>>; can_edit: boolean; can_approve: boolean }>(`/api/finance/plan/versions/${vid}${ient ? `?entity_id=${ient}` : ""}`)
       .then((r) => { setGrid(r.grid); setVer(r); setFx(r.version.fx_rates || {}); }).catch((e) => setErr((e as Error).message));
-  }, [vid]);
+  }, [vid, ient]);
   const totals = useMemo(() => {
     if (!grid) return {} as Record<string, number>;
     const out: Record<string, number> = {};
@@ -191,8 +201,8 @@ function InputView({ year, onSaved }: { year: number; onSaved: () => void }) {
       const cells = Object.entries(dirty).map(([k, v]) => { const [metric, line, month] = k.split("|"); return { metric, line, month: Number(month), amount: v === "" || v == null ? null : (Math.round(Number(v) * 1e8) / 100).toFixed(2) }; });
       const bad = cells.find((c) => c.amount != null && !Number.isFinite(Number(c.amount)));
       if (bad) { setErr("В ячейке не число — исправьте"); setBusy(false); return; }
-      await api.put(`/api/finance/plan/versions/${vid}`, { cells, fx_rates: fx });
-      toast("План сохранён"); setDirty({}); const r = await api.get<{ version: Version; grid: Record<string, Record<string, (string | null)[]>>; can_edit: boolean; can_approve: boolean }>(`/api/finance/plan/versions/${vid}`);
+      await api.put(`/api/finance/plan/versions/${vid}`, { cells, entity_id: ient, ...(meta?.can_fx && !ient ? { fx_rates: fx } : {}) });
+      toast("План сохранён"); setDirty({}); const r = await api.get<{ version: Version; grid: Record<string, Record<string, (string | null)[]>>; can_edit: boolean; can_approve: boolean }>(`/api/finance/plan/versions/${vid}${ient ? `?entity_id=${ient}` : ""}`);
       setGrid(r.grid); setVer(r); onSaved();
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
@@ -233,7 +243,11 @@ function InputView({ year, onSaved }: { year: number; onSaved: () => void }) {
           <input placeholder="Причина пересмотра (обязательно)" value={reason} onChange={(e) => setReason(e.target.value)} aria-label="Причина пересмотра" />
           <button className="btn ghost" disabled={busy || !reason.trim()} onClick={() => create(approved)}>Новая версия на основе утверждённой</button></span>}
       </div>
-      {ver && <div className="fp-xlsx">
+      {meta.entities.length > 1 && <div className="seg fp-ent" role="group" aria-label="План по компании группы">
+        <button type="button" className={!ient ? "on" : ""} onClick={() => { if (Object.keys(dirty).length) { setErr("Сначала сохраните изменения"); return; } setIent(""); }}>Вся группа</button>
+        {meta.entities.map((x) => <button key={x.id} type="button" className={ient === x.id ? "on" : ""} onClick={() => { if (Object.keys(dirty).length) { setErr("Сначала сохраните изменения"); return; } setIent(x.id); }}>{x.name}</button>)}</div>}
+      {ient && <p className="muted fp-note">Дополнительно: план компании группы (контрактация, выручка, поступления). Главный план — «Вся группа»; план компании для сравнения на «План / факт» с выбранной компанией.</p>}
+      {ver && !ient && <div className="fp-xlsx">
         <button className="btn ghost" onClick={() => api.download(`/api/finance/plan/versions/${vid}/xlsx`, `План ${year}.xlsx`).catch((e) => setErr((e as Error).message))}>Скачать в Excel</button>
         {ver.can_edit && <label className="btn ghost">Загрузить из Excel<input type="file" accept=".xlsx" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) uploadXlsx(f); }} /></label>}
         <span className="muted">Суммы — в млн ₽; загрузка — только в черновик, сначала предпросмотр.</span></div>}
@@ -243,7 +257,7 @@ function InputView({ year, onSaved }: { year: number; onSaved: () => void }) {
           : <>В файле нет изменений по сравнению с черновиком. <button className="linkbtn" onClick={() => setXl(null)}>Закрыть</button></>}</div>}
       {ver && <p className="muted fp-note">«{ver.version.title}» — {ver.version.status_title}{ver.version.created_by ? `, создал ${ver.version.created_by}` : ""}
         {ver.version.reason ? `. Причина: ${ver.version.reason}` : ""}{". Суммы — в миллионах рублей; выручка и контрактация — без НДС, поступления — с НДС."}</p>}
-      {grid && meta && Object.entries(meta.metric_lines).map(([m, lines]) => (
+      {grid && meta && Object.entries(meta.metric_lines).filter(([m]) => !ient || ["contracting", "revenue", "receipts"].includes(m)).map(([m, lines]) => (
         <section key={m} className="fp-sec">
           <h3>{meta.metrics[m]}</h3>
           <div className="fp-wrap"><table className="tbl fp-in">
@@ -256,10 +270,13 @@ function InputView({ year, onSaved }: { year: number; onSaved: () => void }) {
                 <td className="fp-yr">{fmtRub(totals[`${m}|${ln}`] || 0, 1)}</td></tr>))}
             </tbody></table></div>
         </section>))}
-      {grid && <section className="fp-sec"><h3>Бюджетный курс</h3>
-        <p className="muted">Курс, по которому пересчитаны валютные планы. Факт считается по курсу ЦБ на дату события; разница — «влияние курса» (следующий этап).</p>
-        <div className="fp-fx">{["USD", "EUR", "CNY"].map((c) => <label key={c}>{c}<input inputMode="decimal" value={fx[c] || ""} disabled={!ver?.can_edit}
-          onChange={(e) => { setFx((x) => ({ ...x, [c]: e.target.value.replace(",", ".") })); setDirty((d) => ({ ...d })); }} /></label>)}</div></section>}
+      {grid && !ient && <section className="fp-sec"><h3>Бюджетный курс</h3>
+        <p className="muted">Курс, по которому пересчитаны валютные планы. Утверждают ФД и ЗГД; подсказка — курс ЦБ сегодня и средний за 90 дней.</p>
+        <div className="fp-fx">{["USD", "EUR", "CNY"].map((c) => <label key={c}>{c}<input inputMode="decimal" value={fx[c] || ""} disabled={!ver?.can_edit || !meta.can_fx}
+          onChange={(e) => setFx((x) => ({ ...x, [c]: e.target.value.replace(",", ".") }))} />
+          {meta.fx_hint[c] && <small className="muted">ЦБ {meta.fx_hint[c].cbr} · ср. 90 дн. {meta.fx_hint[c].avg90}
+            {ver?.can_edit && meta.can_fx && <> · <button type="button" className="linkbtn" onClick={() => setFx((x) => ({ ...x, [c]: meta.fx_hint[c].avg90 }))}>подставить среднее</button></>}</small>}</label>)}</div>
+        {!meta.can_fx && <p className="muted fp-note">Курс задают ФД и ЗГД.</p>}</section>}
       {ver && (ver.can_edit || ver.can_approve) && <div className="asg-actions">
         {ver.can_edit && <button className="btn" disabled={busy} onClick={save}>Сохранить</button>}
         {ver.can_approve && <button className="btn ghost" disabled={busy} onClick={approve}>Утвердить план</button>}
@@ -603,6 +620,22 @@ function DocsView({ year, onChanged }: { year: number; onChanged: () => void }) 
               <td className="fp-yr">{fmtRub(Number(x.amount_rub), 0)} ₽</td><td>{x.source}</td>
               <td>{d.can_enter && x.status !== "reversed" && x.source !== "из план/факта" && <button className="linkbtn" onClick={() => reverse(x)}>Сторно</button>}</td></tr>)}</tbody></table></div>}
       </section>
+    </div>
+  );
+}
+
+/** D-291: оплата по условиям договоров в текущем квартале (решение владельца 05.12, вопрос 1). */
+function PaymentsBlock({ p }: { p: Pay }) {
+  return (
+    <div className="card fp-card">
+      <div className="section-head"><h2>Оплата по условиям договоров — квартал</h2></div>
+      <p className="muted fp-def">{p.method}</p>
+      <div className="fp-summary">
+        <div className={`fp-sum ${pctTone(p.pct)}`}><small>Получено</small><b>{p.pct != null ? `${fmtRub(p.pct, 0)} %` : "—"}</b><span>{mln(p.paid)} из {mln(p.due)}</span></div>
+        <div className="fp-sum"><small>Осталось получить</small><b>{mln(p.rest)}</b><span>до {new Date(p.quarter_to).toLocaleDateString("ru-RU")}</span></div>
+        <div className={`fp-sum ${Number(p.overdue) > 0 ? "bad" : ""}`}><small>Просрочено клиентами</small><b>{mln(p.overdue)}</b><span>срок по договору прошёл</span></div>
+      </div>
+      {p.rows.length > 0 && <FcList title="Ожидаемые оплаты" hint="Сначала просроченные, затем по сроку." rows={p.rows.map((r) => ({ title: r.title, url: r.url, amount: r.amount, on: r.on, note: r.overdue ? "просрочено" : "" }))} />}
     </div>
   );
 }

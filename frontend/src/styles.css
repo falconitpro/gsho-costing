@@ -3210,3 +3210,6 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .fp-xlsx { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 
 .fp-imp { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+
+.fp-ent { align-self: flex-start; margin-bottom: 10px; flex-wrap: wrap; }
+.fp-fx small { display: block; margin-top: 2px; }
