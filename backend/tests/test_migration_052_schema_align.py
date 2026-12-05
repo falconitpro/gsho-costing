@@ -42,6 +42,22 @@ def _exec(sql: str) -> list[str]:
         proxy.close()
 
 
+def _run_052() -> list[str]:
+    """052 — выпущенная миграция: ставит NOT NULL по списку кода на 26.11. Позже (085 и т. п.) часть столбцов стала необязательной,
+    и на рабочей базе эти миграции идут после 052. Здесь то же: после 052 повторяем снятие NOT NULL у столбцов, которые в коде
+    необязательны, — иначе тест зависит от порядка и ломает следующие тесты (model_documents.model_id, D-269)."""
+    import re
+    from app.models import Base
+    sql = SQL.read_text()
+    notices = _exec(sql)
+    later = [f"ALTER TABLE {t} ALTER COLUMN {c} DROP NOT NULL;" for t, c in sorted(set(re.findall(r"\('(\w+)','(\w+)'\)", sql)))
+             if t in Base.metadata.tables and c in Base.metadata.tables[t].c and Base.metadata.tables[t].c[c].nullable
+             and not Base.metadata.tables[t].c[c].primary_key]
+    if later:
+        _exec("".join(later))
+    return notices
+
+
 def _check() -> dict:
     from scripts.schema_check import collect
     return collect()
@@ -57,10 +73,10 @@ def test_052_restores_and_is_idempotent(client):  # noqa: F811
     r = _check()
     assert "equipment_models(approved_by) → users" in r["missing_fks"]
     assert any("deals.number" in x for x in r["null_diffs"])
-    _exec(SQL.read_text())
+    _run_052()
     r = _check()
     assert not r["missing_fks"] and not r["missing_indexes"] and not r["null_diffs"]
-    _exec(SQL.read_text())  # повторный прогон ничего не ломает
+    _run_052()  # повторный прогон ничего не ломает
     assert not _check()["missing_fks"]
 
 
@@ -69,7 +85,7 @@ def test_052_skips_dirty_data_and_keeps_rows(client):  # noqa: F811
           "ALTER TABLE factories ALTER COLUMN name_zh DROP NOT NULL;" + ORPHAN +
           "UPDATE factories SET name_zh=NULL WHERE id='f-orphan-052';")
     try:
-        notices = " | ".join(_exec(SQL.read_text()))
+        notices = " | ".join(_run_052())
         assert "factories.legal_entity_id → legal_entities пропущен" in notices
         assert "factories.name_zh пропущен" in notices
         r = _check()
@@ -83,6 +99,6 @@ def test_052_skips_dirty_data_and_keeps_rows(client):  # noqa: F811
         assert row == ("no-such-entity", None)
     finally:
         _exec("DELETE FROM factories WHERE id='f-orphan-052';")
-    _exec(SQL.read_text())  # данные почищены — теперь всё применяется
+    _run_052()  # данные почищены — теперь всё применяется
     r = _check()
     assert not r["missing_fks"] and not r["null_diffs"]

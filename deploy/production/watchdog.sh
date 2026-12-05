@@ -14,7 +14,7 @@ DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 STATE=/var/lib/gsho-watchdog
 LOG=/var/log/gsho-watchdog.log
 CRON=/etc/cron.d/gsho-watchdog
-DC="docker compose -f $DIR/docker-compose.yml -f $DIR/docker-compose.prod.yml"
+DC=(docker compose -f "$DIR/docker-compose.yml" -f "$DIR/docker-compose.prod.yml")
 FAILS_TO_RESTART=3
 RESTART_COOLDOWN=900
 
@@ -22,7 +22,7 @@ log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
 
 check() {
   # проверка изнутри контейнера backend: API отвечает и база доступна (не зависит от DNS, TLS и Caddy)
-  timeout 20 $DC exec -T backend python -c "
+  timeout 20 "${DC[@]}" exec -T backend python -c "
 import json, urllib.request, sys
 r = json.load(urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=10))
 sys.exit(0 if r.get('status') == 'ok' else 1)" >/dev/null 2>&1
@@ -40,7 +40,7 @@ run() {
   if check && site; then
     if [ "$fails" -ge "$FAILS_TO_RESTART" ]; then
       log "восстановилось после $fails неудачных проверок"
-      $DC exec -T backend python -m scripts.prod_init notify --text "Сторож сервера: CRM снова отвечает (было $fails неудачных проверок подряд)" >/dev/null 2>&1
+      "${DC[@]}" exec -T backend python -m scripts.prod_init notify --text "Сторож сервера: CRM снова отвечает (было $fails неудачных проверок подряд)" >/dev/null 2>&1
     fi
     echo 0 > "$STATE/fails"
     return 0
@@ -54,11 +54,11 @@ run() {
     return 0
   fi
   log "перезапуск backend и worker"
-  $DC logs --tail=200 backend > "$STATE/backend-before-restart.log" 2>&1
+  "${DC[@]}" logs --tail=200 backend > "$STATE/backend-before-restart.log" 2>&1
   echo "$now" > "$STATE/last_restart"
-  $DC up -d --force-recreate backend worker >> "$LOG" 2>&1
-  sleep 25
-  $DC exec -T backend python -m scripts.prod_init notify --text "Сторож сервера: CRM не отвечала $fails мин, backend и worker перезапущены. Журнал до перезапуска: $STATE/backend-before-restart.log" >/dev/null 2>&1
+  "${DC[@]}" up -d --force-recreate backend worker >> "$LOG" 2>&1
+  sleep "${WATCHDOG_SLEEP:-25}"
+  "${DC[@]}" exec -T backend python -m scripts.prod_init notify --text "Сторож сервера: CRM не отвечала $fails мин, backend и worker перезапущены. Журнал до перезапуска: $STATE/backend-before-restart.log" >/dev/null 2>&1
 }
 
 case "${1:-run}" in
