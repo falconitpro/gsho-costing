@@ -26,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ...models import FinBudgetItem, FinBudgetRule, FinPlanLine, FinTxBudget
+from ...core.clock import msk_date
 from ..deal_service import audit
 from . import plan as fp
 from .money import ZERO, dec, s
@@ -176,7 +177,7 @@ def cogs_rows(db: Session, user, year: int, revenue_rows: list[dict]) -> list[di
         c = (rl.calc or {}).get("cost")
         out.append({"line": "parts", "on": sh.shipped_on, "amount": (dec(c) * dec(sl.qty)).quantize(Decimal("0.01")) if c is not None and sl.qty else None})
     for wo in db.scalars(select(WorkOrder).where(WorkOrder.status == "closed", WorkOrder.billing == "client", WorkOrder.closed_at.is_not(None))).all():
-        on = wo.closed_at.date()
+        on = msk_date(wo.closed_at)
         if not (y0 <= on <= y1):
             continue
         c = wo_cost(db, wo)
