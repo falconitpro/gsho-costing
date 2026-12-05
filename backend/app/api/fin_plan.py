@@ -280,3 +280,36 @@ def cash_report(year: Optional[int] = None, db: Session = Depends(get_db), user:
         raise HTTPException(403, "Движение денег — при доступе к разделу «Финансы»")
     today = msk_today()
     return plan_cash.report(db, user, year or today.year, today)
+
+
+# ---------------------------------------------------------------- D-289: Excel
+from fastapi import File, UploadFile  # noqa: E402
+from fastapi.responses import Response  # noqa: E402
+
+
+@router.get("/versions/{vid}/xlsx")
+def version_xlsx(vid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(_reader)):
+    from urllib.parse import quote
+    v = _version(db, vid)
+    data = svc.to_xlsx(db, user, v)
+    name = f"План {v.year} — {v.title}.xlsx"
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+
+
+@router.post("/versions/{vid}/xlsx")
+async def version_xlsx_upload(vid: str, file: UploadFile = File(...), apply: bool = False, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+    """Сначала предпросмотр (apply=false): сколько ячеек изменится и ошибки; затем apply=true — запись в черновик. Ошибки — запись не выполняется."""
+    data = await file.read()
+    if len(data) > 5 * 1024 * 1024:
+        raise HTTPException(413, "Файл больше 5 МБ")
+    v = _version(db, vid)
+    res = svc.from_xlsx(db, user, v, data)
+    if apply:
+        if res["errors"]:
+            raise HTTPException(422, {"message": "В файле ошибки — исправьте и загрузите снова", "errors": res["errors"]})
+        if not user.can("cost", 1) and any(c["metric"] == "cogs" for c in res["cells"]):
+            raise HTTPException(403, "План себестоимости — при праве «Себестоимость»")
+        svc.save_lines(db, user, v, res["cells"], None, None)
+        db.commit()
+    return {**res, "applied": bool(apply)}

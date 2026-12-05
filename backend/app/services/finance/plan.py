@@ -503,3 +503,97 @@ FORECAST_METHOD = ("Выручка: осторожный прогноз — фа
                    "(дата прошла, факта нет) и заказанные, но не отгруженные запчасти и сервис; оптимистичный — плюс доставки без даты. "
                    "Контрактация: осторожный — факт; базовый — плюс воронка, взвешенная по вероятностям этапов (черновик до утверждения владельцем); "
                    "оптимистичный — плюс вся воронка. Суммы без НДС; сделки без цены в прогноз не входят.")
+
+
+# ---------------------------------------------------------------- D-289: Excel — выгрузка и загрузка плана
+XLSX_SHEET = "План"
+
+
+def _rows_for_excel(db: Session, user, v: FinPlanVersion) -> list[tuple[str, str, str, str]]:
+    """(код показателя, код строки, показатель, строка) — в том же составе, что видит пользователь на «Вводе плана»."""
+    from .plan_cash import ITEMS as CASH
+    from .plan_pnl import items as budget_items
+    out = [(m, ln, METRICS[m], LINES[ln]) for m in METRICS for ln in METRIC_LINES[m]]
+    if user.can("cost", 1):
+        out += [("cogs", ln, PLAN_EXTRA["cogs"], LINES[ln]) for ln in METRIC_LINES["revenue"]]
+    out += [("opex", i.code, PLAN_EXTRA["opex"], i.title) for i in budget_items(db)]
+    if user.can("finance_section", 1):
+        out += [("cash", k, PLAN_EXTRA["cash"], t) for k, t in CASH.items()]
+    return out
+
+
+def to_xlsx(db: Session, user, v: FinPlanVersion) -> bytes:
+    """Шаблон и выгрузка: суммы в млн ₽; служебные столбцы A–B (коды) не менять — по ним строка находится при загрузке."""
+    import io
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    grid = {**plan_grid(db, v), **extra_grid(db, v)}
+    wb = Workbook()
+    ws = wb.active
+    ws.title = XLSX_SHEET
+    ws.append(["код", "строка", "Показатель", "Строка", *[m.capitalize() for m in MONTHS], "Год"])
+    for c in ws[1]:
+        c.font = Font(bold=True)
+    for m, ln, mt, lt in _rows_for_excel(db, user, v):
+        vals = (grid.get(m) or {}).get(ln) or [None] * 12
+        r = ws.max_row + 1
+        ws.append([m, ln, mt, lt, *[float(x) / 1e6 if x is not None else None for x in vals], f"=SUM(E{r}:P{r})"])
+        for c in ws[r][4:16]:
+            c.number_format = "0.000"
+    ws.column_dimensions["A"].hidden = True
+    ws.column_dimensions["B"].hidden = True
+    ws.column_dimensions["C"].width = 26
+    ws.column_dimensions["D"].width = 40
+    ws.freeze_panes = "E2"
+    note = wb.create_sheet("Как заполнять")
+    for line in (f"План {v.year}: «{v.title}» ({version_dto(db, v)['status_title']}).",
+                 "Суммы — в миллионах рублей (1,5 = 1 500 000 ₽). Выручка, контрактация и себестоимость — без НДС; поступления и движение денег — с НДС.",
+                 "Пустая ячейка — «план не задан» (не ноль). Чтобы задать ноль, впишите 0.",
+                 "Скрытые столбцы A–B — коды строк; не удаляйте и не меняйте их. Строки можно не трогать — загрузятся только изменённые суммы.",
+                 "Загрузить можно только в черновик: «План и бюджет» → «Ввод плана» → «Загрузить из Excel»."):
+        note.append([line])
+    note.column_dimensions["A"].width = 120
+    ws.sheet_properties.tabColor = "101B2D"
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def from_xlsx(db: Session, user, v: FinPlanVersion, data: bytes) -> dict:
+    """Разбор загруженного файла в ячейки плана (без записи): {"cells": [...], "changed": n, "errors": [...]}. Пишет save_lines."""
+    import io
+    from openpyxl import load_workbook
+    if v.status != "draft":
+        raise HTTPException(409, "Загрузить можно только в черновик плана")
+    try:
+        wb = load_workbook(io.BytesIO(data), data_only=True, read_only=True)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(422, "Файл не читается как Excel (.xlsx)")
+    if XLSX_SHEET not in wb.sheetnames:
+        raise HTTPException(422, f"В файле нет листа «{XLSX_SHEET}» — возьмите шаблон кнопкой «Скачать в Excel»")
+    allowed = {(m, ln) for m, ln, _, _ in _rows_for_excel(db, user, v)}
+    grid = {**plan_grid(db, v), **extra_grid(db, v)}
+    cells, errors = [], []
+    for i, row in enumerate(wb[XLSX_SHEET].iter_rows(min_row=2, values_only=True), start=2):
+        if not row or not row[0]:
+            continue
+        m, ln = str(row[0]).strip(), str(row[1] or "").strip()
+        if (m, ln) not in allowed:
+            errors.append(f"строка {i}: неизвестная или недоступная строка плана ({m} / {ln})")
+            continue
+        for k in range(12):
+            raw = row[4 + k] if len(row) > 4 + k else None
+            if isinstance(raw, str):
+                raw = raw.replace(" ", "").replace(" ", "").replace(",", ".") or None
+            try:
+                val = None if raw is None else (Decimal(str(raw)) * Decimal(1_000_000)).quantize(Decimal("0.01"))
+            except Exception:  # noqa: BLE001
+                errors.append(f"строка {i}, {MONTHS[k]}: «{raw}» — не число")
+                continue
+            if val is not None and val < 0:
+                errors.append(f"строка {i}, {MONTHS[k]}: план не может быть отрицательным")
+                continue
+            old = (grid.get(m) or {}).get(ln, [None] * 12)[k]
+            if (old is None) != (val is None) or (old is not None and val is not None and dec(old) != val):
+                cells.append({"metric": m, "line": ln, "month": k + 1, "amount": str(val) if val is not None else None})
+    return {"cells": cells, "changed": len(cells), "errors": errors[:50]}

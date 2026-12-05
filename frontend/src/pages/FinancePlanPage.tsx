@@ -151,6 +151,8 @@ function InputView({ year, onSaved }: { year: number; onSaved: () => void }) {
   const [reason, setReason] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [xl, setXl] = useState<{ changed: number; errors: string[] } | null>(null);
+  const [xlFile, setXlFile] = useState<File | null>(null);
   const loadMeta = (pick?: string) => api.get<Meta>(`/api/finance/plan/versions?year=${year}`).then((r) => {
     setMeta(r);
     const cur = pick || r.items.find((v) => v.status === "draft")?.id || r.items.find((v) => v.status === "approved")?.id || "";
@@ -197,6 +199,21 @@ function InputView({ year, onSaved }: { year: number; onSaved: () => void }) {
     setBusy(true);
     try { await api.post(`/api/finance/plan/versions/${vid}/approve`); await loadMeta(vid); onSaved(); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
+  async function uploadXlsx(f: File) {
+    if (Object.keys(dirty).length) { setErr("Сначала сохраните или отмените изменения на экране"); return; }
+    setErr(""); setBusy(true);
+    try { setXlFile(f); setXl(await api.upload<{ changed: number; errors: string[] }>(`/api/finance/plan/versions/${vid}/xlsx`, f)); }
+    catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  }
+  async function applyXlsx() {
+    if (!xlFile) return;
+    setBusy(true);
+    try {
+      await api.upload(`/api/finance/plan/versions/${vid}/xlsx?apply=true`, xlFile); setXl(null); setXlFile(null); toast("План загружен из Excel");
+      const r = await api.get<{ version: Version; grid: Record<string, Record<string, (string | null)[]>>; can_edit: boolean; can_approve: boolean }>(`/api/finance/plan/versions/${vid}`);
+      setGrid(r.grid); setVer(r); onSaved();
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  }
   const approved = meta.items.find((v) => v.status === "approved");
   const hasDraft = meta.items.some((v) => v.status === "draft");
   return (
@@ -213,6 +230,14 @@ function InputView({ year, onSaved }: { year: number; onSaved: () => void }) {
           <input placeholder="Причина пересмотра (обязательно)" value={reason} onChange={(e) => setReason(e.target.value)} aria-label="Причина пересмотра" />
           <button className="btn ghost" disabled={busy || !reason.trim()} onClick={() => create(approved)}>Новая версия на основе утверждённой</button></span>}
       </div>
+      {ver && <div className="fp-xlsx">
+        <button className="btn ghost" onClick={() => api.download(`/api/finance/plan/versions/${vid}/xlsx`, `План ${year}.xlsx`).catch((e) => setErr((e as Error).message))}>Скачать в Excel</button>
+        {ver.can_edit && <label className="btn ghost">Загрузить из Excel<input type="file" accept=".xlsx" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) uploadXlsx(f); }} /></label>}
+        <span className="muted">Суммы — в млн ₽; загрузка — только в черновик, сначала предпросмотр.</span></div>}
+      {xl && <div className={`alert ${xl.errors.length ? "error" : "info"}`}>
+        {xl.errors.length ? <>В файле ошибки — ничего не записано:<ul>{xl.errors.map((x, i) => <li key={i}>{x}</li>)}</ul></>
+          : xl.changed ? <>Из файла изменится ячеек: {xl.changed}. <button className="btn" disabled={busy} onClick={applyXlsx}>Записать в черновик</button> <button className="linkbtn" onClick={() => setXl(null)}>Отмена</button></>
+          : <>В файле нет изменений по сравнению с черновиком. <button className="linkbtn" onClick={() => setXl(null)}>Закрыть</button></>}</div>}
       {ver && <p className="muted fp-note">«{ver.version.title}» — {ver.version.status_title}{ver.version.created_by ? `, создал ${ver.version.created_by}` : ""}
         {ver.version.reason ? `. Причина: ${ver.version.reason}` : ""}{". Суммы — в миллионах рублей; выручка и контрактация — без НДС, поступления — с НДС."}</p>}
       {grid && meta && Object.entries(meta.metric_lines).map(([m, lines]) => (
