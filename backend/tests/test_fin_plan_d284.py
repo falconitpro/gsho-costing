@@ -414,3 +414,29 @@ def test_pipeline_weights_refined_kp_and_contract(c):
         rows = {r["url"].split("/")[2]: r for r in fp.pipeline_rows(db, pe._system_user(db))}
     assert rows[d1]["stage"] == "kp_refined" and rows[d1]["weight"] == 0.5
     assert rows[d2]["stage"] == "contract" and rows[d2]["weight"] == 0.8
+
+
+def test_fx_ai_suggest_only_public_data(c, monkeypatch):
+    """D-295: предложение бюджетного курса от ИИ — только ФД/ЗГД; в запрос уходят лишь курсы ЦБ; неправдоподобный курс отбрасывается."""
+    from datetime import timedelta
+    from app.models import FxRate
+    from app.services import ai_gateway as gw
+    today = msk_today()
+    with SessionLocal() as db:
+        for k in range(0, 60, 10):
+            on = today - timedelta(days=k)
+            for cur, rate in (("USD", "90"), ("CNY", "12.5")):
+                if not db.query(FxRate).filter_by(currency=cur, on=on, source="cbr").first():
+                    db.add(FxRate(currency=cur, on=on, rate=Decimal(rate), source="cbr"))
+        db.commit()
+    seen = {}
+
+    class Fake:
+        def complete_json(self, system, user):
+            seen["user"] = user
+            return {"USD": {"rate": 98.5, "comment": "запас на ослабление"}, "CNY": {"rate": 99, "comment": "ошибка"}}
+    monkeypatch.setattr(gw, "llm_for", lambda db, uid, task: Fake())
+    assert c.post("/api/finance/plan/fx-suggest", headers=H(CD)).status_code == 403
+    r = c.post("/api/finance/plan/fx-suggest", headers=H(FD)).json()
+    assert r["suggest"]["USD"]["rate"] == "98.5000" and "CNY" in r["dropped"]           # 99 для юаня — вне ±40 %, отброшено
+    assert "cbr_monthly_avg" in seen["user"] and "Рудник" not in seen["user"]           # только курсы ЦБ, без данных компании
