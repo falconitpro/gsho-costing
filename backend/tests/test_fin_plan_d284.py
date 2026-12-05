@@ -391,3 +391,26 @@ def test_vat_forecast_and_tax_row(c):
         with SessionLocal() as db:
             db.query(FinanceTransaction).filter_by(id=tid).delete()
             db.commit()
+
+
+def test_pipeline_weights_refined_kp_and_contract(c):
+    """Решение владельца 05.12 (вечер): 10 / 25 / 50 / 80 % — уточнённое КП (вторая редакция отправлена) 50 %, договор на согласовании 80 %;
+    утверждённое, но не отправленное КП в прогноз не входит."""
+    from app.models import KpDispatch
+    cl = c.get("/api/refs/clients", headers=H(MGR)).json()[0]
+    d1 = c.post("/api/deals", headers=H(MGR), json={"client_id": cl["id"], "site": f"kp2-{uuid.uuid4().hex[:6]}"}).json()["id"]
+    d2 = c.post("/api/deals", headers=H(MGR), json={"client_id": cl["id"], "site": f"ctr-{uuid.uuid4().hex[:6]}"}).json()["id"]
+    with SessionLocal() as db:
+        db.get(Deal, d1).status = DealStatus.KP_SENT
+        db.get(Deal, d2).status = DealStatus.CONTRACT
+        for rev in (1, 2):
+            db.add(KpDispatch(deal_id=d1, revision_no=rev, method="manual", dispatch_key=uuid.uuid4().hex))
+        db.commit()
+    fc = c.get("/api/finance/plan/forecast", headers=H(FD)).json()
+    assert fc["weights"] == {"kp_sent": 0.1, "negotiation": 0.25, "kp_refined": 0.5, "contract": 0.8}
+    from app.services.finance import plan as fp
+    from app.services.finance import plan_explain as pe
+    with SessionLocal() as db:
+        rows = {r["url"].split("/")[2]: r for r in fp.pipeline_rows(db, pe._system_user(db))}
+    assert rows[d1]["stage"] == "kp_refined" and rows[d1]["weight"] == 0.5
+    assert rows[d2]["stage"] == "contract" and rows[d2]["weight"] == 0.8
