@@ -13,7 +13,7 @@ const JOB_TITLES: Record<string, string> = { "fx rates": "курсы ЦБ", "par
   "overdue check": "просроченные задачи", "notification cleanup": "уведомления", "office due watch": "Канцелярия: сроки и ознакомление", "assignments due watch": "поручения: сроки", "signals refresh": "пульт: история сигналов",
   "fd visa escalation": "виза ФД → ЗГД", "draft watch": "черновики сделок", "poa expiry check": "доверенности", "contracts expiry check": "договоры: сроки",
   "claims ladder": "претензии", "access review reminders": "пересмотр прав", "assistant purge": "помощник: срок хранения",
-  "backup status refresh": "резервные копии", "one-time data repairs": "разовые исправления данных", "scanner check": "антивирус", "plan deviations watch": "план: объяснения отклонений" };
+  "backup status refresh": "резервные копии", "one-time data repairs": "разовые исправления данных", "scanner check": "антивирус", "plan deviations watch": "план: объяснения отклонений", "entity documents expiry": "сроки документов компаний группы" };
 
 /** D-143: состояние фоновых заданий — над списком ошибок. */
 function JobsBox() {

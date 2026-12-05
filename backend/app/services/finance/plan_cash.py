@@ -27,9 +27,12 @@ from . import plan as fp
 from .money import ZERO, dec, s
 
 ITEMS = {"in_clients": "Оплаты клиентов", "in_other": "Прочие поступления", "out_factory": "Заводам и поставщикам оборудования",
-         "out_deal": "Логистика, таможня и прочее по сделкам", "out_opex": "Постоянные расходы", "out_other": "Налоги, проценты, прочее и без статьи"}
+         "out_deal": "Логистика, таможня и прочее по сделкам", "out_opex": "Постоянные расходы", "out_tax": "Налоги в бюджет (ЕНП, в т.ч. НДС)",
+         "out_other": "Проценты, прочее и без статьи"}
+TREASURY_INNS = {"7727406020"}   # Казначейство России (ФНС России) — единый налоговый платёж
+VAT_RU_PCT = Decimal("22")        # решение владельца 05.12: НДС 22 % — у Берг-Хаус (РФ); у компаний других юрисдикций — свои правила, в прогноз не входят
 INS = ("in_clients", "in_other")
-OUTS = ("out_factory", "out_deal", "out_opex", "out_other")
+OUTS = ("out_factory", "out_deal", "out_opex", "out_tax", "out_other")
 
 
 def _fact(db: Session, year: int) -> tuple[dict, int]:
@@ -60,7 +63,9 @@ def _fact(db: Session, year: int) -> tuple[dict, int]:
             fact["in_clients" if any(ob.direction == "in" and ob.counterparty_kind == "client" for _, ob in allocs.get(t.id, [])) else "in_other"][m] += amt
             continue
         al = allocs.get(t.id, [])
-        if al:
+        if (t.counterparty_inn or "").strip() in TREASURY_INNS or (budget.get(t.id) in ("taxes", "payroll_tax")):
+            fact["out_tax"][m] += amt
+        elif al:
             fact["out_factory" if any(ob.counterparty_kind == "factory" for _, ob in al) else "out_deal"][m] += amt
         elif budget.get(t.id) and kinds.get(budget[t.id]) == "opex":
             fact["out_opex"][m] += amt
@@ -108,6 +113,8 @@ def report(db: Session, user, year: int, today: date) -> dict:
             plan[pl.line][pl.month - 1] = dec(pl.amount)
     fact, no_rate = _fact(db, year)
     cal = _calendar(db, year, today) if year >= today.year else defaultdict(lambda: [ZERO] * 12)
+    vat = vat_forecast(db, user, year, today) if year >= today.year else {"months": [ZERO] * 12, "rows": [], "parts_service": ZERO, "next12": []}
+    cal["out_tax"] = [cal["out_tax"][i] + vat["months"][i] for i in range(12)]
     cur_m = today.month if today.year == year else (12 if today.year > year else 0)
     rows = []
 
@@ -137,9 +144,74 @@ def report(db: Session, user, year: int, today: date) -> dict:
     net_p = [(a - b) if a is not None and b is not None else None for a, b in zip(pin, pout)]
     row("net", "Чистый денежный поток", "net", net_p, [a - b for a, b in zip(fin, fout)], [a - b for a, b in zip(cin, cout)], 0)
     return {"year": year, "months": fp.MONTHS, "current_month": cur_m, "rows": rows, "items": ITEMS, "no_rate": no_rate,
+            "vat": {"months": [s(x) for x in vat["months"]], "next12": vat["next12"], "method": VAT_METHOD,
+                    "rows": sorted(vat["rows"], key=lambda r: -float(r["amount"] or 0))[:20]},
             "plan_state": "approved" if v is not None and v.status == "approved" else ("draft" if v is not None else "none"), "method": METHOD}
 
 
 METHOD = ("Факт — проведённые банковские операции по дате, в рублях по курсу ЦБ на дату; конвертации, сторно и переводы своим компаниям исключены. "
           "Календарь — неоплаченные остатки обязательств из платёжного календаря по месяцу срока (просроченные — в текущем месяце), по курсу ЦБ на сегодня. "
           "Постоянные расходы — списания со статьёй БДР; списания без статьи — в «прочее».")
+
+
+
+# ---------------------------------------------------------------- D-292: прогноз «НДС к уплате» (решение владельца 05.12, вопрос 2)
+def vat_forecast(db: Session, user, year: int, today: date) -> dict:
+    """НДС к уплате в бюджет по Берг-Хаус (РФ, 22 %), с сегодняшнего дня до конца года, по месяцам:
+    - ГШО — график НДС из утверждённого расчёта выигранной сделки (НДС с авансов и отгрузки минус ввозной НДС, уплаченный на таможне;
+      к уплате тремя частями до 28-го числа трёх месяцев после квартала) — тот же расчёт, что в экономике сделки;
+    - запчасти и сервис — оценка: 22 % × (выручка − себестоимость) отгрузок квартала, тремя частями в следующем квартале.
+    Компании других юрисдикций (Киргизия, Китай) не входят."""
+    from ...core.workflow import POST_WIN_STATUSES
+    from ...models import Contract, Deal, DealVersion
+    from ..execution_service import won_variant
+    months = [ZERO] * 12
+    rows = []
+    default = fp.default_entity_id(db)
+    foreign = {c.deal_id for c in db.scalars(select(Contract).where(Contract.deal_id.is_not(None), Contract.cp_kind == "client",
+                                                                     Contract.own_entity_id.is_not(None), Contract.own_entity_id != default)).all()} if default else set()
+    for d in db.scalars(select(Deal).where(Deal.archived_at.is_(None), Deal.deleted_at.is_(None))).all():
+        if d.status not in POST_WIN_STATUSES or d.id in foreign or not d.approved_version_id:
+            continue
+        ver = db.get(DealVersion, d.approved_version_id)
+        v = won_variant(d) if d.variants else None
+        res = ((ver.calc_result or {}).get("variants", {}).get(v.id, {}) if (ver and v) else {}).get("base", {}) or {}
+        for q in (res.get("vat") or {}).get("budget") or []:
+            per = Decimal(str(q.get("amount_rub") or 0)) / Decimal(max(len(q.get("dates") or []), 1))
+            for on in q.get("dates") or []:
+                dt = on if isinstance(on, date) else date.fromisoformat(str(on)[:10])
+                if dt >= today and per and (dt - today).days <= 366:
+                    if dt.year == year:
+                        months[dt.month - 1] += per.quantize(Decimal("0.01"))
+                    rows.append({"title": f"{d.number} · {d.client.name if d.client else ''}", "on": dt.isoformat(), "amount": s(per.quantize(Decimal("0.01"))),
+                                 "url": f"/deals/{d.id}?tab=economy", "note": f"НДС за {q.get('quarter', '')[:7]} по расчёту сделки"})
+    # запчасти и сервис — оценка по отгрузкам текущего квартала
+    ps = ZERO
+    if user.can("cost", 1):
+        from .plan_pnl import cogs_rows
+        q = (today.month - 1) // 3
+        q0 = date(today.year, q * 3 + 1, 1)
+        rev = [r for r in fp.fact_rows(db, user, year) if r["metric"] == "revenue" and r["line"] in ("parts", "service") and r["amount"] is not None
+               and r["on"] >= q0 and (r.get("entity_id") in (None, default))]
+        cost = sum((x["amount"] for x in cogs_rows(db, user, year, rev) if x["amount"] is not None and x["line"] in ("parts", "service") and x["on"] >= q0), ZERO)
+        base = sum((r["amount"] for r in rev), ZERO) - cost
+        if base > 0 and year == today.year:
+            ps = (base * VAT_RU_PCT / 100).quantize(Decimal("0.01"))
+            for k in range(3):
+                mi = q * 3 + 3 + k
+                y2, m2 = today.year + mi // 12, mi % 12 + 1
+                if y2 == year:
+                    months[m2 - 1] += (ps / 3).quantize(Decimal("0.01"))
+                rows.append({"title": "Запчасти и сервис — НДС с отгрузок квартала (оценка)", "on": date(y2, m2, 28).isoformat(),
+                             "amount": s((ps / 3).quantize(Decimal("0.01"))), "url": "/plan?view=pnl", "note": "22 % × (выручка − себестоимость) отгрузок квартала, 1/3"})
+    rows.sort(key=lambda x: x["on"])
+    nxt = defaultdict(lambda: ZERO)
+    for r in rows:
+        nxt[r["on"][:7]] += dec(r["amount"]) or ZERO
+    return {"months": months, "rows": rows, "parts_service": ps, "next12": [{"month": k, "amount": s(v)} for k, v in sorted(nxt.items())]}
+
+
+VAT_METHOD = ("НДС к уплате — только Берг-Хаус (РФ, 22 %); у компаний других юрисдикций свои правила. ГШО — график НДС из утверждённого расчёта сделки: "
+              "НДС с авансов и отгрузки минус ввозной НДС на таможне, к уплате тремя частями до 28-го числа трёх месяцев после квартала. "
+              "Запчасти и сервис — оценка 22 % × (выручка − себестоимость) отгрузок текущего квартала. Факт — платежи в Казначейство (ЕНП) и статьи «Налоги». "
+              "Список — на 12 месяцев вперёд, в таблицу года входят только платежи этого года.")

@@ -1,4 +1,5 @@
 import { Crumbs, EntryGrid, useFetched, type Entry } from "../components/Levels";
+import EntityDocs from "../components/EntityDocs";
 import { useEffect, useState } from "react";
 import { api, fmtDate, fmtRub } from "../api";
 import { can, type Me } from "../types";
@@ -98,6 +99,7 @@ export function MarkupsBlock({ me }: { me: Me }) {
 
 function Entities({ meta, list, editor, onSaved, setMsg }: { meta: Meta; list: Entity[]; editor: boolean; onSaved: () => void; setMsg: (s: string) => void }) {
   const [cur, setCur] = useState<Entity | null>(null);
+  const [docsFor, setDocsFor] = useState("");
   async function save() {
     if (!cur) return;
     try {
@@ -119,8 +121,10 @@ function Entities({ meta, list, editor, onSaved, setMsg }: { meta: Meta; list: E
           <tr key={e.id} style={{ opacity: e.is_active ? 1 : 0.5 }}>
             <td>{e.code}</td><td><b>{e.name}</b>{e.notes && <div className="muted" style={{ fontSize: 11 }}>{e.notes}</div>}</td><td>{e.country}</td><td>{e.currency}</td>
             <td>{meta.warehouse_kinds[e.warehouse] || e.warehouse}</td><td>{e.sells_to_clients ? "да" : ""}</td>
-            <td>{editor && <button className="btn ghost" onClick={() => setCur({ ...e })}>изменить</button>}</td></tr>))}</tbody>
+            <td>{editor && <button className="btn ghost" onClick={() => setCur({ ...e })}>изменить</button>}
+              <button className="btn ghost" aria-expanded={docsFor === e.id} onClick={() => setDocsFor(docsFor === e.id ? "" : e.id || "")}>документы</button></td></tr>))}</tbody>
       </table>
+      {docsFor && <EntityDocs entityId={docsFor} name={list.find((x) => x.id === docsFor)?.name || ""} />}
       {cur && (
         <div style={{ borderTop: "1px solid var(--line)", marginTop: 10, paddingTop: 10 }}>
           <div className="grid cols-3">

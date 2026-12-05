@@ -125,7 +125,7 @@ def test_forecast_overdue_delivery_and_scenarios(c):
         assert fc["available"] and {"cautious", "base", "optimistic"} <= set(fc["quarter"]["revenue"]) and fc["year"]["contracting"]["base"]
         row = next(x for x in fc["overdue"] if x["url"].startswith(f"/deals/{did}"))
         assert "просрочена" in row["note"] and row["amount"] is None and fc["no_price"] >= 1   # без цены — в прогноз не входит, но видна
-        assert fc["weights_state"].startswith("черновик")
+        assert fc["weights_state"].startswith("утверждены владельцем")
         assert c.get("/api/finance/plan/forecast", headers=H(MGR)).status_code == 403
         assert c.get("/api/finance/plan/forecast?year=2091", headers=H(FD)).json()["available"] is False
     finally:
@@ -369,3 +369,25 @@ def test_entity_split_payments_and_fx_rights(c):
     assert rep["entity_id"] == eid and rep["payments"] is not None and {"due", "paid", "overdue", "rows"} <= set(rep["payments"])
     wp = c.get("/api/workplace/executive?fresh=1", headers=H(GD)).json()["executive"]
     assert wp["kpis"][0]["key"] == "revenue_plan"
+
+
+def test_vat_forecast_and_tax_row(c):
+    """D-292: в БДДС — строка «Налоги в бюджет (ЕНП, в т.ч. НДС)»; платёж в Казначейство — факт налогов; прогноз НДС с методикой."""
+    from datetime import datetime, timezone
+    from app.models import FinanceTransaction
+    today = msk_today()
+    with SessionLocal() as db:
+        t = FinanceTransaction(direction="out", amount=Decimal("333000"), currency="RUB", booked_at=datetime.now(timezone.utc), status="posted",
+                               counterparty_name="Казначейство России (ФНС России)", counterparty_inn="7727406020", purpose="ЕНП", idempotency_key=uuid.uuid4().hex)
+        db.add(t)
+        db.commit()
+        tid = t.id
+    try:
+        d = c.get("/api/finance/plan/cash", headers=H(FD)).json()
+        tax = next(r for r in d["rows"] if r["key"] == "out_tax")
+        assert Decimal(tax["fact"][today.month - 1]) >= Decimal("333000")
+        assert "22 %" in d["vat"]["method"] and isinstance(d["vat"]["rows"], list) and len(d["vat"]["months"]) == 12 and isinstance(d["vat"]["next12"], list)
+    finally:
+        with SessionLocal() as db:
+            db.query(FinanceTransaction).filter_by(id=tid).delete()
+            db.commit()
