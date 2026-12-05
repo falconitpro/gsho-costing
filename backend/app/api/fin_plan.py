@@ -47,11 +47,13 @@ def versions(year: Optional[int] = None, db: Session = Depends(get_db), user: Cu
         q = q.where(FinPlanVersion.year == year)
     from ..services.finance.plan_pnl import items as budget_items
     its = budget_items(db)
-    metrics = {**svc.METRICS, **({"cogs": svc.PLAN_EXTRA["cogs"]} if user.can("cost", 1) else {}), "opex": svc.PLAN_EXTRA["opex"]}
-    mlines = {**svc.METRIC_LINES, **({"cogs": list(svc.METRIC_LINES["revenue"])} if user.can("cost", 1) else {}), "opex": [i.code for i in its]}
+    from ..services.finance.plan_cash import ITEMS as CASH
+    fin = user.can("finance_section", 1)
+    metrics = {**svc.METRICS, **({"cogs": svc.PLAN_EXTRA["cogs"]} if user.can("cost", 1) else {}), "opex": svc.PLAN_EXTRA["opex"], **({"cash": svc.PLAN_EXTRA["cash"]} if fin else {})}
+    mlines = {**svc.METRIC_LINES, **({"cogs": list(svc.METRIC_LINES["revenue"])} if user.can("cost", 1) else {}), "opex": [i.code for i in its], **({"cash": list(CASH)} if fin else {})}
     db.commit()
     return {"items": [svc.version_dto(db, v) for v in db.scalars(q).all()], "can_edit": user.can("fin_plan", 2), "can_approve": user.has(Role.GD),
-            "metrics": metrics, "lines": {**svc.LINES, **{i.code: i.title for i in its}}, "metric_lines": mlines, "months": svc.MONTHS}
+            "metrics": metrics, "lines": {**svc.LINES, **{i.code: i.title for i in its}, **CASH}, "metric_lines": mlines, "months": svc.MONTHS}
 
 
 class VersionIn(BaseModel):
@@ -76,6 +78,8 @@ def get_version(vid: str, db: Session = Depends(get_db), user: CurrentUser = Dep
     extra = svc.extra_grid(db, v)
     if not user.can("cost", 1):
         extra.pop("cogs", None)   # план себестоимости — только при праве «Себестоимость»
+    if not user.can("finance_section", 1):
+        extra.pop("cash", None)   # БДДС — только с доступом к разделу «Финансы»
     grid = {**grid, **extra}
     return {"version": svc.version_dto(db, v), "grid": {m: {ln: [str(x) if x is not None else None for x in vals] for ln, vals in lines.items()} for m, lines in grid.items()},
             "can_edit": user.can("fin_plan", 2) and v.status == "draft", "can_approve": user.has(Role.GD) and v.status == "draft"}
@@ -92,6 +96,8 @@ def save(vid: str, body: LinesIn, db: Session = Depends(get_db), user: CurrentUs
     v = _version(db, vid)
     if not user.can("cost", 1) and any(str(c.get("metric")) == "cogs" for c in body.cells):
         raise HTTPException(403, "План себестоимости — при праве «Себестоимость»")
+    if not user.can("finance_section", 1) and any(str(c.get("metric")) == "cash" for c in body.cells):
+        raise HTTPException(403, "План движения денег — при доступе к разделу «Финансы»")
     n = svc.save_lines(db, user, v, body.cells, body.fx_rates, body.comment)
     db.commit()
     return {"changed": n, "version": svc.version_dto(db, v)}
@@ -263,3 +269,14 @@ def budget_assign(body: AssignIn, db: Session = Depends(get_db), user: CurrentUs
     n = pnl.assign(db, user, body.tx_ids, body.item_code, body.remember)
     db.commit()
     return {"assigned": n}
+
+
+
+# ---------------------------------------------------------------- D-288: бюджет движения денег (БДДС)
+@router.get("/cash")
+def cash_report(year: Optional[int] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(_reader)):
+    from ..services.finance import plan_cash
+    if not user.can("finance_section", 1):
+        raise HTTPException(403, "Движение денег — при доступе к разделу «Финансы»")
+    today = msk_today()
+    return plan_cash.report(db, user, year or today.year, today)
