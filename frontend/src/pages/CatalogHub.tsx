@@ -39,7 +39,7 @@ export default function CatalogHub({ me }: { me: Me }) {
     ["assemblies", "Узлы и агрегаты", partsReader],   // D-200: только новый вид
     ["warehouses", "Склады", partsReader],
     ["hs", "ТН ВЭД", has("admin", "gd")],
-    ["entities", "Компании группы", setupReader],
+    ["entities", "Компании группы", setupReader || has("lawyer", "accountant", "clerk")],   // D-293: документы компаний — юрист, бухгалтер, делопроизводитель
     ["routes", "Маршруты поставки", setupReader],
   ];
   const visible = SECS.filter((x) => x[2]);

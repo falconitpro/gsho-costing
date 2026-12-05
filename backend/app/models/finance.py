@@ -423,3 +423,26 @@ class FinBudgetRule(Base):
     item_code: Mapped[str] = mapped_column(ForeignKey("fin_budget_items.code"))
     created_by: Mapped[Optional[str]] = mapped_column(String(36))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class EntityDocument(Base):
+    """D-293: документ компании группы — учредительные, регистрационные, лицензии, дилерские сертификаты, свидетельства.
+    История: новая редакция документа того же вида заменяет прежнюю (prev_id), прежняя остаётся в истории и доступна."""
+    __tablename__ = "entity_documents"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    entity_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(24))
+    title: Mapped[str] = mapped_column(String(255), default="")
+    number: Mapped[str] = mapped_column(String(128), default="")
+    issuer: Mapped[str] = mapped_column(String(255), default="")
+    issued_on: Mapped[Optional[date]] = mapped_column(Date)
+    valid_until: Mapped[Optional[date]] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(16), default="current")       # current | replaced | removed
+    prev_id: Mapped[Optional[str]] = mapped_column(String(36))
+    file_name: Mapped[str] = mapped_column(String(255))
+    storage_path: Mapped[str] = mapped_column(String(1024))
+    size: Mapped[int] = mapped_column(default=0)
+    comment: Mapped[str] = mapped_column(Text, default="")
+    expiry_notified_on: Mapped[Optional[date]] = mapped_column(Date)
+    uploaded_by: Mapped[Optional[str]] = mapped_column(String(36))
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
