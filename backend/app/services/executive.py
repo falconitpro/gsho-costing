@@ -458,6 +458,8 @@ def revenue_tile(db: Session, user, today: date, now: str, period: str):
     if state == "draft" and plan:
         quality = "unverified" if quality == "confirmed" else quality
         note = (note + "; " if note else "") + "план — черновик, не утверждён"
+    if value is None:
+        quality, note = "unavailable", "плана на квартал нет и отгрузок за квартал нет"
     rows = []
     for ln in m["lines"]:
         q = ln["quarter"]
