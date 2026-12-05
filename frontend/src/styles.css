@@ -3198,3 +3198,9 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .fp-form { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; max-width: 720px; }
 .fp-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
 .fp-form-row { display: flex; gap: 12px; flex-wrap: wrap; }
+
+.fp-pnl td:first-child { min-width: 240px; }
+.fp-sub { padding-left: 18px; display: inline-block; }
+.fp-k-gross td, .fp-k-ebit td { background: var(--nv-th); }
+.fp-purpose { max-width: 380px; white-space: normal; font-size: 12px; }
+.fp-check { display: flex; gap: 8px; align-items: center; font-size: 13px; }

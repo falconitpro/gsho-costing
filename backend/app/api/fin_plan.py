@@ -45,8 +45,13 @@ def versions(year: Optional[int] = None, db: Session = Depends(get_db), user: Cu
     q = select(FinPlanVersion).order_by(FinPlanVersion.year.desc(), FinPlanVersion.created_at.desc())
     if year:
         q = q.where(FinPlanVersion.year == year)
+    from ..services.finance.plan_pnl import items as budget_items
+    its = budget_items(db)
+    metrics = {**svc.METRICS, **({"cogs": svc.PLAN_EXTRA["cogs"]} if user.can("cost", 1) else {}), "opex": svc.PLAN_EXTRA["opex"]}
+    mlines = {**svc.METRIC_LINES, **({"cogs": list(svc.METRIC_LINES["revenue"])} if user.can("cost", 1) else {}), "opex": [i.code for i in its]}
+    db.commit()
     return {"items": [svc.version_dto(db, v) for v in db.scalars(q).all()], "can_edit": user.can("fin_plan", 2), "can_approve": user.has(Role.GD),
-            "metrics": svc.METRICS, "lines": svc.LINES, "metric_lines": svc.METRIC_LINES, "months": svc.MONTHS}
+            "metrics": metrics, "lines": {**svc.LINES, **{i.code: i.title for i in its}}, "metric_lines": mlines, "months": svc.MONTHS}
 
 
 class VersionIn(BaseModel):
@@ -68,6 +73,10 @@ def create(body: VersionIn, db: Session = Depends(get_db), user: CurrentUser = D
 def get_version(vid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(_reader)):
     v = _version(db, vid)
     grid = svc.plan_grid(db, v)
+    extra = svc.extra_grid(db, v)
+    if not user.can("cost", 1):
+        extra.pop("cogs", None)   # план себестоимости — только при праве «Себестоимость»
+    grid = {**grid, **extra}
     return {"version": svc.version_dto(db, v), "grid": {m: {ln: [str(x) if x is not None else None for x in vals] for ln, vals in lines.items()} for m, lines in grid.items()},
             "can_edit": user.can("fin_plan", 2) and v.status == "draft", "can_approve": user.has(Role.GD) and v.status == "draft"}
 
@@ -81,6 +90,8 @@ class LinesIn(BaseModel):
 @router.put("/versions/{vid}")
 def save(vid: str, body: LinesIn, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
     v = _version(db, vid)
+    if not user.can("cost", 1) and any(str(c.get("metric")) == "cogs" for c in body.cells):
+        raise HTTPException(403, "План себестоимости — при праве «Себестоимость»")
     n = svc.save_lines(db, user, v, body.cells, body.fx_rates, body.comment)
     db.commit()
     return {"changed": n, "version": svc.version_dto(db, v)}
@@ -176,3 +187,79 @@ def review(eid: str, body: ReviewIn, db: Session = Depends(get_db), user: Curren
     e = ex.review(db, user, _expl(db, eid), body.accept, body.comment)
     db.commit()
     return ex.dto(db, e, user)
+
+
+
+# ---------------------------------------------------------------- D-287: БДР, статьи бюджета, разнесение расходов
+from ..core.roles import FINANCE_BOOKKEEPING  # noqa: E402
+from ..services.finance import plan_pnl as pnl  # noqa: E402
+
+
+def _bookkeeper(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+    if not (user.can("fin_plan", 2) or (user.can("finance_section", 1) and user.has(*FINANCE_BOOKKEEPING))):
+        raise HTTPException(403, "Статьи расходам присваивают бухгалтер, ФД и ЗГД")
+    return user
+
+
+@router.get("/pnl")
+def pnl_report(year: Optional[int] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(_reader)):
+    today = msk_today()
+    out = pnl.report(db, user, year or today.year, today)
+    db.commit()   # запомненные статьи присвоены новым операциям
+    return out
+
+
+@router.get("/budget/items")
+def budget_items(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    its = pnl.items(db, active_only=False)
+    db.commit()
+    return {"items": [{"code": i.code, "title": i.title, "kind": i.kind, "sort": i.sort, "is_active": i.is_active} for i in its],
+            "can_edit": user.can("fin_plan", 2) and user.has(Role.FD, Role.GD)}
+
+
+class ItemIn(BaseModel):
+    code: str
+    title: str
+    kind: str = "opex"
+    sort: int = 100
+    is_active: bool = True
+
+
+@router.put("/budget/items")
+def budget_item_save(body: ItemIn, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+    import re
+    from ..models import FinBudgetItem
+    if not user.has(Role.FD, Role.GD):
+        raise HTTPException(403, "Справочник статей ведут ФД и ЗГД")
+    code = body.code.strip().lower()
+    if not re.fullmatch(r"[a-z][a-z0-9_]{1,15}", code) or body.kind not in ("opex", "other") or not body.title.strip():
+        raise HTTPException(422, "Код — латиница, цифры и «_» (до 16), вид — opex или other, название обязательно")
+    pnl.ensure_items(db)
+    it = db.get(FinBudgetItem, code)
+    if it is None:
+        it = FinBudgetItem(code=code, title=body.title.strip()[:255], kind=body.kind, sort=body.sort, is_active=body.is_active)
+        db.add(it)
+    else:
+        it.title, it.kind, it.sort, it.is_active = body.title.strip()[:255], body.kind, body.sort, body.is_active
+    db.commit()
+    return {"code": it.code}
+
+
+@router.get("/budget/unassigned")
+def budget_unassigned(year: Optional[int] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(_bookkeeper)):
+    out = pnl.unassigned(db, year or msk_today().year)
+    db.commit()
+    return out
+
+
+class AssignIn(BaseModel):
+    tx_ids: list[str] = Field(default_factory=list)
+    item_code: str
+    remember: bool = False
+
+
+@router.post("/budget/assign")
+def budget_assign(body: AssignIn, db: Session = Depends(get_db), user: CurrentUser = Depends(_bookkeeper)):
+    n = pnl.assign(db, user, body.tx_ids, body.item_code, body.remember)
+    db.commit()
+    return {"assigned": n}
