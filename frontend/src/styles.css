@@ -1,3 +1,12 @@
+/* D-283: шрифт Inter (решение владельца 05.12) — локально из /fonts, лицензия OFL (public/fonts/LICENSE-Inter.txt); экран входа — по-прежнему Noto Sans */
+@font-face { font-family: "Inter"; src: url("/fonts/Inter-latin-400.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD, U+20BD, U+00A5; }
+@font-face { font-family: "Inter"; src: url("/fonts/Inter-latin-500.woff2") format("woff2"); font-weight: 500; font-style: normal; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD, U+20BD, U+00A5; }
+@font-face { font-family: "Inter"; src: url("/fonts/Inter-latin-600.woff2") format("woff2"); font-weight: 600; font-style: normal; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD, U+20BD, U+00A5; }
+@font-face { font-family: "Inter"; src: url("/fonts/Inter-latin-700.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD, U+20BD, U+00A5; }
+@font-face { font-family: "Inter"; src: url("/fonts/Inter-cyrillic-400.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: "Inter"; src: url("/fonts/Inter-cyrillic-500.woff2") format("woff2"); font-weight: 500; font-style: normal; font-display: swap; unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: "Inter"; src: url("/fonts/Inter-cyrillic-600.woff2") format("woff2"); font-weight: 600; font-style: normal; font-display: swap; unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: "Inter"; src: url("/fonts/Inter-cyrillic-700.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
 :root {
   --accent: #ff3131;
   --accent-soft: #fff0f0;
@@ -1226,8 +1235,10 @@ a.lv-stat:hover { background: var(--accent-soft); }
    ===================================================================================================== */
 .ui-new {
   --bg: #f4f5f7;                 /* светлая рабочая область */
-  --nv-side: #16191f;            /* графит боковой панели */
-  --nv-side-hover: #232832;
+  --nv-side: #101b2d;            /* D-283: тёмно-синяя боковая панель (решение владельца 05.12; было графит #16191f) */
+  --nv-side-hover: #1d2d45;
+  --ink: #182230;                /* D-283: основной текст — тёмно-синий вместо чёрного */
+  --font: "Inter", Arial, system-ui, sans-serif;
   --nv-side-text: #e8ebf0;
   --nv-side-muted: #98a0ad;
   --nv-side-line: rgba(255, 255, 255, .1);
@@ -1428,7 +1439,8 @@ a.lv-stat:hover { background: var(--accent-soft); }
 :where(.ui-new) input[aria-invalid="true"], :where(.ui-new) select[aria-invalid="true"], :where(.ui-new) textarea[aria-invalid="true"] { border-color: var(--bad); }
 /* таблицы: спокойная шапка, разделители, подсветка строки; числа — справа (td.num уже есть) */
 :where(.ui-new) th { background: var(--nv-th); color: var(--muted); font-size: 12px; font-weight: 600; border-bottom: 1px solid var(--line); padding: 8px 10px; }
-:where(.ui-new) td { padding: 8px 10px; border-bottom-color: #edf0f2; }
+:where(.ui-new) td { padding: 10px; border-bottom-color: #edf0f2; }   /* D-283: строка списка ≈ 40 px */
+:where(body.ui-new:is([data-section="finance"], [data-section="supply"], [data-section="parts"], [data-section="catalog"])) td { padding: 8px 10px; }   /* финансы и запчасти — компактно */
 :where(.ui-new) tbody tr:hover > td { background: var(--nv-row-hover); }
 :where(.ui-new) table a { text-underline-offset: 2px; }
 /* метки статусов — текст + цвет, единая форма */
@@ -2479,9 +2491,9 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .wp-exec.wpx { display: flex; flex-direction: column; gap: 16px; }
 .wp-exec.wpx > *, .wpx-grid2 > *, .wpx-grid3 > *, .wpx-col > * { margin-top: 0; margin-bottom: 0; }
 /* D-282: решение владельца 05.12 — «спокойный голубой фон» вместо тёмного (не тревожно, но заметно) */
-.wpx-band { background: linear-gradient(135deg, #eef5ff 0%, #e3eefc 100%); border: 1px solid #d3e2f6; color: #16191f; border-radius: 16px; padding: 18px 22px; display: flex; flex-direction: column; gap: 14px; }
+.wpx-band { background: linear-gradient(135deg, #eef5ff 0%, #e3eefc 100%); border: 1px solid #d3e2f6; color: var(--ink); border-radius: 16px; padding: 18px 22px; display: flex; flex-direction: column; gap: 14px; }
 .wpx-band-h { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
-.wpx-band-h h2 { margin: 0; font-size: 18px; color: #16191f; }
+.wpx-band-h h2 { margin: 0; font-size: 18px; color: var(--ink); }
 .wpx-band-h > span { color: #4a6a92; font-size: 13px; }
 .wpx-band-more { margin-left: auto; background: none; border: 0; color: var(--muted); font: inherit; font-size: 13px; text-decoration: underline; cursor: pointer; }
 .wpx-band-empty { margin: 0; color: var(--muted); }
@@ -2498,8 +2510,8 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .wpx-dec-note { font-size: 12px; color: var(--muted); }
 .wpx-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 14px; border-radius: 9px; font: 600 13px var(--font); cursor: pointer; text-decoration: none; border: 1px solid transparent; }
 .wpx-btn.primary { background: var(--accent); color: #fff; } .wpx-btn.primary:hover { background: var(--accent-hover); }
-.wpx-btn.light { background: #f1f3f5; color: #16191f; } .wpx-btn.light:hover { background: #e4e7eb; }
-.wpx-btn.ghost { background: #fff; color: #16191f; border-color: #cfd4da; } .wpx-btn.ghost:hover { border-color: #98a0ad; }
+.wpx-btn.light { background: #f1f3f5; color: var(--ink); } .wpx-btn.light:hover { background: #e4e7eb; }
+.wpx-btn.ghost { background: #fff; color: var(--ink); border-color: #cfd4da; } .wpx-btn.ghost:hover { border-color: #98a0ad; }
 .wpx-btn.outline { background: #fff; color: var(--info); border-color: var(--line); height: 32px; } .wpx-btn.outline:hover { border-color: var(--info); }
 .wpx-btn:focus-visible { outline: none; box-shadow: var(--nv-focus); }
 .wpx-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
