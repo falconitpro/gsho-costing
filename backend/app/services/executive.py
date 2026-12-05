@@ -490,6 +490,10 @@ def revenue_tile(db: Session, user, today: date, now: str, period: str):
         fq = fc["quarter"]["revenue"]
         rows.append({"title": "Прогноз квартала (базовый)", "url": "/plan", "value": (f"{fq['base']['pct']:.0f} %".replace(".", ",") if fq["base"]["pct"] is not None else _money(float(fq["base"]["amount"] or 0))),
                      "note": f"осторожный {_money(float(fq['cautious']['amount'] or 0))} · базовый {_money(float(fq['base']['amount'] or 0))} · оптимистичный {_money(float(fq['optimistic']['amount'] or 0))}"})
+    pay = rep.get("payments")
+    if pay and pay.get("due") and float(pay["due"]):
+        rows.append({"title": "Оплата по условиям договоров (квартал)", "url": "/plan", "value": (f"{pay['pct']:.0f} %".replace(".", ",") if pay["pct"] is not None else "—"),
+                     "note": f"к оплате {_money(float(pay['due']))} · получено {_money(float(pay['paid']))}" + (f" · просрочено {_money(float(pay['overdue']))}" if float(pay["overdue"] or 0) else "")})
     y = m["total"]["ytd"]
     rows.append({"title": f"С начала года", "url": "/plan", "value": (f"{y['pct']:.0f} %".replace(".", ",") if y["pct"] is not None else _money(float(y["fact"] or 0))),
                  "note": f"факт {_money(float(y['fact'] or 0))}" + (f" из плана {_money(float(y['plan']))}" if y["plan"] is not None else "")})

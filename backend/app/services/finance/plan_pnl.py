@@ -41,8 +41,10 @@ DEFAULT_ITEMS = [("payroll", "Оплата труда (ФОТ)", "opex", 10), ("
 def ensure_items(db: Session) -> None:
     """Стенд и тесты (схема — create_all): стартовый справочник, как в migrations/091."""
     if db.scalar(select(FinBudgetItem.code).limit(1)) is None:
-        for code, title, kind, sort in DEFAULT_ITEMS:
-            db.add(FinBudgetItem(code=code, title=title, kind=kind, sort=sort))
+        # параллельные запросы при первом открытии: вставка без конфликта (иначе — 500 на дубле ключа)
+        from sqlalchemy.dialects.postgresql import insert
+        db.execute(insert(FinBudgetItem).values([{"code": c, "title": t, "kind": k, "sort": so, "is_active": True} for c, t, k, so in DEFAULT_ITEMS])
+                   .on_conflict_do_nothing(index_elements=["code"]))
         db.flush()
 
 
