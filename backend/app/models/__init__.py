@@ -3574,3 +3574,16 @@ class WorkTaskFile(Base):
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     removed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     legacy_id: Mapped[Optional[int]] = mapped_column(Integer, unique=True)
+
+
+class WorkTaskInbound(Base):
+    """D-299: журнал писем на tasks@dobrov.pro — повтор письма (тот же Message-ID) не создаёт вторую задачу."""
+    __tablename__ = "work_task_inbound"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    message_id: Mapped[str] = mapped_column(String(500), unique=True)
+    sender: Mapped[str] = mapped_column(String(320), default="")
+    subject: Mapped[str] = mapped_column(String(500), default="")
+    status: Mapped[str] = mapped_column(String(16), default="created")   # created | rejected | error
+    reason: Mapped[str] = mapped_column(String(500), default="")
+    task_id: Mapped[Optional[str]] = mapped_column(String(36))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
