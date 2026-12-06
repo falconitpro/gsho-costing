@@ -14,3 +14,4 @@ deploy/certs/
 deploy/caddy-tls/*.caddy
 artifacts/
 secrets/
+deploy/caddy-tls/*.site

@@ -40,3 +40,6 @@ https://{$FALLBACK_HOST:localhost} {
 	tls internal
 	import app
 }
+
+# D-299: дополнительные адреса (например, inbox.dobrov.pro для сертификата приёмника писем) — файлы *.site пишет deploy/production/mx-setup.sh
+import /etc/caddy/site-tls/*.site

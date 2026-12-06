@@ -67,6 +67,32 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     depends_on: [frontend, backend]
+  mx:
+    # D-299: приёмник писем tasks@dobrov.pro → раздел «Задачи» (SMTP :25). Запускается только явно:
+    #   sudo bash deploy/production/mx-setup.sh enable
+    # Тот же образ, что backend. Сертификат для STARTTLS — из Caddy (том caddy_data, только чтение).
+    profiles: ["mx"]
+    build:
+      context: ./backend
+      args:
+        DEBIAN_MIRROR: ${DEBIAN_MIRROR:-http://mirror.yandex.ru/debian}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+    command: ["python", "-m", "app.mx"]
+    env_file: ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+psycopg://gsho:${POSTGRES_PASSWORD:-gsho}@db:5432/gsho
+      MX_HOST: ${MX_HOST:-inbox.dobrov.pro}
+      MX_SPOOL: /spool
+    ports: ["25:25"]
+    volumes:
+      - storage:/app/data/storage
+      - mx_spool:/spool
+      - caddy_data:/caddy:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    mem_limit: 512m
+    restart: unless-stopped
   clamav:
     # Антивирус для загрузок (docs/operations/04 §8.2, deploy/clamav/install.md). Запускается только явно:
     #   docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile scanner up -d --build clamav
@@ -86,3 +112,4 @@ volumes:
   caddy_data:
   caddy_config:
   clamav_db:
+  mx_spool:
