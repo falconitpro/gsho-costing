@@ -380,7 +380,7 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
       top: td0 ? { label: <b>{td0.title}</b>, sub: `${td0.when} · ${td0.sub}`, to: td0.url, tone: td0.tone }
         : t0 ? { label: <b>{t0.title}</b>, sub: `${t0.overdue ? `просрочено ${-t0.days_left} дн.` : t0.days_left === 0 ? "сегодня" : t0.days_left === 1 ? "завтра" : dShort(t0.due)} · ${t0.deal_number} ${t0.client_name}`, to: `/deals/${t0.deal_id}`, tone: t0.overdue ? "bad" : "" }
         : dl0 ? { label: <b>{dl0.title}</b>, sub: `${dShort(dl0.on)} · ${dl0.sub}`, to: dl0.url, tone: dl0.tone } : null,
-      links: [{ label: "Все данные направления", to: "/?w=tasks" }, { label: "Мои задачи", to: "/tasks" }],
+      links: [{ label: "Все данные направления", to: "/?w=tasks" }, { label: "Задачи", to: "/tasks" }],
       ...{ icon: "assign" as const } });
      // D-116: одна и та же сделка не показывается и в «Сделках», и в «Задачах» — в «Сделках» берётся следующая
     const [de, te] = mainEntries;

@@ -132,7 +132,7 @@ def _my_tasks(db: Session, user: CurrentUser, today: date) -> list[dict]:
 
 
 def _todo(user: CurrentUser, today: date, tasks: list[dict], approvals: list[dict], open_deals: list[Deal], events: list[dict], idle: dict[str, int] | None = None,
-          questions: list[dict] | None = None, office: list[dict] | None = None) -> list[dict]:
+          questions: list[dict] | None = None, office: list[dict] | None = None, work: list | None = None) -> list[dict]:
     """Лента «Что сделать»: решения, задачи, сроки и черновики без движения — без повторов, по срочности.
     Задача по сделке, которая уже ждёт решения (виза / утверждение), не дублируется; срок КП — только если по сделке нет задачи."""
     items: list[dict] = []
@@ -188,6 +188,12 @@ def _todo(user: CurrentUser, today: date, tasks: list[dict], approvals: list[dic
                       "url": f"/office?doc={o['id']}", "action": "Открыть", "tone": "bad" if dl is not None and dl < 0 else "warn" if dl is not None and dl <= 1 else "info",
                       "due": o["due_on"].isoformat() if o["due_on"] else None, "days_left": dl, "overdue": bool(dl is not None and dl < 0), "when": when,
                       "task_id": None, "rank": 0 if dl is not None and dl < 0 else 2})
+    for w in work or []:   # D-298: задачи раздела «Задачи» — мне и свои, со сроком на неделю
+        dl = (w.due_on - today).days
+        when = f"просрочено {-dl} дн." if dl < 0 else "сегодня" if dl == 0 else "завтра" if dl == 1 else f"до {w.due_on:%d.%m}"
+        items.append({"kind": "work_task", "title": w.title[:120], "sub": f"задача №{w.seq}" + (f" · {w.project}" if w.project else ""),
+                      "url": f"/tasks?t={w.id}", "action": "Открыть", "tone": "bad" if dl < 0 else "warn" if dl <= 1 else "info",
+                      "due": w.due_on.isoformat(), "days_left": dl, "overdue": dl < 0, "when": when, "task_id": None, "rank": 0 if dl < 0 else 2})
     items.sort(key=lambda x: (x["rank"], x["days_left"] if x["days_left"] is not None else 99, x["title"]))
     for x in items:
         x.pop("rank")
@@ -565,7 +571,12 @@ def build(db: Session, user: CurrentUser, executive: bool = False) -> tuple[dict
         if office_svc.is_approver(db, d, user):
             office_items.append({"id": d.id, "number": "", "subject": d.subject, "counterparty": office_svc.KINDS.get(d.kind, ""), "due_on": None,
                                  "verb": "Согласовать"})
-    todo = _todo(user, today, tasks, approvals, open_deals, events, idle, questions, office_items)
+    from ..models import WorkTask
+    from ..services import work_tasks as wt_svc
+    work = [w for w in db.scalars(wt_svc.visible_query(user.id).where(WorkTask.status.in_(wt_svc.OPEN), WorkTask.due_on.is_not(None),
+                                                                      WorkTask.due_on <= today + timedelta(days=7))).all()
+            if user.id in (w.assignee_ids or []) or (w.author_id == user.id and not w.assignee_ids)]
+    todo = _todo(user, today, tasks, approvals, open_deals, events, idle, questions, office_items, work)
 
     # ---------------- раскладка
     default_order = ROLE_BLOCKS.get(role, ROLE_BLOCKS["observer"])

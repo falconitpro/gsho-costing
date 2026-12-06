@@ -1,0 +1,217 @@
+import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import { api } from "../api";
+import { askConfirm } from "./Dialogs";
+import PeoplePick from "./PeoplePick";
+import SecurityModal from "./SecurityModal";
+import { Empty, Loading } from "./States";
+import { useQueryParam } from "./Levels";
+
+// D-298: раздел «Задачи» — перенос задачника «Задачи и поручения». Видят автор, исполнители и наблюдатели.
+// Автор правит всё; исполнитель — статус и срок (перенос — с причиной); наблюдатель — комментарии.
+
+type Deal = { id: string; number: string; client: string } | null;
+type WT = {
+  id: string; seq: number; title: string; details: string; kind: "own" | "delegated" | "to_me" | "watch";
+  author_id: string; author: string; assignee_ids: string[]; assignees: string[]; watcher_ids: string[]; watchers: string[];
+  project: string; priority: string; priority_title: string; status: string; status_title: string;
+  due_on: string | null; first_due_on: string | null; postpone_count: number; overdue: boolean; days_left: number | null;
+  completed_at: string | null; created_at: string | null; deal: Deal; comments: number; files: number;
+  can_edit: boolean; can_status: boolean; can_delete: boolean;
+  comment_list?: { id: string; author: string; body: string; at: string | null; mine: boolean }[];
+  file_list?: { id: string; name: string; size: number; by: string; at: string | null; can_delete: boolean }[];
+};
+type Meta = { people: { id: string; name: string }[]; projects: string[]; statuses: Record<string, string>; priorities: Record<string, string>; me: string };
+type View = "today" | "open" | "own" | "delegated" | "to_me" | "watch" | "done";
+const VIEWS: [View, string][] = [["today", "На сегодня"], ["open", "Все открытые"], ["to_me", "Мне поставили"], ["delegated", "Поставил я"], ["own", "Свои"], ["watch", "Наблюдаю"], ["done", "Выполненные"]];
+const OPEN = ["new", "in_progress", "waiting"];
+const ddmm = (iso: string | null) => (iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}` : "");
+const short = (n: string) => { const p = n.replace(/\(.*\)/, "").trim().split(/\s+/); return p.length > 1 ? `${p[0]} ${p[1][0]}.` : n; };
+const addDays = (iso: string | null, n: number) => { const d = iso ? new Date(`${iso}T12:00:00`) : new Date(); let k = n; while (k > 0) { d.setDate(d.getDate() + 1); if (d.getDay() !== 0 && d.getDay() !== 6) k--; } return d.toISOString().slice(0, 10); };
+
+export default function WorkTasks() {
+  const [meta, setMeta] = useState<Meta | null>(null);
+  const [items, setItems] = useState<WT[] | null>(null);
+  const [err, setErr] = useState("");
+  const [view, setView] = useState<View>("today");
+  const [q, setQ] = useState("");
+  const [person, setPerson] = useState("");
+  const [project, setProject] = useState("");
+  const [open, setOpen] = useQueryParam("t");
+  const [creating, setCreating] = useState(false);
+  const load = () => api.get<{ items: WT[] }>("/api/work-tasks").then((r) => setItems(r.items)).catch((e) => setErr((e as Error).message));
+  useEffect(() => { load(); api.get<Meta>("/api/work-tasks/meta").then(setMeta).catch(() => undefined); }, []);
+
+  const list = useMemo(() => {
+    const s = q.trim().toLowerCase();
+    return (items || []).filter((t) => {
+      const isOpen = OPEN.includes(t.status);
+      if (view === "done" ? t.status !== "done" : !isOpen) return false;
+      if (view === "today" && !(t.days_left !== null && t.days_left <= 0)) return false;
+      if (["own", "delegated", "to_me", "watch"].includes(view) && t.kind !== view) return false;
+      if (person && !t.assignee_ids.includes(person) && t.author_id !== person) return false;
+      if (project && t.project !== project) return false;
+      return !s || `${t.seq} ${t.title} ${t.details} ${t.project} ${t.assignees.join(" ")} ${t.author}`.toLowerCase().includes(s);
+    });
+  }, [items, view, q, person, project]);
+  const counts = useMemo(() => Object.fromEntries(VIEWS.map(([v]) => [v, (items || []).filter((t) => (v === "done" ? t.status === "done" : OPEN.includes(t.status)
+    && (v === "open" || (v === "today" ? t.days_left !== null && t.days_left <= 0 : t.kind === v)))).length])), [items]);
+  const groups = view === "done" ? [["Выполненные", list]] as [string, WT[]][] : ([
+    ["Просрочено", list.filter((t) => t.overdue)], ["Сегодня", list.filter((t) => t.days_left === 0)],
+    ["На неделе", list.filter((t) => t.days_left !== null && t.days_left > 0 && t.days_left <= 7)],
+    ["Позже", list.filter((t) => t.days_left !== null && t.days_left > 7)], ["Без срока", list.filter((t) => t.days_left === null)],
+  ] as [string, WT[]][]).filter(([, l]) => l.length);
+  const projects = useMemo(() => Array.from(new Set((items || []).map((t) => t.project).filter(Boolean))).sort(), [items]);
+  const people = useMemo(() => { const m = new Map<string, string>(); (items || []).forEach((t) => t.assignee_ids.forEach((id, i) => m.set(id, t.assignees[i]))); return [...m].sort((a, b) => a[1].localeCompare(b[1])); }, [items]);
+
+  return (
+    <div className="wt">
+      <div className="wt-head">
+        <div className="wt-views" role="tablist" aria-label="Разделы задач">
+          {VIEWS.map(([v, title]) => <button key={v} role="tab" aria-selected={view === v} className={view === v ? "cur" : ""} onClick={() => setView(v)}>{title}{counts[v] ? <em>{counts[v]}</em> : null}</button>)}
+        </div>
+        <button className="btn add" onClick={() => setCreating(true)}>Новая задача</button>
+      </div>
+      <div className="wt-filters">
+        <input type="search" placeholder="Поиск: №, текст, исполнитель" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Поиск задач" />
+        <select value={person} onChange={(e) => setPerson(e.target.value)} aria-label="Исполнитель"><option value="">Все исполнители</option>{people.map(([id, n]) => <option key={id} value={id}>{n}</option>)}</select>
+        <select value={project} onChange={(e) => setProject(e.target.value)} aria-label="Проект"><option value="">Все проекты</option>{projects.map((p) => <option key={p}>{p}</option>)}</select>
+      </div>
+      {err ? <div className="alert error">{err}</div> : items === null ? <Loading p /> : !list.length ? <Empty title={view === "today" ? "На сегодня задач нет." : "Задач нет."} /> :
+        groups.map(([title, l]) => (
+          <section key={title} className="wt-group">
+            <h3 className={title === "Просрочено" ? "bad" : ""}>{title} <span className="muted">{l.length}</span></h3>
+            <ul className="wt-list">{l.map((t) => (
+              <li key={t.id} className={`wt-row ${t.overdue ? "late" : ""} p-${t.priority}`}>
+                <button type="button" className="wt-row-main" onClick={() => setOpen(t.id)}>
+                  <span className="wt-title"><span className="muted">№{t.seq}</span> {t.title}</span>
+                  <span className="wt-sub">
+                    {t.kind === "to_me" ? `от ${short(t.author)}` : t.assignees.length ? `→ ${t.assignees.map(short).join(", ")}` : "своя"}
+                    {t.project && <> · {t.project}</>}{t.deal && <> · {t.deal.number}</>}
+                    {t.status !== "new" && t.status !== "done" && <> · {t.status_title.toLowerCase()}</>}
+                    {t.comments > 0 && <> · комм. {t.comments}</>}{t.files > 0 && <> · файлов {t.files}</>}
+                  </span>
+                </button>
+                <span className={`wt-due ${t.overdue ? "bad" : t.days_left === 0 ? "warn" : ""}`}>
+                  {t.status === "done" ? `вып. ${ddmm(t.completed_at)}` : t.due_on ? (t.overdue ? `${ddmm(t.due_on)} · ${-(t.days_left || 0)} дн.` : ddmm(t.due_on)) : "—"}
+                  {t.postpone_count > 0 && <small> перенос ×{t.postpone_count}</small>}</span>
+              </li>))}</ul>
+          </section>))}
+      {open && meta && <TaskCard id={open} meta={meta} onClose={() => setOpen(null)} onChanged={load} />}
+      {creating && meta && <TaskForm meta={meta} onClose={() => setCreating(false)} onDone={(id) => { setCreating(false); load(); setOpen(id); }} />}
+    </div>);
+}
+
+function DealPick({ value, onChange }: { value: Deal; onChange: (d: Deal) => void }) {
+  const [q, setQ] = useState("");
+  const [hits, setHits] = useState<{ id: string; title: string; sub: string }[]>([]);
+  useEffect(() => {
+    if (q.trim().length < 2) { setHits([]); return; }
+    const t = setTimeout(() => api.get<{ groups: { key: string; items: { id: string; title: string; sub: string }[] }[] }>(`/api/search?q=${encodeURIComponent(q)}`)
+      .then((r) => setHits(r.groups.find((g) => g.key === "deals")?.items || [])).catch(() => setHits([])), 300);
+    return () => clearTimeout(t);
+  }, [q]);
+  if (value) return <div className="f"><span>Сделка</span><div className="wt-deal"><Link to={`/deals/${value.id}`}>{value.number}</Link>{value.client && <span className="muted"> · {value.client}</span>}
+    <button type="button" className="btn ghost" onClick={() => onChange(null)}>отвязать</button></div></div>;
+  return (
+    <label className="f"><span>Сделка</span><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="номер сделки или клиент" />
+      {hits.length > 0 && <ul className="wt-hits">{hits.slice(0, 6).map((h) => <li key={h.id}><button type="button" onClick={() => { onChange({ id: h.id, number: h.title, client: h.sub }); setQ(""); }}>{h.title} <span className="muted">{h.sub}</span></button></li>)}</ul>}</label>);
+}
+
+function TaskForm({ meta, onClose, onDone }: { meta: Meta; onClose: () => void; onDone: (id: string) => void }) {
+  const [f, setF] = useState({ title: "", details: "", assignee_ids: [] as string[], watcher_ids: [] as string[], project: "", priority: "medium", due_on: "" });
+  const [deal, setDeal] = useState<Deal>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const people = meta.people.filter((p) => p.id !== meta.me);
+  const save = () => {
+    setBusy(true); setErr("");
+    api.post<WT>("/api/work-tasks", { ...f, due_on: f.due_on || null, deal_id: deal?.id || null }).then((t) => onDone(t.id)).catch((e) => setErr((e as Error).message)).finally(() => setBusy(false));
+  };
+  return (
+    <SecurityModal title="Новая задача" onClose={onClose} width={640}>
+      <div className="wt-form">
+        <label className="f"><span>Что сделать</span><input autoFocus value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></label>
+        <label className="f"><span>Подробности</span><textarea rows={3} value={f.details} onChange={(e) => setF({ ...f, details: e.target.value })} /></label>
+        <PeoplePick label="Исполнители (пусто — своя задача)" people={people} value={f.assignee_ids} onChange={(v) => setF({ ...f, assignee_ids: v })} />
+        <div className="wt-form-row">
+          <label className="f"><span>Срок</span><input type="date" value={f.due_on} onChange={(e) => setF({ ...f, due_on: e.target.value })} /></label>
+          <label className="f"><span>Приоритет</span><select value={f.priority} onChange={(e) => setF({ ...f, priority: e.target.value })}>{Object.entries(meta.priorities).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+          <ProjectPick meta={meta} value={f.project} onChange={(v) => setF({ ...f, project: v })} />
+        </div>
+        <DealPick value={deal} onChange={setDeal} />
+        <PeoplePick label="Наблюдатели" people={meta.people} value={f.watcher_ids} onChange={(v) => setF({ ...f, watcher_ids: v })} hint="видят задачу и могут комментировать" />
+        {err && <div className="alert error">{err}</div>}
+        <div className="asg-actions"><button className="btn" disabled={busy || !f.title.trim()} onClick={save}>Поставить</button><button className="btn ghost" onClick={onClose}>Отмена</button></div>
+        <p className="muted wt-note">Срок на выходной или праздник переносится на рабочий день перед ним. Исполнители получат уведомление в CRM.</p>
+      </div>
+    </SecurityModal>);
+}
+
+function ProjectPick({ meta, value, onChange }: { meta: Meta; value: string; onChange: (v: string) => void }) {
+  const [own, setOwn] = useState(false);
+  if (own || (value && !meta.projects.includes(value))) return <label className="f"><span>Проект</span><input value={value} onChange={(e) => onChange(e.target.value)} placeholder="новый проект" /></label>;
+  return <label className="f"><span>Проект</span><select value={value} onChange={(e) => (e.target.value === "+" ? setOwn(true) : onChange(e.target.value))}>
+    <option value="">Без проекта</option>{meta.projects.map((p) => <option key={p}>{p}</option>)}<option value="+">+ новый проект…</option></select></label>;
+}
+
+function TaskCard({ id, meta, onClose, onChanged }: { id: string; meta: Meta; onClose: () => void; onChanged: () => void }) {
+  const [t, setT] = useState<WT | null>(null);
+  const [err, setErr] = useState("");
+  const [text, setText] = useState("");
+  const [due, setDue] = useState("");
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const apply = (r: WT) => { setT(r); setDue(r.due_on || ""); setReason(""); onChanged(); };
+  useEffect(() => { api.get<WT>(`/api/work-tasks/${id}`).then((r) => { setT(r); setDue(r.due_on || ""); }).catch((e) => setErr((e as Error).message)); }, [id]);
+  const patch = (body: Record<string, unknown>) => { setBusy(true); setErr(""); return api.patch<WT>(`/api/work-tasks/${id}`, body).then(apply).catch((e) => setErr((e as Error).message)).finally(() => setBusy(false)); };
+  if (!t) return <SecurityModal title="Задача" onClose={onClose} width={720}>{err ? <div className="alert error">{err}</div> : <Loading p />}</SecurityModal>;
+  const later = !!(t.due_on && due && due > t.due_on);
+  const needReason = later && !t.can_edit;
+  const people = meta.people.filter((p) => p.id !== t.author_id);
+  return (
+    <SecurityModal title={`Задача №${t.seq}`} onClose={onClose} width={720}>
+      <div className="wt-card">
+        {t.can_edit ? <input className="wt-card-title" defaultValue={t.title} aria-label="Название" onBlur={(e) => e.target.value.trim() && e.target.value !== t.title && patch({ title: e.target.value })} />
+          : <h2 className="wt-card-title">{t.title}</h2>}
+        <div className="muted wt-card-meta">поставил(а) {t.author}{t.created_at ? ` ${ddmm(t.created_at.slice(0, 10))}` : ""}{t.assignees.length ? ` · исполнители: ${t.assignees.join(", ")}` : " · своя задача"}
+          {t.first_due_on && t.first_due_on !== t.due_on ? ` · исходный срок ${ddmm(t.first_due_on)}, переносов ${t.postpone_count}` : ""}</div>
+        <div className="wt-form-row">
+          <label className="f"><span>Статус</span><select disabled={!t.can_status || busy} value={t.status} onChange={(e) => patch({ status: e.target.value })}>
+            {Object.entries(meta.statuses).filter(([k]) => k !== "cancelled" || t.can_edit).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+          <label className="f"><span>Приоритет</span><select disabled={!t.can_edit || busy} value={t.priority} onChange={(e) => patch({ priority: e.target.value })}>
+            {Object.entries(meta.priorities).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+          {t.can_edit ? <ProjectPick meta={meta} value={t.project} onChange={(v) => patch({ project: v })} /> : <div className="f"><span>Проект</span><b>{t.project || "—"}</b></div>}
+        </div>
+        <div className="wt-due-edit">
+          <label className="f"><span>Срок</span><input type="date" disabled={!t.can_status} value={due} onChange={(e) => setDue(e.target.value)} /></label>
+          {t.can_status && <span className="wt-quick"><button type="button" className="btn ghost" onClick={() => setDue(addDays(t.due_on, 1))}>+1 раб. день</button><button type="button" className="btn ghost" onClick={() => setDue(addDays(t.due_on, 3))}>+3 раб. дня</button></span>}
+          {needReason && <label className="f wt-reason"><span>Причина переноса</span><input value={reason} onChange={(e) => setReason(e.target.value)} /></label>}
+          {t.can_status && due !== (t.due_on || "") && <button className="btn" disabled={busy || (needReason && !reason.trim())} onClick={() => patch({ due_on: due || null, postpone_reason: reason })}>Сохранить срок</button>}
+        </div>
+        {t.can_edit ? <label className="f"><span>Подробности</span><textarea rows={4} defaultValue={t.details} onBlur={(e) => e.target.value !== t.details && patch({ details: e.target.value })} /></label>
+          : t.details && <div className="wt-details">{t.details}</div>}
+        {t.can_edit && <PeoplePick label="Исполнители" people={people} value={t.assignee_ids} onChange={(v) => patch({ assignee_ids: v })} />}
+        {t.can_edit ? <PeoplePick label="Наблюдатели" people={meta.people} value={t.watcher_ids} onChange={(v) => patch({ watcher_ids: v })} />
+          : t.watchers.length > 0 && <div className="muted">Наблюдатели: {t.watchers.join(", ")}</div>}
+        {t.can_edit ? <DealPick value={t.deal} onChange={(d) => patch({ deal_id: d?.id || null })} /> : t.deal && <div>Сделка: <Link to={`/deals/${t.deal.id}`}>{t.deal.number}</Link></div>}
+        {err && <div className="alert error">{err}</div>}
+
+        <h3>Файлы {t.file_list?.length ? <span className="muted">{t.file_list.length}</span> : null}</h3>
+        <ul className="wt-files">{(t.file_list || []).map((f) => (
+          <li key={f.id}><button type="button" className="linkbtn" onClick={() => api.download(`/api/work-tasks/${t.id}/files/${f.id}`, f.name).catch((e) => setErr((e as Error).message))}>{f.name}</button>
+            <span className="muted">{Math.max(1, Math.round(f.size / 1024))} КБ{f.by ? ` · ${short(f.by)}` : ""}</span>
+            {f.can_delete && <button type="button" className="btn ghost" onClick={async () => { if (await askConfirm(`Убрать файл «${f.name}»?`)) api.del<WT>(`/api/work-tasks/${t.id}/files/${f.id}`).then(apply).catch((e) => setErr((e as Error).message)); }}>убрать</button>}</li>))}</ul>
+        <label className="btn ghost wt-upload">Приложить файлы<input type="file" multiple hidden onChange={(e) => { const fs = Array.from(e.target.files || []); e.target.value = ""; if (fs.length) { setBusy(true); api.uploadMany<WT>(`/api/work-tasks/${t.id}/files`, fs).then(apply).catch((er) => setErr((er as Error).message)).finally(() => setBusy(false)); } }} /></label>
+
+        <h3>Обсуждение {t.comment_list?.length ? <span className="muted">{t.comment_list.length}</span> : null}</h3>
+        <ul className="wt-comments">{(t.comment_list || []).map((c) => (
+          <li key={c.id}><div className="muted"><b>{c.author}</b> · {c.at ? new Date(c.at).toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : ""}
+            {c.mine && <button type="button" className="linkbtn" onClick={async () => { if (await askConfirm("Удалить комментарий?")) api.del<WT>(`/api/work-tasks/${t.id}/comments/${c.id}`).then(apply).catch((e) => setErr((e as Error).message)); }}>удалить</button>}</div>
+            <div className="wt-comment-body">{c.body}</div></li>))}</ul>
+        <div className="wt-add-comment"><textarea rows={2} placeholder="Комментарий" value={text} onChange={(e) => setText(e.target.value)} />
+          <button className="btn" disabled={!text.trim() || busy} onClick={() => api.post<WT>(`/api/work-tasks/${t.id}/comments`, { body: text }).then((r) => { setText(""); apply(r); }).catch((e) => setErr((e as Error).message))}>Отправить</button></div>
+        {t.can_delete && <div className="asg-actions"><button className="btn ghost danger" onClick={async () => { if (await askConfirm(`Удалить задачу №${t.seq}? Комментарии и файлы удалятся вместе с ней.`)) api.del(`/api/work-tasks/${t.id}`).then(() => { onChanged(); onClose(); }).catch((e) => setErr((e as Error).message)); }}>Удалить задачу</button></div>}
+      </div>
+    </SecurityModal>);
+}
