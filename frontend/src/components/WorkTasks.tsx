@@ -40,6 +40,12 @@ export default function WorkTasks() {
   const [open, setOpen] = useQueryParam("t");
   const [creating, setCreating] = useState(false);
   const load = () => api.get<{ items: WT[] }>("/api/work-tasks").then((r) => setItems(r.items)).catch((e) => setErr((e as Error).message));
+  // D-300: галочка «выполнено» прямо в списке (исполнитель и автор); снять галочку — задача снова «новая»
+  const toggleDone = (t: WT) => {
+    const status = t.status === "done" ? "new" : "done";
+    setItems((xs) => (xs || []).map((x) => (x.id === t.id ? { ...x, status, status_title: status === "done" ? "Выполнена" : "Новая", overdue: false, completed_at: status === "done" ? new Date().toISOString() : null } : x)));
+    api.patch(`/api/work-tasks/${t.id}`, { status }).then(load).catch((e) => { setErr((e as Error).message); load(); });
+  };
   useEffect(() => { load(); api.get<Meta>("/api/work-tasks/meta").then(setMeta).catch(() => undefined); }, []);
 
   const list = useMemo(() => {
@@ -82,7 +88,11 @@ export default function WorkTasks() {
           <section key={title} className="wt-group">
             <h3 className={title === "Просрочено" ? "bad" : ""}>{title} <span className="muted">{l.length}</span></h3>
             <ul className="wt-list">{l.map((t) => (
-              <li key={t.id} className={`wt-row ${t.overdue ? "late" : ""} p-${t.priority}`}>
+              <li key={t.id} className={`wt-row ${t.overdue ? "late" : ""} ${t.status === "done" ? "done" : ""} p-${t.priority}`}>
+                <button type="button" className={`wt-check${t.status === "done" ? " on" : ""}`} disabled={!t.can_status} onClick={() => toggleDone(t)}
+                  aria-label={t.status === "done" ? `Вернуть задачу №${t.seq} в работу` : `Отметить задачу №${t.seq} выполненной`} aria-pressed={t.status === "done"}
+                  title={t.can_status ? (t.status === "done" ? "Выполнена — снять отметку" : "Отметить выполненной") : "Отмечает исполнитель или автор"}>
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 10.5l3.2 3.2L15 7" /></svg></button>
                 <button type="button" className="wt-row-main" onClick={() => setOpen(t.id)}>
                   <span className="wt-title"><span className="muted">№{t.seq}</span> {t.title}</span>
                   <span className="wt-sub">
@@ -176,6 +186,9 @@ function TaskCard({ id, meta, onClose, onChanged }: { id: string; meta: Meta; on
           : <h2 className="wt-card-title">{t.title}</h2>}
         <div className="muted wt-card-meta">поставил(а) {t.author}{t.created_at ? ` ${ddmm(t.created_at.slice(0, 10))}` : ""}{t.assignees.length ? ` · исполнители: ${t.assignees.join(", ")}` : " · своя задача"}
           {t.first_due_on && t.first_due_on !== t.due_on ? ` · исходный срок ${ddmm(t.first_due_on)}, переносов ${t.postpone_count}` : ""}</div>
+        {t.can_status && <div className="asg-actions">{t.status !== "done"
+          ? <button className="btn" disabled={busy} onClick={() => patch({ status: "done" })}>✓ Выполнено</button>
+          : <button className="btn ghost" disabled={busy} onClick={() => patch({ status: "new" })}>Вернуть в работу</button>}</div>}
         <div className="wt-form-row">
           <label className="f"><span>Статус</span><select disabled={!t.can_status || busy} value={t.status} onChange={(e) => patch({ status: e.target.value })}>
             {Object.entries(meta.statuses).filter(([k]) => k !== "cancelled" || t.can_edit).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>

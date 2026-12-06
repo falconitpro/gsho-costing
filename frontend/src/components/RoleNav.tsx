@@ -37,7 +37,7 @@ const PRIMARY: Record<string, string[]> = {
   purchasing: ["work", "supply", "catalog", "tasks"],
   cd: ["work", "deals", "clients", "tasks", "board", "summary"],
   fd: ["work", "finance", "deals", "board", "tasks", "hr"],
-  gd: ["work", "deals", "clients", "board", "summary", "finance", "assignments"],
+  gd: ["work", "deals", "clients", "board", "summary", "finance", "tasks"],   // D-300: поручения — вкладка раздела «Задачи»
   lawyer: ["work", "legal", "clients", "deals", "tasks"],
   admin: ["work", "settings", "quality", "deals"],
   observer: ["work", "deals", "board"],
@@ -56,7 +56,7 @@ export function navItems(me: Me): { items: NavItem[]; primary: Set<string> } {
   const perm = (g: string) => (me.perms?.[g] ?? 0) >= 1;
   const onlyEngineer = codes.length > 0 && codes.every((c) => c === "engineer" || c === "payroll" || c === "warranty" || c === "accountant");   // D-263: и бухгалтер — без реестра сделок   // D-257: и специалист по гарантии — без реестра сделок   // D-205: и бухгалтер по зарплате — без сделок и юр. блока
   const allowed: Record<string, boolean> = {
-    work: true, deals: !onlyEngineer, clients: !onlyEngineer, tasks: true, assignments: true, legal: !onlyEngineer || has("accountant", "payroll"),   // D-263: договоры из выписок
+    work: true, deals: !onlyEngineer, clients: !onlyEngineer, tasks: true, assignments: false, legal: !onlyEngineer || has("accountant", "payroll"),   // D-263: договоры из выписок
     catalog: !(codes.length > 0 && codes.every((c) => c === "payroll")), settings: true,
     board: has("cd", "fd", "gd", "observer"),
     china: has("intl_cn", "gd", "cd", "fd"),   // D-251: сводка китайского направления
@@ -76,6 +76,7 @@ export function navItems(me: Me): { items: NavItem[]; primary: Set<string> } {
 }
 
 export function isActive(i: NavItem, pathname: string): boolean {
+  if (i.key === "tasks" && pathname.startsWith("/assignments")) return true;   // D-300: поручения — вкладка «Задач»
   return i.end ? pathname === i.to : pathname === i.to || pathname.startsWith(i.to + "/");
 }
 
