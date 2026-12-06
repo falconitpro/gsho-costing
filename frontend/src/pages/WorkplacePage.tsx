@@ -1,5 +1,6 @@
 import DownloadRequests from "../components/DownloadRequests";
 import ExecWorkplace from "../components/workplace/ExecWorkplace";
+import RecentActivity from "../components/workplace/RecentActivity";
 import BriefingBlock, { type Briefing } from "../components/BriefingBlock";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
@@ -344,7 +345,9 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
   const perm = (g: string) => (me.perms?.[g] ?? 0) >= 1;
   const entries: Entry[] = [];
   const mainEntries: Entry[] = [];
-  const onlyEngineer = me.roles.length > 0 && me.roles.every((x) => x.code === "engineer" || x.code === "payroll");   // D-181, D-205: сделок инженер и бухгалтер по зарплате не видят
+  // D-181, D-205, D-296: реестра сделок нет у инженера, бухгалтеров, специалиста по гарантии и делопроизводителя (как в меню RoleNav)
+  const onlyEngineer = me.roles.length > 0 && me.roles.every((x) => ["engineer", "payroll", "warranty", "accountant", "clerk"].includes(x.code));
+  const hasRole = (c: string) => me.roles.some((x) => x.code === c);
   if (!onlyEngineer) {   // «Сделки» и «Задачи» — главные входы у всех (как пункты меню); счётчики — только из видимых блоков
     const dl = on("deals") ? d.deals : [];
     const first = dl.find((r) => r.tone === "bad") || dl[0];
@@ -433,6 +436,11 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
   // остальные направления по ролям — те же правила видимости, что и в меню
   if (perm("finance_section") && !entries.some((e) => e.key === "money")) entries.push({ key: "finance", title: "Финансы", to: "/finance", hint: "обзор, платёжный календарь, дебиторка и кредиторка, ликвидность" });
 
+  // D-296: рабочий список роли — свой раздел вместо «Сделок» (шаблон рабочего места ТЗ)
+  if (hasRole("engineer")) entries.push({ key: "service", title: "Мои наряды", to: "/service?tab=orders", hint: "заказ-наряды: начать, отметить работы, закрыть с подписью клиента" });
+  if (hasRole("warranty")) entries.push({ key: "fleet", title: "Парк и гарантия", to: "/fleet", hint: "машины клиентов, гарантийные дела, претензии заводу" });
+  if (hasRole("clerk")) entries.push({ key: "office", title: "Канцелярия", to: "/office?t=control", hint: "входящие и исходящие, приказы, сроки исполнения и ознакомление" });
+  if (hasRole("payroll")) entries.push({ key: "hr", title: "Персонал", to: "/hr", hint: "сотрудники, приёмы и увольнения, приказы" });
   // вход без видимых данных (блоки направления скрыты в настройках) — с пояснением, что внутри
   const HINTS: Record<string, string> = { deals: "реестр сделок и заявок на запчасти, карточки, расчёты и исполнение", tasks: "задачи и поручения по сделкам, сроки" };
   mainEntries.forEach((e) => { if (!e.stats?.length && !e.top) e.hint = HINTS[e.key]; });
@@ -452,6 +460,7 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
         </div>)}
       {mainEntries.length > 0 && <EntryGrid className="main" entries={narrow ? [...mainEntries].sort((a) => (a.key === "tasks" ? -1 : 0)) : mainEntries} />}
       <EntryGrid entries={entries} />
+      {!onlyEngineer && <RecentActivity limit={6} />}
       <div className="lv-views"><Link to="/?w=all">Все блоки рабочего места в полном виде</Link><Link to="/settings?s=workplace">Настроить блоки</Link></div>
     </div>
   );

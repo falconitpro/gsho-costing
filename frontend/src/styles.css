@@ -2514,7 +2514,7 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .wpx-btn.ghost { background: #fff; color: var(--ink); border-color: #cfd4da; } .wpx-btn.ghost:hover { border-color: #98a0ad; }
 .wpx-btn.outline { background: #fff; color: var(--info); border-color: var(--line); height: 32px; } .wpx-btn.outline:hover { border-color: var(--info); }
 .wpx-btn:focus-visible { outline: none; box-shadow: var(--nv-focus); }
-.wpx-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.wpx-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
 .wpx-kpi { text-align: left; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 3px; font: inherit; color: inherit; cursor: pointer; }
 .wpx-kpi:hover { border-color: var(--nv-line-strong); }
 .wpx-kpi small { font-size: 12px; color: var(--muted); }
@@ -3224,3 +3224,22 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .ed-list li.ed-old { opacity: .65; }
 .ed-title { font-weight: 600; }
 .ed-act { margin-left: auto; display: flex; gap: 10px; }
+
+/* D-296: пульт — «Мои решения», «Контроль направлений», конверсия и нагрузка сервиса */
+.wpx-mydec-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.wpx-mydec-list li { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wpx-mydec-list li > a:first-child { display: flex; align-items: baseline; gap: 8px; text-decoration: none; color: var(--ink); }
+.wpx-mydec-list li > a:first-child b { min-width: 28px; font-size: 18px; color: var(--info); }
+.wpx-mydec-first { font-size: 12px; padding-left: 36px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
+.wpx-dirstrip { margin: 0 0 16px; }
+.wpx-dirstrip h2 { font-size: 14px; font-weight: 600; margin: 0 0 8px; color: var(--muted); }
+.wpx-dirstrip-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.wpx-dirchip { display: grid; grid-template-columns: 10px 1fr; column-gap: 8px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; text-decoration: none; color: var(--ink); min-width: 0; }
+.wpx-dirchip i { width: 10px; height: 10px; border-radius: 50%; background: var(--ok); grid-row: span 2; }
+.wpx-dirchip.warn i { background: var(--warn); } .wpx-dirchip.bad i { background: var(--bad); }
+.wpx-dirchip b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wpx-dirchip small { font-size: 12px; color: var(--muted); } .wpx-dirchip.bad small { color: var(--bad); } .wpx-dirchip.warn small { color: var(--warn); }
+.wpx-dirchip:hover { border-color: var(--info); }
+.wpx-conv .wpx-fbars li { grid-template-columns: 120px minmax(0, 1fr) 96px; }
+.wpx-fbars em { white-space: nowrap; text-align: right; } .wpx-fbars em small { font-style: normal; color: var(--muted); font-size: 11px; }
+@media (max-width: 600px) { .wpx-kpis > :last-child:nth-child(odd) { grid-column: 1 / -1; } .wpx-dirstrip-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wpx-asg-nums { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
