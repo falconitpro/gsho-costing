@@ -459,8 +459,8 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
           <button className="btn" onClick={() => nav(d.focus!.url)}>{d.focus.action}</button>
         </div>)}
       {mainEntries.length > 0 && <EntryGrid className="main" entries={narrow ? [...mainEntries].sort((a) => (a.key === "tasks" ? -1 : 0)) : mainEntries} />}
-      <EntryGrid entries={entries} />
-      {!onlyEngineer && <RecentActivity limit={6} />}
+      {entries.length > 0 && <EntryGrid entries={entries} />}
+      <RecentActivity limit={6} />
       <div className="lv-views"><Link to="/?w=all">Все блоки рабочего места в полном виде</Link><Link to="/settings?s=workplace">Настроить блоки</Link></div>
     </div>
   );
