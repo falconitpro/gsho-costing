@@ -1,0 +1,226 @@
+"""D-298: раздел «Задачи» — API. Правила видимости и прав — services/work_tasks.py."""
+from __future__ import annotations
+
+import os
+import shutil
+import tempfile
+from datetime import date, datetime, timezone
+from typing import Optional
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from pydantic import BaseModel
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..core.auth import CurrentUser, get_current_user
+from ..core.clock import today as msk_today
+from ..db import get_db
+from ..models import User, WorkTask, WorkTaskComment, WorkTaskFile
+from ..services import work_tasks as svc
+from ..services.deal_service import audit
+
+router = APIRouter(prefix="/api/work-tasks", tags=["work-tasks"])
+MAX_FILES, MAX_FILE = 10, 50 * 1024 * 1024
+
+
+class TaskIn(BaseModel):
+    title: str = ""
+    details: str = ""
+    assignee_ids: list[str] = []
+    watcher_ids: list[str] = []
+    project: str = ""
+    priority: str = "medium"
+    due_on: Optional[date] = None
+    estimate_minutes: Optional[int] = None
+    deal_id: Optional[str] = None
+
+
+class CommentIn(BaseModel):
+    body: str
+
+
+def _detail(db: Session, user, t: WorkTask) -> dict:
+    out = svc.as_dict(db, t, user.id, msk_today())
+    cm = db.scalars(select(WorkTaskComment).where(WorkTaskComment.task_id == t.id).order_by(WorkTaskComment.at)).all()
+    fl = db.scalars(select(WorkTaskFile).where(WorkTaskFile.task_id == t.id, WorkTaskFile.removed_at.is_(None)).order_by(WorkTaskFile.at)).all()
+    names = {u.id: u.display_name for u in db.scalars(select(User).where(User.id.in_({c.author_id for c in cm if c.author_id} | {f.uploaded_by for f in fl if f.uploaded_by}))).all()}
+    out["comment_list"] = [{"id": c.id, "author": names.get(c.author_id or "", "") or c.author_label or "система", "author_id": c.author_id,
+                            "body": c.body, "at": c.at.isoformat() if c.at else None, "mine": c.author_id == user.id} for c in cm]
+    out["file_list"] = [{"id": f.id, "name": f.file_name, "size": f.size, "by": names.get(f.uploaded_by or "", ""), "at": f.at.isoformat() if f.at else None,
+                         "can_delete": f.uploaded_by == user.id or out["can_edit"]} for f in fl]
+    return out
+
+
+@router.get("/meta")
+def meta(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    people = [{"id": u.id, "name": u.display_name} for u in db.scalars(select(User).where(User.is_active.is_(True)).order_by(User.display_name)).all()]
+    projects = [p for (p,) in db.execute(select(WorkTask.project).where(WorkTask.project != "").group_by(WorkTask.project).order_by(func.count().desc())).all()
+                if p][:100]
+    return {"people": people, "projects": projects, "statuses": svc.STATUSES, "priorities": svc.PRIORITIES, "me": user.id}
+
+
+@router.get("/count")
+def count_mine(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Счётчик в меню: открытые задачи мне и свои (без поставленных другим и наблюдаемых)."""
+    rows = db.scalars(svc.visible_query(user.id).where(WorkTask.status.in_(svc.OPEN))).all()
+    return {"open": sum(1 for t in rows if user.id in (t.assignee_ids or []) or (t.author_id == user.id and not t.assignee_ids)),
+            "overdue": sum(1 for t in rows if t.due_on and t.due_on < msk_today() and (user.id in (t.assignee_ids or []) or (t.author_id == user.id and not t.assignee_ids)))}
+
+
+@router.get("")
+def list_tasks(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    return {"items": svc.list_for(db, user, msk_today()), "today": msk_today().isoformat()}
+
+
+@router.post("")
+def create_task(body: TaskIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    t = svc.create(db, user, body.model_dump())
+    audit(db, user.id, t.deal_id, "work_task", t.id, "create", None, {"seq": t.seq})
+    _notify(db, user, t, t.assignee_ids or [])
+    db.commit()
+    return _detail(db, user, t)
+
+
+@router.get("/{tid}")
+def get_task(tid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    return _detail(db, user, svc.get_visible(db, user.id, tid))
+
+
+@router.patch("/{tid}")
+def patch_task(tid: str, body: dict, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    t = svc.get_visible(db, user.id, tid)
+    data = dict(body)
+    if "due_on" in data:
+        try:
+            data["due_on"] = date.fromisoformat(data["due_on"]) if data["due_on"] else None
+        except (TypeError, ValueError):
+            raise HTTPException(422, "Неверная дата")
+    before = t.status
+    added = svc.update(db, user, t, data)
+    audit(db, user.id, t.deal_id, "work_task", t.id, "update", {"status": before}, {"status": t.status, "fields": sorted(data)})
+    _notify(db, user, t, added)
+    if before != t.status and t.status == "done" and t.author_id != user.id:
+        _notify_done(db, user, t)
+    db.commit()
+    return _detail(db, user, t)
+
+
+@router.delete("/{tid}")
+def delete_task(tid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    t = svc.get_visible(db, user.id, tid)
+    if t.author_id != user.id:
+        raise HTTPException(403, "Удалить задачу может только тот, кто её поставил")
+    audit(db, user.id, t.deal_id, "work_task", t.id, "delete", {"seq": t.seq, "title": t.title}, None)
+    db.delete(t)
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/{tid}/comments")
+def add_comment(tid: str, body: CommentIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    t = svc.get_visible(db, user.id, tid)
+    if not body.body.strip():
+        raise HTTPException(422, "Пустой комментарий")
+    svc.comment(db, t, user.id, body.body[:20000])
+    db.commit()
+    return _detail(db, user, t)
+
+
+@router.delete("/{tid}/comments/{cid}")
+def delete_comment(tid: str, cid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    t = svc.get_visible(db, user.id, tid)
+    c = db.get(WorkTaskComment, cid)
+    if c is None or c.task_id != t.id:
+        raise HTTPException(404, "Комментарий не найден")
+    if c.author_id != user.id:
+        raise HTTPException(403, "Можно удалять только свои комментарии")
+    db.delete(c)
+    db.commit()
+    return _detail(db, user, t)
+
+
+@router.post("/{tid}/files")
+def upload_files(tid: str, files: list[UploadFile] = File(...), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from .. import adapters
+    from ..core.files import check_size, safe_filename
+    from ..core.upload_gate import current_uploads
+    t = svc.get_visible(db, user.id, tid)
+    have = db.scalar(select(func.count(WorkTaskFile.id)).where(WorkTaskFile.task_id == t.id, WorkTaskFile.removed_at.is_(None))) or 0
+    if not files:
+        raise HTTPException(422, "Нет файлов")
+    if have + len(files) > 30:
+        raise HTTPException(422, "Не больше 30 файлов в задаче")
+    for f in files[:MAX_FILES]:
+        check_size(f, MAX_FILE)
+    scans = current_uploads() or {}
+    for f in files[:MAX_FILES]:
+        d = tempfile.mkdtemp()
+        name = safe_filename(f.filename or "") or "файл"
+        path = os.path.join(d, name)
+        try:
+            with open(path, "wb") as fh:
+                f.file.seek(0)
+                shutil.copyfileobj(f.file, fh)
+            stored = adapters.storage().upload(path, f"Задачи/{t.seq}", "06_mail", f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{os.urandom(3).hex()}-{name}")
+        except HTTPException:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(502, f"Хранилище недоступно: {type(e).__name__}")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        db.add(WorkTaskFile(task_id=t.id, file_name=name, storage_path=stored.path, sha256=stored.sha256, size=stored.size,
+                            content_type=f.content_type or "", scan_status="clean" if scans.get(stored.sha256) else "legacy_unscanned", uploaded_by=user.id))
+    db.commit()
+    return _detail(db, user, t)
+
+
+@router.get("/{tid}/files/{fid}")
+def download_file(tid: str, fid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..core.config import get_settings
+    from ..core.download_audit import note
+    from ..core.files import file_response
+    t = svc.get_visible(db, user.id, tid)
+    f = db.get(WorkTaskFile, fid)
+    if f is None or f.task_id != t.id or f.removed_at is not None:
+        raise HTTPException(404, "Файл не найден")
+    if f.scan_status not in ("clean", "legacy_unscanned"):
+        raise HTTPException(410, "Файл заблокирован проверкой безопасности")
+    note(entity_type="work_task_file", entity_id=f.id)
+    st = get_settings()
+    if st.storage_provider == "s3":
+        from fastapi.responses import RedirectResponse
+        from .. import adapters
+        note(presigned=True)
+        return RedirectResponse(adapters.storage(st).presigned(f.storage_path, f.file_name), status_code=307,
+                                headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+    full = os.path.join(st.storage_local_root, f.storage_path)
+    if not os.path.isfile(full):
+        raise HTTPException(404, "Файл не найден")
+    return file_response(full, f.file_name)
+
+
+@router.delete("/{tid}/files/{fid}")
+def delete_file(tid: str, fid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    t = svc.get_visible(db, user.id, tid)
+    f = db.get(WorkTaskFile, fid)
+    if f is None or f.task_id != t.id or f.removed_at is not None:
+        raise HTTPException(404, "Файл не найден")
+    if f.uploaded_by != user.id and t.author_id != user.id:
+        raise HTTPException(403, "Убрать файл может тот, кто его приложил, или автор задачи")
+    f.removed_at = datetime.now(timezone.utc)
+    db.commit()
+    return _detail(db, user, t)
+
+
+def _notify(db: Session, user, t: WorkTask, user_ids: list[str]) -> None:
+    """Уведомление в CRM новым исполнителям (почта и WeChat — этап 2)."""
+    from ..models import NotificationLog
+    for uid in user_ids:
+        if uid and uid != user.id:
+            db.add(NotificationLog(user_id=uid, channel="app", event="work_task_assigned", status="sent", link=f"/tasks?t={t.id}",
+                                   text=f"{user.display_name} поставил(а) задачу №{t.seq}: {t.title[:200]}" + (f" — срок {t.due_on:%d.%m}" if t.due_on else "")))
+
+
+def _notify_done(db: Session, user, t: WorkTask) -> None:
+    from ..models import NotificationLog
+    db.add(NotificationLog(user_id=t.author_id, channel="app", event="work_task_done", status="sent", link=f"/tasks?t={t.id}", text=f"{user.display_name} выполнил(а) задачу №{t.seq}: {t.title[:200]}"))

@@ -7,6 +7,8 @@ import { STATUS_TITLES, type Task } from "../types";
 import { askConfirm, askPrompt } from "../components/Dialogs";
 import { MeContext } from "../App";
 import { Empty } from "../components/States";
+import { useQueryParam } from "../components/Levels";
+import WorkTasks from "../components/WorkTasks";
 
 const PAGE = 50;   // D-248: длинные списки — порциями, «Показать ещё»
 
@@ -23,7 +25,7 @@ const GROUPS: { key: string; title: string; test: (t: Task) => boolean }[] = [
   { key: "later", title: "Позже", test: (t) => (t.days_left ?? 0) > 7 },
 ];
 
-export default function TasksPage() {
+function DealTasks() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [view, setViewState] = useState<View>(() => load<View>("gsho.tasksView", "cards"));
   const setView = (v: View) => { setViewState(v); save("gsho.tasksView", v); };
@@ -77,7 +79,8 @@ export default function TasksPage() {
   };
   return (
     <>
-      <Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "Мои задачи" }]} />
+      <Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "Задачи", to: "/tasks" }, { label: "По сделкам" }]} />
+      <TasksTabs cur="deals" />
       <div className="row tk-head" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
         <h1 style={{ margin: 0 }}>Мои задачи <span className="muted" style={{ fontSize: 16, fontWeight: 400 }}>{tasks.length}{tasks.some((t) => (t.days_left ?? 0) < 0) && <> · <span style={{ color: "var(--bad)" }}>просрочено {tasks.filter((t) => (t.days_left ?? 0) < 0).length}</span></>}</span></h1>
         <div className="row" style={{ gap: 8 }}>
@@ -125,4 +128,26 @@ export default function TasksPage() {
         </div>)}
     </>
   );
+}
+
+// D-298: «Задачи» — перенесённый задачник (свои, коллегам, руководителю) и задачи по сделкам — вкладками одного раздела.
+function TasksTabs({ cur }: { cur: "work" | "deals" }) {
+  const [, setS] = useQueryParam("s");
+  return (
+    <nav className="tabs wt-tabs" aria-label="Задачи">
+      <button className={cur === "work" ? "active" : ""} onClick={() => setS(null, { drop: ["t"] })}>Задачи и поручения</button>
+      <button className={cur === "deals" ? "active" : ""} onClick={() => setS("deals", { drop: ["t"] })}>По сделкам</button>
+    </nav>);
+}
+
+export default function TasksPage() {
+  const [s] = useQueryParam("s");
+  if (s === "deals") return <DealTasks />;
+  return (
+    <>
+      <Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "Задачи" }]} />
+      <h1 className="wt-h1">Задачи</h1>
+      <TasksTabs cur="work" />
+      <WorkTasks />
+    </>);
 }

@@ -3522,3 +3522,55 @@ class AiUsage(Base):
     ok: Mapped[bool] = mapped_column(Boolean, default=True)
     error: Mapped[str] = mapped_column(String(64), default="")
     ms: Mapped[int] = mapped_column(Integer, default=0)
+
+
+# ------------------------------------------------------------------ D-298: раздел «Задачи» (перенос задачника «Задачи и поручения»)
+
+class WorkTask(TimestampMixin, Base):
+    """Лёгкая задача: своя, коллегам или руководителю. Видят автор, исполнители и наблюдатели — больше никто
+    (как в задачнике: личные задачи сотрудника и задачи коллег друг другу руководителю не видны)."""
+    __tablename__ = "work_tasks"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    seq: Mapped[int] = mapped_column(Integer, unique=True)                       # № задачи (у перенесённых — прежний номер)
+    title: Mapped[str] = mapped_column(String(500))
+    details: Mapped[str] = mapped_column(Text, default="")
+    author_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    assignee_ids: Mapped[list[str]] = mapped_column(JSONType, default=list)       # пусто — своя задача автора
+    watcher_ids: Mapped[list[str]] = mapped_column(JSONType, default=list)        # наблюдатели (видят и комментируют)
+    project: Mapped[str] = mapped_column(String(255), default="")
+    priority: Mapped[str] = mapped_column(String(16), default="medium")          # low | medium | high | critical
+    status: Mapped[str] = mapped_column(String(16), default="new", index=True)   # new | in_progress | waiting | done | cancelled
+    due_on: Mapped[Optional[date]] = mapped_column(Date)
+    first_due_on: Mapped[Optional[date]] = mapped_column(Date)
+    postpone_count: Mapped[int] = mapped_column(Integer, default=0)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    estimate_minutes: Mapped[Optional[int]] = mapped_column(Integer)
+    deal_id: Mapped[Optional[str]] = mapped_column(ForeignKey("deals.id", ondelete="SET NULL"), index=True)
+    legacy_id: Mapped[Optional[int]] = mapped_column(Integer, unique=True)       # id в прежнем задачнике (повторный импорт не дублирует)
+
+
+class WorkTaskComment(Base):
+    __tablename__ = "work_task_comments"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    task_id: Mapped[str] = mapped_column(ForeignKey("work_tasks.id", ondelete="CASCADE"), index=True)
+    author_id: Mapped[Optional[str]] = mapped_column(String(36))               # пусто — система (смена статуса, перенос) или ИИ
+    author_label: Mapped[str] = mapped_column(String(128), default="")          # подпись, если автора нет среди пользователей
+    body: Mapped[str] = mapped_column(Text)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    legacy_id: Mapped[Optional[int]] = mapped_column(Integer, unique=True)
+
+
+class WorkTaskFile(Base):
+    __tablename__ = "work_task_files"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    task_id: Mapped[str] = mapped_column(ForeignKey("work_tasks.id", ondelete="CASCADE"), index=True)
+    file_name: Mapped[str] = mapped_column(String(255))
+    storage_path: Mapped[str] = mapped_column(String(1024))
+    sha256: Mapped[str] = mapped_column(String(64), default="")
+    size: Mapped[int] = mapped_column(Integer, default=0)
+    content_type: Mapped[str] = mapped_column(String(200), default="")
+    scan_status: Mapped[str] = mapped_column(String(24), default="clean")
+    uploaded_by: Mapped[Optional[str]] = mapped_column(String(36))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    removed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    legacy_id: Mapped[Optional[int]] = mapped_column(Integer, unique=True)

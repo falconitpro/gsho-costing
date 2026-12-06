@@ -73,7 +73,8 @@ export default function SideNav({ me, collapsed, onCollapse, onNavigate, onHide 
     Promise.all([
       api.bg<unknown[]>("/api/tasks/my").then((r) => (Array.isArray(r) ? r.length : 0)).catch(() => 0),
       api.bg<{ items: unknown[] }>("/api/management/assignments?scope=mine&status=open").then((r) => r.items.length).catch(() => 0),
-    ]).then(([t, a]) => { if (alive) setCount({ tasks: t, assignments: a }); });
+      api.bg<{ open: number }>("/api/work-tasks/count").then((r) => r.open || 0).catch(() => 0),   // D-298: и задачи раздела «Задачи»
+    ]).then(([t, a, w]) => { if (alive) setCount({ tasks: t + w, assignments: a }); });
     return () => { alive = false; };
   }, [loc.pathname]);
   return (

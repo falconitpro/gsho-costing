@@ -3243,3 +3243,47 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .wpx-conv .wpx-fbars li { grid-template-columns: 120px minmax(0, 1fr) 96px; }
 .wpx-fbars em { white-space: nowrap; text-align: right; } .wpx-fbars em small { font-style: normal; color: var(--muted); font-size: 11px; }
 @media (max-width: 600px) { .wpx-kpis > :last-child:nth-child(odd) { grid-column: 1 / -1; } .wpx-dirstrip-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wpx-asg-nums { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* D-298: раздел «Задачи» — перенос задачника */
+.wt-h1 { margin: 0 0 8px; }
+.wt-tabs { margin: 0 0 12px; }
+.wt-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.wt-views { display: flex; gap: 6px; flex-wrap: wrap; }
+.wt-views button { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 6px 12px; font-size: 13px; cursor: pointer; color: var(--ink); }
+.wt-views button.cur { background: var(--info-bg); border-color: var(--info); color: var(--info); font-weight: 600; }
+.wt-views em { font-style: normal; margin-left: 6px; color: var(--muted); font-size: 12px; }
+.wt-filters { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: 8px; margin-bottom: 14px; }
+.wt-group { margin-bottom: 16px; }
+.wt-group h3 { font-size: 14px; margin: 0 0 6px; } .wt-group h3.bad { color: var(--bad); }
+.wt-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.wt-row { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-top: 1px solid var(--line); border-left: 3px solid transparent; }
+.wt-row:first-child { border-top: 0; }
+.wt-row.late { border-left-color: var(--bad); background: var(--bad-bg); }
+.wt-row.p-high .wt-title::after, .wt-row.p-critical .wt-title::after { content: " •"; color: var(--warn); }
+.wt-row.p-critical .wt-title::after { color: var(--bad); }
+.wt-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; color: var(--ink); font: inherit; }
+.wt-title { font-weight: 600; overflow-wrap: anywhere; }
+.wt-sub { font-size: 12px; color: var(--muted); }
+.wt-due { font-size: 13px; white-space: nowrap; text-align: right; } .wt-due.bad { color: var(--bad); font-weight: 600; } .wt-due.warn { color: var(--warn); }
+.wt-due small { display: block; color: var(--muted); font-weight: 400; font-size: 11px; }
+.wt-form, .wt-card { display: flex; flex-direction: column; gap: 10px; }
+.wt-form-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.wt-card-title { font-size: 18px; font-weight: 600; margin: 0; width: 100%; }
+.wt-card-meta { font-size: 12px; }
+.wt-card h3 { font-size: 14px; margin: 8px 0 0; }
+.wt-due-edit { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.wt-quick { display: flex; gap: 6px; } .wt-reason { flex: 1; min-width: 200px; }
+.wt-details, .wt-comment-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.wt-files, .wt-comments, .wt-hits { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.wt-files li { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.wt-comments li { border-left: 2px solid var(--line); padding-left: 10px; }
+.wt-comments .linkbtn { margin-left: 8px; }
+.wt-add-comment { display: flex; gap: 8px; align-items: flex-end; } .wt-add-comment textarea { flex: 1; }
+.wt-hits button { background: none; border: 0; padding: 4px 0; cursor: pointer; text-align: left; color: var(--info); font: inherit; }
+.wt-deal { display: flex; gap: 6px; align-items: center; }
+.wt-note { font-size: 12px; margin: 0; }
+@media (max-width: 760px) {
+  .wt-filters, .wt-form-row { grid-template-columns: minmax(0, 1fr); }
+  .wt-views { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; } .wt-views button { white-space: nowrap; }
+  .wt-add-comment { flex-direction: column; align-items: stretch; }
+}

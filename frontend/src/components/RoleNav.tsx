@@ -12,7 +12,7 @@ const ITEMS: Item[] = [
   { key: "work", to: "/", label: "Рабочее место", end: true },
   { key: "deals", to: "/deals", label: "Сделки" },
   { key: "clients", to: "/clients", label: "Клиенты" },   // D-212: первым уровнем, а не внутри «Юридический блок → Контрагенты»
-  { key: "tasks", to: "/tasks", label: "Мои задачи" },
+  { key: "tasks", to: "/tasks", label: "Задачи" },
   { key: "assignments", to: "/assignments", label: "Поручения" },
   { key: "board", to: "/board", label: "Доска" },
   { key: "summary", to: "/summary", label: "Сводка" },
