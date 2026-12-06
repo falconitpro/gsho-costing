@@ -24,6 +24,12 @@ fetch() {
     rm -f "$W/zadachi-files.tgz"
     for p in 00 01 02 03 04 05; do curl -fsS -o "$W/zadachi-files.part$p" "$base/zadachi-files.part$p" 2>/dev/null || { rm -f "$W/zadachi-files.part$p"; break; }; done
   fi
+  # D-298: по неверному адресу сайт задачника отдаёт свою страницу (200 OK) — проверяем, что скачалась база и архив
+  if [ "$(head -c 5 "$W/zadachi-db.dump")" != "PGDMP" ]; then
+    rm -rf "$W"
+    echo "По этому адресу нет выгрузки базы (скачалась страница сайта). Проверьте адрес папки: после .pro/ — 32 символа."
+    exit 1
+  fi
   ls -lh "$W"
   echo "Скачано. Удалите секретную папку на сервере задачника, затем: sudo bash deploy/production/import-zadachi.sh check"
 }
