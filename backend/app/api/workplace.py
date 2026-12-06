@@ -46,6 +46,7 @@ ROLE_BLOCKS: dict[str, list[str]] = {
     "intl_cn":      ["kpis", "todo", "focus", "briefing", "money", "today", "tasks", "deals", "attention", "notifications", "deadlines", "quick"],   # D-246
     "warranty":     ["kpis", "todo", "today", "tasks", "notifications", "deadlines", "quick"],   # D-257: без денег
     "accountant":   ["kpis", "todo", "today", "tasks", "notifications", "quick"],   # D-263: бухгалтер — выписки и договоры из них
+    "clerk":        ["kpis", "todo", "today", "tasks", "notifications", "deadlines", "quick"],   # D-296: делопроизводитель — Канцелярия, без сделок
 }
 # D-097: по умолчанию на рабочем месте — «Что сделать», показатели и 1–3 блока роли; остальные скрыты (включаются в «Главная страница — блоки»).
 # Раскладка версии 2: прежние личные раскладки (до D-097) один раз сбрасываются на новую.
@@ -60,6 +61,7 @@ DEFAULT_SHOWN: dict[str, list[str]] = {
     "intl_cn": ["kpis", "todo", "deals", "money"],
     "warranty": ["kpis", "todo", "tasks"],
     "accountant": ["kpis", "todo", "tasks"],
+    "clerk": ["kpis", "todo", "tasks"],
 }
 DRAFT_STALE_DAYS = 3          # черновик без движения — напомнить менеджеру
 DRAFT_STALE_LEAD_DAYS = 7     # руководителю — сводно по черновикам старше недели
@@ -69,7 +71,7 @@ MONTHS = ["января", "февраля", "марта", "апреля", "ма�
 
 
 def _primary_role(user: CurrentUser) -> str:
-    for r in (Role.GD, Role.CD, Role.FD, Role.LAWYER, Role.MANAGER, Role.LOGISTICIAN, Role.SERVICE_HEAD, Role.PURCHASING, Role.ADMIN, Role.OBSERVER, Role.ENGINEER, Role.PAYROLL, Role.INTL_CN, Role.WARRANTY, Role.ACCOUNTANT):
+    for r in (Role.GD, Role.CD, Role.FD, Role.LAWYER, Role.MANAGER, Role.LOGISTICIAN, Role.SERVICE_HEAD, Role.PURCHASING, Role.ADMIN, Role.OBSERVER, Role.ENGINEER, Role.PAYROLL, Role.INTL_CN, Role.WARRANTY, Role.ACCOUNTANT, Role.CLERK):
         if r in user.roles:
             return r.value
     return "observer"
@@ -472,6 +474,24 @@ def build(db: Session, user: CurrentUser, executive: bool = False) -> tuple[dict
                 {"title": "Ждут начала", "value": str(mine.get("assigned", 0)), "sub": "назначенные наряды", "tone": "warn" if mine.get("assigned") else "", "url": "/service?tab=orders"},
                 {"title": "Задачи на мне", "value": str(len(tasks)), "sub": "", "tone": "", "url": "/tasks"},
                 {"title": "Просрочено задач", "value": str(len(overdue_tasks)), "sub": "", "tone": "bad" if overdue_tasks else "ok", "url": "/tasks"}]
+    elif role == "clerk":   # D-296: делопроизводитель — документы Канцелярии в работе, просрочка, незавершённое ознакомление
+        from ..models import OfficeDoc
+        work = db.scalars(select(OfficeDoc).where(OfficeDoc.status.in_(("registered", "assigned", "in_work", "review")))).all()
+        late = [d for d in work if d.due_on and d.due_on < today]
+        acks = db.scalars(select(OfficeDoc).where(OfficeDoc.status.in_(("signed", "in_force")), cast(OfficeDoc.acks, String).like('%"acked_at": null%'))).all()
+        kpis = [{"title": "Документы в работе", "value": str(len(work)), "sub": "зарегистрированы, на рассмотрении и исполнении", "tone": "", "url": "/office?t=control"},
+                {"title": "Срок исполнения истёк", "value": str(len(late)), "sub": f"старейший — с {min(d.due_on for d in late):%d.%m}" if late else "", "tone": "bad" if late else "ok", "url": "/office?t=control"},
+                {"title": "Ознакомление не завершено", "value": str(len(acks)), "sub": "приказы и распоряжения", "tone": "warn" if acks else "ok", "url": "/office?t=orders"},
+                {"title": "Задачи на мне", "value": str(len(tasks)), "sub": f"просрочено {len(overdue_tasks)}" if overdue_tasks else "", "tone": "bad" if overdue_tasks else "", "url": "/tasks"}]
+    elif role == "warranty":   # D-296: специалист по гарантии — гарантийные дела по этапам, без сделок и денег
+        from ..models import WarrantyCase
+        from ..services import warranty_cases as wc
+        cases = db.scalars(select(WarrantyCase).where(WarrantyCase.stage.in_(wc.OPEN))).all()
+        at_factory = [c for c in cases if c.stage in ("claim", "factory")]
+        kpis = [{"title": "Гарантийные дела", "value": str(len(cases)), "sub": f"мои: {sum(1 for c in cases if c.responsible_id == user.id)}", "tone": "", "url": "/fleet"},
+                {"title": "У завода", "value": str(len(at_factory)), "sub": "претензия и рассмотрение", "tone": "warn" if at_factory else "", "url": "/fleet"},
+                {"title": "Задачи на мне", "value": str(len(tasks)), "sub": "", "tone": "", "url": "/tasks"},
+                {"title": "Просрочено задач", "value": str(len(overdue_tasks)), "sub": "", "tone": "bad" if overdue_tasks else "ok", "url": "/tasks"}]
     elif role in ("manager", "observer", "logistician", "service_head", "purchasing"):
         kp_week = [d for d in open_deals if d.kp_due and today <= d.kp_due <= today + timedelta(days=7) and (d.manager_id == user.id or d.manager_id in user.acting_for or role != "manager")]
         my_open = [d for d in open_deals if role != "manager" or d.manager_id == user.id or d.manager_id in user.acting_for]
@@ -575,8 +595,35 @@ def build(db: Session, user: CurrentUser, executive: bool = False) -> tuple[dict
         out["executive"] = exec_svc.build(db, user, today=today, names=names, fin=fin, open_deals=open_deals, open_parts=open_parts, exec_rows=exec_rows,
                                           won_q=won_q, won_q_parts=won_q_parts, approvals=approvals, money=money, legal=legal, cin=cin, claims=claims,
                                           poas=poas, price=_price, events=events)
-    ctx = {"today": today, "local": local, "tasks": tasks, "approvals": approvals, "poas": poas, "cin": cin, "claims": claims, "money": money}
+        out["executive"]["decisions"] = _decisions(db, user, today, names, approvals, office_items, questions)
+    ctx ={"today": today, "local": local, "tasks": tasks, "approvals": approvals, "poas": poas, "cin": cin, "claims": claims, "money": money}
     return out, ctx
+
+
+def _decisions(db: Session, user, today: date, names: dict, approvals: list, office_items: list, questions: list) -> list[dict]:
+    """D-296: «Мои решения» на пульте — что ждёт именно моего решения, из тех же списков, что «Что сделать».
+    Визы сделок, документы Канцелярии (рассмотреть, согласовать, ознакомиться), поручения на проверке и заблокированные
+    (исполнитель просит помощи), вопросы в обсуждениях сделок. Новых правил нет — только группировка."""
+    from ..models import Assignment as _A
+    from ..services import assignments as asg
+    groups: list[dict] = []
+
+    def add(key: str, title: str, url: str, items: list[dict]) -> None:
+        groups.append({"key": key, "title": title, "count": len(items), "url": url, "items": items[:4]})
+    add("visas", "Визы и согласования", approvals[0]["url"] if approvals else "/board",
+        [{"title": a["title"], "sub": a.get("sub", ""), "url": a["url"]} for a in approvals])
+    docs = [o for o in office_items if o["verb"] in ("Рассмотреть, наложить резолюцию", "Согласовать", "Ознакомиться")]
+    add("docs", "Документы: рассмотреть, согласовать, ознакомиться", "/office",
+        [{"title": f"{o['number'] + ' · ' if o['number'] else ''}{o['subject']}", "sub": o["verb"], "url": f"/office?doc={o['id']}"} for o in docs])
+    rows = db.scalars(asg.visible_query(user).where(_A.status.in_(("review", "blocked"))).order_by(_A.due_on)).all()
+    mine = [a for a in rows if asg.role_of(user, a) & {"author", "gd"}]
+    add("asg_review", "Поручения: принять результат", "/assignments?scope=all&status=review",
+        [{"title": f"{a.number}: {a.title}", "sub": f"сдал {names.get(a.executor_id or a.assignee_id, '')}", "url": f"/assignments?open={a.id}"} for a in mine if a.status == "review"])
+    add("asg_blocked", "Поручения: исполнитель просит помощи", "/assignments?scope=all&status=blocked",
+        [{"title": f"{a.number}: {a.title}", "sub": f"заблокировано · {names.get(a.executor_id or a.assignee_id, '')}", "url": f"/assignments?open={a.id}"} for a in mine if a.status == "blocked"])
+    add("questions", "Вопросы в обсуждениях сделок", "/deals",
+        [{"title": f"{q['deal_number']}: {q['body'][:90]}", "sub": q["section_title"], "url": f"/deals/{q['deal_id']}?tab=feed"} for q in questions])
+    return groups
 
 
 # D-248: рабочее место собирается 2–4 с (пульт ЗГД — дольше): готовый ответ хранится до 60 с для сотрудника и его ролей.
@@ -762,7 +809,11 @@ def _quick(user: CurrentUser) -> list[dict]:
         q.append({"title": "Финансы", "url": "/finance"})
     if user.has(Role.LAWYER, Role.GD, Role.FD):
         q.append({"title": "Доверенность", "url": "/legal?tab=poa"})
-    if not all(r in (Role.ENGINEER, Role.PAYROLL) for r in user.roles):   # D-181, D-205: договоров инженер и бухгалтер по зарплате не видят
+    if user.has(Role.CLERK):   # D-296: делопроизводитель — журналы Канцелярии
+        q += [{"title": "Входящие", "url": "/office?t=in"}, {"title": "Исходящие", "url": "/office?t=out"}, {"title": "На контроле", "url": "/office?t=control"}]
+    if user.has(Role.WARRANTY):
+        q += [{"title": "Парк техники", "url": "/fleet"}, {"title": "Сервис", "url": "/service"}]
+    if not all(r in (Role.ENGINEER, Role.PAYROLL, Role.CLERK, Role.WARRANTY) for r in user.roles):   # D-181, D-205: договоров инженер и бухгалтер по зарплате не видят; D-296: и делопроизводителю/гарантии не нужно
         q.append({"title": "Договор", "url": "/legal?tab=contracts&new=1"})
     q.append({"title": "Мои задачи", "url": "/tasks"})
     return q[:5] + q[-2:] if len(q) > 7 else q
@@ -807,6 +858,61 @@ def save_role_blocks(body: RoleBlocksIn, db: Session = Depends(get_db), user: Cu
     db.commit()
     drop_cache()   # D-248: раскладка изменилась — без кэша
     return cur
+
+
+CONV_STAGES = [("request", "Запрос"), ("calc", "Расчёт готов"), ("kp", "КП отправлено"), ("won", "Выиграна")]
+_CONV_RANK = {DealStatus.DRAFT: 0, DealStatus.LOGISTICS_CALC: 0, DealStatus.SERVICE_CALC: 0, DealStatus.CALC_READY: 1, DealStatus.REWORK: 1,
+              DealStatus.CD_APPROVAL: 1, DealStatus.FD_VISA: 1, DealStatus.GD_VISA: 1, DealStatus.APPROVED: 1, DealStatus.KP_SENT: 2,
+              DealStatus.WON: 3, DealStatus.CONTRACT: 3, DealStatus.EXECUTION: 3, DealStatus.CLOSED: 3}
+
+
+@router.get("/executive/analytics")
+def executive_analytics(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """D-296: вкладка «Аналитика» пульта — конверсия по этапам (сделки ГШО за 12 месяцев) и нагрузка сервиса.
+    Этап «достигнут», если сделка в нём была по журналу смен статуса или находится в нём/дальше сейчас.
+    Проигранные и отменённые учитываются на том этапе, до которого дошли. Только чтение существующих данных."""
+    from ..models import AuditLog, ServiceRequest, WorkOrder
+    from ..services import work_orders as wo
+    if not user.has(Role.GD):
+        raise HTTPException(403, "Аналитика пульта — рабочее место ЗГД")
+    today = msk_date(datetime.now(timezone.utc))
+    since = today - timedelta(days=365)
+    deals = db.scalars(select(Deal).where(Deal.deleted_at.is_(None), Deal.requested_at >= since)).all()
+    ids = [d.id for d in deals]
+    reached: dict[str, int] = {d.id: _CONV_RANK.get(d.status, 0) for d in deals}
+    if ids:
+        for did, after in db.execute(select(AuditLog.deal_id, AuditLog.after).where(AuditLog.entity == "deal", AuditLog.action == "status",
+                                                                                     AuditLog.deal_id.in_(ids))).all():
+            st = (after or {}).get("status") if isinstance(after, dict) else None
+            try:
+                reached[did] = max(reached[did], _CONV_RANK.get(DealStatus(st), 0))
+            except (ValueError, KeyError):
+                continue
+    counts = [sum(1 for r in reached.values() if r >= i) for i in range(len(CONV_STAGES))]
+    conv = []
+    for i, (code, title) in enumerate(CONV_STAGES):
+        prev = counts[i - 1] if i else None
+        conv.append({"code": code, "title": title, "count": counts[i],
+                     "pct": (round(100 * counts[i] / prev) if prev else None) if i else None})
+    lost = sum(1 for d in deals if d.status in (DealStatus.LOST, DealStatus.CANCELLED))
+    # нагрузка сервиса: открытые наряды по инженерам, просрочка плана, обращения без наряда
+    now = datetime.now(timezone.utc)
+    open_wo = db.scalars(select(WorkOrder).where(WorkOrder.status.notin_(tuple(wo.FINAL)))).all()
+    names = {u.id: u.display_name for u in db.scalars(select(User)).all()}
+    by: dict[str, dict] = {}
+    for w in open_wo:
+        k = w.engineer_id or ""
+        r = by.setdefault(k, {"engineer": names.get(k, "") if k else "не назначен", "open": 0, "in_progress": 0, "overdue": 0})
+        r["open"] += 1
+        r["in_progress"] += 1 if w.status == "in_progress" else 0
+        r["overdue"] += 1 if w.planned_end and w.planned_end < now else 0
+    req_new = db.scalar(select(func.count(ServiceRequest.id)).where(ServiceRequest.status == "new")) or 0
+    req_down = db.scalar(select(func.count(ServiceRequest.id)).where(ServiceRequest.status.in_(("new", "accepted")), ServiceRequest.machine_down.is_(True))) or 0
+    return {"period": f"{since:%d.%m.%Y} — {today:%d.%m.%Y}", "conversion": conv, "deals": len(deals), "lost": lost,
+            "conversion_method": "Сделки ГШО с датой запроса за последние 12 месяцев. Этап достигнут, если сделка в нём была по журналу смен статуса "
+                                 "или находится в нём или дальше сейчас; % — доля от предыдущего этапа. Запчасти не входят.",
+            "service": {"rows": sorted(by.values(), key=lambda r: (-r["open"], r["engineer"])), "open": len(open_wo),
+                        "overdue": sum(r["overdue"] for r in by.values()), "requests_new": req_new, "machine_down": req_down, "url": "/service"}}
 
 
 @router.get("/executive/direction/{key}")

@@ -23,7 +23,7 @@ type Esc = { key: string; group: string; priority: Prio; title: string; reason: 
   object_type: string; object_number: string; next_action: string; url: string; due: string | null; days: number; source: string; react_by: string | null;
   assignment: { number: string; status: string; url: string } | null };
 type Head = { id: string; name: string; position: string; deputy: { id: string; name: string; temporary: boolean; to: string | null } | null } | null;
-type Dir = { key: string; title: string; head: Head; people: string[]; staff_count: number; tone: string; results: string[]; deviations: string[]; url: string; card_url: string };
+type Dir = { key: string; title: string; head: Head; people: string[]; staff_count: number; tone: string; results: string[]; deviations: string[]; url: string; card_url: string; objects?: unknown[] };
 type AsgItem = { id: string; number: string; title: string; assignee: string; executor: string; due_on: string; overdue: boolean; status: string; status_title: string; priority: string; priority_title: string };
 type Asg = { open: number; overdue: number; today: number; review: number; items: AsgItem[]; url: string; create_url: string; source: string; office: { open: number; overdue: number; url: string } };
 type Drill = { title: string; footer?: string; rows: { title: string; url: string; value: string | null; note: string }[] } | null;
@@ -31,7 +31,10 @@ type Deadline = { on: string; title: string; sub: string; type: string; who: str
 type SigHist = { key: string; priority: Prio; title: string; object_type: string; object_number: string; direction: string; url: string; first_seen: string; resolved_at: string;
   hours: number; times: number; assignment: { id: string; number: string; status: string } | null };
 type Exec = { meta: { generated_at: string; today: string; period: string; timezone: string; quality_titles: Record<Quality, string> }; kpis: Kpi[]; escalations: Esc[];
-  directions: Dir[]; assignments: Asg; drill: Record<string, Drill>; can_assign: boolean; deadlines: Deadline[] };
+  directions: Dir[]; assignments: Asg; drill: Record<string, Drill>; can_assign: boolean; deadlines: Deadline[]; decisions?: Decision[] };
+type Decision = { key: string; title: string; count: number; url: string; items: { title: string; sub: string; url: string }[] };
+type Analytics = { period: string; deals: number; lost: number; conversion_method: string; conversion: { code: string; title: string; count: number; pct: number | null }[];
+  service: { open: number; overdue: number; requests_new: number; machine_down: number; url: string; rows: { engineer: string; open: number; in_progress: number; overdue: number }[] } };
 type Approval = { kind: string; title: string; sub: string; url: string; waiting_since: string | null; tone: string };
 type Ev = { on: string; title: string; sub: string; tone: string; url: string };
 type Data = {
@@ -65,10 +68,12 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
   const [asg, setAsg] = useState<AsgPrefill | null>(null);
   const [dirs, setDirs] = useState(false);
   const [hist, setHist] = useState<SigHist[] | null>(null);
+  const [an, setAn] = useState<Analytics | null | false>(null);
   const [opened, setOpened] = useState<Record<string, boolean>>({});
   const load = (fresh = false) => api.get<Data>(workplaceUrl("/api/workplace/executive", fresh)).then(setD).catch((e: Error) => setErr(String(e?.message || e)));
   useEffect(() => { load(); }, [me.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (tab === "analytics" && funnel === null) api.get<{ funnel?: { code: string; title: string; count: number }[] }>("/api/workplace").then((r) => setFunnel(r.funnel || [])).catch(() => setFunnel([])); }, [tab, funnel]);
+  useEffect(() => { if (tab === "analytics" && an === null) api.get<Analytics>("/api/workplace/executive/analytics").then(setAn).catch(() => setAn(false)); }, [tab, an]);
   useEffect(() => { if (tab === "ops" && hist === null) api.get<{ items: SigHist[] }>("/api/management/signals/history").then((r) => setHist(r.items)).catch(() => setHist([])); }, [tab, hist]);
   const esc = useMemo(() => (d?.executive.escalations || []).filter((e) => !prio || e.priority === prio), [d, prio]);
   if (err) return <div className="wp-exec"><div className="card"><b>Пульт не загрузился.</b> <span className="muted">{err}</span> <button className="btn ghost" onClick={onClassic}>Обычный вид</button></div></div>;
@@ -259,6 +264,47 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
         <ul className="wp-exec-mini">{a.items.slice(0, 3).map((i) => (
           <li key={i.id}><Link to={`/assignments?open=${i.id}`}>{i.title}</Link><span className={i.overdue ? "bad" : "muted"}>{i.number} · {i.executor || i.assignee} · до {ddmm(i.due_on)}</span></li>))}</ul>
       </div>);
+    const decs = (x.decisions || []).filter((g) => g.count > 0);
+    const decTotal = decs.reduce((n, g) => n + g.count, 0);
+    const decisionsCard = (
+      <div className="card wpx-mydec">
+        <div className="wp-exec-h"><h2>Мои решения {decTotal > 0 && <span className="wp-exec-count">{decTotal}</span>}</h2></div>
+        {!decs.length ? <p className="muted">Вашего решения ничего не ждёт.</p> :
+          <ul className="wpx-mydec-list">{decs.map((g) => (
+            <li key={g.key}><Link to={g.url}><b>{g.count}</b><span>{g.title}</span></Link>
+              {g.items[0] && <Link className="muted wpx-mydec-first" to={g.items[0].url}>{g.items[0].title}{g.items[0].sub ? ` · ${g.items[0].sub}` : ""}</Link>}</li>))}</ul>}
+      </div>);
+    const dirStrip = x.directions.length ? (
+      <section className="wpx-dirstrip" aria-label="Контроль направлений">
+        <h2>Контроль направлений</h2>
+        <div className="wpx-dirstrip-row">{x.directions.map((r) => (
+          <Link key={r.key} to={r.card_url} className={`wpx-dirchip ${r.tone || "ok"}`} title={[...r.results, ...r.deviations].join(" · ") || "отклонений нет"}>
+            <i aria-hidden="true" /><b>{r.title}</b><small>{r.tone === "ok" || !r.tone ? "в норме" : r.objects?.length ? `отклонений: ${r.objects.length}` : "есть отклонения"}</small></Link>))}</div>
+      </section>) : null;
+    const cmax = Math.max(1, ...(an ? an.conversion.map((c) => c.count) : [1]));
+    const convCard = (
+      <div className="card wpx-conv">
+        <div className="wp-exec-h"><h2>Конверсия по этапам</h2><span className="muted">{an ? `ГШО · ${an.period}` : "12 месяцев"}</span></div>
+        {an === null ? <Loading p /> : an === false ? <p className="muted">Не удалось загрузить.</p> : !an.deals ? <p className="muted">Сделок за 12 месяцев нет.</p> : <>
+          <ul className="wpx-fbars">{an.conversion.map((c) => (
+            <li key={c.code}><span>{c.title}</span><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect className="track" x="0" y="0" width="100" height="10" rx="2" /><rect className={c.code === "won" ? "ok" : "bar"} x="0" y="0" width={Math.max(2, 100 * c.count / cmax)} height="10" rx="2" /></svg>
+              <em>{c.count}{c.pct !== null ? <small> · {c.pct} %</small> : null}</em></li>))}</ul>
+          <p className="muted wp-exec-note">{an.conversion_method}{an.lost ? ` Проиграно или отменено: ${an.lost}.` : ""}</p></>}
+      </div>);
+    const svcCard = (
+      <div className="card wpx-svc">
+        <div className="wp-exec-h"><h2>Нагрузка сервиса</h2>{an && <Link to={an.service.url}>сервис →</Link>}</div>
+        {an === null ? <Loading p /> : an === false ? <p className="muted">Не удалось загрузить.</p> : <>
+          <div className="wpx-asg-nums">
+            <Link to="/service" className={an.service.open ? "info" : ""}><b>{an.service.open}</b><small>нарядов открыто</small></Link>
+            <Link to="/service" className={an.service.overdue ? "bad" : ""}><b>{an.service.overdue}</b><small>план просрочен</small></Link>
+            <Link to="/service" className={an.service.requests_new ? "warn" : ""}><b>{an.service.requests_new}</b><small>новых обращений</small></Link>
+            <Link to="/service" className={an.service.machine_down ? "bad" : ""}><b>{an.service.machine_down}</b><small>машина стоит</small></Link>
+          </div>
+          {an.service.rows.length ? <ul className="wp-exec-mini">{an.service.rows.map((r) => (
+            <li key={r.engineer}><span>{r.engineer}</span><span className={r.overdue ? "bad" : "muted"}>{r.open} откр. · в работе {r.in_progress}{r.overdue ? ` · просрочено ${r.overdue}` : ""}</span></li>))}</ul>
+            : <p className="muted">Открытых нарядов нет.</p>}</>}
+      </div>);
     const queue = (
       <section className="card wpx-queue wp-exec-queue">
         <div className="wp-exec-h"><h2>Требует моего вмешательства {x.escalations.length > 0 && <span className="wp-exec-count">{x.escalations.length}</span>}</h2>
@@ -326,6 +372,7 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
       <div className="wp-exec wpx">
         {header}{tabs}{kpiTiles}
         <section className="wpx-grid2">{funnelCard}{moneyChart}</section>
+        <section className="wpx-grid2">{convCard}{svcCard}</section>
         <section className="card">
           <div className="wp-exec-h"><h2>Направления</h2>{x.can_assign && <button className="btn ghost" onClick={() => setDirs(true)}>Руководители</button>}</div>
           <ul className="wpx-dirs">{x.directions.map((r) => (
@@ -338,9 +385,9 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
       </div>);
     return (
       <div className="wp-exec wpx">
-        {header}{tailsRow}{tabs}{band}{kpiTiles}
-        <section className="wpx-grid2 main">{queue}<div className="wpx-col">{asgCard}
-          <button type="button" className="card wpx-to-an" onClick={() => setTab("analytics")}><Ico name="summary" size={22} /><span><b>Воронка, деньги, направления</b><small>вкладка «Аналитика»</small></span><span aria-hidden="true">→</span></button></div></section>
+        {header}{tailsRow}{tabs}{band}{kpiTiles}{dirStrip}
+        <section className="wpx-grid2 main">{queue}<div className="wpx-col">{decisionsCard}{asgCard}
+          <button type="button" className="card wpx-to-an" onClick={() => setTab("analytics")}><Ico name="summary" size={22} /><span><b>Воронка, конверсия, деньги, сервис</b><small>вкладка «Аналитика»</small></span><span aria-hidden="true">→</span></button></div></section>
         <RecentActivity live />
         {modals}
       </div>);
