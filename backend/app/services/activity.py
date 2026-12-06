@@ -95,3 +95,118 @@ def build(db: Session, user: CurrentUser, can_see: Callable[[CurrentUser, Deal],
         i["author"] = names.get(uid, "") if uid else "система"
     more = len(items) >= limit
     return {"items": items, "next_before": items[-1]["at"] if more and items else None}
+
+
+# ------------------------------------------------------------------ D-297: лента для ролей без реестра сделок
+# Инженер — события своих нарядов; гарантия — гарантийные дела, наряды, обращения, парк; делопроизводитель — история
+# документов Канцелярии; бухгалтер по зарплате — кадровые события без сумм и просмотров; бухгалтер — загрузки выписок.
+# Только чтение; суммы, оплата труда и личные данные не выводятся.
+OFFICE_ACTIONS = {"created": "создан", "registered": "зарегистрирован", "assigned": "назначен исполнитель", "take": "взят в работу",
+                  "to_review": "передан на рассмотрение", "resolution": "резолюция", "approval_started": "отправлен на согласование",
+                  "approval_approved": "согласован участником", "approved": "согласован", "numbered": "присвоен номер", "signed": "подписан",
+                  "sent": "отправлен", "in_force": "вступил в силу", "acks_assigned": "назначено ознакомление", "acked": "ознакомлен",
+                  "file_added": "добавлен файл", "edited": "изменён", "closed": "закрыт"}
+HR_ACTIONS = {("hr_employee", "create"): "Создана карточка сотрудника", ("hr_employee", "update"): "Изменена карточка сотрудника",
+              ("hr_employee", "document_upload"): "Добавлен кадровый документ", ("hr_employment", "hire"): "Приём на работу",
+              ("hr_employment", "dismiss"): "Увольнение", ("hr_employment", "transfer"): "Перевод",
+              ("hr_department", "create"): "Создано подразделение", ("hr_position", "create"): "Создана должность",
+              ("hr_staff_slot", "create"): "Добавлена штатная единица"}
+WARRANTY_ENT = {("warranty_case", None): "Гарантийное дело", ("service_request", None): "Обращение", ("client_machine", None): "Парк"}
+ROLE_FEED = {"engineer": "по вашим нарядам", "warranty": "по гарантии, сервису и парку", "clerk": "по документам Канцелярии",
+             "payroll": "по кадровым событиям", "accountant": "по загрузкам выписок"}
+
+
+def feed_role(user: CurrentUser) -> Optional[str]:
+    codes = {r.value for r in user.roles}
+    if not codes or not codes <= set(ROLE_FEED):
+        return None
+    for k in ROLE_FEED:
+        if k in codes:
+            return k
+    return None
+
+
+def _names(db: Session, ids: set) -> dict[str, str]:
+    ids = {i for i in ids if i}
+    return {u.id: u.display_name for u in db.scalars(select(User).where(User.id.in_(ids))).all()} if ids else {}
+
+
+def build_role(db: Session, user: CurrentUser, role: str, limit: int = 15, before: Optional[datetime] = None) -> dict:
+    from ..models import Client, OfficeDoc, WarrantyCase, WorkOrder, WorkOrderEvent
+    from . import work_orders as wo
+    limit = max(1, min(int(limit or 15), MAX_LIMIT))
+    rows: list[dict] = []
+    if role == "engineer":
+        q = (select(WorkOrderEvent, WorkOrder).join(WorkOrder, WorkOrder.id == WorkOrderEvent.work_order_id)
+             .where(WorkOrder.engineer_id == user.id, WorkOrderEvent.result.in_(("applied", "merged"))))
+        if before is not None:
+            q = q.where(WorkOrderEvent.received_at < before)
+        res = db.execute(q.order_by(WorkOrderEvent.received_at.desc()).limit(limit)).all()
+        cl = {c.id: c.name for c in db.scalars(select(Client).where(Client.id.in_({w.client_id for _, w in res}))).all()} if res else {}
+        rows = [{"id": e.id, "at": e.received_at, "user_id": e.actor_id, "kind": f"work_order.{e.kind}",
+                 "title": f"Наряд: {wo.KIND_TITLES.get(e.kind, e.kind).lower()}", "deal_number": w.number, "client": cl.get(w.client_id, ""),
+                 "url": f"/service?o={w.id}"} for e, w in res]
+    elif role == "clerk":
+        q = select(OfficeDoc)
+        if not user.can("hr_payroll", 2):   # D-209: приказы с оплатой труда — только у кого доступ к оплате труда
+            q = q.where(OfficeDoc.pay_restricted.is_(False))
+        docs = db.scalars(q.order_by(OfficeDoc.updated_at.desc()).limit(limit * 4)).all()
+        for d in docs:
+            for i, h in enumerate(d.history or []):
+                try:
+                    at = datetime.fromisoformat(h["at"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if before is not None and at >= before:
+                    continue
+                rows.append({"id": f"{d.id}:{i}", "at": at, "user_id": h.get("by"), "kind": f"office.{h.get('action')}",
+                             "title": f"Документ: {OFFICE_ACTIONS.get(h.get('action', ''), h.get('action', ''))}",
+                             "deal_number": d.number or "без номера", "client": (d.subject or "")[:80], "url": f"/office?doc={d.id}"})
+        rows = sorted(rows, key=lambda r: r["at"], reverse=True)[:limit]
+    else:
+        if role == "payroll":
+            pairs = list(HR_ACTIONS)
+        elif role == "accountant":
+            pairs = [("finance_import", "preview"), ("finance_import", "confirm")]
+        else:   # warranty
+            pairs = [("warranty_case", a) for a in ("create", "stage", "update", "cost_add", "claim")] + \
+                    [("service_request", a) for a in ("create", "accept", "reject")] + [("client_machine", a) for a in ("create", "update")] + \
+                    [("work_order", a) for a in ("create", "assign", "close", "billing", "diagnosis")]
+        q = select(AuditLog).where(AuditLog.deal_id.is_(None), tuple_(AuditLog.entity, AuditLog.action).in_(pairs))
+        if role == "accountant":
+            q = q.where(AuditLog.user_id == user.id)   # свои загрузки
+        if before is not None:
+            q = q.where(AuditLog.at < before)
+        res = db.scalars(q.order_by(AuditLog.at.desc(), AuditLog.id.desc()).limit(limit)).all()
+        cases = {c.id: c for c in db.scalars(select(WarrantyCase).where(WarrantyCase.id.in_({r.entity_id for r in res if r.entity == "warranty_case"}))).all()} if role == "warranty" else {}
+        emps = {}
+        if role == "payroll":
+            from ..models import HrEmployee
+            emps = {e.id: f"{e.last_name} {e.first_name}".strip() for e in db.scalars(select(HrEmployee).where(HrEmployee.id.in_({r.entity_id for r in res if r.entity == "hr_employee"}))).all()}
+        wos = {w.id: w for w in db.scalars(select(WorkOrder).where(WorkOrder.id.in_({r.entity_id for r in res if r.entity == "work_order"}))).all()} if role == "warranty" else {}
+        for r in res:
+            if role == "payroll":
+                title, obj, url = HR_ACTIONS[(r.entity, r.action)], emps.get(r.entity_id, ""), "/hr" + (f"?e={r.entity_id}" if r.entity == "hr_employee" else "")
+            elif role == "accountant":
+                title, obj, url = ("Выписка загружена, проверка" if r.action == "preview" else "Выписка проведена"), "", "/finance?tab=liquidity"
+            elif r.entity == "warranty_case":
+                c = cases.get(r.entity_id)
+                title, obj = "Гарантийное дело: " + {"create": "открыто", "stage": "новый этап", "cost_add": "добавлены затраты", "claim": "претензия заводу"}.get(r.action, "изменено"), (c.number if c else "")
+                url = f"/fleet/{c.machine_id}/cases/{c.id}" if c else "/fleet"
+            elif r.entity == "work_order":
+                w = wos.get(r.entity_id)
+                title, obj, url = f"Наряд: {wo.KIND_TITLES.get(r.action, r.action).lower()}", (w.number if w else ""), (f"/service?o={w.id}" if w else "/service")
+            elif r.entity == "service_request":
+                title, obj, url = "Обращение: " + {"create": "зарегистрировано", "accept": "принято", "reject": "отклонено"}.get(r.action, r.action), "", "/service?tab=requests"
+            else:
+                title, obj, url = "Парк: " + ("добавлена машина" if r.action == "create" else "изменена машина"), "", f"/fleet/{r.entity_id}"
+            rows.append({"id": r.id, "at": r.at, "user_id": r.user_id, "kind": f"{r.entity}.{r.action}", "title": title,
+                         "deal_number": obj, "client": "", "url": url})
+    names = _names(db, {r["user_id"] for r in rows})
+    items = []
+    for r in rows:
+        uid = r.pop("user_id")
+        at = r["at"]
+        items.append({**r, "at": at.isoformat() if at else None, "deal_id": "", "author": names.get(uid, "") if uid else "система"})
+    more = len(items) >= limit
+    return {"items": items, "next_before": items[-1]["at"] if more and items else None, "scope": ROLE_FEED[role]}

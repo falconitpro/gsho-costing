@@ -960,4 +960,7 @@ def executive_direction(key: str, db: Session = Depends(get_db), user: CurrentUs
 def workplace_activity(limit: int = 15, before: Optional[datetime] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """D-175: последняя активность по видимым сотруднику сделкам — только чтение (services/activity.py)."""
     from ..services import activity
-    return activity.build(db, user, can_see_deal, limit=limit, before=before)
+    role = activity.feed_role(user)   # D-297: у ролей без реестра сделок — своя лента
+    if role:
+        return activity.build_role(db, user, role, limit=limit, before=before)
+    return {**activity.build(db, user, can_see_deal, limit=limit, before=before), "scope": "по сделкам, которые вы видите"}
