@@ -4,6 +4,7 @@ import { api } from "../api";
 import type { Me } from "../types";
 import AssignmentDialog, { type AsgPrefill } from "../components/workplace/AssignmentDialog";
 import { Loading, Empty } from "../components/States";
+import TasksTabs from "../components/TasksTabs";
 
 // Поручения ЗГД (D-154, ТЗ «Рабочее место ЗГД» v2 §5): реестр «На контроле», «Мне», «Моему подразделению»; карточка с историей.
 // Полный цикл: новое → принято → в работе → заблокировано / на проверке → на доработке → выполнено; отменено.
@@ -128,7 +129,8 @@ export default function AssignmentsPage({ me }: { me: Me }) {
   const scopes: [string, string][] = [["mine", "Мне"], ["control", "На контроле"], ["team", "Моему подразделению"], ...(isGd ? [["all", "Все"] as [string, string]] : [])];
   return (
     <div className="asg-page">
-      <header className="asg-top"><h1>Поручения</h1>{isGd && <button className="btn add" onClick={() => set("new", "1")}>Создать поручение</button>}</header>
+      <header className="asg-top"><h1>Задачи</h1>{isGd && <button className="btn add" onClick={() => set("new", "1")}>Создать поручение</button>}</header>
+      <TasksTabs cur="asg" />
       <div className="asg-filters">
         <nav className="wp-exec-tabs" aria-label="Чьи поручения">{scopes.map(([k, t]) => <button key={k} className={scope === k ? "cur" : ""} aria-pressed={scope === k} onClick={() => pickScope(k)}>{t}</button>)}</nav>
         <select value={status} onChange={(e) => pickStatus(e.target.value)} aria-label="Статус">
