@@ -61,7 +61,7 @@ export default function SideNav({ me, collapsed, onCollapse, onNavigate, onHide 
   const [moreOpen, setMoreOpen] = useState(() => { try { return localStorage.getItem("gsho.navMore") === "1"; } catch { return false; } });
   const toggleMore = () => { const v = !moreOpen; setMoreOpen(v); try { localStorage.setItem("gsho.navMore", v ? "1" : "0"); } catch { /* — */ } };
   const link = (i: NavItem) => (
-    <NavLink key={i.key} to={i.to} end={i.end} title={collapsed ? i.label : undefined}>
+    <NavLink key={i.key} to={i.to} end={i.end} title={collapsed ? i.label : undefined} className={({ isActive: a }) => (a || isActive(i, loc.pathname) ? "active" : "")}>
       <Icon k={i.key} />
       <span className="app-nav-label">{i.label}</span>
       {count[i.key] ? <span className="app-count" aria-label={`${count[i.key]} открыто`}>{count[i.key] > 99 ? "99+" : count[i.key]}</span> : null}
@@ -74,7 +74,7 @@ export default function SideNav({ me, collapsed, onCollapse, onNavigate, onHide 
       api.bg<unknown[]>("/api/tasks/my").then((r) => (Array.isArray(r) ? r.length : 0)).catch(() => 0),
       api.bg<{ items: unknown[] }>("/api/management/assignments?scope=mine&status=open").then((r) => r.items.length).catch(() => 0),
       api.bg<{ open: number }>("/api/work-tasks/count").then((r) => r.open || 0).catch(() => 0),   // D-298: и задачи раздела «Задачи»
-    ]).then(([t, a, w]) => { if (alive) setCount({ tasks: t + w, assignments: a }); });
+    ]).then(([t, a, w]) => { if (alive) setCount({ tasks: t + w + a }); });   // D-300: поручения мне — в общем счётчике «Задач»
     return () => { alive = false; };
   }, [loc.pathname]);
   return (
@@ -90,7 +90,7 @@ export default function SideNav({ me, collapsed, onCollapse, onNavigate, onHide 
       </nav>
       <div className="app-side-foot">
         <button type="button" className="app-side-btn app-collapse" onClick={() => onCollapse(!collapsed)} aria-pressed={collapsed} title={collapsed ? "Закрепить панель открытой (сейчас раскрывается при наведении)" : "Свернуть панель: раскрывается при наведении мыши"}>
-          <Icon k={collapsed ? "expand" : "collapse"} /><span className="app-nav-label">{collapsed ? "Закрепить панель открытой" : "Свернуть панель"}</span></button>
+          <Icon k={collapsed ? "expand" : "collapse"} /><span className="app-nav-label">{collapsed ? "Закрепить панель" : "Свернуть панель"}</span></button>
         {onHide && <button type="button" className="app-side-btn app-hide" onClick={onHide} title="Скрыть панель целиком — страница во всю ширину. Вернуть: ☰ в шапке">
           <Icon k="hide" /><span className="app-nav-label">Скрыть панель</span></button>}
       </div>

@@ -8,6 +8,7 @@ import { askConfirm, askPrompt } from "../components/Dialogs";
 import { MeContext } from "../App";
 import { Empty } from "../components/States";
 import { useQueryParam } from "../components/Levels";
+import TasksTabs from "../components/TasksTabs";
 import WorkTasks from "../components/WorkTasks";
 
 const PAGE = 50;   // D-248: длинные списки — порциями, «Показать ещё»
@@ -128,16 +129,6 @@ function DealTasks() {
         </div>)}
     </>
   );
-}
-
-// D-298: «Задачи» — перенесённый задачник (свои, коллегам, руководителю) и задачи по сделкам — вкладками одного раздела.
-function TasksTabs({ cur }: { cur: "work" | "deals" }) {
-  const [, setS] = useQueryParam("s");
-  return (
-    <nav className="tabs wt-tabs" aria-label="Задачи">
-      <button className={cur === "work" ? "active" : ""} onClick={() => setS(null, { drop: ["t"] })}>Задачи и поручения</button>
-      <button className={cur === "deals" ? "active" : ""} onClick={() => setS("deals", { drop: ["t"] })}>По сделкам</button>
-    </nav>);
 }
 
 export default function TasksPage() {
