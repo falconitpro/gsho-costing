@@ -1,15 +1,20 @@
 # D-151: полный набор версий (pip freeze окружения, где проходят тесты) — устанавливается вместе с requirements.txt через -c.
 # 04.12.2026: закреплены и зависимости зависимостей, которых не было в списке (opentelemetry-api 1.46.0 сломал журналирование FastAPI).
+aiosmtpd==1.4.6
 alembic==1.20.1
 annotated-doc==0.0.6
 annotated-types==0.8.0
 anyio==4.16.0
+atpublic==9.0.0
+attrs==26.1.0
 boto3==1.44.0
 botocore==1.44.0
 certifi==2026.10.23
 cffi==2.1.1
 click==8.5.1
 cryptography==50.0.2
+dkimpy==1.1.8
+dnspython==2.9.2
 et_xmlfile==2.0.0
 fastapi==0.162.4
 flatbuffers==25.12.19
@@ -33,16 +38,17 @@ pillow==13.0.0
 pluggy==1.7.0
 protobuf==7.36.2
 psutil==7.2.2
-psycopg==3.3.8
 psycopg-binary==3.3.8
+psycopg==3.3.8
 pycparser==3.12
 pydantic==2.14.3
 pydantic_core==2.50.4
 Pygments==2.21.0
 PyJWT==2.15.1
-pymupdf==2.1
 pymupdf-layout==2.1
 pymupdf4llm==2.1
+pymupdf==2.1
+pyspf==2.0.14
 pytest==9.2.0
 python-dateutil==2.9.0.post0
 python-docx==1.2.0

@@ -35,6 +35,10 @@ SERVICES=(backend worker frontend caddy); PROFILE=()   # worker — фоновы
 if [ -n "$(docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile scanner ps -q clamav 2>/dev/null)" ]; then
   SERVICES+=(clamav); PROFILE=(--profile scanner)
 fi
+# D-299: приёмник писем tasks@dobrov.pro (deploy/production/mx-setup.sh) — так же: только если владелец его уже включил
+if [ -n "$(docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile mx ps -q mx 2>/dev/null)" ]; then
+  SERVICES+=(mx); PROFILE+=(--profile mx)
+fi
 docker compose -f docker-compose.yml -f docker-compose.prod.yml "${PROFILE[@]}" up -d --build "${SERVICES[@]}"
 docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || true   # Caddyfile смонтирован файлом — изменения подхватываются перезагрузкой конфига
 for _ in $(seq 1 30); do docker compose exec -T backend python -c "import urllib.request;urllib.request.urlopen('http://localhost:8000/api/health')" >/dev/null 2>&1 && break; sleep 3; done
