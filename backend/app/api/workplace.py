@@ -888,6 +888,7 @@ def executive_analytics(db: Session = Depends(get_db), user: CurrentUser = Depen
         raise HTTPException(403, "Аналитика пульта — рабочее место ЗГД")
     today = msk_date(datetime.now(timezone.utc))
     since = today - timedelta(days=365)
+    names = {u.id: u.display_name for u in db.scalars(select(User)).all()}
     deals = db.scalars(select(Deal).where(Deal.deleted_at.is_(None), Deal.requested_at >= since)).all()
     ids = [d.id for d in deals]
     reached: dict[str, int] = {d.id: _CONV_RANK.get(d.status, 0) for d in deals}
@@ -909,7 +910,6 @@ def executive_analytics(db: Session = Depends(get_db), user: CurrentUser = Depen
     # нагрузка сервиса: открытые наряды по инженерам, просрочка плана, обращения без наряда
     now = datetime.now(timezone.utc)
     open_wo = db.scalars(select(WorkOrder).where(WorkOrder.status.notin_(tuple(wo.FINAL)))).all()
-    names = {u.id: u.display_name for u in db.scalars(select(User)).all()}
     by: dict[str, dict] = {}
     for w in open_wo:
         k = w.engineer_id or ""
@@ -919,7 +919,45 @@ def executive_analytics(db: Session = Depends(get_db), user: CurrentUser = Depen
         r["overdue"] += 1 if w.planned_end and w.planned_end < now else 0
     req_new = db.scalar(select(func.count(ServiceRequest.id)).where(ServiceRequest.status == "new")) or 0
     req_down = db.scalar(select(func.count(ServiceRequest.id)).where(ServiceRequest.status.in_(("new", "accepted")), ServiceRequest.machine_down.is_(True))) or 0
-    return {"period": f"{since:%d.%m.%Y} — {today:%d.%m.%Y}", "conversion": conv, "deals": len(deals), "lost": lost,
+    # D-301: переносы сроков — поручения (все, ЗГД их видит) и задачи раздела «Задачи», которые видит ЗГД (личные задачи
+    # сотрудников и задачи коллег друг другу сюда не попадают — как и в самом разделе)
+    from ..models import Assignment, AssignmentEvent, WorkTask, WorkTaskComment
+    from ..services import assignments as asg_svc
+    from ..services import work_tasks as wt_svc
+    month = datetime.now(timezone.utc) - timedelta(days=30)
+    resch = dict(db.execute(select(AssignmentEvent.assignment_id, func.count()).where(AssignmentEvent.action == "reschedule")
+                            .group_by(AssignmentEvent.assignment_id)).all())
+    resch_m = dict(db.execute(select(AssignmentEvent.assignment_id, func.count()).where(AssignmentEvent.action == "reschedule", AssignmentEvent.at >= month)
+                              .group_by(AssignmentEvent.assignment_id)).all())
+    hot: list[dict] = []
+    per: dict[str, dict] = {}
+
+    def bump(uid: str, n_month: int, n_total: int) -> None:
+        r = per.setdefault(uid or "", {"person": names.get(uid, "") if uid else "не назначен", "month": 0, "items": 0})
+        r["month"] += n_month
+        r["items"] += 1 if n_total >= 2 else 0
+    for a in db.scalars(select(Assignment).where(Assignment.status.in_(asg_svc.OPEN))).all():
+        n = resch.get(a.id, 0)
+        who = a.executor_id or a.assignee_id
+        if n:
+            bump(who, resch_m.get(a.id, 0), n)
+        if n >= 2:
+            hot.append({"type": "Поручение", "title": f"{a.number}: {a.title}"[:140], "person": names.get(who, ""), "count": n,
+                        "first_due": a.first_due_on.isoformat(), "due": a.due_on.isoformat(), "url": f"/assignments?open={a.id}"})
+    wcm = {}
+    for cid, _at in db.execute(select(WorkTaskComment.task_id, WorkTaskComment.at).where(WorkTaskComment.body.like("Срок перенесён:%"), WorkTaskComment.at >= month)).all():
+        wcm[cid] = wcm.get(cid, 0) + 1
+    for t in db.scalars(wt_svc.visible_query(user.id).where(WorkTask.status.in_(wt_svc.OPEN), WorkTask.postpone_count > 0)).all():
+        who = (t.assignee_ids or [t.author_id])[0]
+        bump(who, wcm.get(t.id, 0), t.postpone_count)
+        if t.postpone_count >= 2:
+            hot.append({"type": "Задача", "title": f"№{t.seq} {t.title}"[:140], "person": names.get(who, ""), "count": t.postpone_count,
+                        "first_due": t.first_due_on.isoformat() if t.first_due_on else None, "due": t.due_on.isoformat() if t.due_on else None,
+                        "url": f"/tasks?t={t.id}"})
+    hot.sort(key=lambda x: -x["count"])
+    postpones = {"hot": hot[:10], "hot_total": len(hot), "people": sorted((r for r in per.values() if r["month"] or r["items"]), key=lambda r: (-r["month"], -r["items"]))[:10],
+                 "note": "Открытые поручения и задачи, которые вы видите; «часто» — 2 и более переносов. Личные задачи сотрудников не входят."}
+    return {"period": f"{since:%d.%m.%Y} — {today:%d.%m.%Y}", "conversion": conv, "deals": len(deals), "lost": lost, "postpones": postpones,
             "conversion_method": "Сделки ГШО с датой запроса за последние 12 месяцев. Этап достигнут, если сделка в нём была по журналу смен статуса "
                                  "или находится в нём или дальше сейчас; % — доля от предыдущего этапа. Запчасти не входят.",
             "service": {"rows": sorted(by.values(), key=lambda r: (-r["open"], r["engineer"])), "open": len(open_wo),

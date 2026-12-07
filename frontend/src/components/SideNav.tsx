@@ -64,17 +64,19 @@ export default function SideNav({ me, collapsed, onCollapse, onNavigate, onHide 
     <NavLink key={i.key} to={i.to} end={i.end} title={collapsed ? i.label : undefined} className={({ isActive: a }) => (a || isActive(i, loc.pathname) ? "active" : "")}>
       <Icon k={i.key} />
       <span className="app-nav-label">{i.label}</span>
-      {count[i.key] ? <span className="app-count" aria-label={`${count[i.key]} открыто`}>{count[i.key] > 99 ? "99+" : count[i.key]}</span> : null}
+      {count[i.key] ? <span className={`app-count${late[i.key] ? "" : " calm"}`} aria-label={`${count[i.key]} открыто${late[i.key] ? `, просрочено ${late[i.key]}` : ""}`}
+        title={late[i.key] ? `Просрочено: ${late[i.key]}` : undefined}>{count[i.key] > 99 ? "99+" : count[i.key]}</span> : null}
     </NavLink>);
   const [count, setCount] = useState<Record<string, number>>({});
+  const [late, setLate] = useState<Record<string, number>>({});   // D-301: красный счётчик — только при просрочке
   useEffect(() => { onNavigate(); }, [loc.pathname, loc.search]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {      // счётчики: открытые «Мои задачи» и поручения «мне» — те же списки, что на страницах
     let alive = true;
     Promise.all([
-      api.bg<unknown[]>("/api/tasks/my").then((r) => (Array.isArray(r) ? r.length : 0)).catch(() => 0),
-      api.bg<{ items: unknown[] }>("/api/management/assignments?scope=mine&status=open").then((r) => r.items.length).catch(() => 0),
-      api.bg<{ open: number }>("/api/work-tasks/count").then((r) => r.open || 0).catch(() => 0),   // D-298: и задачи раздела «Задачи»
-    ]).then(([t, a, w]) => { if (alive) setCount({ tasks: t + w + a }); });   // D-300: поручения мне — в общем счётчике «Задач»
+      api.bg<{ overdue?: boolean }[]>("/api/tasks/my").then((r) => (Array.isArray(r) ? [r.length, r.filter((x) => x.overdue).length] : [0, 0])).catch(() => [0, 0]),
+      api.bg<{ items: { overdue?: boolean }[] }>("/api/management/assignments?scope=mine&status=open").then((r) => [r.items.length, r.items.filter((x) => x.overdue).length]).catch(() => [0, 0]),
+      api.bg<{ open: number; overdue: number }>("/api/work-tasks/count").then((r) => [r.open || 0, r.overdue || 0]).catch(() => [0, 0]),   // D-298: и задачи раздела «Задачи»
+    ]).then(([t, a, w]) => { if (alive) { setCount({ tasks: t[0] + w[0] + a[0] }); setLate({ tasks: t[1] + w[1] + a[1] }); } });   // D-300: поручения мне — в общем счётчике
     return () => { alive = false; };
   }, [loc.pathname]);
   return (
