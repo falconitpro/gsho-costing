@@ -30,6 +30,9 @@ router = APIRouter(prefix="/api", tags=["tasks-files-planfact"])
 
 # ------------------------------------------------------------------ задачи
 
+DECISION_BLOCKS = {"visa", "pricing", "negotiation_review", "catalog_approve"}   # D-303
+
+
 @router.get("/tasks/my")
 def my_tasks(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     rows = db.scalars(select(Task).where(Task.done_at.is_(None)).order_by(Task.due)).all()
@@ -46,7 +49,9 @@ def my_tasks(db: Session = Depends(get_db), user: CurrentUser = Depends(get_curr
                       "client_name": deal.client.name if deal and deal.client else "", "site": deal.site if deal else "",
                       "equipment": "; ".join(f"{int(p.qty or 1)} × {p.designation}" for p in poss[:3]) + (f" … ещё {len(poss) - 3}" if len(poss) > 3 else ""),
                       "hint": TASK_HINTS.get(t.block.split(":")[0], ""), "tab": TASK_TABS.get(t.block.split(":")[0], "main"),
-                      "can_close": t.assignee_id == user.id or user.has(Role.CD, Role.GD)})
+                      "can_close": t.assignee_id == user.id or user.has(Role.CD, Role.GD),
+                      # D-303: согласования и решения закрываются только действием в сделке (виза, цена, решение КД) — галочки нет
+                      "closes_in_deal": t.block.split(":")[0] in DECISION_BLOCKS})
             out.append(d)
     from ..services.finance import questions as fin_questions   # уточнения «Финансов» — task-like элементы (D-141), без финансового контекста
     out.extend(fin_questions.task_items(db, user))

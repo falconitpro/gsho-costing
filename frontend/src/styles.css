@@ -3323,3 +3323,4 @@ a.wt-row-main { text-decoration: none; }
 .wt-conv { display: flex; flex-direction: column; gap: 10px; background: var(--info-bg); border-color: var(--info); }
 .wt-conv h3 { margin: 0; font-size: 15px; }
 .wt-deal-block { margin-top: 16px; }
+.wt-check-gap { flex: none; width: 24px; } @media (pointer: coarse) { .wt-check-gap { width: 30px; } }
