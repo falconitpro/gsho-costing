@@ -136,13 +136,34 @@ def flush() -> None:
         deliver(f)
 
 
+class MxSMTP(SMTP):
+    """D-308: входящему MX авторизация не нужна — AUTH не объявляется в EHLO и не принимается (без LOGIN/PLAIN)."""
+
+    async def push(self, status: str) -> None:
+        if status.startswith("250-AUTH"):
+            return
+        await super().push(status)
+
+    async def smtp_AUTH(self, arg: str) -> None:
+        await super().push("502 5.5.1 AUTH not supported")
+
+
+class MxController(Controller):
+    def factory(self):
+        return MxSMTP(self.handler, **self.SMTP_kwargs)
+
+
+# D-308: механизмы входа убраны и из журнала запуска («Available AUTH mechanisms»)
+SERVER_KWARGS = {"auth_require_tls": True, "auth_exclude_mechanism": ["LOGIN", "PLAIN"]}
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s mx %(levelname)s %(message)s")
     ctx = tls_context()
     port = int(os.environ.get("MX_PORT", "25"))
-    ctl = Controller(Handler(), hostname="0.0.0.0", port=port, server_hostname=HOST, ident="CRM tasks mail receiver",
+    ctl = MxController(Handler(), hostname="0.0.0.0", port=port, server_hostname=HOST, ident="CRM tasks mail receiver",
                      tls_context=ctx, require_starttls=False, data_size_limit=MAX, decode_data=False, enable_SMTPUTF8=True,
-                     server_kwargs={"auth_require_tls": True})
+                     server_kwargs=dict(SERVER_KWARGS))
     ctl.start()
     log.info("listening %s:%d %s", HOST, port, "with STARTTLS" if ctx else "without TLS")
     try:
