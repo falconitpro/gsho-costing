@@ -39,6 +39,13 @@ class CommentIn(BaseModel):
     body: str
 
 
+class ToAssignmentIn(BaseModel):
+    assignee_id: str
+    due_on: date
+    expected_result: str
+    priority: str = "normal"
+
+
 def _detail(db: Session, user, t: WorkTask) -> dict:
     out = svc.as_dict(db, t, user.id, msk_today())
     cm = db.scalars(select(WorkTaskComment).where(WorkTaskComment.task_id == t.id).order_by(WorkTaskComment.at)).all()
@@ -56,7 +63,9 @@ def meta(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_
     people = [{"id": u.id, "name": u.display_name} for u in db.scalars(select(User).where(User.is_active.is_(True)).order_by(User.display_name)).all()]
     projects = [p for (p,) in db.execute(select(WorkTask.project).where(WorkTask.project != "").group_by(WorkTask.project).order_by(func.count().desc())).all()
                 if p][:100]
-    return {"people": people, "projects": projects, "statuses": svc.STATUSES, "priorities": svc.PRIORITIES, "me": user.id}
+    from ..core.roles import Role
+    return {"people": people, "projects": projects, "statuses": svc.STATUSES, "priorities": svc.PRIORITIES, "me": user.id,
+            "can_assign": user.has(Role.GD)}   # D-302: «Сделать поручением» — поручения создаёт ЗГД
 
 
 @router.get("/count")
@@ -68,7 +77,10 @@ def count_mine(db: Session = Depends(get_db), user: CurrentUser = Depends(get_cu
 
 
 @router.get("")
-def list_tasks(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+def list_tasks(deal_id: Optional[str] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """deal_id — задачи по сделке (D-302: блок в карточке сделки), открытые и выполненные; только видимые пользователю."""
+    if deal_id:
+        return {"items": svc.list_for(db, user, msk_today(), deal_id=deal_id), "today": msk_today().isoformat()}
     return {"items": svc.list_for(db, user, msk_today()), "today": msk_today().isoformat()}
 
 
@@ -103,6 +115,32 @@ def patch_task(tid: str, body: dict, db: Session = Depends(get_db), user: Curren
         _notify_done(db, user, t)
     db.commit()
     return _detail(db, user, t)
+
+
+@router.post("/{tid}/to-assignment")
+def to_assignment(tid: str, body: ToAssignmentIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """D-302: «Сделать поручением» — задача превращается в поручение с приёмкой результата (создаёт ЗГД, правила поручений
+    не меняются: ожидаемый результат обязателен, срок не в прошлом). Описание, файлы и ссылка на задачу переходят в поручение,
+    обсуждение остаётся в задаче (ссылка из поручения). Задача закрывается с отметкой «переведена в поручение …»."""
+    from ..models import AssignmentFile
+    from ..services import assignments as asg
+    t = svc.get_visible(db, user.id, tid)
+    if t.assignment_id:
+        raise HTTPException(409, "Задача уже переведена в поручение")
+    if t.status not in svc.OPEN:
+        raise HTTPException(422, "Перевести в поручение можно только открытую задачу")
+    a = asg.create(db, user, title=t.title, body=(t.details or "").strip(), mode="direct", assignee_id=body.assignee_id, due_on=body.due_on,
+                   priority=body.priority, kind="task", source_url=f"/tasks?t={t.id}", source_key=f"work_task:{t.id}",
+                   source_title=f"Задача №{t.seq}", expected_result=body.expected_result)
+    for f in db.scalars(select(WorkTaskFile).where(WorkTaskFile.task_id == t.id, WorkTaskFile.removed_at.is_(None))).all():
+        db.add(AssignmentFile(assignment_id=a.id, file_name=f.file_name, storage_path=f.storage_path, sha256=f.sha256, size=f.size,
+                              scan_status=f.scan_status, uploaded_by=f.uploaded_by or user.id))
+    t.assignment_id, t.status = a.id, "cancelled"
+    svc.comment(db, t, user.id, f"Переведена в поручение {a.number} — дальше работа и приёмка результата там")
+    audit(db, user.id, t.deal_id, "work_task", t.id, "to_assignment", None, {"assignment": a.number})
+    audit(db, user.id, None, "assignment", a.id, "create", None, {"number": a.number, "assignee_id": a.assignee_id, "mode": a.mode, "from_task": t.seq})
+    db.commit()
+    return {"assignment_id": a.id, "number": a.number, "url": f"/assignments?open={a.id}"}
 
 
 @router.delete("/{tid}")

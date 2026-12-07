@@ -7,6 +7,7 @@ import { toneOf } from "../colors";
 import ChecksPanel from "../components/ChecksPanel";
 import { NowLine, POST_WIN_STATUSES, SaleSummary, StageStrip, dealPhase } from "../components/DealHeader";
 import { DealFeed, SectionFeed } from "../components/DealFeed";
+import { DealWorkTasks } from "../components/WorkTasks";
 
 // D-127: вкладка сделки → раздел обсуждения (внизу вкладки — свёрнутое обсуждение раздела)
 const FEED_SECTION: Partial<Record<string, string>> = { main: "sale", positions: "sale", offers: "sale", logistics: "logistics", service: "service",
@@ -266,7 +267,7 @@ export default function DealCard({ me }: { me: Me }) {
               ...(deal.client_id ? [{ title: `Клиент ${deal.client_name}`, url: `/legal?tab=counterparties&type=clients&client=${deal.client_id}`, sep: isOwner || has("cd", "gd") }] : []),
               ...(can(me, "finance_section") ? [{ title: "Финансы по сделке", url: `/finance?tab=calendar&deal_id=${deal.id}` }] : []),
               ...(can(me, "legal_docs") ? [POST_WIN_STATUSES.includes(deal.status) ? { title: "Договоры и юридические документы", url: `/deals/${deal.id}?tab=legal` } : { title: "Документы клиента и юридические", url: `/deals/${deal.id}?tab=documents` }] : []),
-              { title: "Реестр договоров", url: "/legal?tab=contracts" }, { title: "Мои задачи", url: "/tasks" }]} />
+              { title: "Реестр договоров", url: "/legal?tab=contracts" }, { title: "Задачи", url: "/tasks" }]} />
           </div>
         </div>
       </div>
@@ -316,6 +317,7 @@ export default function DealCard({ me }: { me: Me }) {
           <EntryGrid entries={saleTabs.map(entryOf)} />
           <h2 style={{ margin: "4px 0 8px" }}>История и файлы</h2>
           <EntryGrid entries={historyTabs.map(entryOf)} />
+          <DealWorkTasks deal={deal} />
         </>)}
 
       {tab === "main" && (
