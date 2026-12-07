@@ -1,6 +1,8 @@
 """Точка входа FastAPI. Запуск: uvicorn app.main:app --reload"""
 from __future__ import annotations
 
+import os
+
 import asyncio
 import logging
 from contextlib import asynccontextmanager
@@ -117,9 +119,13 @@ async def unhandled(request: Request, exc: Exception):
                         headers={"X-Request-ID": rid})
 
 
+# D-309: короткий коммит, записанный deploy-remote.sh перед сборкой; локально и в CI — "dev"
+_VERSION = (lambda p: open(p).read().strip() if os.path.isfile(p) else "dev")(os.path.join(os.path.dirname(os.path.dirname(__file__)), "VERSION"))
+
+
 @app.get("/api/health")
 def health():
-    out = {"status": "ok", "env": settings.env, "auth": settings.auth_provider, "storage": settings.storage_provider, "file_scan": settings.file_scan}
+    out = {"status": "ok", "version": _VERSION, "env": settings.env, "auth": settings.auth_provider, "storage": settings.storage_provider, "file_scan": settings.file_scan}
     try:   # D-143: фоновые задания — кто выполняет и не застряли ли (без подробностей: адрес открыт без входа)
         from . import jobs
         st = jobs.status()

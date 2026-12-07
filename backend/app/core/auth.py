@@ -209,6 +209,30 @@ def _legacy_allowed(s: Settings) -> bool:
     return datetime.now(timezone.utc) < until
 
 
+def _dev_switch_allowed(request: Request, db: Session, s: Settings) -> bool:
+    """D-308: заголовок X-Dev-User на стенде, открытом в интернет.
+
+    Запрос напрямую к backend (локальная разработка, CI, тесты) — как раньше. Запрос через Caddy (есть X-Forwarded-For) —
+    только если в cookie уже действующая сессия администратора или сессия, открытая переключателем (method=dev): её мог
+    открыть только администратор. Без входа заголовок игнорируется — подставить чужую почту снаружи нельзя.
+    """
+    from ..services import auth_session as sess
+    if not request.headers.get("x-forwarded-for"):
+        return True
+    token = request.cookies.get(SESSION_COOKIE)
+    if not token:
+        return False
+    try:
+        claims = jwt.decode(token, s.secret_key, algorithms=["HS256"])
+        user = db.get(User, claims.get("sub"))
+        if user is None or not user.is_active or not claims.get("sid") or claims.get("pv", 0) != password_version(user):
+            return False
+        row = sess.validate(db, claims, user, s)
+    except (jwt.PyJWTError, sess.SessionInvalid):
+        return False
+    return row.auth_method == "dev" or Role.ADMIN.value in (user.roles or [])
+
+
 async def get_current_user(request: Request, response: Response, db: Session = Depends(get_db),
                            s: Settings = Depends(get_settings)) -> CurrentUser:
     from ..services import auth_session as sess
@@ -217,6 +241,8 @@ async def get_current_user(request: Request, response: Response, db: Session = D
     row = None
     if s.auth_provider == "dev" and s.is_dev:
         email = request.headers.get("X-Dev-User", "")
+        if email and not _dev_switch_allowed(request, db, s):
+            email = ""   # D-308: из интернета (через Caddy) «Войти как» — только из уже открытой сессии администратора
         if email:
             user = db.scalar(select(User).where(User.email == email))
             if user is not None and user.is_active:

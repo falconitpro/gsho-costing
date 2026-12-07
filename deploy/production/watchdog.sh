@@ -36,6 +36,8 @@ site() {   # снаружи через Caddy: страница сайта отд
 
 run() {
   mkdir -p "$STATE"
+  # D-309: идёт обновление (autoupdate.sh) — backend пересобирается, не мешаем; отметка старше 70 минут не учитывается
+  if [ -n "$(find /run/gsho-update.running -mmin -70 2>/dev/null)" ]; then echo 0 > "$STATE/fails"; return 0; fi
   local fails; fails=$(cat "$STATE/fails" 2>/dev/null || echo 0)
   if check && site; then
     if [ "$fails" -ge "$FAILS_TO_RESTART" ]; then

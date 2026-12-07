@@ -119,6 +119,24 @@ sudo bash /opt/gsho-costing/deploy/production/watchdog.sh uninstall  # выкл�
 
 Сторож работает на том же сервере: если сервер выключен или пропала сеть, он не сообщит. Для этого стоит завести бесплатную внешнюю проверку доступности (например, UptimeRobot или аналог): адрес `https://crm.dobrov.pro/api/health`, интервал 5 минут, оповещение на почту или в Telegram.
 
+## 9б. Автообновление (D-309, по решению владельца 07.12.2026)
+
+Раз в 5 минут сервер проверяет ветку `verified` (последняя версия main, прошедшая все проверки CI). Если там новая версия — запускает `update.sh --yes`: копия в Yandex Object Storage → версия → проверка. Без успешной копии ничего не меняется. Непроверенные версии (`UNVERIFIED`) не ставятся никогда.
+
+- Новые изменения базы (SQL в `backend/migrations`) по умолчанию автоматически **не** применяются: версия ждёт ручного запуска `update.sh`, администратору и ЗГД приходит сообщение в системе. Разрешить: `AUTOUPDATE_MIGRATIONS=yes` в `/etc/gsho/autoupdate.env`.
+- Не встала версия — повторно она не ставится (до следующей версии или ручного разбора), приходит сообщение.
+- Пока идёт обновление, сторож (9а) не перезапускает backend.
+- Какая версия стоит — поле `version` в `https://crm.dobrov.pro/api/health`.
+
+```bash
+sudo bash /opt/gsho-costing/deploy/production/autoupdate.sh install    # включить (один раз)
+sudo bash /opt/gsho-costing/deploy/production/autoupdate.sh status     # что стоит, что проверено, журнал
+sudo touch /etc/gsho/autoupdate.pause                                  # пауза (снять — удалить файл)
+sudo bash /opt/gsho-costing/deploy/production/autoupdate.sh uninstall  # выключить
+```
+
+Журнал: `/var/log/gsho-autoupdate.log`.
+
 ## 10. Чего на рабочем сервере быть не должно
 
 | Что | Как проверить |
