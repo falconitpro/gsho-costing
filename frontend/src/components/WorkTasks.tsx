@@ -25,6 +25,10 @@ type Meta = { people: { id: string; name: string }[]; projects: string[]; status
 type View = "today" | "open" | "own" | "delegated" | "to_me" | "watch" | "done";
 const VIEWS: [View, string][] = [["today", "На сегодня"], ["open", "Все открытые"], ["to_me", "Мне поставили"], ["delegated", "Поставил я"], ["own", "Свои"], ["watch", "Наблюдаю"], ["done", "Выполненные"]];
 const OPEN = ["new", "in_progress", "waiting"];
+// D-304: «На сегодня» — срок сегодня или раньше, а также новые задачи без срока, поставленные за последние сутки
+// (например, из письма на tasks@dobrov.pro) — чтобы не терялись до назначения срока
+const isToday = (t: { days_left: number | null; status: string; created_at: string | null }) =>
+  (t.days_left !== null && t.days_left <= 0) || (t.days_left === null && t.status === "new" && !!t.created_at && Date.now() - new Date(t.created_at).getTime() < 86400000);
 const ddmm = (iso: string | null) => (iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}` : "");
 const short = (n: string) => { const p = n.replace(/\(.*\)/, "").trim().split(/\s+/); return p.length > 1 ? `${p[0]} ${p[1][0]}.` : n; };
 const addDays = (iso: string | null, n: number) => { const d = iso ? new Date(`${iso}T12:00:00`) : new Date(); let k = n; while (k > 0) { d.setDate(d.getDate() + 1); if (d.getDay() !== 0 && d.getDay() !== 6) k--; } return d.toISOString().slice(0, 10); };
@@ -53,7 +57,7 @@ export default function WorkTasks() {
     return (items || []).filter((t) => {
       const isOpen = OPEN.includes(t.status);
       if (view === "done" ? t.status !== "done" : !isOpen) return false;
-      if (view === "today" && !(t.days_left !== null && t.days_left <= 0)) return false;
+      if (view === "today" && !isToday(t)) return false;
       if (["own", "delegated", "to_me", "watch"].includes(view) && t.kind !== view) return false;
       if (person && !t.assignee_ids.includes(person) && t.author_id !== person) return false;
       if (project && t.project !== project) return false;
@@ -61,11 +65,11 @@ export default function WorkTasks() {
     });
   }, [items, view, q, person, project]);
   const counts = useMemo(() => Object.fromEntries(VIEWS.map(([v]) => [v, (items || []).filter((t) => (v === "done" ? t.status === "done" : OPEN.includes(t.status)
-    && (v === "open" || (v === "today" ? t.days_left !== null && t.days_left <= 0 : t.kind === v)))).length])), [items]);
+    && (v === "open" || (v === "today" ? isToday(t) : t.kind === v)))).length])), [items]);
   const groups = view === "done" ? [["Выполненные", list]] as [string, WT[]][] : ([
     ["Просрочено", list.filter((t) => t.overdue)], ["Сегодня", list.filter((t) => t.days_left === 0)],
     ["На неделе", list.filter((t) => t.days_left !== null && t.days_left > 0 && t.days_left <= 7)],
-    ["Позже", list.filter((t) => t.days_left !== null && t.days_left > 7)], ["Без срока", list.filter((t) => t.days_left === null)],
+    ["Позже", list.filter((t) => t.days_left !== null && t.days_left > 7)], [view === "today" ? "Новые без срока" : "Без срока", list.filter((t) => t.days_left === null)],
   ] as [string, WT[]][]).filter(([, l]) => l.length);
   const projects = useMemo(() => Array.from(new Set((items || []).map((t) => t.project).filter(Boolean))).sort(), [items]);
   const people = useMemo(() => { const m = new Map<string, string>(); (items || []).forEach((t) => t.assignee_ids.forEach((id, i) => m.set(id, t.assignees[i]))); return [...m].sort((a, b) => a[1].localeCompare(b[1])); }, [items]);
