@@ -3324,3 +3324,7 @@ a.wt-row-main { text-decoration: none; }
 .wt-conv h3 { margin: 0; font-size: 15px; }
 .wt-deal-block { margin-top: 16px; }
 .wt-check-gap { flex: none; width: 24px; } @media (pointer: coarse) { .wt-check-gap { width: 30px; } }
+/* D-305: вкладка «Просроченные» — красная, когда там есть задачи */
+.wt-views button.late { border-color: var(--bad); color: var(--bad); background: var(--bad-bg); }
+.wt-views button.late em { color: var(--bad); font-weight: 700; }
+.wt-views button.late.cur { background: var(--bad); color: #fff; } .wt-views button.late.cur em { color: #fff; }
