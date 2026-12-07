@@ -3319,3 +3319,7 @@ a.wt-row-main { text-decoration: none; }
 .wt-type.t-asg { color: var(--info); } .wt-type.t-deal { color: var(--warn); }
 @media (max-width: 760px) { .wt-type { width: auto; } .wt-row:has(.wt-type) { flex-wrap: wrap; } }
 .wpx-post-h { font-size: 13px; margin: 12px 0 4px; color: var(--muted); }
+/* D-302: «Сделать поручением» и задачи по сделке */
+.wt-conv { display: flex; flex-direction: column; gap: 10px; background: var(--info-bg); border-color: var(--info); }
+.wt-conv h3 { margin: 0; font-size: 15px; }
+.wt-deal-block { margin-top: 16px; }

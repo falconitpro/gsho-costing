@@ -103,7 +103,8 @@ def as_dict(db: Session, t: WorkTask, user_id: str, today: date, names: Optional
             "completed_at": t.completed_at.isoformat() if t.completed_at else None,
             "created_at": t.created_at.isoformat() if t.created_at else None, "estimate_minutes": t.estimate_minutes,
             "deal": d, "comments": c[0], "files": c[1],
-            "can_edit": "author" in roles, "can_status": bool(roles & {"author", "assignee"}), "can_delete": "author" in roles}
+            "can_edit": "author" in roles, "can_status": bool(roles & {"author", "assignee"}), "can_delete": "author" in roles,
+            "assignment_id": t.assignment_id}
 
 
 def comment(db: Session, t: WorkTask, author_id: Optional[str], body: str, label: str = "") -> WorkTaskComment:
@@ -209,10 +210,14 @@ def update(db: Session, user, t: WorkTask, data: dict) -> list[str]:
     return added
 
 
-def list_for(db: Session, user, today: date, done_days: int = 60) -> list[dict]:
-    rows = db.scalars(visible_query(user.id).order_by(WorkTask.due_on.is_(None), WorkTask.due_on, WorkTask.seq.desc())).all()
-    cutoff = now().timestamp() - done_days * 86400
-    rows = [t for t in rows if t.status in OPEN or (t.completed_at or t.updated_at or now()).timestamp() >= cutoff]
+def list_for(db: Session, user, today: date, done_days: int = 60, deal_id: Optional[str] = None) -> list[dict]:
+    q = visible_query(user.id)
+    if deal_id:
+        q = q.where(WorkTask.deal_id == deal_id, WorkTask.status != "cancelled")
+    rows = db.scalars(q.order_by(WorkTask.due_on.is_(None), WorkTask.due_on, WorkTask.seq.desc())).all()
+    if not deal_id:
+        cutoff = now().timestamp() - done_days * 86400
+        rows = [t for t in rows if t.status in OPEN or (t.completed_at or t.updated_at or now()).timestamp() >= cutoff]
     ids = [t.id for t in rows]
     counts: dict[str, tuple[int, int]] = {}
     if ids:

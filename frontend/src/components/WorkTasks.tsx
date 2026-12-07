@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { askConfirm } from "./Dialogs";
 import PeoplePick from "./PeoplePick";
@@ -17,11 +17,11 @@ type WT = {
   project: string; priority: string; priority_title: string; status: string; status_title: string;
   due_on: string | null; first_due_on: string | null; postpone_count: number; overdue: boolean; days_left: number | null;
   completed_at: string | null; created_at: string | null; deal: Deal; comments: number; files: number;
-  can_edit: boolean; can_status: boolean; can_delete: boolean;
+  can_edit: boolean; can_status: boolean; can_delete: boolean; assignment_id?: string | null;
   comment_list?: { id: string; author: string; body: string; at: string | null; mine: boolean }[];
   file_list?: { id: string; name: string; size: number; by: string; at: string | null; can_delete: boolean }[];
 };
-type Meta = { people: { id: string; name: string }[]; projects: string[]; statuses: Record<string, string>; priorities: Record<string, string>; me: string };
+type Meta = { people: { id: string; name: string }[]; projects: string[]; statuses: Record<string, string>; priorities: Record<string, string>; me: string; can_assign?: boolean };
 type View = "today" | "open" | "own" | "delegated" | "to_me" | "watch" | "done";
 const VIEWS: [View, string][] = [["today", "На сегодня"], ["open", "Все открытые"], ["to_me", "Мне поставили"], ["delegated", "Поставил я"], ["own", "Свои"], ["watch", "Наблюдаю"], ["done", "Выполненные"]];
 const OPEN = ["new", "in_progress", "waiting"];
@@ -128,9 +128,9 @@ function DealPick({ value, onChange }: { value: Deal; onChange: (d: Deal) => voi
       {hits.length > 0 && <ul className="wt-hits">{hits.slice(0, 6).map((h) => <li key={h.id}><button type="button" onClick={() => { onChange({ id: h.id, number: h.title, client: h.sub }); setQ(""); }}>{h.title} <span className="muted">{h.sub}</span></button></li>)}</ul>}</label>);
 }
 
-function TaskForm({ meta, onClose, onDone }: { meta: Meta; onClose: () => void; onDone: (id: string) => void }) {
+export function TaskForm({ meta, onClose, onDone, initialDeal = null }: { meta: Meta; onClose: () => void; onDone: (id: string) => void; initialDeal?: Deal }) {
   const [f, setF] = useState({ title: "", details: "", assignee_ids: [] as string[], watcher_ids: [] as string[], project: "", priority: "medium", due_on: "" });
-  const [deal, setDeal] = useState<Deal>(null);
+  const [deal, setDeal] = useState<Deal>(initialDeal);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const people = meta.people.filter((p) => p.id !== meta.me);
@@ -165,13 +165,14 @@ function ProjectPick({ meta, value, onChange }: { meta: Meta; value: string; onC
     <option value="">Без проекта</option>{meta.projects.map((p) => <option key={p}>{p}</option>)}<option value="+">+ новый проект…</option></select></label>;
 }
 
-function TaskCard({ id, meta, onClose, onChanged }: { id: string; meta: Meta; onClose: () => void; onChanged: () => void }) {
+export function TaskCard({ id, meta, onClose, onChanged }: { id: string; meta: Meta; onClose: () => void; onChanged: () => void }) {
   const [t, setT] = useState<WT | null>(null);
   const [err, setErr] = useState("");
   const [text, setText] = useState("");
   const [due, setDue] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
+  const [conv, setConv] = useState(false);
   const apply = (r: WT) => { setT(r); setDue(r.due_on || ""); setReason(""); onChanged(); };
   useEffect(() => { api.get<WT>(`/api/work-tasks/${id}`).then((r) => { setT(r); setDue(r.due_on || ""); }).catch((e) => setErr((e as Error).message)); }, [id]);
   const patch = (body: Record<string, unknown>) => { setBusy(true); setErr(""); return api.patch<WT>(`/api/work-tasks/${id}`, body).then(apply).catch((e) => setErr((e as Error).message)).finally(() => setBusy(false)); };
@@ -186,7 +187,12 @@ function TaskCard({ id, meta, onClose, onChanged }: { id: string; meta: Meta; on
           : <h2 className="wt-card-title">{t.title}</h2>}
         <div className="muted wt-card-meta">поставил(а) {t.author}{t.created_at ? ` ${ddmm(t.created_at.slice(0, 10))}` : ""}{t.assignees.length ? ` · исполнители: ${t.assignees.join(", ")}` : " · своя задача"}
           {t.first_due_on && t.first_due_on !== t.due_on ? ` · исходный срок ${ddmm(t.first_due_on)}, переносов ${t.postpone_count}` : ""}</div>
-        {t.can_status && <div className="asg-actions">{t.status !== "done"
+        {t.assignment_id && <div className="alert info">Задача переведена в поручение — дальше работа и приёмка результата там. <Link to={`/assignments?open=${t.assignment_id}`}>Открыть поручение</Link></div>}
+        {meta.can_assign && !t.assignment_id && OPEN.includes(t.status) && (conv
+          ? <ToAssignment t={t} meta={meta} onCancel={() => setConv(false)} />
+          : <div className="asg-actions"><button className="btn ghost" onClick={() => setConv(true)}>Сделать поручением</button>
+            <span className="muted wt-note">поручение с приёмкой результата и контролем срока</span></div>)}
+        {t.can_status && !t.assignment_id && <div className="asg-actions">{t.status !== "done"
           ? <button className="btn" disabled={busy} onClick={() => patch({ status: "done" })}>✓ Выполнено</button>
           : <button className="btn ghost" disabled={busy} onClick={() => patch({ status: "new" })}>Вернуть в работу</button>}</div>}
         <div className="wt-form-row">
@@ -227,4 +233,62 @@ function TaskCard({ id, meta, onClose, onChanged }: { id: string; meta: Meta; on
         {t.can_delete && <div className="asg-actions"><button className="btn ghost danger" onClick={async () => { if (await askConfirm(`Удалить задачу №${t.seq}? Комментарии и файлы удалятся вместе с ней.`)) api.del(`/api/work-tasks/${t.id}`).then(() => { onChanged(); onClose(); }).catch((e) => setErr((e as Error).message)); }}>Удалить задачу</button></div>}
       </div>
     </SecurityModal>);
+}
+
+// D-302: «Сделать поручением» — поручение создаёт ЗГД (правила поручений: ожидаемый результат обязателен, срок не в прошлом)
+function ToAssignment({ t, meta, onCancel }: { t: WT; meta: Meta; onCancel: () => void }) {
+  const nav = useNavigate();
+  const today = new Date().toISOString().slice(0, 10);
+  const [f, setF] = useState({ assignee_id: t.assignee_ids[0] || "", due_on: t.due_on && t.due_on >= today ? t.due_on : addDays(null, 3), expected_result: "", priority: t.priority === "critical" ? "critical" : t.priority === "high" ? "high" : "normal" });
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const save = () => {
+    setBusy(true); setErr("");
+    api.post<{ url: string }>(`/api/work-tasks/${t.id}/to-assignment`, f).then((r) => nav(r.url)).catch((e) => setErr((e as Error).message)).finally(() => setBusy(false));
+  };
+  return (
+    <div className="wt-conv card">
+      <h3>Поручение из задачи №{t.seq}</h3>
+      <div className="wt-form-row">
+        <label className="f"><span>Исполнитель</span><select value={f.assignee_id} onChange={(e) => setF({ ...f, assignee_id: e.target.value })}>
+          <option value="">— выберите —</option>{meta.people.filter((p) => p.id !== meta.me).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+        <label className="f"><span>Срок</span><input type="date" min={today} value={f.due_on} onChange={(e) => setF({ ...f, due_on: e.target.value })} /></label>
+        <label className="f"><span>Приоритет</span><select value={f.priority} onChange={(e) => setF({ ...f, priority: e.target.value })}>
+          <option value="normal">Обычный</option><option value="high">Высокий</option><option value="critical">Критично</option></select></label>
+      </div>
+      <label className="f"><span>Ожидаемый результат — по нему принимается выполнение</span><textarea rows={2} value={f.expected_result} onChange={(e) => setF({ ...f, expected_result: e.target.value })} /></label>
+      <p className="muted wt-note">Описание и файлы задачи перейдут в поручение, обсуждение останется в задаче (ссылка из поручения). Задача закроется с отметкой.</p>
+      {err && <div className="alert error">{err}</div>}
+      <div className="asg-actions"><button className="btn" disabled={busy || !f.assignee_id || !f.expected_result.trim() || !f.due_on} onClick={save}>Создать поручение</button>
+        <button className="btn ghost" onClick={onCancel}>Отмена</button></div>
+    </div>);
+}
+
+// D-302: задачи по сделке — блок в карточке сделки. Задачи процесса сделки (расчёт, согласования, контракт) остаются
+// системными шагами и закрываются сами; здесь — обычные задачи, поставленные по этой сделке.
+export function DealWorkTasks({ deal }: { deal: { id: string; number: string; client?: { name?: string } | null } }) {
+  const [items, setItems] = useState<WT[] | null>(null);
+  const [meta, setMeta] = useState<Meta | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const load = () => api.get<{ items: WT[] }>(`/api/work-tasks?deal_id=${deal.id}`).then((r) => setItems(r.items)).catch(() => setItems([]));
+  useEffect(() => { load(); api.get<Meta>("/api/work-tasks/meta").then(setMeta).catch(() => undefined); }, [deal.id]);  // eslint-disable-line react-hooks/exhaustive-deps
+  const toggle = (t: WT) => api.patch(`/api/work-tasks/${t.id}`, { status: t.status === "done" ? "new" : "done" }).then(load).catch(() => load());
+  const openN = (items || []).filter((t) => OPEN.includes(t.status)).length;
+  return (
+    <section className="card wt-deal-block">
+      <div className="wp-exec-h"><h2>Задачи по сделке {openN > 0 && <span className="wp-exec-count">{openN}</span>}</h2>
+        <button className="btn add" onClick={() => setCreating(true)} disabled={!meta}>Задача по сделке</button></div>
+      {items === null ? <Loading p /> : !items.length ? <p className="muted">Задач по этой сделке нет. Задачи процесса (расчёт, согласования, контракт) — в блоках сделки и в «Задачи» → «По сделкам».</p> :
+        <ul className="wt-list">{items.map((t) => (
+          <li key={t.id} className={`wt-row ${t.overdue ? "late" : ""} ${t.status === "done" ? "done" : ""}`}>
+            <button type="button" className={`wt-check${t.status === "done" ? " on" : ""}`} disabled={!t.can_status} onClick={() => toggle(t)} aria-pressed={t.status === "done"}
+              aria-label={t.status === "done" ? `Вернуть задачу №${t.seq} в работу` : `Отметить задачу №${t.seq} выполненной`}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 10.5l3.2 3.2L15 7" /></svg></button>
+            <button type="button" className="wt-row-main" onClick={() => setOpen(t.id)}><span className="wt-title"><span className="muted">№{t.seq}</span> {t.title}</span>
+              <span className="wt-sub">{t.assignees.length ? `→ ${t.assignees.map(short).join(", ")}` : short(t.author)}</span></button>
+            <span className={`wt-due ${t.overdue ? "bad" : ""}`}>{t.status === "done" ? "выполнена" : ddmm(t.due_on) || "—"}</span>
+          </li>))}</ul>}
+      {open && meta && <TaskCard id={open} meta={meta} onClose={() => setOpen(null)} onChanged={load} />}
+      {creating && meta && <TaskForm meta={meta} initialDeal={{ id: deal.id, number: deal.number, client: deal.client?.name || "" }} onClose={() => setCreating(false)} onDone={() => { setCreating(false); load(); }} />}
+    </section>);
 }

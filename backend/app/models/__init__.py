@@ -3547,6 +3547,7 @@ class WorkTask(TimestampMixin, Base):
     estimate_minutes: Mapped[Optional[int]] = mapped_column(Integer)
     deal_id: Mapped[Optional[str]] = mapped_column(ForeignKey("deals.id", ondelete="SET NULL"), index=True)
     legacy_id: Mapped[Optional[int]] = mapped_column(Integer, unique=True)       # id в прежнем задачнике (повторный импорт не дублирует)
+    assignment_id: Mapped[Optional[str]] = mapped_column(String(36))             # D-302: задача переведена в поручение
 
 
 class WorkTaskComment(Base):
