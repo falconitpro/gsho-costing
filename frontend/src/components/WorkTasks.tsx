@@ -28,6 +28,7 @@ const VIEWS: [View, string][] = [["today", "Сегодня"], ["overdue", "Пр�
 const OPEN = ["new", "in_progress", "waiting"];
 // D-304: «На сегодня» — срок сегодня или раньше, а также новые задачи без срока, поставленные за последние сутки
 // (например, из письма на tasks@dobrov.pro) — чтобы не терялись до назначения срока
+const isMine = (t: { kind: string }) => t.kind === "own" || t.kind === "to_me";   // D-306: моя ответственность — как счётчик меню
 const isToday = (t: { days_left: number | null; status: string; created_at: string | null }) =>
   t.days_left === 0 || (t.days_left === null && t.status === "new" && !!t.created_at && Date.now() - new Date(t.created_at).getTime() < 86400000);
 const ddmm = (iso: string | null) => (iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}` : "");
@@ -68,7 +69,10 @@ export default function WorkTasks() {
   }, [items, view, q, person, project]);
   const counts = useMemo(() => Object.fromEntries(VIEWS.map(([v]) => [v, (items || []).filter((t) => (v === "done" ? t.status === "done" : OPEN.includes(t.status)
     && (v === "overdue" ? t.overdue : !t.overdue && (v === "open" || (v === "today" ? isToday(t) : t.kind === v))))).length])), [items]);
-  const groups = view === "done" ? [["Выполненные", list]] as [string, WT[]][] : view === "overdue" ? [["Просрочено", list]] as [string, WT[]][] : ([
+  const lateMine = useMemo(() => (items || []).filter((t) => OPEN.includes(t.status) && t.overdue && isMine(t)).length, [items]);
+  const groups = view === "done" ? [["Выполненные", list]] as [string, WT[]][] : view === "overdue" ? ([   // D-306: свои отдельно от чужих — в меню считается только группа «Мои»
+    ["Мои", list.filter((t) => isMine(t))], ["Поставил я / наблюдаю", list.filter((t) => !isMine(t))],
+  ] as [string, WT[]][]).filter(([, l]) => l.length) : ([
     ["Сегодня", list.filter((t) => t.days_left === 0)],
     ["На неделе", list.filter((t) => t.days_left !== null && t.days_left > 0 && t.days_left <= 7)],
     ["Позже", list.filter((t) => t.days_left !== null && t.days_left > 7)], [view === "today" ? "Новые без срока" : "Без срока", list.filter((t) => t.days_left === null)],
@@ -80,7 +84,10 @@ export default function WorkTasks() {
     <div className="wt">
       <div className="wt-head">
         <div className="wt-views" role="tablist" aria-label="Разделы задач">
-          {VIEWS.map(([v, title]) => <button key={v} role="tab" aria-selected={view === v} className={`${view === v ? "cur" : ""}${v === "overdue" && counts[v] ? " late" : ""}`} onClick={() => setView(v)}>{title}{counts[v] ? <em>{counts[v]}</em> : null}</button>)}
+          {VIEWS.map(([v, title]) => <button key={v} role="tab" aria-selected={view === v} className={`${view === v ? "cur" : ""}${v === "overdue" && lateMine ? " late" : ""}`} onClick={() => setView(v)}
+            title={v === "overdue" && counts[v] ? `Мои: ${lateMine}; поставил я / наблюдаю: ${counts[v] - lateMine}` : undefined}>
+            {title}{v === "overdue" ? <>{lateMine ? <em>{lateMine}</em> : null}{counts[v] - lateMine ? <em className="other" aria-label={`${counts[v] - lateMine} у других`}>{lateMine ? "+" : ""}{counts[v] - lateMine}</em> : null}</>
+              : counts[v] ? <em>{counts[v]}</em> : null}</button>)}
         </div>
         <button className="btn add" onClick={() => setCreating(true)}>Новая задача</button>
       </div>
@@ -102,7 +109,7 @@ export default function WorkTasks() {
                 <button type="button" className="wt-row-main" onClick={() => setOpen(t.id)}>
                   <span className="wt-title"><span className="muted">№{t.seq}</span> {t.title}</span>
                   <span className="wt-sub">
-                    {t.kind === "to_me" ? `от ${short(t.author)}` : t.assignees.length ? `→ ${t.assignees.map(short).join(", ")}` : "своя"}
+                    {t.kind === "to_me" ? `от ${short(t.author)}` : t.kind === "watch" ? `наблюдаю · от ${short(t.author)}` : t.assignees.length ? `→ ${t.assignees.map(short).join(", ")}` : "своя"}
                     {t.project && <> · {t.project}</>}{t.deal && <> · {t.deal.number}</>}
                     {t.status !== "new" && t.status !== "done" && <> · {t.status_title.toLowerCase()}</>}
                     {t.comments > 0 && <> · комм. {t.comments}</>}{t.files > 0 && <> · файлов {t.files}</>}

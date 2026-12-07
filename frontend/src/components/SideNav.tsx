@@ -64,19 +64,30 @@ export default function SideNav({ me, collapsed, onCollapse, onNavigate, onHide 
     <NavLink key={i.key} to={i.to} end={i.end} title={collapsed ? i.label : undefined} className={({ isActive: a }) => (a || isActive(i, loc.pathname) ? "active" : "")}>
       <Icon k={i.key} />
       <span className="app-nav-label">{i.label}</span>
-      {count[i.key] ? <span className={`app-count${late[i.key] ? "" : " calm"}`} aria-label={`${count[i.key]} открыто${late[i.key] ? `, просрочено ${late[i.key]}` : ""}`}
-        title={late[i.key] ? `Просрочено: ${late[i.key]}` : undefined}>{count[i.key] > 99 ? "99+" : count[i.key]}</span> : null}
+      {badge(i.key)}
     </NavLink>);
-  const [count, setCount] = useState<Record<string, number>>({});
-  const [late, setLate] = useState<Record<string, number>>({});   // D-301: красный счётчик — только при просрочке
+  // D-306: число в меню — что требует действия сейчас. Есть просрочка — красное число просроченных; нет — спокойное число
+  // «на сегодня» (как вкладка «Сегодня» во «Все мои», D-304/D-305); нет и этого — счётчика нет. Всего открытых — в подсказке.
+  const [cnt, setCnt] = useState<Record<string, { open: number; late: number; today: number }>>({});
+  const badge = (key: string) => {
+    const c = cnt[key];
+    if (!c || (!c.late && !c.today)) return null;
+    const n = c.late || c.today;
+    const label = c.late ? `Просрочено: ${c.late}` : `На сегодня: ${c.today}`;
+    const hint = [`Открыто ${c.open}`, `на сегодня ${c.today}`, `просрочено ${c.late}`].join(", ");
+    return <span className={`app-count${c.late ? " late" : " calm"}`} aria-label={`${label}. ${hint}`} title={hint}>{n > 99 ? "99+" : n}</span>;
+  };
   useEffect(() => { onNavigate(); }, [loc.pathname, loc.search]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {      // счётчики: открытые «Мои задачи» и поручения «мне» — те же списки, что на страницах
+  useEffect(() => {      // счётчики: те же списки, что во «Все мои» — шаги сделок, поручения мне, мои и свои задачи
     let alive = true;
+    const daysTo = (iso?: string | null) => { if (!iso) return null; const t = new Date(); t.setHours(0, 0, 0, 0); return Math.round((new Date(`${iso.slice(0, 10)}T00:00:00`).getTime() - t.getTime()) / 86400000); };
     Promise.all([
-      api.bg<{ overdue?: boolean }[]>("/api/tasks/my").then((r) => (Array.isArray(r) ? [r.length, r.filter((x) => x.overdue).length] : [0, 0])).catch(() => [0, 0]),
-      api.bg<{ items: { overdue?: boolean }[] }>("/api/management/assignments?scope=mine&status=open").then((r) => [r.items.length, r.items.filter((x) => x.overdue).length]).catch(() => [0, 0]),
-      api.bg<{ open: number; overdue: number }>("/api/work-tasks/count").then((r) => [r.open || 0, r.overdue || 0]).catch(() => [0, 0]),   // D-298: и задачи раздела «Задачи»
-    ]).then(([t, a, w]) => { if (alive) { setCount({ tasks: t[0] + w[0] + a[0] }); setLate({ tasks: t[1] + w[1] + a[1] }); } });   // D-300: поручения мне — в общем счётчике
+      api.bg<{ overdue?: boolean; days_left?: number | null; due?: string | null }[]>("/api/tasks/my")
+        .then((r) => (Array.isArray(r) ? [r.length, r.filter((x) => x.overdue).length, r.filter((x) => !x.overdue && (x.days_left ?? daysTo(x.due)) === 0).length] : [0, 0, 0])).catch(() => [0, 0, 0]),
+      api.bg<{ items: { overdue?: boolean; due_on?: string | null }[] }>("/api/management/assignments?scope=mine&status=open")
+        .then((r) => [r.items.length, r.items.filter((x) => x.overdue).length, r.items.filter((x) => !x.overdue && daysTo(x.due_on) === 0).length]).catch(() => [0, 0, 0]),
+      api.bg<{ open: number; overdue: number; today?: number }>("/api/work-tasks/count").then((r) => [r.open || 0, r.overdue || 0, r.today || 0]).catch(() => [0, 0, 0]),   // D-298: и задачи раздела «Задачи»
+    ]).then(([t, a, w]) => { if (alive) setCnt({ tasks: { open: t[0] + w[0] + a[0], late: t[1] + w[1] + a[1], today: t[2] + w[2] + a[2] } }); });   // D-300: поручения мне — в общем счётчике
     return () => { alive = false; };
   }, [loc.pathname]);
   return (

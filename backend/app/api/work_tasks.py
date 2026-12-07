@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
@@ -70,10 +70,16 @@ def meta(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_
 
 @router.get("/count")
 def count_mine(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    """Счётчик в меню: открытые задачи мне и свои (без поставленных другим и наблюдаемых)."""
+    """Счётчик в меню: открытые задачи мне и свои (без поставленных другим и наблюдаемых).
+    D-306: today — как вкладка «Сегодня» (срок сегодня, не просрочено; новые без срока за сутки, D-304)."""
     rows = db.scalars(svc.visible_query(user.id).where(WorkTask.status.in_(svc.OPEN))).all()
-    return {"open": sum(1 for t in rows if user.id in (t.assignee_ids or []) or (t.author_id == user.id and not t.assignee_ids)),
-            "overdue": sum(1 for t in rows if t.due_on and t.due_on < msk_today() and (user.id in (t.assignee_ids or []) or (t.author_id == user.id and not t.assignee_ids)))}
+    today = msk_today()
+    fresh_from = datetime.now(timezone.utc) - timedelta(hours=24)
+    mine = [t for t in rows if user.id in (t.assignee_ids or []) or (t.author_id == user.id and not t.assignee_ids)]
+    return {"open": len(mine),
+            "overdue": sum(1 for t in mine if t.due_on and t.due_on < today),
+            "today": sum(1 for t in mine if t.due_on == today
+                         or (t.due_on is None and t.status == "new" and t.created_at is not None and t.created_at >= fresh_from))}
 
 
 @router.get("")
