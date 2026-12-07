@@ -1,5 +1,6 @@
 name: CI
-on: [push, pull_request]
+# D-307: workflow_dispatch — ручной перезапуск, если GitHub не прислал push-событие после слияния (07.12, #390)
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: write
 jobs:
@@ -161,7 +162,7 @@ jobs:
     # D-158: отметка «проверено» — ветка verified указывает на последний коммит main, прошедший все проверки.
     # Рабочий сервер (deploy/production/update.sh) ставит только её; непроверенную версию — только явно, с причиной в журнале.
     needs: [backend, frontend, ui]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     # D-204: несколько слияний подряд — отметки ставятся по очереди, а не одновременно (27.11 более старая версия перезаписала новую)
     concurrency: { group: verified-pointer, cancel-in-progress: false }
@@ -198,7 +199,7 @@ jobs:
 
   deploy:
     needs: [backend, frontend, ui]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     environment: test
     steps:
