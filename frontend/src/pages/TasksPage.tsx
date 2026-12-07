@@ -10,6 +10,7 @@ import { Empty } from "../components/States";
 import { useQueryParam } from "../components/Levels";
 import TasksTabs from "../components/TasksTabs";
 import WorkTasks from "../components/WorkTasks";
+import AllMine from "../components/AllMine";
 
 const PAGE = 50;   // D-248: длинные списки — порциями, «Показать ещё»
 
@@ -134,6 +135,13 @@ function DealTasks() {
 export default function TasksPage() {
   const [s] = useQueryParam("s");
   if (s === "deals") return <DealTasks />;
+  if (s === "all") return (   // D-301: «Все мои» — задачи, поручения и задачи по сделкам одним списком
+    <>
+      <Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "Задачи", to: "/tasks" }, { label: "Все мои" }]} />
+      <h1 className="wt-h1">Задачи</h1>
+      <TasksTabs cur="all" />
+      <AllMine />
+    </>);
   return (
     <>
       <Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "Задачи" }]} />

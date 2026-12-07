@@ -34,7 +34,9 @@ type Exec = { meta: { generated_at: string; today: string; period: string; timez
   directions: Dir[]; assignments: Asg; drill: Record<string, Drill>; can_assign: boolean; deadlines: Deadline[]; decisions?: Decision[] };
 type Decision = { key: string; title: string; count: number; url: string; items: { title: string; sub: string; url: string }[] };
 type Analytics = { period: string; deals: number; lost: number; conversion_method: string; conversion: { code: string; title: string; count: number; pct: number | null }[];
-  service: { open: number; overdue: number; requests_new: number; machine_down: number; url: string; rows: { engineer: string; open: number; in_progress: number; overdue: number }[] } };
+  service: { open: number; overdue: number; requests_new: number; machine_down: number; url: string; rows: { engineer: string; open: number; in_progress: number; overdue: number }[] };
+  postpones?: { hot: { type: string; title: string; person: string; count: number; first_due: string | null; due: string | null; url: string }[]; hot_total: number;
+    people: { person: string; month: number; items: number }[]; note: string } };
 type Approval = { kind: string; title: string; sub: string; url: string; waiting_since: string | null; tone: string };
 type Ev = { on: string; title: string; sub: string; tone: string; url: string };
 type Data = {
@@ -305,6 +307,17 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
             <li key={r.engineer}><span>{r.engineer}</span><span className={r.overdue ? "bad" : "muted"}>{r.open} откр. · в работе {r.in_progress}{r.overdue ? ` · просрочено ${r.overdue}` : ""}</span></li>))}</ul>
             : <p className="muted">Открытых нарядов нет.</p>}</>}
       </div>);
+    const pp = an ? an.postpones : undefined;
+    const postCard = (   // D-301: переносы сроков — поручения и задачи, которые видит ЗГД
+      <div className="card wpx-post">
+        <div className="wp-exec-h"><h2>Переносы сроков</h2>{pp && pp.hot_total > 0 && <span className="muted">часто переносимых: {pp.hot_total}</span>}</div>
+        {an === null ? <Loading p /> : !pp ? <p className="muted">Не удалось загрузить.</p> : !pp.hot.length && !pp.people.length ? <p className="muted">Переносов нет.</p> : <>
+          {pp.hot.length > 0 && <ul className="wp-exec-mini">{pp.hot.map((h) => (
+            <li key={h.url}><Link to={h.url}>{h.title}</Link><span className="muted">{h.type.toLowerCase()} · {h.person} · ×{h.count}{h.first_due ? ` · был срок ${h.first_due.slice(8, 10)}.${h.first_due.slice(5, 7)}` : ""}</span></li>))}</ul>}
+          {pp.people.length > 0 && <><h3 className="wpx-post-h">По сотрудникам</h3><ul className="wp-exec-mini">{pp.people.map((r) => (
+            <li key={r.person}><span>{r.person}</span><span className="muted">за 30 дней: {r.month} · часто переносимых: {r.items}</span></li>))}</ul></>}
+          <p className="muted wp-exec-note">{pp.note}</p></>}
+      </div>);
     const queue = (
       <section className="card wpx-queue wp-exec-queue">
         <div className="wp-exec-h"><h2>Требует моего вмешательства {x.escalations.length > 0 && <span className="wp-exec-count">{x.escalations.length}</span>}</h2>
@@ -373,6 +386,7 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
         {header}{tabs}{kpiTiles}
         <section className="wpx-grid2">{funnelCard}{moneyChart}</section>
         <section className="wpx-grid2">{convCard}{svcCard}</section>
+        <section className="wpx-grid2">{postCard}</section>
         <section className="card">
           <div className="wp-exec-h"><h2>Направления</h2>{x.can_assign && <button className="btn ghost" onClick={() => setDirs(true)}>Руководители</button>}</div>
           <ul className="wpx-dirs">{x.directions.map((r) => (
