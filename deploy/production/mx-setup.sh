@@ -37,7 +37,7 @@ case "${1:-}" in
     "${DC[@]}" ps mx
     echo "== журнал (последние 30 строк, без содержимого писем)"
     "${DC[@]}" logs --tail 30 mx || true
-    echo "== очередь: $("${DC[@]}" exec -T mx sh -c 'ls /spool/*.eml 2>/dev/null | wc -l' || echo '?') писем ждут, $("${DC[@]}" exec -T mx sh -c 'ls /spool/*.failed 2>/dev/null | wc -l' || echo '?') отложено"
+    echo "== очередь: $("${DC[@]}" exec -T mx sh -c 'ls /app/data/mx-spool/*.eml 2>/dev/null | wc -l' || echo '?') писем ждут, $("${DC[@]}" exec -T mx sh -c 'ls /app/data/mx-spool/*.failed 2>/dev/null | wc -l' || echo '?') отложено"
     ;;
   disable)
     "${DC[@]}" stop mx || true

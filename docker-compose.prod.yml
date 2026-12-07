@@ -82,11 +82,13 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://gsho:${POSTGRES_PASSWORD:-gsho}@db:5432/gsho
       MX_HOST: ${MX_HOST:-inbox.dobrov.pro}
-      MX_SPOOL: /spool
+      MX_SPOOL: /app/data/mx-spool
+      MX_TLS_CERT: /app/data/mx-tls/cert.pem
+      MX_TLS_KEY: /app/data/mx-tls/key.pem
     ports: ["25:25"]
     volumes:
       - storage:/app/data/storage
-      - mx_spool:/spool
+      - mx_spool:/app/data/mx-spool
       - caddy_data:/caddy:ro
     depends_on:
       db:
