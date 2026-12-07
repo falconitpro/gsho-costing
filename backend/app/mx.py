@@ -29,16 +29,17 @@ MAX = int(os.environ.get("MX_MAX_SIZE", str(30 * 1024 * 1024)))
 
 
 def tls_context() -> Optional[ssl.SSLContext]:
+    """Сертификат копирует entrypoint.sh (от root) в /app/data/mx-tls. Нет сертификата или не читается — приём без TLS."""
     cert, key = os.environ.get("MX_TLS_CERT", ""), os.environ.get("MX_TLS_KEY", "")
     if not (cert and key and os.path.isfile(cert) and os.path.isfile(key)):
-        found = sorted(glob.glob(f"/caddy/caddy/certificates/*/{HOST}/{HOST}.crt"))
-        if found:
-            cert, key = found[-1], found[-1][:-4] + ".key"
-    if not (cert and os.path.isfile(cert) and os.path.isfile(key)):
         return None
-    ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-    ctx.load_cert_chain(cert, key)
-    return ctx
+    try:
+        ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        ctx.load_cert_chain(cert, key)
+        return ctx
+    except (OSError, ssl.SSLError) as e:
+        log.warning("TLS certificate not usable, receiving without TLS: %s", type(e).__name__)
+        return None
 
 
 class Handler:
@@ -65,6 +66,13 @@ class Handler:
         return "250 OK"
 
     async def handle_DATA(self, server: SMTP, session: Session, envelope: Envelope) -> str:
+        try:
+            return await self._data(session, envelope)
+        except Exception as e:  # noqa: BLE001 — любая непредвиденная ошибка: 451, отправитель повторит, письмо не возвращается
+            log.error("data handler failed: %s", type(e).__name__)
+            return "451 4.3.0 Temporary local problem, try again later"
+
+    async def _data(self, session: Session, envelope: Envelope) -> str:
         raw: bytes = envelope.original_content or envelope.content or b""
         if len(raw) > MAX:
             return "552 5.3.4 Message too big"
@@ -82,14 +90,19 @@ class Handler:
             else:
                 log.info("reject auth ip=%s from=%s header=%s %s", ip, mail_from, sender, why)
                 return "550 5.7.1 Message failed SPF/DKIM checks"
-        os.makedirs(SPOOL, exist_ok=True)
         name = f"{int(time.time() * 1000)}-{secrets.token_hex(5)}"
         path = os.path.join(SPOOL, name + ".eml")
-        with open(path + ".tmp", "wb") as fh:
-            fh.write(raw)
-        with open(path + ".why", "w", encoding="utf-8") as fh:
-            fh.write(why or "local")
-        os.replace(path + ".tmp", path)
+        try:
+            os.makedirs(SPOOL, exist_ok=True)
+            with open(path + ".tmp", "wb") as fh:
+                fh.write(raw)
+            with open(path + ".why", "w", encoding="utf-8") as fh:
+                fh.write(why or "local")
+            os.replace(path + ".tmp", path)
+        except OSError as e:
+            # временная ошибка (диск, права) — 451: отправитель повторит доставку позже, письмо не теряется и не возвращается
+            log.error("spool write failed: %s", type(e).__name__)
+            return "451 4.3.0 Temporary local problem, try again later"
         log.info("accepted %s ip=%s header=%s %s size=%d", name, ip, sender, why or "local", len(raw))
         asyncio.get_running_loop().run_in_executor(None, deliver, path)
         return f"250 2.0.0 Queued as {name}"

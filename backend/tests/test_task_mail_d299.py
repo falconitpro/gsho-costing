@@ -105,3 +105,42 @@ def test_smtp_receiver_end_to_end(monkeypatch, tmp_path):
         assert not list(tmp_path.glob("*.eml"))      # очередь очищена после создания задачи
     finally:
         ctl.stop()
+
+
+def test_smtp_temporary_failure_is_451(monkeypatch, tmp_path):
+    """Очередь недоступна (права, диск) — 451: iCloud повторит доставку, письмо не возвращается отправителю."""
+    seed()
+    from aiosmtpd.controller import Controller
+
+    from app import mx
+    monkeypatch.setenv("MX_TRUST_LOCAL", "1")
+    monkeypatch.setattr(mx, "SPOOL", str(tmp_path / "spool"))
+
+    def denied(*a, **k):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(mx.os, "makedirs", denied)
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    ctl = Controller(mx.Handler(), hostname="127.0.0.1", port=port, decode_data=False)
+    ctl.start()
+    try:
+        with smtplib.SMTP("127.0.0.1", port, timeout=10) as c:
+            with pytest.raises(smtplib.SMTPDataError) as e:
+                c.sendmail(MGR, ["tasks@dobrov.pro"], _mail(MGR, "Временная ошибка", f"<tmp-{time.time()}@berg-haus.com>"))
+            assert e.value.smtp_code == 451
+    finally:
+        ctl.stop()
+
+
+def test_tls_context_missing_or_unreadable_is_none(monkeypatch, tmp_path):
+    from app import mx
+    monkeypatch.setenv("MX_TLS_CERT", str(tmp_path / "nope.pem"))
+    monkeypatch.setenv("MX_TLS_KEY", str(tmp_path / "nope.key"))
+    assert mx.tls_context() is None
+    (tmp_path / "bad.pem").write_text("x")
+    (tmp_path / "bad.key").write_text("x")
+    monkeypatch.setenv("MX_TLS_CERT", str(tmp_path / "bad.pem"))
+    monkeypatch.setenv("MX_TLS_KEY", str(tmp_path / "bad.key"))
+    assert mx.tls_context() is None
