@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import Ico, { type IcoName } from "./Ico";
@@ -108,9 +108,21 @@ export function ActionMenu({ label, items, onPick }: { label: string; items: { t
     root.current?.querySelector<HTMLButtonElement>("ul button")?.focus();
     return () => { document.removeEventListener("keydown", onKey); document.removeEventListener("mousedown", onDown); };
   }, [open]);
+  // Меню прижато к правому краю кнопки; если кнопка у левого края (узкое окно, перенос шапки) — открываем вправо,
+  // чтобы список не уходил за границу экрана. Ширина ограничена окном.
+  const [side, setSide] = useState<"right" | "left">("right");
+  useLayoutEffect(() => {
+    if (!open) { setSide("right"); return; }
+    const ul = root.current?.querySelector<HTMLUListElement>("ul");
+    const b = root.current?.getBoundingClientRect();
+    if (!ul || !b) return;
+    const w = ul.getBoundingClientRect().width, vw = document.documentElement.clientWidth, pad = 8;
+    if (b.right - w < pad && b.left + w <= vw - pad) setSide("left");
+    else if (b.right - w < pad) setSide(b.left > vw - b.right ? "right" : "left");
+  }, [open]);
   if (!items.length) return null;
   return (
-    <div className="lv-menu" ref={root}>
+    <div className={`lv-menu${side === "left" ? " lv-menu-left" : ""}`} ref={root}>
       <button ref={btn} className="btn ghost" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>{label} ▾</button>
       {open && <ul role="menu">{items.map((q) => <li key={q.url + q.title} className={q.sep ? "lv-sep" : undefined}><button role="menuitem" onClick={() => { setOpen(false); if (q.onClick) q.onClick(); else onPick(q.url); }}>{q.title}</button></li>)}</ul>}
     </div>);
