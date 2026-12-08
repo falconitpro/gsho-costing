@@ -2686,13 +2686,13 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 @media (max-height: 820px) { :root { --brand-side-w: 140px; } }
 @media (min-width: 1025px) and (hover: hover) {
   .app-shell.collapsed .app-sidebar { width: var(--nv-side-w-collapsed); transition: width .16s ease, box-shadow .16s ease; }
-  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) { width: var(--nv-side-w); box-shadow: 10px 0 28px rgba(15, 18, 23, .28); transition-delay: .15s; }
-  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) .app-nav-label { display: inline; }
-  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) :is(.app-nav a, .app-side-btn, .app-nav-more) { justify-content: flex-start; padding-inline: 10px; }
-  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) .app-count { position: static; min-width: 20px; height: auto; font-size: inherit; padding: 0 6px; }
-  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) .brand-sidebar { padding: 6px 8px; }
-  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) .brand-sidebar .brand-img-full-dark { display: block; }
-  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) .brand-sidebar .brand-img-mark { display: none; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :has(:focus-visible)) { width: var(--nv-side-w); box-shadow: 10px 0 28px rgba(15, 18, 23, .28); transition-delay: .15s; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :has(:focus-visible)) .app-nav-label { display: inline; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :has(:focus-visible)) :is(.app-nav a, .app-side-btn, .app-nav-more) { justify-content: flex-start; padding-inline: 10px; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :has(:focus-visible)) .app-count { position: static; min-width: 20px; height: auto; font-size: inherit; padding: 0 6px; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :has(:focus-visible)) .brand-sidebar { padding: 6px 8px; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :has(:focus-visible)) .brand-sidebar .brand-img-full-dark { display: block; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :has(:focus-visible)) .brand-sidebar .brand-img-mark { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .app-shell.collapsed .app-sidebar { transition: none; } }
 .office-ai-filled input, .office-ai-filled textarea, .office-ai-filled select { background: #fff8e6; border-color: #e0b44c; }
@@ -3147,14 +3147,14 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 }
 @media (min-width: 1025px) and (hover: hover) {
   .app-shell.collapsed .app-sidebar { transition: width .18s ease, box-shadow .18s ease; }
-  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) .brand-sidebar { padding: 6px 0; }
-  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) .brand-sidebar .brand-img-full-dark { display: block; opacity: 1; transition-delay: .12s; }
-  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) .brand-sidebar .brand-img-mark { display: block; opacity: 0; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :has(:focus-visible)) .brand-sidebar { padding: 6px 0; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :has(:focus-visible)) .brand-sidebar .brand-img-full-dark { display: block; opacity: 1; transition-delay: .12s; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :has(:focus-visible)) .brand-sidebar .brand-img-mark { display: block; opacity: 0; }
   /* значки стоят на месте: пункт шириной 44 px, значок 20 px — отступ 12 px слева и в свёрнутой, и в раскрытой панели */
   .app-shell.collapsed .app-sidebar :is(.app-nav a, .app-side-btn, .app-nav-more),
-  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) :is(.app-nav a, .app-side-btn, .app-nav-more) { justify-content: flex-start; padding-inline: 12px; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :has(:focus-visible)) :is(.app-nav a, .app-side-btn, .app-nav-more) { justify-content: flex-start; padding-inline: 12px; }
   .app-shell.collapsed .app-sidebar .app-nav-label { display: inline; opacity: 0; transition: opacity .12s ease; }
-  .app-shell.collapsed .app-sidebar:is(:hover, :focus-within) .app-nav-label { opacity: 1; transition-delay: .14s; }
+  .app-shell.collapsed .app-sidebar:is(:hover, :has(:focus-visible)) .app-nav-label { opacity: 1; transition-delay: .14s; }
   .app-shell.collapsed .app-nav-rest { margin-left: 4px; padding-left: 0; }
 }
 .app-nav { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .14) transparent; scrollbar-gutter: auto; }
