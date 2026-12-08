@@ -8,6 +8,7 @@ import DirectionsDialog from "./DirectionsDialog";
 import { Loading } from "../States";
 import RecentActivity from "./RecentActivity";
 import Ico, { type IcoName } from "../Ico";
+import BandSlider from "./BandSlider";
 
 // Рабочее место ЗГД, вид «Пульт» (D-153; v2 — D-154 по ТЗ «Berghaus CRM 2.0»).
 // Данные — GET /api/workplace/executive. KPI: единица, период, время расчёта, качество данных, расшифровка тем же условием.
@@ -209,15 +210,15 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
     const groups = grouped(x.escalations);
     const appr = d.approvals[0];
     const waited = (iso: string | null) => (iso ? Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 86400000)) : 0);
-    const bandEsc = groups.slice(0, appr ? 2 : 3).map((g) => g.items[0]);
+    const bandEsc = groups.slice(0, appr ? 9 : 10).map((g) => g.items[0]);   // D-311: лента листается — до 10 карточек вместо 3
     const restGroups = groups.slice(bandEsc.length, bandEsc.length + 5);
     const more = x.escalations.length - bandEsc.length;
+    const bandHead = (<><h2>Решить сегодня</h2><span>самое срочное</span>
+      {more > 0 && <button type="button" className="wpx-band-more" onClick={() => setTab("ops")}>ещё {more} в «Все проблемы» →</button>}</>);
     const band = (
       <section className="wpx-band" aria-label="Решить сегодня">
-        <div className="wpx-band-h"><h2>Решить сегодня</h2><span>самое срочное</span>
-          {more > 0 && <button type="button" className="wpx-band-more" onClick={() => setTab("ops")}>ещё {more} в «Все проблемы» →</button>}</div>
-        {!appr && !bandEsc.length ? <p className="wpx-band-empty">Срочных решений нет.</p> :
-        <div className="wpx-band-grid">
+        {!appr && !bandEsc.length ? <><div className="wpx-band-h">{bandHead}</div><p className="wpx-band-empty">Срочных решений нет.</p></> :
+        <BandSlider label="Решить сегодня: карточки" head={bandHead}>
           {appr && (
             <article className="wpx-dec">
               <div className="wpx-dec-top"><span className="wpx-dec-ico warn"><Ico name="approve" size={20} /></span>
@@ -236,7 +237,7 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
                   : e.assignment ? <Link className="wpx-btn light" to={e.assignment.url}><Ico name="assign" size={16} />{e.assignment.number}</Link> : null}
                 <Link className="wpx-btn ghost" to={e.url}><Ico name="open" size={16} />Открыть</Link></div>
             </article>))}
-        </div>}
+        </BandSlider>}
       </section>);
     const kpiTiles = (
       <section className="wpx-kpis" aria-label="Показатели компании">
