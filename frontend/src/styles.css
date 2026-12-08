@@ -885,6 +885,8 @@ a.lv-stat:hover { background: var(--accent-soft); }
 .lv-alert .t { font-weight: 700; }
 .lv-menu { position: relative; }
 .lv-menu > ul { position: absolute; right: 0; top: calc(100% + 4px); z-index: 40; list-style: none; margin: 0; padding: 6px; background: #fff; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,.08); min-width: 220px; }
+.lv-menu.lv-menu-left > ul { right: auto; left: 0; }
+.lv-menu > ul { max-width: calc(100vw - 16px); box-sizing: border-box; }
 .lv-menu > ul button { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 8px 10px; border-radius: 6px; cursor: pointer; font-family: inherit; font-size: 14px; }
 .lv-menu > ul button:hover, .lv-menu > ul button:focus-visible { background: var(--accent-soft); color: var(--accent); outline: none; }
 .lv-views { display: flex; gap: 4px 14px; flex-wrap: wrap; font-size: 13px; margin: -4px 0 12px; }
