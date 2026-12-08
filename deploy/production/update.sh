@@ -7,7 +7,7 @@
 # (backend, сборка, интерфейс по ролям, сквозные сценарии, автоматическая приёмка). Непроверенную — только явно:
 #   sudo UNVERIFIED="причина" bash /opt/gsho-costing/deploy/production/update.sh   # причина пишется в /var/log/gsho-unverified-deploys.log
 # Порядок: копия в Yandex Object Storage → новые SQL из backend/migrations → новая версия → проверка.
-# Без успешной копии ничего не меняется. Автообновление (D-309, по решению владельца) — deploy/production/autoupdate.sh: вызывает этот скрипт с --yes.
+# Без успешной копии ничего не меняется. Автообновление (autoupdate.sh, D-309) не включено — решение владельца 08.12.2026 (D-310).
 set -euo pipefail
 export LC_ALL=C
 cd "${GSHO_DIR:-/opt/gsho-costing}"
