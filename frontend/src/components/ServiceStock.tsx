@@ -5,7 +5,7 @@ import { api } from "../api";
 type Item = { line_id: string; part_id: string; article: string; title: string; unit: string; need: number; reserved: number; use: number;
   written_off: number; purchase_price: number | null; purchase_currency: string };
 type Data = { items: Item[]; can_edit: boolean;
-  cost: { parts: Record<string, number>; parts_missing_price: string[]; hours: number; labor_rate: number | null; labor: number | null };
+  cost: { basis?: string; parts: Record<string, number>; parts_missing_price: string[]; hours: number; labor_rate: number | null; labor: number | null };
   revenue: { amount: string; currency: string; due: string | null; due_text: string; active: boolean } | null };
 const n = (v: number) => v.toLocaleString("ru-RU", { maximumFractionDigits: 2 });
 
@@ -41,6 +41,7 @@ export default function ServiceStock({ orderId, status }: { orderId: string; sta
       </>}
       {msg && <div className="muted">{msg}</div>}
       <div className="ss-money">
+        {closed && <div className="ss-hint">{d.cost.basis === "snapshot" ? "Себестоимость зафиксирована при закрытии." : "Исторического снимка нет: стоимость оценена по текущим справочникам."}</div>}
         <div><b>Себестоимость:</b> запчасти {parts.length ? parts.map(([c, v]) => `${n(v)} ${c}`).join(" + ") : "0"}
           {d.cost.parts_missing_price.length > 0 && <span className="ss-hint"> (нет закупочной цены: {d.cost.parts_missing_price.join(", ")})</span>}
           {" · "}работа {n(d.cost.hours)} ч × {d.cost.labor_rate ? `${n(d.cost.labor_rate)} ₽ = ${n(d.cost.labor || 0)} ₽` : <span className="ss-hint">ставка ФОТ не задана в настройках (раздел «Сервис»)</span>}</div>

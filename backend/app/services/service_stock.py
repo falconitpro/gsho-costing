@@ -93,6 +93,8 @@ def _notify_short(db: Session, wo: WorkOrder, short: list[dict]) -> None:
 
 def plan(db: Session, wo: WorkOrder) -> list[dict]:
     """Запчасти наряда: по согласованной смете — сколько нужно, зарезервировано, к списанию (факт или из сметы), списано."""
+    if wo.status == "closed" and wo.cost_snapshot:
+        return wo.cost_snapshot["items"]
     est = approved_estimate(db, wo)
     used = wo.parts_used or {}
     res = {}
@@ -104,9 +106,13 @@ def plan(db: Session, wo: WorkOrder) -> list[dict]:
     out = []
     for ln in _part_lines(db, est):
         p = db.get(Part, ln.part_id)
+        use = float(used.get(ln.id, ln.qty))
+        # Старые движения привязаны к артикулу, а не строке. Не повторять весь расход в каждой строке.
+        qty = min(max(use, 0), max(written.get(ln.part_id, 0), 0))
+        written[ln.part_id] = round(written.get(ln.part_id, 0) - qty, 4)
         out.append({"line_id": ln.id, "part_id": ln.part_id, "article": ln.article or (p.article if p else ""), "title": ln.title, "unit": ln.unit,
                     "need": float(ln.qty), "reserved": round(res.get(ln.id, 0.0), 4),
-                    "use": float(used[ln.id]) if ln.id in used else float(ln.qty), "written_off": round(written.get(ln.part_id, 0.0), 4),
+                    "use": use, "written_off": round(qty, 4),
                     "purchase_price": p.purchase_price if p else None, "purchase_currency": (p.purchase_currency if p else "") or "RUB"})
     return out
 
@@ -132,7 +138,7 @@ def write_off(db: Session, wo: WorkOrder, user_id: Optional[str]) -> list[dict]:
             if take <= 0:
                 continue
             add_stock(db, part_id=x["part_id"], warehouse_id=wh, qty=-round(take, 4), kind="service", doc_number=wo.number, user_id=user_id)
-            done.append({"part_id": x["part_id"], "warehouse_id": wh, "qty": round(take, 4)})
+            done.append({"part_id": x["part_id"], "line_id": x["line_id"], "warehouse_id": wh, "qty": round(take, 4)})
             left -= take
             if left <= 0:
                 break
@@ -155,10 +161,16 @@ def labor_rate(db: Session) -> Optional[float]:
 
 def cost(db: Session, wo: WorkOrder) -> dict:
     """Себестоимость наряда: запчасти по закупочной цене (по валютам) + часы × ставка ФОТ (RUB)."""
+    if wo.status == "closed" and wo.cost_snapshot:
+        return wo.cost_snapshot["cost"]
+    return _cost(db, wo, plan(db, wo))
+
+
+def _cost(db: Session, wo: WorkOrder, items: list[dict]) -> dict:
     parts: dict[str, float] = {}
     missing_price = []
     closed = wo.status == "closed"
-    for x in plan(db, wo):
+    for x in items:
         q = x["written_off"] if closed else (x["written_off"] or x["use"])   # закрыт — только фактически списанное
         if not q:
             continue
@@ -171,7 +183,7 @@ def cost(db: Session, wo: WorkOrder) -> dict:
         h = w.actual_hours if w.actual_hours is not None else w.norm_hours
         hours += float(h or 0)
     rate = labor_rate(db)
-    return {"parts": parts, "parts_missing_price": missing_price, "hours": round(hours, 2), "labor_rate": rate,
+    return {"basis": "legacy" if closed else "estimate", "parts": parts, "parts_missing_price": missing_price, "hours": round(hours, 2), "labor_rate": rate,
             "labor": round(hours * rate, 2) if rate is not None else None}
 
 
@@ -225,7 +237,23 @@ def on_status(db: Session, wo: WorkOrder, kind: str, user_id: Optional[str]) -> 
         release(db, wo)
         sync_revenue(db, wo, user_id)
     elif kind == "close":
-        write_off(db, wo, user_id)
+        if not wo.cost_snapshot:
+            from ..core.clock import msk_date
+            from .finance.plan import _rate
+            items = plan(db, wo)
+            actual = {}
+            for move in write_off(db, wo, user_id):
+                key = move["line_id"]
+                actual[key] = round(actual.get(key, 0) + move["qty"], 4)
+            for x in items:
+                x.update(written_off=actual.get(x["line_id"], 0), reserved=0)
+            c = _cost(db, wo, items)
+            rates = {cur: _rate(db, cur, msk_date(wo.closed_at)) for cur in c["parts"]}
+            complete = c["labor"] is not None and not c["parts_missing_price"] and all(r is not None for r in rates.values())
+            total = (Decimal(str(c["labor"])) + sum((Decimal(str(amount)) * rates[cur]).quantize(Decimal("0.01"))
+                     for cur, amount in c["parts"].items())) if complete else None
+            c.update(basis="snapshot", rub_total=str(total) if complete else None, rates={k: str(v) if v is not None else None for k, v in rates.items()})
+            wo.cost_snapshot = {"items": items, "cost": c}
         sync_revenue(db, wo, user_id)
     elif kind == "reopen":
         sync_revenue(db, wo, user_id)

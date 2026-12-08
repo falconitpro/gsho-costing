@@ -84,3 +84,47 @@ def test_goodwill_no_revenue_and_cancel_releases(client):
     with SessionLocal() as db:
         assert db.query(PartStock).filter(PartStock.part_id == p["id"], PartStock.warehouse_id == wh).one().reserved == 0   # отмена снимает резерв
         assert db.query(FinanceObligation).filter(FinanceObligation.source_type == "service_order", FinanceObligation.source_id == wo["id"]).count() == 0
+
+
+def test_d312_same_part_two_lines_and_immutable_close(client, monkeypatch):
+    from decimal import Decimal
+    from app.db import SessionLocal
+    from app.models import Part, WorkOrder, PartStockMove
+    from app.services import service_stock as ss
+    from app.services.finance import plan, plan_pnl
+    _, wo = _order(client)
+    wo = _assign_with_permits(client, wo)
+    wo = _ok(_ev(client, wo, "start"))["order"]
+    p = _cd_part(client, 1000)
+    _stock(p["id"], 2)
+    with SessionLocal() as db:
+        part = db.get(Part, p["id"])
+        part.purchase_price, part.purchase_currency = 1, "CNY"
+        db.commit()
+    monkeypatch.setattr(plan, "_rate", lambda *args: Decimal("12"))
+    monkeypatch.setattr(ss, "labor_rate", lambda db: 100)
+    est = _ok(client.post(f"/api/service/orders/{wo['id']}/estimates", headers=H(SVC), json={}), 201)
+    root = f"/api/service/estimates/{est['id']}"
+    _ok(client.put(root, headers=H(SVC), json={"currency": "RUB", "lines": [{"kind": "part", "part_id": p["id"], "qty": 1, "price": 100}] * 2}))
+    _ok(client.post(root + "/send", headers=H(SVC), json={"channel": "paper"}))
+    _ok(client.post(root + "/decide", headers=H(SVC), json={"decision": "approved", "client_name": "Тест", "basis": "письмо"}))
+    wo = _ok(client.get(f"/api/service/orders/{wo['id']}", headers=H(SVC)))
+    for item in wo["checklist"]:
+        wo = _ok(_ev(client, wo, "checklist", payload={"item_id": item["id"], "done": True}))["order"]
+    wo = _ok(_ev(client, wo, "close", payload={"signed_by_name": "Тест"}))["order"]
+    monkeypatch.setattr(plan, "_rate", lambda *args: Decimal("99"))
+    monkeypatch.setattr(ss, "labor_rate", lambda db: 900)
+    with SessionLocal() as db:
+        obj, part = db.get(WorkOrder, wo["id"]), db.get(Part, p["id"])
+        part.purchase_price, part.purchase_currency = 3, "USD"
+        db.flush()
+        assert [x["written_off"] for x in ss.plan(db, obj)] == [1, 1]
+        c = ss.cost(db, obj)
+        assert c["parts"] == {"CNY": 2} and c["labor_rate"] == 100 and c["rates"] == {"CNY": "12"}
+        total = Decimal("24") + Decimal(str(c["labor"]))
+        assert Decimal(c["rub_total"]) == total
+        assert any(r["amount"] == total for r in plan_pnl.cogs_rows(db, None, obj.closed_at.year, []) if r["line"] == "service")
+        ss.on_status(db, obj, "close", None)
+        assert sum(m.qty for m in db.query(PartStockMove).filter_by(kind="service", doc_number=obj.number)) == -2
+        obj.cost_snapshot = None  # прежний наряд: пометка и отсутствие поддельного снимка
+        assert ss.cost(db, obj)["basis"] == "legacy" and sum(x["written_off"] for x in ss.plan(db, obj)) == 2
