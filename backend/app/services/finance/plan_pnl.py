@@ -183,8 +183,11 @@ def cogs_rows(db: Session, user, year: int, revenue_rows: list[dict]) -> list[di
         if not (y0 <= on <= y1):
             continue
         c = wo_cost(db, wo)
+        if c.get("basis") == "snapshot":
+            out.append({"line": "service", "on": on, "amount": dec(c["rub_total"])})
+            continue
         parts = [fp._rub(db, v, cur, on) for cur, v in (c.get("parts") or {}).items()]
-        amt = None if c.get("labor") is None or any(x is None for x in parts) else (sum(parts, ZERO) + dec(c["labor"])).quantize(Decimal("0.01"))
+        amt = None if c.get("parts_missing_price") or c.get("labor") is None or any(x is None for x in parts) else (sum(parts, ZERO) + dec(c["labor"])).quantize(Decimal("0.01"))
         out.append({"line": "service", "on": on, "amount": amt})
     return out
 
@@ -239,7 +242,23 @@ def report(db: Session, user, year: int, today: date) -> dict:
         for ln in fp.METRIC_LINES["revenue"]:
             add(f"cogs:{ln}", fp.LINES[ln], "cogs", plan[("cogs", ln)], by[ln], 1, miss[ln])
         gm_p = [(a - b) if a is not None and b is not None else None for a, b in zip(rev_tot_p, cogs_tot_p)]
-        add("gross", "Валовая маржа", "gross", gm_p, [a - b for a, b in zip(rev_tot_f, cogs_tot_f)], 0)
+        add("gross", "Валовая маржа (расчётная)", "gross", gm_p, [a - b for a, b in zip(rev_tot_f, cogs_tot_f)], 0, missing_cogs)
+        # Отдельная справка: документ не доказывает полноту себестоимости поставки.
+        # Не складываем с оценкой и не объявляем прибыль закрытой по одному документу.
+        from ...models import Deal, FinanceRecognitionEvent as E
+        from ...core.workflow import POST_WIN_STATUSES
+        docs = db.execute(select(E.kind, E.recognized_on, E.amount_rub).join(Deal, Deal.id == E.deal_id)
+                          .where(Deal.status.in_(POST_WIN_STATUSES), Deal.archived_at.is_(None), Deal.deleted_at.is_(None),
+                                 E.status == "posted", E.basis_type == "primary_document",
+                                 E.recognized_on.between(date(year, 1, 1), min(today, date(year, 12, 31))))).all()
+        for kind, title in (("revenue", "Выручка ГШО по первичным документам"), ("expense", "Расходы ГШО по первичным документам")):
+            values = [None] * 12
+            for k, on, amt in docs:
+                if k == kind:
+                    values[on.month - 1] = (values[on.month - 1] or ZERO) + amt
+            add(f"doc:{kind}", title + " (справочно)", "documents", [None] * 12, values, 0)
+            if not any(x is not None for x in values):
+                rows[-1]["ytd_fact"] = None
     # постоянные и прочие расходы по статьям
     from .planfact import tx_date
     fact_items = defaultdict(lambda: [ZERO] * 12)
@@ -272,13 +291,14 @@ def report(db: Session, user, year: int, today: date) -> dict:
             g = next(r for r in rows if r["key"] == "gross")
             gp2 = [dec(x) for x in g["plan"]]
             gf2 = [dec(x) or ZERO for x in g["fact"]]
-            add("ebit", "Операционная прибыль", "ebit", [(a - b) if a is not None and b is not None else None for a, b in zip(gp2, gp)],
-                [a - b for a, b in zip(gf2, gf)], 0)
+            add("ebit", "Операционная прибыль (расчётная)", "ebit", [(a - b) if a is not None and b is not None else None for a, b in zip(gp2, gp)],
+                [a - b for a, b in zip(gf2, gf)], 0, missing_cogs)
     un = unassigned(db, year, limit=0)["total"]
     return {"year": year, "months": fp.MONTHS, "current_month": cur_m, "rows": rows, "can_cost": can_cost, "unassigned": un, "no_rate": no_rate,
             "missing_cogs": missing_cogs, "plan_state": sales["plan_state"], "version": sales["version"], "method": METHOD}
 
 
-METHOD = ("Выручка — отгрузка без НДС (как в «Выручка план/факт»). Себестоимость — по утверждённому расчёту сделки в той же доле, что выручка; запчасти — "
+METHOD = ("БДР оперативный, не закрытая прибыль. Справочные строки по первичным документам ГШО показаны по дате признания и не прибавляются к итогам. "
+          "Выручка — отгрузка без НДС (как в «Выручка план/факт»). Себестоимость — по утверждённому расчёту сделки в той же доле, что выручка; запчасти — "
           "закупочная себестоимость отгруженных строк; сервис — запчасти и часы × ставка ФОТ. Постоянные расходы — банковские списания со статьёй; оплаты "
           "заводам и по сделкам (разнесённые на обязательства) — это себестоимость, в статьи не входят; переводы своим компаниям исключены.")

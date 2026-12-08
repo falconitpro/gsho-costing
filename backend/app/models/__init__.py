@@ -3121,6 +3121,7 @@ class WorkOrder(TimestampMixin, Base):
     contract_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)          # D-271: работы за счёт клиента — только по договору
     rate_code: Mapped[str] = mapped_column(String(32), default="", server_default="")   # ставка нормо-часа из договора
     parts_used: Mapped[dict] = mapped_column(JSONType, default=dict, server_default="{}")   # D-273: факт запчастей к списанию {строка сметы: кол-во}
+    cost_snapshot: Mapped[Optional[dict]] = mapped_column(JSONType, nullable=True)   # D-312: только при закрытии, без заполнения задним числом
 
 
 class WorkOrderEvent(Base):

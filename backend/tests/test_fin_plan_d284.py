@@ -339,7 +339,12 @@ def test_sales_docs_manual_and_1c_import(c):
     # в отчёте план/факт эта сделка — по документам
     f = c.get(f"/api/finance/plan/facts?metric=revenue&line=gsho&month={today.month}", headers=H(FD)).json()["items"]
     assert sum(Decimal(x["amount"]) for x in f if x["url"].startswith(f"/deals/{did}")) == Decimal("2000000")
+    def doc_total():
+        rows = c.get("/api/finance/plan/pnl", headers=H(FD)).json()["rows"]
+        return Decimal(next(row for row in rows if row["key"] == "doc:revenue")["ytd_fact"])
+    before_reverse = doc_total()
     assert c.post(f"/api/finance/plan/documents/{mine[0]['id']}/reverse", headers=H(ACC), json={"reason": "ошибка"}).json()["ok"]
+    assert before_reverse - doc_total() == Decimal("1000000")
     assert c.post("/api/finance/plan/documents/import", headers=H(ACC), files={"file": ("x.csv", "ничего;нет\n1;2".encode(), "text/csv")}).status_code == 422
 
 
@@ -421,7 +426,9 @@ def test_fx_ai_suggest_only_public_data(c, monkeypatch):
     from datetime import timedelta
     from app.models import FxRate
     from app.services import ai_gateway as gw
-    today = msk_today()
+    from app.api import fin_plan
+    today = date(1981, 4, 17)  # независимый период: другие тесты записывают синтетические курсы на сегодня
+    monkeypatch.setattr(fin_plan, "msk_today", lambda: today)
     with SessionLocal() as db:
         for k in range(0, 60, 10):
             on = today - timedelta(days=k)

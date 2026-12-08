@@ -446,7 +446,7 @@ function PnlView({ year, stamp }: { year: number; stamp: number }) {
       {!d.can_cost && <div className="alert info">Себестоимость и маржа скрыты — нет права «Себестоимость».</div>}
       {(d.unassigned > 0 || d.missing_cogs > 0 || d.no_rate > 0) && <div className="alert warn">
         {d.unassigned > 0 && <>Списаний без статьи: {d.unassigned} — в расходы не вошли. </>}
-        {d.missing_cogs > 0 && <>Отгрузок без себестоимости (нет расчёта или ставки ФОТ): {d.missing_cogs}. </>}
+        {d.missing_cogs > 0 && <>Строк без полной себестоимости: {d.missing_cogs}. Прибыль неполная: проверьте цены, ставки и курсы. </>}
         {d.no_rate > 0 && <>Операций без курса ЦБ: {d.no_rate}.</>}</div>}
       <div className="fp-wrap"><table className="tbl fp-tbl fp-pnl">
         <thead><tr><th>Строка, млн ₽</th>{d.months.map((m, i) => <th key={m} className={i + 1 === d.current_month ? "fp-cur" : ""}>{m}</th>)}<th>С начала года</th><th>План года</th></tr></thead>
