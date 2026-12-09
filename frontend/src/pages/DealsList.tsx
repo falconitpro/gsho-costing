@@ -11,6 +11,7 @@ import { can, STATUS_TITLES, type Deal, type Me } from "../types";
 import ColleaguesDeals from "../components/ColleaguesDeals";
 import PartsCreateForm from "../components/PartsRequestCreate";
 import { askAlert } from "../components/Dialogs";
+import MachineTypeSelect, { matchType, type MType } from "../components/MachineTypeSelect";
 
 type Exec = { done: number; total: number; overdue: number; next: { title: string; on: string } | null; delay_days: number | null };
 type Row = Deal & { updated_at?: string; group?: string; parent_number?: string; related_count?: number; manager_name?: string; machines?: number; equipment?: string; equipment_lines?: { qty: number; name: string }[]; equipment_more?: number;
@@ -145,14 +146,8 @@ export default function DealsList({ me }: { me: Me }) {
   useEffect(() => { if (partsCreator) api.get<typeof partsMeta>("/api/parts/requests/meta").then(setPartsMeta).catch(() => setPartsMeta(null)); }, [partsCreator]);
   const [form, setForm] = useState({ client_id: "", contact: "", kp_due: "", priority: "normal", service_flag: false, target_hours: "", site: "", region: "" });
   // D-071: тип техники при заведении сделки — после создания сразу открывается заявка по шаблону этого типа
-  const [mtypes, setMtypes] = useState<{ id: string; name: string; status?: string }[]>([]);
-  const [eq, setEq] = useState({ type: "", qty: "1", adding: false, newName: "" });
-  const addMType = async () => {
-    const n = eq.newName.trim(); if (!n) return;
-    try { const t = await api.post<{ id: string; name: string; status?: string }>("/api/refs/machine-types", { name: n }); setMtypes([...mtypes, t]); setEq({ ...eq, type: t.name, adding: false, newName: "" });
-      if (t.status === "pending") void askAlert(`Тип «${t.name}» отправлен на утверждение КД / ЗГД. До утверждения заявка заполняется по типовому шаблону.`); }
-    catch (e) { setErr((e as Error).message); }
-  };
+  const [mtypes, setMtypes] = useState<MType[]>([]);
+  const [eq, setEq] = useState({ type: "", qty: "1" });
   const [err, setErr] = useState("");
   const nav = useNavigate();
   const isManager = me.roles.some((r) => ["manager", "cd", "gd"].includes(r.code));
@@ -263,7 +258,8 @@ export default function DealsList({ me }: { me: Me }) {
     try {
       const r = await api.upload<{ machine_type: string; machine_type_text: string; qty: number | null; site: string; region: string; kp_due: string; summary: string; recognized_pages: number }>("/api/deal-spec/prefill", file, {});
       const filled: string[] = [];
-      if (r.machine_type && !eq.type && !eq.adding) { setEq((s) => ({ ...s, type: r.machine_type })); filled.push("тип техники"); }
+      const mt = r.machine_type ? matchType(mtypes, r.machine_type) : undefined;   // D-313: только вид из классификатора
+      if (mt && !eq.type) { setEq((s) => ({ ...s, type: mt.name })); filled.push("тип техники"); }
       if (r.qty && (eq.qty === "1" || !eq.qty) && r.qty !== 1) { setEq((s) => ({ ...s, qty: String(r.qty) })); filled.push("количество"); }
       const patch: Record<string, string> = {};
       if (r.site && !form.site) { patch.site = r.site; filled.push("объект"); }
@@ -360,15 +356,7 @@ export default function DealsList({ me }: { me: Me }) {
             <label className={"f" + aiMark("регион")}>Регион<input value={form.region} onChange={(e) => setForm({ ...form, region: e.target.value })} /></label>
             <label className={"f" + aiMark("срок КП")}>Срок КП<input type="date" value={form.kp_due} onChange={(e) => setForm({ ...form, kp_due: e.target.value })} /></label>
             <label className={"f" + aiMark("тип техники")}>Тип техники
-              {!eq.adding ? (
-                <select value={eq.type} onChange={(e) => e.target.value === "__new" ? setEq({ ...eq, adding: true }) : setEq({ ...eq, type: e.target.value })}>
-                  <option value="">— выберите (откроется заявка по шаблону типа) —</option>
-                  {mtypes.map((t) => <option key={t.id} value={t.name}>{t.name}{t.status === "pending" ? " — на утверждении" : ""}</option>)}
-                  <option value="__new">+ Добавить новый тип…</option>
-                </select>) : (
-                <div className="row" style={{ gap: 4 }}><input autoFocus value={eq.newName} placeholder="название нового типа" style={{ flex: 1, minWidth: 0 }}
-                  onChange={(e) => setEq({ ...eq, newName: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addMType(); } }} />
-                  <button className="btn" disabled={!eq.newName.trim()} onClick={addMType}>Добавить</button><button className="btn ghost" onClick={() => setEq({ ...eq, adding: false })}>×</button></div>)}
+              <MachineTypeSelect types={mtypes} value={eq.type} onChange={(n) => setEq({ ...eq, type: n })} placeholder="— выберите (откроется заявка по шаблону вида) —" />
             </label>
             <label className={"f" + aiMark("количество")}>Количество, шт.<input type="number" min="1" value={eq.qty} onChange={(e) => setEq({ ...eq, qty: e.target.value })} /></label>
             <label className="f">Приоритет

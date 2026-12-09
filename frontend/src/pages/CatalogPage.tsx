@@ -6,6 +6,7 @@ import { api, fmtDate, designation } from "../api";
 import { can, type Me } from "../types";
 import CatalogCard from "../components/CatalogCard";
 import CatalogAdd from "../components/CatalogAdd";
+import MachineClassifier from "../components/MachineClassifier";
 import { askPrompt } from "../components/Dialogs";
 
 type Tree = { factory_id: string; factory: string; types: { machine_type: string; models: { id: string; model: string; trademark?: string; brand_name: string; status: string; image_url?: string; executions: { id: string; name: string; brand_name: string; status: string; params: number; images: number; source_deal_id: string | null }[] }[] }[] }[];
@@ -17,7 +18,7 @@ type Gl = { id: string; term_ru: string; term_zh: string; kind: string; status: 
 
 /** Задача 7: каталог производитель → тип → модель → исполнение, подтверждение КД/ЗГД, история цен; задача 4: глоссарий и шаблоны (обязательность). */
 export default function CatalogPage({ me, embedded, openModelId }: { me: Me; embedded?: boolean; openModelId?: string }) {
-  const [tab, setTab] = useState<"tree" | "add" | "pending" | "glossary" | "templates" | "archive">(() => (new URLSearchParams(window.location.search).get("tab") === "templates" ? "templates" : "tree"));
+  const [tab, setTab] = useState<"tree" | "classifier" | "add" | "pending" | "glossary" | "templates" | "archive">(() => { const t = new URLSearchParams(window.location.search).get("tab"); return t === "templates" || t === "classifier" ? t : "tree"; });
   const [mergeExec, setMergeExec] = useState("");
   const [cmp, setCmp] = useState<string[]>([]);
   const [showCmp, setShowCmp] = useState(false);
@@ -56,6 +57,7 @@ export default function CatalogPage({ me, embedded, openModelId }: { me: Me; emb
       {msg && <div className="alert info">{msg}</div>}
       <div className="tabs eq-subtabs">
         <button className={tab === "tree" ? "active" : ""} onClick={() => setTab("tree")}>{"Модели и исполнения"}</button>
+        <button className={tab === "classifier" ? "active" : ""} onClick={() => setTab("classifier")}>Классификатор</button>
         {contributor && <button className={tab === "add" ? "active" : ""} onClick={() => setTab("add")}>+ Добавить оборудование</button>}
         {editor && <button className={tab === "pending" ? "active" : ""} onClick={() => setTab("pending")}>На подтверждение ({pending.length + types.filter((t) => t.status === "pending").length})</button>}
         {can(me, "glossary") && <button className={tab === "glossary" ? "active" : ""} onClick={() => setTab("glossary")}>Глоссарий RU ↔ CN</button>}
@@ -124,6 +126,7 @@ export default function CatalogPage({ me, embedded, openModelId }: { me: Me; emb
             {archive.executions.length === 0 && <tr><td className="muted">нет</td></tr>}</tbody></table>
         </div>
       )}
+      {tab === "classifier" && <MachineClassifier editor={editor} onChanged={() => api.get<typeof types>("/api/refs/machine-types").then(setTypes)} />}
       {tab === "add" && <CatalogAdd editor={editor} onAdded={(m) => { setMsg(m); loadTree(); if (editor) api.get<typeof pending>("/api/catalog/pending").then(setPending); }} />}
       {tab === "pending" && <PendingTypes types={types} reload={() => api.get<typeof types>("/api/refs/machine-types").then(setTypes)} />}
       {tab === "pending" && (

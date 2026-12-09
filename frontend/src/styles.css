@@ -3350,3 +3350,22 @@ a.wt-row-main { text-decoration: none; }
 .wt-views button.late em { color: var(--bad); font-weight: 700; }
 .wt-views button.late.cur { background: var(--bad); color: #fff; } .wt-views button.late.cur em { color: #fff; }
 .wt-views button.late em.other { color: var(--muted); font-weight: 400; } .wt-views button.late.cur em.other { color: #fff; font-weight: 400; }
+
+/* D-313: классификатор техники (Каталог → Классификатор) */
+.mc { display: grid; gap: 12px; }
+.mc-lead { margin-top: 0; }
+.mc-tools { gap: 12px; align-items: center; flex-wrap: wrap; }
+.mc-tools input { flex: 1; min-width: 220px; }
+.mc-sec h3 { margin: 0; flex: 1; }
+.mc-sec-h { gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+.mc-add { gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.mc-add input { flex: 1; min-width: 180px; }
+.mc-add .mc-code-in { flex: 0 0 110px; min-width: 0; }
+.mc-table { width: 100%; table-layout: fixed; }
+.mc-table th:nth-child(1) { width: 96px; } .mc-table th:nth-child(3) { width: 28%; }
+.mc-table th:nth-child(4) { width: 80px; } .mc-table th:nth-child(5) { width: 190px; }
+.mc-table td { overflow-wrap: anywhere; }
+.mc-table td.mc-code { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); }
+.mc .link-btn { background: none; border: 0; border-bottom: 1px dashed var(--muted); padding: 0; color: inherit; cursor: pointer; text-align: left; font: inherit; }
+.mc .link-btn.empty { color: var(--muted); }
+.mc-move { width: 100%; }
