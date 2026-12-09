@@ -109,7 +109,7 @@ export default function PaymentTermsEditor({ deal, calc, onSaved }: { deal: Deal
                 <select value={terms[p.id].unit} onChange={(e) => setTerms({ ...terms, [p.id]: { ...terms[p.id], unit: e.target.value } })}>{["calendar_days", "working_days", "weeks"].map((u) => <option key={u} value={u}>{TERM_UNITS[u]}</option>)}</select>
                 <select value={terms[p.id].start_event} onChange={(e) => setTerms({ ...terms, [p.id]: { ...terms[p.id], start_event: e.target.value } })}>{Object.entries(DELIVERY_START).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select>
                 <span className="muted">производство: {p.production_term?.value ?? "—"} {TERM_UNITS[p.production_term?.unit || "calendar_days"]}</span>
-                {terms[p.id].unit === "calendar_days" && <label>Базовый план клиенту, кал. дн. <input type="number" min={1} max={3650} placeholder="авто" style={{width: 80}} value={terms[p.id].base_plan_days ?? ""} onChange={(e) => setTerms({...terms, [p.id]: {...terms[p.id], base_plan_days: e.target.value === "" ? null : Number(e.target.value)}})} /></label>}
+                {terms[p.id].unit === "calendar_days" && <label>Базовый план клиенту, кал. дн. <input type="number" min={1} max={3650} placeholder="авто" value={terms[p.id].base_plan_days ?? ""} onChange={(e) => setTerms({...terms, [p.id]: {...terms[p.id], base_plan_days: e.target.value === "" ? null : Number(e.target.value)}})} /></label>}
               </div>
             </div>))}
       </div>
