@@ -685,10 +685,12 @@ def _finalize_approval(db: Session, deal: Deal, user_id: str) -> DealVersion:
     ver = create_version(db, deal, "approval", user_id)
     deal.approved_version_id = ver.id
     try:
-        kp_path = _build_kp_file(db, deal, ver)
+        capture = {}
+        kp_path = _build_kp_file(db, deal, ver, capture=capture)
         ensure_folders(db, deal)
         stored = adapters.storage().upload(kp_path, deal.storage_folder, "05_kp", os.path.basename(kp_path))
         ver.kp_path = stored.path
+        ver.client_offer = {"sha256": stored.sha256, "variants": capture}
         db.add(Attachment(deal_id=deal.id, folder="05_kp", entity="version", entity_id=ver.id, file_name=os.path.basename(kp_path),
                           storage_path=stored.path, storage_url=stored.url, sha256=stored.sha256, size=stored.size, uploaded_by=user_id))
         # D-188: черновик письма всем контактам клиента больше не создаётся — адресатов выбирает менеджер при отправке
@@ -735,7 +737,7 @@ def _kp_currency(deal: Deal) -> Optional[str]:
     return next(iter(curs)) if len(curs) == 1 and next(iter(curs)) != "RUB" else None
 
 
-def _build_kp_file(db: Session, deal: Deal, ver: DealVersion, changes: Optional[dict] = None, revision_no: int = 0) -> str:
+def _build_kp_file(db: Session, deal: Deal, ver: DealVersion, changes: Optional[dict] = None, revision_no: int = 0, capture=None) -> str:
     s = settings_service.get_all(db)
     rev = revision_totals(deal, ver, changes) if changes is not None else {}
     res = ver.calc_result
@@ -806,6 +808,7 @@ def _build_kp_file(db: Session, deal: Deal, ver: DealVersion, changes: Optional[
             kv.extra_lines = [(n, a / k if a else a) for n, a in kv.extra_lines]
             kv.adjustments = [(n, a / k) for n, a in kv.adjustments]
     tech: dict[str, list[tuple[str, str, str]]] = {}
+    tech_by_position = {}
     images: dict[str, list[tuple[str, str]]] = {}
     attach_files: list[str] = []
     st = adapters.storage()
@@ -815,7 +818,10 @@ def _build_kp_file(db: Session, deal: Deal, ver: DealVersion, changes: Optional[
         if not rows:   # совместимость: опросник RFQ по кодам
             rows = [(f.get("name", ""), f.get("value", ""), f.get("unit", "")) for code, f in sorted((p.tech_params or {}).items())
                     if not code.startswith("_") and 1 <= int(code.split(".")[0]) <= 11 and f.get("value") not in (None, "")]
+        if title in tech:  # одна модель может поставляться с разным исполнением
+            title = f"{title} · позиция {len(tech)+1}"
         tech[title] = rows
+        tech_by_position[p.id] = rows
         # задача 10: изображения, отмеченные КД/ЗГД «В КП»; способ вложения — документ / письмо / оба
         for img in sorted((i for i in (p.image_rows or []) if i.in_kp), key=lambda i: i.kp_order):
             att = db.get(Attachment, img.attachment_id)
@@ -853,6 +859,30 @@ def _build_kp_file(db: Session, deal: Deal, ver: DealVersion, changes: Optional[
         signatures="Коммерческий директор ________________", requisites=s.get("company_requisites", ""),
         single_offer=single, images=images, brand_company=company, forbidden_words=[w for w in forbidden if w], currency=kp_currency or "RUB",
     )
+    if capture is not None:
+        from ..services.accepted_kp import snapshot
+        from ..services.legal_packages import production_term_text, warranty_text
+        from ..services.legal_contracts import _norm_line
+        for v, kv in zip([x for x in deal.variants if x.in_kp and x.price_rub is not None], variants):
+            items, params, options = [], [], []
+            for p in (p for p in deal.positions if not v.position_ids or p.id in v.position_ids):
+                name = _kp_model(p, company, db, factories)
+                items.append(dict(n=len(items)+1, designation=name, name=p.machine_type, model=name, machine_type=p.machine_type,
+                                  qty=p.qty or 1, unit="шт", options="; ".join(o.get("name","") for o in (p.options or [])),
+                                  production_term=production_term_text(p.production_term,p.production_days), warranty=warranty_text(p)))
+                for label,value,unit in tech_by_position.get(p.id, []):
+                    tp=next((x for x in p.tech_param_rows or [] if x.name_ru==label and x.value_ru==value),None)
+                    params.append(dict(n=len(params)+1, position=name, name=label, value=value, unit=unit,
+                                       requirement=(tp.customer_requirement_ru or "") if tp else "",
+                                       comment="реализуется в РФ" if tp and tp.local_ru else "",position_no=len(items)))
+                for opt in p.local_option_rows or []:
+                    options.append(dict(n=len(options)+1,name=opt.name,qty=opt.qty,position=name,comment="доукомплектование в РФ"))
+            pay = ((changes or {}).get(v.id) or {}).get("client_payments") or v.client_payments or deal.client_payments or s.get("default_client_payment_scheme") or []
+            capture[v.id] = snapshot(kv,data.currency,items,params,options,[{**_norm_line(l,i),**{k:l[k] for k in ("runtime_hours","guarantee","guarantee_pct","guarantee_months","fixed_rate") if k in l}} for i,l in enumerate(pay)])
+            capture[v.id]["service_detail"] = service_block if kv.service_line else None
+            capture[v.id]["rate"] = float(v.price_fx_rate or 1) if kp_currency else 1
+            schedule = ((changes or {}).get(v.id) or {}).get("model_prices") or next((i.get("model_prices") for i in (ver.calc_input or {}).get("variants",[]) if i["id"]==v.id),None) or {}
+            capture[v.id]["weights"] = [{"position_id":r["position_id"], "amount":r["amount"]} for r in schedule.get("rows",[])]
     if not revision_no:
         ver.kp_meta = {"kp_brand": deal.kp_brand, "kp_images_mode": deal.kp_images_mode, "images_in_document": sum(len(v) for v in images.values()),
                        "attachments": [os.path.basename(f) for f in attach_files]}
@@ -901,10 +931,12 @@ def _kp_local(db: Session, deal: Deal, ver: DealVersion, rebuild: bool = False) 
             return adapters.storage().download(ver.kp_path, local)
         except Exception:
             pass
-    path = _build_kp_file(db, deal, ver)
+    capture = {}
+    path = _build_kp_file(db, deal, ver, capture=capture)
     ensure_folders(db, deal)
     stored = adapters.storage().upload(path, deal.storage_folder, "05_kp", os.path.basename(path))
     ver.kp_path = stored.path
+    ver.client_offer = {"sha256": stored.sha256, "variants": capture} if deal.status == DealStatus.APPROVED else None
     ver.kp_meta = {k: v for k, v in (ver.kp_meta or {}).items() if k not in ("pdf_path", "pdf_for")}   # PDF пересоберётся
     db.add(Attachment(deal_id=deal.id, folder="05_kp", entity="version", entity_id=ver.id, file_name=os.path.basename(path),
                       storage_path=stored.path, storage_url=stored.url, sha256=stored.sha256, size=stored.size, uploaded_by=None))
@@ -984,7 +1016,11 @@ def kp_recipients(deal_id: str, db: Session = Depends(get_db), user: CurrentUser
     from ..services import kp_dispatch as kd
     deal = get_deal_or_404(db, deal_id, user)
     cand = kd.candidates(db, deal)
-    return {"candidates": cand, "recipients": [{"name": c["name"], "position": c["position"], "email": e, "phone": c["phone"]} for c in cand for e in c["emails"]],
+    ver=db.get(DealVersion,deal.approved_version_id) if deal.approved_version_id else None
+    latest=_last_revision(db,deal,ver) if ver else None
+    target=latest or ver
+    receipt={"no":latest.no if latest else 0,"hash":target.client_offer["sha256"]} if target and target.client_offer else None
+    return {"candidate_file":receipt,"candidates": cand, "recipients": [{"name": c["name"], "position": c["position"], "email": e, "phone": c["phone"]} for c in cand for e in c["emails"]],
             "mail_configured": _mail_provider() != "console", "subject": f"Коммерческое предложение {deal.number}", "client_id": deal.client_id,
             "body": "Добрый день!\n\nНаправляем коммерческое предложение во вложении. Будем рады ответить на вопросы.\n\nС уважением,",
             "dispatches": kd.history(db, deal.id)}
@@ -1051,7 +1087,7 @@ def kp_send(deal_id: str, body: KpSendIn, db: Session = Depends(get_db), user: C
         db.commit()
         raise HTTPException(502, f"Письмо не отправлено: {e}")
     mark_kp_sent(db, deal, user, to + cc, "система", subject=subject, body_text=f"{body.body}\n\nВложение: {', '.join(os.path.basename(f) for f in files)}")
-    kd.record(db, deal, items, "system", user.id, subject=subject, message_id=msg_id, version_id=ver.id, key=body.dispatch_key)
+    kd.record(db, deal, items, "system", user.id, subject=subject, message_id=msg_id, version_id=ver.id, revision_no=last.no if last else 0, key=body.dispatch_key)
     audit(db, user.id, deal.id, "kp", ver.id, "kp_sent_from_system", after={"to": to, "cc": cc, "format": body.format, "message_id": msg_id})
     db.commit()
     return {"status": deal.status.value, "sent_to": to + cc, "message_id": msg_id, "provider": _mail_provider()}
@@ -1281,13 +1317,15 @@ def _save_revision(deal, ver, changes, description, db, user, economics=None):
     prev = _last_revision(db, deal, ver)
     before = prev.price_rub if prev else sum(float(v.price_rub or 0) for v in deal.variants if v.in_kp and v.price_rub is not None)
     no = (prev.no if prev else 0) + 1
-    path = _build_kp_file(db, deal, ver, changes, revision_no=no)
+    capture = {}
+    path = _build_kp_file(db, deal, ver, changes, revision_no=no, capture=capture)
     ensure_folders(db, deal)
     stored = adapters.storage().upload(path, deal.storage_folder, "05_kp", os.path.basename(path))
     db.add(Attachment(deal_id=deal.id, folder="05_kp", entity="version", entity_id=ver.id, file_name=os.path.basename(path),
                       storage_path=stored.path, storage_url=stored.url, sha256=stored.sha256, size=stored.size, uploaded_by=user.id))
     total, _, margin = _revision_economics(totals, economics or _current_model_economics(db, deal, changes, totals))
     rev = KpRevision(deal_id=deal.id, version_id=ver.id, no=no, created_by=user.id, description=description.strip(), changes=changes,
+                     client_offer={"sha256": stored.sha256, "variants": capture},
                      price_before_rub=before, price_rub=total, margin_pct=margin,
                      prices={k: t["total"] for k, t in totals.items()}, kp_path=stored.path)
     db.add(rev)

@@ -3,7 +3,7 @@ from docx import Document
 from tests.test_api_flow import client, _ok, H, MGR, CD, LOG  # noqa: F401
 
 
-def test_multi_model_kp(client):
+def test_multi_model_kp(client, monkeypatch, tmp_path):
     def get(path, who=MGR):
         return _ok(client.get(path, headers=H(who)))
     def post(path, body, who=CD, code=200):
@@ -95,3 +95,41 @@ def test_multi_model_kp(client):
         assert r.status_code == 422, r.text
     assert get(dup, CD)["offer"]["price_rub"] is None and get(dup+"/kp/revisions",CD)["rows"] == []
     assert get(root, CD)["status"] == "approved" and history()[-1]["id"] == issued["id"]
+
+    # Только тестовая БД: ручная отправка через Outlook, писем не отправляем.
+    from app.db import SessionLocal
+    from app.models import Deal
+    from app.services.legal_contracts import deal_client_terms
+    from app.services.legal_sale import build_sale_context, SaleChoice, render_sale_documents
+    monkeypatch.setenv("ACCEPTED_KP_PILOT",deal["id"])
+    info=get(root+"/kp/recipients")
+    receipt={"recipients":[info["recipients"][0]["email"]],"sent_file_hash":info["candidate_file"]["hash"]}
+    assert client.post(root+"/kp-sent",headers=H(MGR),json={**receipt,"sent_file_hash":"bad"}).status_code==409
+    assert post(root+"/kp-sent",receipt,MGR)["status"]=="kp_sent"
+    # Выпустили более поздний черновик с иной ценой. Клиент его не принимал.
+    post(root+"/kp/revisions",{"changes":{vid:{"extras":[{"name":"Черновой вариант","price_rub":extra*2}]}},"description":"Не отправлять"},CD,201)
+    choices=get(root+"/handover-options")["options"]
+    assert len(choices)==1 and choices[0]["id"]==issued["id"] and choices[0]["total"]==655872
+    body=dict(outcome="won",reason="Условия",won_variant_id=vid,offer_id=issued["id"],offer_hash=choices[0]["hash"],acceptance_basis="Учебный протокол № 1",full_scope=True)
+    for bad,code in [({"full_scope":False},422),({"acceptance_basis":""},422),({"offer_hash":"wrong"},409),({"offer_id":r1["id"]},409),({"won_variant_id":clone["offer"]["id"]},409)]:
+        assert client.post(root+"/outcome",headers=H(CD),json={**body,**bad}).status_code==code
+    assert post(root+"/outcome",body)["status"]=="contract"
+    assert client.post(root+"/outcome",headers=H(CD),json=body).status_code==409
+    with SessionLocal() as db:
+        d=db.get(Deal,deal["id"]);saved=d.accepted_kp
+        assert saved["offer"]["net"]==537600 and saved["offer"]["base"]==527600
+        assert saved["offer"]["extras"]==[["Обучение",10000]]
+        assert deal_client_terms(d,db)[1:]==(655872,"CNY")
+        ctx=build_sale_context(db,d,SaleChoice())
+        assert ctx["totals"]["amount"]==655872 and ctx["totals"]["vat_amount"]==118272
+        assert sum(r["qty"] for r in ctx["items"])==14
+        from app.services import legal_rules
+        source=tmp_path/"test_contract.docx"
+        doc=Document();doc.add_paragraph("4.2. Итого с НДС: 643 672 CNY");doc.save(source)
+        findings=legal_rules.analyze(legal_rules.parse_clauses(str(source)),ctx["rule_ctx"])
+        mismatch=next(f for f in findings if f.rule=="KP-TOTAL")
+        assert mismatch.clause=="4.2" and "655872.00 CNY" in mismatch.our_text
+        files=render_sale_documents(db,ctx,findings,{},str(source),[],set(),str(tmp_path),"Тест",1)
+        comm=next(f["path"] for f in files if f["kind"]=="commercial_spec_client")
+        words=" ".join(p.text for p in Document(comm).paragraphs)
+        assert "Обучение: 10000.00 CNY" in words and "655872.00 CNY" in words

@@ -123,7 +123,18 @@ def build_sale_context(db: Session, deal: Deal, ch: SaleChoice) -> dict:
     from .legal_packages import vat_fields
     gross, gcur = (deal_client_terms(deal, db)[1:] if v else (None, price["currency"]))
     totals = {"items_count": len(items), "units_count": units, "amount": gross, "currency": gcur or price["currency"], **vat_fields(db, gross, gcur or price["currency"], True)}
-    return {"own_entity": {"id": ent.id, "name": ent.name}, "client": {"id": client.id, "name": client.name}, "seller": seller, "buyer": buyer, "contract": contract, "items": items, "params": params,
+    from .accepted_kp import active
+    a = active(deal)
+    if a:
+        o=a["offer"]
+        items,params,options_rows=o["items"],o["params"],o["options"]
+        contract.update(currency=o["currency"],delivery_term=o["delivery"],warranty=o["warranty"])
+        totals.update(amount=o["gross"],amount_net=o["net"],vat_rate=o["vat_rate"],vat_amount=o["vat"],
+                      vat_text=f'в том числе НДС {o["vat_rate"]:g} %: {o["vat"]:.2f} {o["currency"]}',
+                      currency=o["currency"],items_count=len(items),units_count=sum(r["qty"] for r in items))
+        src["items"]=src["params"]=f'Принятое КП: редакция {a["revision"]}; SHA-256 {a["sha256"]}'
+        rule_ctx.update(currency=o["currency"],accepted_terms={k:o[k] for k in ("net","gross","currency","vat_rate","model_lines","items","options","extras","adjustments","configuration","delivery","warranty","service","payment_text")})
+    return {"accepted_terms": a.get("offer") if a else None, "own_entity": {"id": ent.id, "name": ent.name}, "client": {"id": client.id, "name": client.name}, "seller": seller, "buyer": buyer, "contract": contract, "items": items, "params": params,
             "options": options_rows, "zip": [], "totals": totals, "brand_company": brand_company, "forbidden_names": sorted(set(forbidden_names)), "rule_ctx": rule_ctx,
             "deal_version": {"id": ver.id if ver else None, "no": ver.version_no if ver else None}, "variant": {"id": v.id if v else None, "name": v.name if v else ""}, "sources": src, "language": "ru",
             "package": {"created_on": _fmt_date(msk_today()), "author": "", "version": "", "status": "черновик — проверить юристу"}}
@@ -151,6 +162,8 @@ def check_sale(ctx: dict, has_source: bool, templates: dict[str, Optional[Templa
         warnings.append("Технические характеристики не заполнены — техспецификация будет без таблицы параметров")
     if ctx["totals"]["amount"] is None:
         warnings.append("Цена клиенту не назначена в предложении")
+    if ctx.get("accepted_terms"):
+        warnings.append("Сверка с принятым КП не заменяет проверку юриста: проверьте отдельно каждую строку, цену, опции, срок и точку отсчёта; отсутствие замечаний не подтверждает совпадение.")
     for kind in ("disagreements_protocol", "tech_spec_client"):
         t = templates.get(kind)
         if t is None:
@@ -285,4 +298,24 @@ def render_sale_documents(db: Session, ctx: dict, findings: list[Finding], templ
         build_tech_spec(ctx, ts)
         out.append({"kind": "tech_spec_client", "title": SALE_TITLES["tech_spec_client"], "path": ts, "unresolved": [], "leftovers": [], "template": None})
     assert_client_safe(ts, ctx.get("forbidden_names") or [])
+    if o := ctx.get("accepted_terms"):
+        path=os.path.join(out_dir,"Коммерческая спецификация.docx")
+        doc=Document(); _setup(doc)
+        doc.add_heading("Коммерческая спецификация",0)
+        doc.add_paragraph(f'Черновик к договору № {num}. {ctx["sources"]["items"]}')
+        cur=o["currency"]
+        if o["model_lines"]:
+            _table(doc,["Модель","Шт.","За единицу без НДС","Сумма без НДС"],[[str(x) for x in row] for row in o["model_lines"]])
+        doc.add_paragraph(f'Стоимость оборудования: {o["base"]:.2f} {cur} без НДС')
+        for label,amount in o["extras"]+o["adjustments"]:
+            doc.add_paragraph(f'{label}: '+(f'{amount:.2f} {cur}' if amount is not None else "включено"))
+        for label,key in [("Без НДС","net"),("НДС","vat"),("К оплате с НДС","gross")]:
+            doc.add_paragraph(f'{label}: {o[key]:.2f} {cur}')
+        for label,key in [("Комплектация","configuration"),("Оплата","payment_text"),("Срок","delivery"),("Гарантия","warranty"),("Сервис","service")]:
+            if o.get(key):doc.add_paragraph(f'{label}: {o[key]}')
+        if sb := o.get("service_detail"):
+            doc.add_paragraph("Регламенты: "+", ".join(sb.get("regulations") or []))
+            doc.add_paragraph("Объём ЗИП: "+str(sb.get("spare_parts") or "")+"; выезды: "+str(sb.get("visits") or ""))
+        doc.save(path); assert_client_safe(path,ctx.get("forbidden_names") or [])
+        out.append({"kind":"commercial_spec_client","title":"Коммерческая спецификация","path":path,"unresolved":[],"leftovers":[],"template":None})
     return out

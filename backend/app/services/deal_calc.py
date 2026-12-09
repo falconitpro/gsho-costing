@@ -125,6 +125,11 @@ def negotiated(db: Session, deal: Deal) -> dict[str, dict]:
     step = db.scalar(select(NegotiationStep).where(NegotiationStep.deal_id == deal.id, NegotiationStep.version_id == deal.approved_version_id)
                      .order_by(NegotiationStep.no.desc()).limit(1))
     out: dict[str, dict] = {}
+    from .accepted_kp import active
+    if a := active(deal):
+        o=a["offer"]
+        return {a["variant_id"]: {"price_rub":round(o["net"]*o["rate"],2), "model_prices":{"rows":o["weights"]} if o["weights"] else {},
+                                  "client_payments":o["payments"], "revision_no":a["revision"]}}
     for v in deal.variants:          # D-109: цена — из «Цен предложения»: редакция КП без услуг, добавленных в КП
         if not v.in_kp or v.price_rub is None:
             continue
@@ -153,6 +158,10 @@ def actual_offer(deal: Deal, v, db: Session | None = None) -> dict:
     from ..models import NegotiationStep
     out = {"price_rub": v.price_rub, "price_amount": v.price_amount, "currency": (v.price_currency or "RUB").upper(),
            "client_payments": v.client_payments or deal.client_payments, "negotiated": False}
+    from .accepted_kp import active
+    if (a := active(deal)) and a["variant_id"] == v.id:
+        o=a["offer"]
+        return dict(price_rub=round(o["net"]*o["rate"],2),price_amount=o["net"],currency=o["currency"],client_payments=o["payments"],negotiated=True,revision_no=a["revision"])
     db = db or object_session(deal)
     from .contract_price import revisions_apply
     if db is None or v is None or v.price_rub is None or not deal.approved_version_id or not revisions_apply(deal):
@@ -288,6 +297,9 @@ def build_calc_input(db: Session, deal: Deal, calc_date: date | None = None) -> 
 
     def _client_fx(v) -> dict:
         """D-123: договор в валюте цены — оплаты клиента пересчитываются в рубли по прогнозу курса на даты оплат."""
+        from .accepted_kp import active
+        if (a := active(deal)) and a["variant_id"]==v.id and a["offer"]["currency"]==c_ccy and c_ccy!="RUB":
+            return {"client_currency":c_ccy,"client_fx_rate":a["offer"]["rate"]}
         pc = (v.price_currency or "RUB").upper()
         if c_ccy != "RUB" and pc == c_ccy and v.price_fx_rate:
             return {"client_currency": c_ccy, "client_fx_rate": float(v.price_fx_rate)}

@@ -24,7 +24,7 @@ def serialize(obj, exclude: set[str] | None = None) -> dict[str, Any]:
     """ORM → dict (столбцы таблицы)."""
     out = {}
     for c in obj.__table__.columns:
-        if exclude and c.name in exclude:
+        if c.name in {"accepted_kp","client_offer"} or (exclude and c.name in exclude):
             continue
         v = getattr(obj, c.name)
         if hasattr(v, "isoformat"):
@@ -123,7 +123,7 @@ def position_payload(p) -> dict[str, Any]:
 
 
 def deal_payload(deal: Deal, user: CurrentUser, extra: dict[str, Any] | None = None) -> dict[str, Any]:
-    data = serialize(deal)
+    data = serialize(deal, exclude={"accepted_kp"})
     data["client_name"] = deal.client.name if deal.client else None
     data["positions"] = [position_payload(p) for p in deal.positions]
     data["variants"] = [serialize(v) for v in deal.variants]

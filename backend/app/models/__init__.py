@@ -487,6 +487,7 @@ class Deal(TimestampMixin, Base):
     # задача 5: альтернативные предложения в одном КП (по умолчанию одно предложение без выбора вариантов)
     has_alternatives: Mapped[bool] = mapped_column(Boolean, default=False)
     won_variant_id: Mapped[Optional[str]] = mapped_column(String(36))
+    accepted_kp: Mapped[Optional[dict]] = mapped_column(JSONType)
     # задача 9: несколько заводов по одному запросу клиента, дублирование заявки, бренд подачи
     parent_deal_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
     request_group_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
@@ -759,6 +760,7 @@ class Variant(TimestampMixin, Base):
 class KpRevision(Base):
     """Редакция КП (КД / ЗГД): скидки и надбавки, услуги, комплектация — с файлами и описанием изменений."""
     __tablename__ = "kp_revisions"
+    client_offer: Mapped[Optional[dict]] = mapped_column(JSONType)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     deal_id: Mapped[str] = mapped_column(ForeignKey("deals.id"), index=True)
     version_id: Mapped[Optional[str]] = mapped_column(String(36))                 # утверждённая версия расчёта, от которой редакция
@@ -864,6 +866,7 @@ class NegotiationStep(Base):
 class DealVersion(Base):
     """Версия расчёта: создаётся при каждом возврате на доработку и каждом утверждении. Неизменяема."""
     __tablename__ = "deal_versions"
+    client_offer: Mapped[Optional[dict]] = mapped_column(JSONType)
     __table_args__ = (UniqueConstraint("deal_id", "version_no", name="uq_deal_version"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     deal_id: Mapped[str] = mapped_column(ForeignKey("deals.id"), index=True)
