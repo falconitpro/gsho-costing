@@ -18,8 +18,22 @@ from ..services import execution_service as ex
 from ..services.deal_service import apply_transition, audit, complete_tasks, create_version, sla
 from .common import deal_payload, get_deal_or_404
 from ..core.clock import today as msk_today
+from ..services import machine_groups
 
 router = APIRouter(prefix="/api/deals/{deal_id}/execution", tags=["execution"])
+
+
+@router.put("/machine-groups")
+def save_machine_groups(deal_id: str, body: machine_groups.PlanIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    deal = get_deal_or_404(db, deal_id, user)
+    if not machine_groups.editor(user, deal):
+        raise HTTPException(403, "Группы распределяют менеджер сделки, КД или ЗГД")
+    db.refresh(deal, with_for_update=True)
+    before = deal.machine_group_plan
+    deal.machine_group_plan = machine_groups.update(deal, body)
+    audit(db, user.id, deal.id, "deal", deal.id, "machine_group_plan", before, deal.machine_group_plan, body.reason.strip())
+    db.commit()
+    return machine_groups.view(deal, user)
 
 
 class ContractIn(BaseModel):
@@ -66,7 +80,7 @@ def stages(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depe
     from .references import client_requisites_options
     client = db.get(Client, deal.client_id)
     options = client_requisites_options(client) if client else []
-    return {"stages": rows, "status": deal.status.value, "contract_number": deal.contract_number, "contract_signed_at": deal.contract_signed_at,
+    return {"stages": rows, "machine_groups": machine_groups.view(deal, user), "status": deal.status.value, "contract_number": deal.contract_number, "contract_signed_at": deal.contract_signed_at,
             "finance_url": f"/finance?tab=calendar&deal_id={deal.id}" if fin_ok else None,
             "factory_contract_signed_at": deal.factory_contract_signed_at, "factory_contract_number": deal.factory_contract_number, "won_variant_id": deal.won_variant_id, "related": related,
             "contract_steps": ex.contract_steps(db, deal), "status_detail": ex.status_detail(deal),

@@ -24,7 +24,7 @@ def serialize(obj, exclude: set[str] | None = None) -> dict[str, Any]:
     """ORM → dict (столбцы таблицы)."""
     out = {}
     for c in obj.__table__.columns:
-        if c.name in {"accepted_kp","client_offer"} or (exclude and c.name in exclude):
+        if c.name in {"accepted_kp","client_offer","machine_group_plan"} or (exclude and c.name in exclude):
             continue
         v = getattr(obj, c.name)
         if hasattr(v, "isoformat"):
