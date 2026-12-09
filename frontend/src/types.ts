@@ -116,7 +116,7 @@ export interface FxComponent {
 export interface CalcResponse {
   group_chain?: any;   // маржа группы через компанию группы (D-161), есть при праве «Цепочка компаний группы»
   fd_declined?: { comment: string; at: string | null; user: string } | null;
-  input: { base_currency: string; calc_date?: string; fx: { as_of: string; rates: Record<string, number>; source: string; note?: string }; thresholds: { margin_threshold_pct: number } };
+  input: { variants?: {id: string; model_prices?: {plan?: import("./components/ModelPrices").PricePlan}}[]; base_currency: string; calc_date?: string; fx: { as_of: string; rates: Record<string, number>; source: string; note?: string }; thresholds: { margin_threshold_pct: number } };
   result: { variants: Record<string, Record<string, ScenarioResult>>; fx_components: FxComponent[]; approval: { financial: boolean; general: boolean; reasons: string[] }; warnings: string[] };
   threshold_by_variant?: Record<string, number>; margin_scale?: { up_to_rub: number | null; pct: number }[];
   sales_vat_pct?: number; contract_currency?: { code: string; source: string; rate: number | null };

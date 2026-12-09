@@ -1,4 +1,5 @@
 import KpRevisions from "../components/KpRevisions";
+import ModelPrices from "../components/ModelPrices";
 import { useEffect, useMemo, useState } from "react";
 import { lbl, FX_SOURCE, IMAGE_KIND, IMAGE_SOURCE, OUTCOME, STATUS } from "../labels";
 import { api, fmtDate, fmtPct, fmtCur, fmtRub, designation } from "../api";
@@ -101,6 +102,9 @@ export default function ApprovalScreen({ deal, me, reload }: { deal: Deal; me: M
     v.price_currency && v.price_currency !== "RUB" && v.price_amount != null ? `${fmtRub(v.price_amount)} ${v.price_currency}` : "";
   const canPrice = isCD && ["calc_ready", "cd_approval", "rework", "fd_visa", "gd_visa"].includes(deal.status);   // после утверждения цена меняется только в «Торгах» (D-074)
   const cdChecks = calc.cd_checks || [];
+  const positions = (deal.positions || []).filter(p => !variant.position_ids?.length || variant.position_ids.includes(p.id));
+  const saved = calc.input.variants?.find(v => v.id === vid)?.model_prices?.plan;
+  const modelEditor = isCD && (canPrice || ["approved","kp_sent"].includes(deal.status)) && positions.length > 0;
   const vatPct = calc.sales_vat_pct ?? 22;
   const cc = calc.contract_currency;
   const terms = calc.terms?.[vid] || [];
@@ -138,6 +142,8 @@ export default function ApprovalScreen({ deal, me, reload }: { deal: Deal; me: M
       </div>
 
       <div className="approval-main">
+        {modelEditor && (positions.length > 1 || positions[0].qty > 1) && <ModelPrices key={JSON.stringify([vid, positions.map(p=>[p.id,p.qty]),saved])}
+          dealId={deal.id} vid={vid} currency={dealCur} positions={positions} saved={saved} revised={!canPrice} reload={() => {load(); reload();}}/>}
         {(() => {
           // D-098: панель решения — главное по сделке и одно главное действие; закреплена при прокрутке
           const dR = dealCur === "RUB" ? 1 : (variant.price_currency || "").toUpperCase() === dealCur && variant.price_fx_rate ? variant.price_fx_rate : calc.input.fx.rates[dealCur] || 0;
@@ -206,7 +212,7 @@ export default function ApprovalScreen({ deal, me, reload }: { deal: Deal; me: M
                 return base?.price_rub != null ? <div className="muted" style={{ fontSize: 12 }}>наценка {fmtPct(base?.markup_pct)}{units > 1 ? <> · себестоимость 1 машины {mc((base?.cost_total_rub ?? 0) / units)} · за {units} шт.: прибыль {mc(base?.profit_rub)}</> : null}</div> : <div className="muted">Цена не назначена — задайте её справа: сумма, наценка или целевая маржа.</div>; })()}
             </div>
             {isCD && ["approved", "kp_sent"].includes(deal.status) && <span className="muted" style={{ fontSize: 12, maxWidth: 260 }}>Цена утверждена. Снижение цены и новые условия — в «Торгах» (кнопка на панели вверху).</span>}
-            {canPrice && (
+            {canPrice && !saved && (
               <div className="row">
                 <select value={mode} onChange={(e) => setMode(e.target.value as typeof mode)}>
                   <option value="amount">сумма</option><option value="markup">наценка, %</option><option value="margin">целевая маржа, %</option>

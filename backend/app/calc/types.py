@@ -312,6 +312,7 @@ class BatchInput(BaseModel):
 
 
 class VariantInput(BaseModel):
+    model_prices: dict = Field(default_factory=dict)
     id: str
     name: str
     position_ids: list[str]

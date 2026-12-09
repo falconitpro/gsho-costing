@@ -22,6 +22,7 @@ from ..core.workflow import (
 from ..db import get_db
 from ..models import Approval, Attachment, ClientPriceHistory, Deal, DealVersion, Factory, FactoryPriceHistory, FeedEntry, Position, User, Variant
 from ..services import settings_service
+from ..services.model_prices import Schedule, calculate as price_rows
 from ..services.catalog_service import price_in_currency
 from ..services.deal_calc import approval_flags, build_calc_input, negotiated, run_calc
 from ..services.deal_service import apply_transition, audit, complete_tasks, create_version, ensure_folders, notify, sla
@@ -240,6 +241,78 @@ class PriceIn(BaseModel):
     overhead_override_comment: str = ""
 
 
+@router.post("/variants/{vid}/model-prices")
+def model_prices(deal_id: str, vid: str, body: Schedule, preview: bool = True,
+                 db: Session = Depends(get_db), user: CurrentUser = Depends(CD)):
+    deal = get_deal_or_404(db, deal_id, user)
+    v = db.scalar(select(Variant).where(Variant.id == vid, Variant.deal_id == deal.id).with_for_update())
+    if not v:
+        raise HTTPException(404)
+    if not v.in_kp:
+        raise HTTPException(409, "Предложение не включено в КП")
+    revised = deal.status in (DealStatus.APPROVED, DealStatus.KP_SENT)
+    if not revised and deal.status not in (DealStatus.CALC_READY, DealStatus.CD_APPROVAL, DealStatus.REWORK, DealStatus.FD_VISA, DealStatus.GD_VISA):
+        raise HTTPException(409, "Назначение цены недоступно на этом этапе")
+    inp = build_calc_input(db, deal)
+    vi = next(i for i in inp.variants if i.id == vid)
+    cur = (v.price_currency or "RUB") if revised else deal_currency(deal, v)
+    rate = (v.price_fx_rate if revised and v.price_currency == cur else None) or (1 if cur == "RUB" else inp.fx.rates.get(cur))
+    if not rate:
+        raise HTTPException(422, "Не задан курс валюты предложения")
+    qty = {p.id: p.qty for p in deal.positions if not v.position_ids or p.id in v.position_ids}
+    try:
+        rows = price_rows(body, qty)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    amount = round(sum(r["amount"] for r in rows), 2)
+    rub = round(amount * rate, 2)
+    schedule = {"plan": body.model_dump(mode="json"), "currency": cur, "rows": rows, "qty": qty, "rate": rate}
+    vi.price_rub, vi.model_prices = rub, schedule
+    if _contract_ccy(db, deal, inp)["code"] == cur:
+        vi.client_currency = cur
+        vi.client_fx_rate = rate
+    base = calc_deal(inp).variants[vid]["base"]
+    result = {"rows": [dict(row) for row in rows], "rate": rate, "currency": cur, "amount": amount, "margin": base.margin_pct, "profit": base.profit_rub, "models": {}}
+    for pc in base.positions:
+        sales = pc.price_rub or 0
+        profit = sales * (1 + (base.client_fx_diff_rub or 0) / rub) - pc.total_rub
+        result["models"][pc.position_id] = {"margin": round(100 * profit / sales, 2) if sales else None, "profit": round(profit, 2), "cost": pc.total_rub}
+        for line in result["rows"]:
+            if line["position_id"] != pc.position_id:
+                continue
+            fee = pc.items_rub.get("external_commission", 0)
+            unit_sales = line["unit"] * rate
+            unit_cost = (pc.total_rub - fee) / qty[pc.position_id] + (fee * unit_sales / sales if sales else 0)
+            unit_profit = unit_sales * (1 + (base.client_fx_diff_rub or 0) / rub) - unit_cost
+            line["profit_unit"] = round(unit_profit, 2)
+            line["margin_unit"] = round(unit_profit / unit_sales * 100, 2)
+    result["needs_reason"] = revised and (base.margin_pct < inp.thresholds.margin_for(rub) or any(x["margin_unit"] < 0 for x in result["rows"]))
+    if preview:
+        return result
+    if result["needs_reason"] and not body.reason.strip():
+        raise HTTPException(422, "Для выпуска укажите причину цены ниже порога или убыточной позиции")
+    if revised:
+        ver = _approved_version(db, deal)
+        prev = _last_revision(db, deal, ver)
+        changes = dict((prev.changes if prev else {}) or {})
+        changes[vid] = {**(changes.get(vid) or {}), "model_prices": schedule, "base_rub": rub, "adjustments": []}
+        return _save_revision(deal, ver, changes, body.reason.strip() or "Изменены построчные цены и скидки моделей", db, user,
+                              {vid: (base.cost_total_rub, base.client_fx_diff_rub)})
+    before = v.model_prices
+    v.model_prices, v.price_mode, v.price_amount, v.price_rub = schedule, "amount", amount, rub
+    v.price_currency, v.price_fx_rate = cur, rate
+    v.price_input_amount = v.price_input_currency = v.price_input_units = None
+    v.price_vat_included = False
+    reset = price_changed_after_visa(DealState(status=deal.status, service_flag=deal.service_flag))
+    if reset:
+        for a in db.scalars(select(Approval).where(Approval.deal_id == deal.id, Approval.reset_at.is_(None))).all():
+            a.reset_at = datetime.now(timezone.utc)
+        apply_transition(db, deal, reset, user.id)
+    audit(db, user.id, deal.id, "variant", vid, "model_prices", before, schedule)
+    db.commit()
+    return result
+
+
 @router.post("/price")
 def set_price(deal_id: str, body: PriceIn, db: Session = Depends(get_db), user: CurrentUser = Depends(CD)):
     """Цена суммой, наценкой или целевой маржой — остальные два пересчитываются; живой пересчёт маржи/разрыва."""
@@ -247,6 +320,12 @@ def set_price(deal_id: str, body: PriceIn, db: Session = Depends(get_db), user: 
     v = db.get(Variant, body.variant_id)
     if v is None or v.deal_id != deal.id:
         raise HTTPException(404)
+    if v.model_prices:
+        if body.service_in_kp is None:
+            raise HTTPException(409, "Для этого предложения измените цены в таблице моделей")
+        v.service_in_kp = body.service_in_kp
+        db.commit()
+        return {"variant": serialize(v)}
     if body.overhead_pct_override is not None and not body.overhead_override_comment:
         raise HTTPException(422, "Переопределение накладных требует комментария (и визы ЗГД)")
     before = serialize(v)
@@ -330,6 +409,8 @@ def set_deal_currency(deal_id: str, body: DealCurrencyIn, db: Session = Depends(
     if new and new not in CURRENCIES:
         raise HTTPException(422, f"Валюта: {', '.join(CURRENCIES)}")
     before = deal_currency(deal)
+    if any(v.model_prices for v in deal.variants) and (new or offer_currency(deal)) != before:
+        raise HTTPException(409, "Сначала согласуйте пересчёт построчных цен в новой валюте")
     deal.deal_currency = new
     cur = deal_currency(deal)
     inp = build_calc_input(db, deal)
@@ -400,6 +481,9 @@ def scenario_override(deal_id: str, body: ScenarioOverrideIn, db: Session = Depe
 def submit(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(CD)):
     """КД задал цену по каждому варианту → коммерческая виза; далее ФД/ЗГД по условиям или утверждение."""
     deal = get_deal_or_404(db, deal_id, user)
+    for v in deal.variants:
+        if v.in_kp and v.model_prices and v.model_prices["qty"] != {p.id: p.qty for p in deal.positions if not v.position_ids or p.id in v.position_ids}:
+            raise HTTPException(409, "Состав предложения изменился. Пересохраните цены по моделям")
     if any(v.price_rub is None for v in deal.variants if v.in_kp):
         raise HTTPException(422, "Задайте цену по каждому предложению")
     from ..services.mirror_offers import require_chain_visa
@@ -640,7 +724,7 @@ def _build_kp_file(db: Session, deal: Deal, ver: DealVersion, changes: Optional[
     for v in deal.variants:
         if not v.in_kp or v.price_rub is None:
             continue
-        poss = [p for p in deal.positions if p.id in v.position_ids]
+        poss = [p for p in deal.positions if not v.position_ids or p.id in v.position_ids]
         qty = sum(p.qty for p in poss)
         base = res["variants"][v.id]["base"]
         vch = (changes or {}).get(v.id) or {}
@@ -665,6 +749,20 @@ def _build_kp_file(db: Session, deal: Deal, ver: DealVersion, changes: Optional[
             service_line=("включено в цену" if v.service_in_kp else None) if deal.service_flag else None,
         ))
         r = rev.get(v.id)
+        snapshot = next((i.get("model_prices") for i in (ver.calc_input or {}).get("variants", []) if i["id"] == v.id), None)
+        schedule = vch.get("model_prices") or snapshot
+        if schedule:
+            positions = {p.id: p for p in poss}
+            if schedule["currency"] != (_kp_currency(deal) or "RUB"):
+                raise HTTPException(409, "Валюты построчной спецификации и КП должны совпадать")
+            target = round(sum(row["amount"] for row in schedule["rows"]) * schedule["rate"], 2)
+            if (r and (r["adjustments"] or abs(r["base"] - target) > 0.011)) or (not r and abs(v.price_rub - target) > 0.011):
+                raise HTTPException(409, "Измените скидку через таблицу моделей: сумма КП должна совпадать со строками")
+            for row in schedule["rows"]:
+                p = positions.get(row["position_id"])
+                if not p:
+                    raise HTTPException(409, "Состав КП изменился: требуется новый расчёт")
+                variants[-1].model_lines.append((_kp_model(p, company, db, factories), row["qty"], row["unit"], row["amount"]))
         if r:   # редакция КП: услуги, скидки / надбавки, комплектация
             kv = variants[-1]
             kv.base_total_rub, kv.extra_lines, kv.adjustments, kv.total_rub = r["base"], r["extras"], r["adjustments"], r["total"]
@@ -1087,7 +1185,7 @@ def _carry_negotiation(db: Session, deal: Deal, ver: DealVersion, changes: dict)
     out = {k: dict(v or {}) for k, v in (changes or {}).items()}
     for vid, ch in ((prev.changes or {}) if prev else {}).items():
         cur = out.setdefault(vid, {})
-        for k in ("base_rub", "client_payments", "delivery_term"):
+        for k in ("base_rub", "client_payments", "delivery_term", "model_prices"):
             if k in ch and k not in cur:
                 cur[k] = ch[k]
         if "base_rub" not in ch and ch.get("adjustments") and not cur.get("adjustments") and prev and prev.id in _negotiation_revs(db, deal):
@@ -1117,7 +1215,6 @@ def kp_revision_preview(deal_id: str, body: KpRevisionIn, db: Session = Depends(
 @router.post("/kp/revisions", status_code=201)
 def kp_revision_create(deal_id: str, body: KpRevisionIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Новая редакция КП: файл КП с изменениями (скидки, надбавки, услуги, комплектация), цена, маржа, описание изменений."""
-    from ..models import KpRevision
     deal = get_deal_or_404(db, deal_id, user)
     _cd_gd(user)
     if deal.status not in (DealStatus.APPROVED, DealStatus.KP_SENT):
@@ -1125,20 +1222,27 @@ def kp_revision_create(deal_id: str, body: KpRevisionIn, db: Session = Depends(g
     if not body.description.strip():
         raise HTTPException(422, "Опишите, что изменено в КП")
     ver = _approved_version(db, deal)
-    body.changes = _carry_negotiation(db, deal, ver, body.changes)
-    totals = revision_totals(deal, ver, body.changes)
+    if any("model_prices" in (c or {}) for c in body.changes.values()):
+        raise HTTPException(422, "Построчные цены задаются через таблицу моделей")
+    return _save_revision(deal, ver, _carry_negotiation(db, deal, ver, body.changes), body.description, db, user)
+
+
+def _save_revision(deal, ver, changes, description, db, user, economics=None):
+    from ..models import KpRevision
+    totals = revision_totals(deal, ver, changes)
     prev = _last_revision(db, deal, ver)
     before = prev.price_rub if prev else sum(float(v.price_rub or 0) for v in deal.variants if v.in_kp and v.price_rub is not None)
     no = (prev.no if prev else 0) + 1
-    path = _build_kp_file(db, deal, ver, body.changes, revision_no=no)
+    path = _build_kp_file(db, deal, ver, changes, revision_no=no)
     ensure_folders(db, deal)
     stored = adapters.storage().upload(path, deal.storage_folder, "05_kp", os.path.basename(path))
     db.add(Attachment(deal_id=deal.id, folder="05_kp", entity="version", entity_id=ver.id, file_name=os.path.basename(path),
                       storage_path=stored.path, storage_url=stored.url, sha256=stored.sha256, size=stored.size, uploaded_by=user.id))
     total = round(sum(t["total"] for t in totals.values()), 2)
-    cost = sum(t["cost"] or 0 for t in totals.values())
-    rev = KpRevision(deal_id=deal.id, version_id=ver.id, no=no, created_by=user.id, description=body.description.strip(), changes=body.changes,
-                     price_before_rub=before, price_rub=total, margin_pct=round((total - cost) / total * 100, 2) if cost and total else None,
+    cost = sum((economics or {}).get(k, (t["cost"] or 0, 0))[0] for k, t in totals.items())
+    fx_diff = sum(x[1] for x in (economics or {}).values())
+    rev = KpRevision(deal_id=deal.id, version_id=ver.id, no=no, created_by=user.id, description=description.strip(), changes=changes,
+                     price_before_rub=before, price_rub=total, margin_pct=round((total + fx_diff - cost) / total * 100, 2) if cost and total else None,
                      prices={k: t["total"] for k, t in totals.items()}, kp_path=stored.path)
     db.add(rev)
     audit(db, user.id, deal.id, "kp", ver.id, "kp_revision", {"price_rub": before}, {"no": no, "price_rub": total, "description": rev.description})

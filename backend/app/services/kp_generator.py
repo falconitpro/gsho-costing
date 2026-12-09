@@ -56,6 +56,7 @@ class KpVariant:
     base_total_rub: Optional[float] = None             # стоимость оборудования до услуг и скидок / надбавок
     qty_text: str = ""                                 # D-119: разные модели — «A — 3 шт.; B — 1 шт.» вместо суммы штук
     per_set: bool = False                              # D-119: разные модели — цена за комплект, а не средняя «за единицу»
+    model_lines: list = field(default_factory=list)
 
 
 @dataclass
@@ -182,10 +183,16 @@ def build_kp(data: KpData, path: str) -> str:
         for lbl in labels:
             vals = [next((("−" if a < 0 else "+") + money(abs(a)) for ll, a in v.adjustments if ll == lbl), "—") for v in data.variants]
             rows.append([lbl] + vals)
-    rows.append([f"Итого, {data.currency} без НДС"] + [f"{v.total_rub:,.0f}".replace(",", " ") for v in data.variants])
+    places = 2 if any(v.model_lines for v in data.variants) else 0
+    rows.append([f"Итого, {data.currency} без НДС"] + [f"{v.total_rub:,.{places}f}".replace(",", " ") for v in data.variants])
     rows.append([f"Итого, {data.currency} с НДС {data.variants[0].vat_pct:.0f} %"] +
-                [f"{v.total_rub * (1 + v.vat_pct / 100):,.0f}".replace(",", " ") for v in data.variants])
+                [f"{v.total_rub * (1 + v.vat_pct / 100):,.{places}f}".replace(",", " ") for v in data.variants])
     _table(doc, header, rows, accent_last_row=True)
+    for v in data.variants:
+        if v.model_lines:
+            _heading(doc, "Спецификация: " + v.name)
+            _table(doc, ["Модель", "Шт.", f"Цена/шт., {data.currency} без НДС", f"Сумма, {data.currency} без НДС"],
+                   [[name, str(qty), f"{unit:,.2f}".replace(",", " "), f"{amount:,.2f}".replace(",", " ")] for name, qty, unit, amount in v.model_lines])
 
     # Техспецификация (+ изображения и чертежи по выбору КД, задача 10)
     _heading(doc, "Техническая спецификация")

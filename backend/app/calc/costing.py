@@ -447,15 +447,21 @@ def _variant_scenario(inp: DealCalcInput, variant: VariantInput, scen: ScenarioP
     # распределение статей 11 и 14 и цены по позициям пропорционально прямой себестоимости
     pos_direct = {pc.position_id: sum(v for k, v in pc.items_rub.items() if k not in ("finance", "overhead", *COMMISSION_KEYS)) for pc in pos_costs}
     pd_total = sum(pos_direct.values()) or 1.0
+    agreed = {}
+    for row in variant.model_prices.get("rows", []):
+        key = row["position_id"]
+        agreed[key] = agreed.get(key, 0) + row["amount"]
+    agreed_total = sum(agreed.values())
     for pc in pos_costs:
         w = pos_direct[pc.position_id] / pd_total
         pc.items_rub["finance"] = direct["finance"] * w
         pc.items_rub["overhead"] = direct["overhead"] * w
         for k in COMMISSION_KEYS:
-            pc.items_rub[k] = direct[k] * w
+            pc.items_rub[k] = direct[k] * (agreed.get(pc.position_id, 0) / agreed_total if k == "external_commission" and agreed_total else w)
         pc.items_rub = {k: round(v, 2) for k, v in pc.items_rub.items()}
         pc.total_rub = round(sum(pc.items_rub.values()), 2)
-        pc.price_rub = round(price * w, 2) if price is not None else None
+        share = agreed.get(pc.position_id, 0) / agreed_total if agreed_total else w
+        pc.price_rub = round(price * share, 2) if price is not None else None
 
     margin = markup = profit = profit_bf = None
     if price:
