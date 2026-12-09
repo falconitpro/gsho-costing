@@ -561,6 +561,7 @@ class Position(TimestampMixin, Base):
     batch_id: Mapped[Optional[str]] = mapped_column(ForeignKey("batches.id"))
     # блок сервиса
     service_calc: Mapped[dict] = mapped_column(JSONType, default=dict)         # ServiceInput + ServiceResult
+    service_hours: Mapped[Optional[float]] = mapped_column(Float)              # ресурс сервиса позиции: None — как в сделке, 0 — не требуется
     zip_items: Mapped[list[dict]] = mapped_column(JSONType, default=list)        # ЗИП позиции: [{assembly, article, name, unit, qty, price, currency, interval_hours, kind: supply|to, lead_days, comment}]
     warranty_reserve_pct: Mapped[Optional[float]] = mapped_column(Float)
     # задача 2: фактические даты событий позиции (готовность, отгрузка, ПНР …) — пересчёт платежей от факта

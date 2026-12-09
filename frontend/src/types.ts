@@ -68,7 +68,7 @@ export interface Position {
   options_price: number; options?: { code?: string; name?: string; value?: number | null }[]; basis: string; production_days: number; delivery_days: number; batch_id: string | null;
   production_term?: ProductionTerm; delivery_term?: DeliveryTerm; factory_payments?: PaymentLine[]; factory_payments_offer?: PaymentLine[];
   execution_id?: string | null; offer_id?: string | null;
-  logistics?: Record<string, unknown>; service_calc?: Record<string, unknown>; price_reference?: Record<string, unknown>;
+  logistics?: Record<string, unknown>; service_calc?: Record<string, unknown>; service_hours?: number | null; price_reference?: Record<string, unknown>;
   logistics_params?: Record<string, { name: string; value: unknown; unit: string }>;
   tech_params?: Record<string, { name: string; value: unknown; unit: string }>;
   rfq_import_id?: string | null;
