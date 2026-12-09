@@ -7,10 +7,11 @@ import ContractScans from "./ContractScans";
 import { reqSummary, type ReqSet } from "./ClientRequisites";
 import { askPrompt } from "./Dialogs";
 import { Loading } from "./States";
+import MachineGroups, { type GroupPlan } from "./MachineGroups";
 
 type Resp = { stages: Stage[]; status: string; contract_number: string; contract_signed_at: string | null; factory_contract_signed_at: string | null; factory_contract_number?: string | null; won_variant_id: string | null;
   related: { id: string; number: string; status: string }[]; contract_steps: CStep[]; status_detail: string;
-  client_locked?: boolean; factory_locked?: boolean; can_amend?: boolean; contract_history?: Amend[];
+  machine_groups?:GroupPlan|null; client_locked?: boolean; factory_locked?: boolean; can_amend?: boolean; contract_history?: Amend[];
   client_requisites_id?: string | null; client_requisites?: Partial<ReqSet>; finance_url?: string | null; client_requisites_options?: { id: string; title: string; is_default: boolean; legal_name: string; inn: string; kpp: string }[] };
 type Amend = { side: "client" | "factory"; action: "amended" | "unsigned"; old_number: string; old_date: string; number: string; date: string; reason: string; by_name: string; at: string };
 type CStep = { code: string; title: string; roles: string[]; hint: string; state: "done" | "current" | "pending"; on: string | null; by: string; comment: string };
@@ -99,6 +100,7 @@ export default function ExecutionTab({ deal, me, reload }: { deal: Deal; me: Me;
   return (
     <>
       {err && <div className="alert error">{err}</div>}
+      {data.machine_groups && <MachineGroups key={deal.id+":"+data.machine_groups.snapshot} dealId={deal.id} plan={data.machine_groups}/>}
       {deal.status === "contract" && (
         <div className="card" style={{ borderColor: "var(--accent)" }}>
           <h2 style={{ marginTop: 0 }}>Заключение контракта <span className="badge accent">{data.status_detail.split("·")[1]?.trim() || "в работе"}</span></h2>

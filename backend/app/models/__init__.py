@@ -488,6 +488,7 @@ class Deal(TimestampMixin, Base):
     has_alternatives: Mapped[bool] = mapped_column(Boolean, default=False)
     won_variant_id: Mapped[Optional[str]] = mapped_column(String(36))
     accepted_kp: Mapped[Optional[dict]] = mapped_column(JSONType)
+    machine_group_plan: Mapped[Optional[dict]] = mapped_column(JSONType)
     # задача 9: несколько заводов по одному запросу клиента, дублирование заявки, бренд подачи
     parent_deal_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
     request_group_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)

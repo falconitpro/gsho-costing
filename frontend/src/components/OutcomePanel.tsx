@@ -79,6 +79,7 @@ export default function OutcomePanel({ deal, me, onDone }: { deal: Deal; me: Me;
       {open && (
         <div style={{ marginTop: 10, borderTop: "1px solid var(--line)", paddingTop: 10 }}>
           <b>{open === "reopen" ? "Вернуть сделку в работу" : `Результат: ${TITLES[open]}`}</b>
+          {open==="won" && deal.request_group_id && <div className="alert warn" role="alert">Это связанная заявка. При победе CRM закроет другие открытые заявки этого запроса как проигранные, в том числе исходную, если она ещё открыта. Для учебной проверки используйте отдельную базу.</div>}
           {open==="won" && handover?.enabled && <div>
             <label className="f">Принятое клиентом КП и вариант<select value={choice} onChange={e=>setChoice(e.target.value)}><option value="">Выберите редакцию</option>
               {handover.options.map(x=><option key={x.id+":"+x.variant} value={x.id+":"+x.variant}>{x.no ? "Редакция "+x.no : "Исходное КП"} · {x.name} · {x.total.toLocaleString("ru-RU")} {x.currency} с НДС</option>)}</select></label>

@@ -16,6 +16,12 @@ def test_multi_model_kp(client, monkeypatch, tmp_path):
     for model, qty in [("ACY307G",7),("AJK320C",3),("AJK315H",4)]:
         ids.append(post(root+"/positions", {"factory_id":factory,"model":model,"qty":qty,"machine_type":"ПДМ",
                         "unit_price":10000,"currency":"CNY"}, MGR, 201)["id"])
+    # Приёмка на настоящем дубликате API: источник остаётся в черновике без цены.
+    source_root = root
+    deal = post(root+"/duplicate",{"copy_calcs":True,"comment":"Контрольный дубликат на изолированном стенде"},CD,201)
+    root = "/api/deals/"+deal["id"]
+    price_order=["ACY307G","AJK320C","AJK315H"]
+    ids = [next(p["id"] for p in deal["positions"] if p["model"]==m) for m in price_order]
     vid = get(root)["offer"]["id"]
     post(root+"/send-to-calc",{},MGR)
     post(root+"/logistics/batches", {"position_ids":ids, "items":{"broker_rub":3000,"door_to_door":{"amount":10000,"currency":"CNY"},
@@ -114,6 +120,28 @@ def test_multi_model_kp(client, monkeypatch, tmp_path):
     for bad,code in [({"full_scope":False},422),({"acceptance_basis":""},422),({"offer_hash":"wrong"},409),({"offer_id":r1["id"]},409),({"won_variant_id":clone["offer"]["id"]},409)]:
         assert client.post(root+"/outcome",headers=H(CD),json={**body,**bad}).status_code==code
     assert post(root+"/outcome",body)["status"]=="contract"
+    plan_path=root+"/execution/machine-groups"
+    plan=get(root+"/execution/stages")["machine_groups"]
+    assert plan["revision"]==0 and plan["groups"]==[]
+    allocations=[]
+    for l in plan["lines"]:
+        subsets=[(3,4000,"2027-04-15"),(4,8000,"2027-06-15")] if l["qty"]==7 else [(l["qty"],5000,"2027-05-15")]
+        for i,(qty,hours,day) in enumerate(subsets,1):
+            allocations.append(dict(line=l["n"],qty=qty,label=f"Партия {i}",service_hours=hours,planned_delivery=day))
+    payload=dict(snapshot=plan["snapshot"],revision=0,reason="Тест: раздельная поставка",groups=allocations)
+    def put(p,who=CD):
+        return client.put(plan_path,headers=H(who),json=p)
+    assert put(payload,LOG).status_code==403
+    assert put({**payload,"snapshot":"чужое КП"}).status_code==409
+    for bad in [allocations[:-1],[{**allocations[0],"qty":allocations[0]["qty"]+1},*allocations[1:]],
+                [{**allocations[0],"price":1},*allocations[1:]]]:
+        assert put({**payload,"groups":bad}).status_code==422
+    assert _ok(put(payload))["revision"]==1
+    assert put(payload).status_code==409
+    assert get(root+"/execution/stages")["machine_groups"]["groups"]==allocations
+    source_after = get(source_root,CD)
+    assert source_after["offer"]["price_rub"] is None
+    assert source_after["status"]=="lost"  # штатное закрытие альтернатив: дубликат не песочница
     assert client.post(root+"/outcome",headers=H(CD),json=body).status_code==409
     with SessionLocal() as db:
         d=db.get(Deal,deal["id"]);saved=d.accepted_kp
@@ -134,3 +162,13 @@ def test_multi_model_kp(client, monkeypatch, tmp_path):
         comm=next(f["path"] for f in files if f["kind"]=="commercial_spec_client")
         words=" ".join(p.text for p in Document(comm).paragraphs)
         assert "Обучение: 10000.00 CNY" in words and "655872.00 CNY" in words
+        from app.models import ExecutionStage
+        from sqlalchemy import select
+        payments=list(db.scalars(select(ExecutionStage).where(ExecutionStage.deal_id==d.id,ExecutionStage.code.in_(("client_advance","client_final")))))
+        assert all(s.currency=="CNY" for s in payments) and sum(float(s.amount) for s in payments)==655872
+        tech=next(f["path"] for f in files if f["kind"]=="tech_spec_client")
+        for model in price_order:
+            assert model in " ".join(c.text for t in Document(tech).tables for r in t.rows for c in r.cells)
+        from datetime import date
+        d.contract_number="TEST-001";d.contract_signed_at=date.today();db.commit()
+    assert put({**payload,"revision":1}).status_code==409
