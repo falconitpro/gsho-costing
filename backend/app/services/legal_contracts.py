@@ -329,6 +329,9 @@ def deal_client_terms(deal: Deal, db: Optional[Session] = None) -> tuple[list[di
     """Условия договора с клиентом из выигранного предложения. Сумма — к оплате клиентом, с НДС (договор «НДС включён»), как в графике
     исполнения (D-120): при наличии этапов «Аванс» и «Окончательный расчёт» — их сумма в валюте договора (D-147)."""
     lines, amount, cur = _client_terms_net(deal)
+    from .accepted_kp import active
+    if a := active(deal):
+        return lines, a["offer"]["gross"], cur
     if db is None or amount is None:
         return lines, amount, cur
     from ..models import ExecutionStage
@@ -346,6 +349,10 @@ def sales_vat(db: Session) -> float:
 
 def _client_terms_net(deal: Deal) -> tuple[list[dict], Optional[float], str]:
     """Условия и цена выигранного предложения без НДС (как в КП)."""
+    from .accepted_kp import active
+    if a := active(deal):
+        o=a["offer"]
+        return o["payments"], o["net"], o["currency"]
     v = _won_variant(deal)
     from .deal_calc import actual_offer
     ao = actual_offer(deal, v) if v is not None else {}     # D-093: цена и условия после торгов

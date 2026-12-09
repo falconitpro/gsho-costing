@@ -843,6 +843,7 @@ def send_to_calc_ep(deal_id: str, body: Optional[SendToCalcIn] = None, db: Sessi
 
 
 class KpSentIn(BaseModel):
+    sent_file_hash: str = ""
     recipients: list[str]                  # «Кому»
     cc: list[str] = []
     sent_via: str = "outlook"   # outlook | system
@@ -860,7 +861,16 @@ def kp_sent_ep(deal_id: str, body: KpSentIn, db: Session = Depends(get_db), user
         return {"status": deal.status.value, "repeated": True}
     items = kd.resolve(db, deal, body.recipients, body.cc)   # D-188: только контакты клиента, «Кому» и «Копия» раздельно
     mark_kp_sent(db, deal, user, [i["email"] for i in items], body.sent_via)
-    kd.record(db, deal, items, "manual", user.id, subject=f"КП по сделке {deal.number}", version_id=deal.approved_version_id, key=body.dispatch_key)
+    from .pricing import _last_revision
+    ver=db.get(DealVersion,deal.approved_version_id) if deal.approved_version_id else None
+    last=_last_revision(db,deal,ver) if ver else None
+    target=last or ver
+    if body.sent_file_hash and (not target or (target.client_offer or {}).get("sha256") != body.sent_file_hash):
+        raise HTTPException(409,"Файл КП изменился. Откройте отправку заново")
+    from ..services.accepted_kp import enabled
+    if enabled(deal.id) and not body.sent_file_hash:
+        raise HTTPException(409,"Нужно подтвердить конкретный файл КП")
+    kd.record(db, deal, items, "manual", user.id, subject=f"КП по сделке {deal.number}", version_id=deal.approved_version_id, revision_no=(last.no if last else 0) if body.sent_file_hash else None, key=body.dispatch_key)
     db.commit()
     return {"status": deal.status.value}
 
@@ -930,6 +940,24 @@ class OutcomeIn(BaseModel):
     outcome: str
     reason: str
     won_variant_id: Optional[str] = None   # задача 5: какое предложение выбрал клиент
+    offer_id: Optional[str] = None
+    offer_hash: Optional[str] = None
+    acceptance_basis: str = Field("", max_length=1000)
+    full_scope: bool = False
+
+
+@router.get("/{deal_id}/handover-options")
+def handover_options(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..services import accepted_kp as ak
+    deal = get_deal_or_404(db,deal_id,user)
+    if not (user.has(Role.CD,Role.GD) or (user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id))):
+        raise HTTPException(403)
+    options=[]
+    if ak.enabled(deal.id) and deal.status == DealStatus.KP_SENT:
+        for key,no,p in ak.sources(db,deal):
+            for vid,v in p["variants"].items():
+                options.append(dict(id=key, hash=p["sha256"], no=no, variant=vid, name=v["name"], total=v["gross"], currency=v["currency"]))
+    return {"enabled":ak.enabled(deal.id),"options":options}
 
 
 @router.post("/{deal_id}/outcome")
@@ -940,6 +968,24 @@ def outcome_ep(deal_id: str, body: OutcomeIn, db: Session = Depends(get_db), use
         raise HTTPException(403, "Результат сделки отмечают менеджер сделки, КД или ЗГД")
     if not body.reason.strip():
         raise HTTPException(422, "Укажите причину")
+    if body.outcome == "won":
+        from ..services import accepted_kp as ak
+        if body.offer_id and not ak.enabled(deal.id):
+            raise HTTPException(409,"Защищённая передача не включена для этой сделки")
+        if ak.enabled(deal.id):
+            db.refresh(deal, with_for_update=True)
+            if deal.accepted_kp or deal.status != DealStatus.KP_SENT:
+                raise HTTPException(409,"Принимается только отправленное КП, один раз")
+            if not body.full_scope or not body.acceptance_basis.strip():
+                raise HTTPException(422,"Укажите основание и подтвердите весь состав. Для частичной победы пересчитайте и согласуйте отдельное КП")
+            selected = next(((no,p) for key,no,p in ak.sources(db,deal) if key==body.offer_id and p["sha256"]==body.offer_hash),None)
+            if not selected or body.won_variant_id not in selected[1]["variants"]:
+                raise HTTPException(409,"Нет снимка этой редакции и варианта; выберите актуальный файл либо сформируйте новое КП")
+            no,p=selected
+            from datetime import datetime, timezone
+            deal.accepted_kp=dict(offer=p["variants"][body.won_variant_id], variant_id=body.won_variant_id,version_id=deal.approved_version_id,
+                                  source_id=body.offer_id,revision=no,sha256=body.offer_hash,basis=body.acceptance_basis.strip(),by=user.id,at=datetime.now(timezone.utc).isoformat())
+            audit(db,user.id,deal.id,"deal",deal.id,"accepted_kp",None,{k:v for k,v in deal.accepted_kp.items() if k!="offer"})
     if body.outcome == "won" and deal.has_alternatives and not body.won_variant_id:
         raise HTTPException(422, "Укажите, какое предложение выбрал клиент")
     try:
@@ -958,7 +1004,12 @@ def outcome_ep(deal_id: str, body: OutcomeIn, db: Session = Depends(get_db), use
     closed_related: list[str] = []
     if body.outcome == "won":
         from ..services.execution_service import rebuild_stages
-        rebuild_stages(db, deal)
+        stages = rebuild_stages(db, deal)
+        if a := deal.accepted_kp:
+            payable = [s for s in stages if s.code in ("client_advance","client_final")]
+            o=a["offer"]
+            if not payable or any(s.amount is None or s.currency != o["currency"] for s in payable) or abs(sum(float(s.amount) for s in payable)-o["gross"]) > 0.011:
+                raise HTTPException(409,"Сумма графика или валюта не совпадает с принятым КП. Передача остановлена; проверьте график и пересчитайте редакцию")
         # задача 9: связанные заявки по тому же запросу клиента закрываются автоматически
         if deal.request_group_id:
             from ..core.workflow import OPEN_STATUSES

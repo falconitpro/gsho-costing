@@ -16,6 +16,7 @@ export default function KpActions({ dealId, status, canAct, canMark = canAct, on
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [mailOn, setMailOn] = useState(false);
+  const [file,setFile]=useState<{no:number;hash:string}|null>(null);
   const ready = ["approved", "kp_sent", "contract", "execution"].includes(status);
   useEffect(() => { if (ready) api.get<{ mail_configured: boolean }>(`/api/deals/${dealId}/kp/recipients`).then((r) => setMailOn(r.mail_configured)).catch(() => undefined); }, [dealId, ready]);
   if (!ready) return null;
@@ -26,7 +27,8 @@ export default function KpActions({ dealId, status, canAct, canMark = canAct, on
     catch (e) { setMsg((e as Error).message); } finally { setBusy(false); }
   }
   async function openSend() {
-    const r = await api.get<{ candidates: Candidate[]; subject: string; body: string; client_id: string | null }>(`/api/deals/${dealId}/kp/recipients`);
+    const r = await api.get<{ candidate_file:{no:number;hash:string}|null; candidates: Candidate[]; subject: string; body: string; client_id: string | null }>(`/api/deals/${dealId}/kp/recipients`);
+    setFile(r.candidate_file);
     setCand(r.candidates); setClientId(r.client_id); setPicked({ p: { to: [], cc: [] }, ok: false }); setKey(newDispatchKey());
     setSubject(r.subject); setBody(r.body); setOpen(true); setMsg("");
   }
@@ -43,7 +45,7 @@ export default function KpActions({ dealId, status, canAct, canMark = canAct, on
   async function markSent() {
     setBusy(true);
     try {
-      await api.post(`/api/deals/${dealId}/kp-sent`, { recipients: picked.p.to, cc: picked.p.cc, sent_via: "outlook", dispatch_key: key });
+      await api.post(`/api/deals/${dealId}/kp-sent`, { recipients: picked.p.to, cc: picked.p.cc, sent_via: "outlook", dispatch_key: key, sent_file_hash:file?.hash });
       setMsg(`Отмечено: КП отправлено (${[...picked.p.to, ...picked.p.cc].join(", ")})`); setOpen(false); onDone();
     } catch (e) { const d = (e as ApiError).detail as { message?: string } | string; setMsg(typeof d === "string" ? d : d?.message || (e as Error).message); }
     finally { setBusy(false); }
@@ -64,6 +66,7 @@ export default function KpActions({ dealId, status, canAct, canMark = canAct, on
           <h2 style={{ marginTop: 0 }}>{mailOn ? "Отправить КП клиенту" : "КП отправлено клиенту"}</h2>
           {!mailOn && <div className="muted" style={{ marginBottom: 4 }}>Почта на сервере не подключена: отметьте, кому вы отправили КП своей почтой, — статус, лента, задачи и история цен обновятся так же, как при отправке из системы.</div>}
           <KpRecipients dealId={dealId} candidates={cand} clientId={clientId} onChange={(p, ok) => setPicked({ p, ok })} />
+          {!mailOn && file && <p>Подтверждаю отправку файла: {file.no ? "редакция "+file.no : "исходное КП"} (SHA-256: {file.hash.slice(0,12)}…). Если отправили другой файл, не ставьте отметку.</p>}
           {mailOn && <>
             <label className="f">Тема<input value={subject} onChange={(e) => setSubject(e.target.value)} /></label>
             <label className="f">Текст письма<textarea rows={6} style={{ width: "100%" }} value={body} onChange={(e) => setBody(e.target.value)} /></label>

@@ -204,6 +204,9 @@ def rebuild_stages(db: Session, deal: Deal) -> list[ExecutionStage]:
     from ..api.competitors import contract_currency
     c_ccy = contract_currency(db, deal)[0]
     vat_k = 1 + float(settings_service.get(db, "sales_vat_pct") or 22.0) / 100.0
+    from .accepted_kp import active
+    if a := active(deal):
+        vat_k = 1 + a["offer"]["vat_rate"]/100
     if c_ccy == "RUB":
         c_rate = 1.0
     elif (v.price_currency or "").upper() == c_ccy and v.price_fx_rate:
@@ -314,6 +317,9 @@ def stage_rows(db: Session, deal: Deal) -> list[dict]:
     from ..models import User
     names = {u.id: u.display_name for u in db.scalars(select(User)).all()}
     vat_k = 1 + float(settings_service.get(db, "sales_vat_pct") or 22.0) / 100.0
+    from .accepted_kp import active
+    if a := active(deal):
+        vat_k = 1 + a["offer"]["vat_rate"]/100
     out = []
     for s in sorted(rows, key=lambda s: ((s.actual_on or s.planned_on or date.max), s.sort)):
         out.append({"id": s.id, "code": s.code, "title": s.title, "planned_on": s.planned_on, "actual_on": s.actual_on, "amount": s.amount,

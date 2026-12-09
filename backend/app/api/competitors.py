@@ -53,6 +53,9 @@ def contract_currency(db: Session, deal: Deal) -> tuple[str, str]:
                                           Contract.status.notin_(["archived", "superseded", "cancelled"])).order_by(Contract.created_at.desc())).first()
     if c is not None and c.currency:
         return c.currency.upper(), "договор с клиентом"
+    from ..services.accepted_kp import active
+    if a := active(deal):
+        return a["offer"]["currency"], "принятое КП"
     if deal.deal_currency:
         return deal.deal_currency.upper(), "валюта сделки"
     v = next((x for x in deal.variants if x.price_currency), None)
