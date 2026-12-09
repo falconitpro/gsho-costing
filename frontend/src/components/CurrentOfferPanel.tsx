@@ -4,6 +4,7 @@ import { api, fmtCur, fmtDate } from "../api";
 /** «Действующее предложение» (D-103): цена, которую клиент видит сейчас, и сверка мест хранения цены. Только чтение. */
 type Money = { net_rub: number; gross_rub: number; net: number; gross: number; unit_net: number; unit_gross: number };
 type Variant = {
+  multiple_models?: boolean;
   id: string; name: string; units: number; currency: string; currency_set: boolean; rate: number | null; vat_pct: number;
   price: Money | null; first: Money | null; change_pct: number | null; negotiated: boolean; won: boolean;
   source: { kind: "revision" | "version" | "draft"; title: string; on: string | null; sent: boolean };
@@ -41,7 +42,7 @@ export default function CurrentOfferPanel({ dealId, onOpen }: { dealId: string; 
               <div style={{ display: "flex", gap: 24, flexWrap: "wrap", alignItems: "baseline" }}>
                 <div>
                   <div style={{ fontSize: 20, fontWeight: 700 }}>{fmtCur(p.unit_net)} {cur}</div>
-                  <div className="muted" style={{ fontSize: 12 }}>за 1 шт. без НДС · с НДС {v.vat_pct} % — {fmtCur(p.unit_gross)} {cur}</div>
+                  <div className="muted" style={{ fontSize: 12 }}>{v.multiple_models ? "за все позиции" : "за 1 шт."} без НДС · с НДС {v.vat_pct} % — {fmtCur(p.unit_gross)} {cur}</div>
                 </div>
                 {v.units > 1 && <div>
                   <div style={{ fontSize: 15, fontWeight: 600 }}>{fmtCur(p.net)} {cur}</div>

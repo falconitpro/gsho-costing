@@ -132,8 +132,13 @@ def negotiated(db: Session, deal: Deal) -> dict[str, dict]:
         r, first = cur["revision"], cur["kd_rub"]
         if r is not None and first is not None:
             eq = round(float(r.total_rub) - float(r.extras_rub or 0), 2)
-            if abs(eq - first) > 0.005:
+            from ..models import KpRevision
+            revision = db.get(KpRevision, r.source_id) if r.source_id else None
+            model_prices = ((revision.changes or {}).get(v.id) or {}).get("model_prices") if revision else None
+            if abs(eq - first) > 0.005 or model_prices:
                 out[v.id] = {"price_rub": eq, "first_rub": first, "revision_no": r.revision_no}
+                if model_prices:
+                    out[v.id]["model_prices"] = model_prices
     for vid, t in ((step.terms or {}) if step is not None else {}).items():
         if (t or {}).get("client_payments"):
             out.setdefault(vid, {})["client_payments"] = t["client_payments"]
@@ -293,6 +298,7 @@ def build_calc_input(db: Session, deal: Deal, calc_date: date | None = None) -> 
         cp = _lines(nv.get("client_payments") or v.client_payments or deal.client_payments)
         variants.append(VariantInput(
             id=v.id, name=v.name, position_ids=v.position_ids, price_rub=nv.get("price_rub", v.price_rub), service_in_kp=v.service_in_kp,
+            model_prices=nv.get("model_prices") or v.model_prices or {},
             client_payments=cp or default_client or VariantInput.model_fields["client_payments"].default_factory(),
             client_payments_default=not cp,
             overhead_pct_override=v.overhead_pct_override, overhead_override_comment=v.overhead_override_comment or "",

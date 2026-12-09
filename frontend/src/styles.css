@@ -3369,3 +3369,9 @@ a.wt-row-main { text-decoration: none; }
 .mc .link-btn { background: none; border: 0; border-bottom: 1px dashed var(--muted); padding: 0; color: inherit; cursor: pointer; text-align: left; font: inherit; }
 .mc .link-btn.empty { color: var(--muted); }
 .mc-move { width: 100%; }
+.model-prices { overflow-x: auto; }
+.model-prices fieldset { border: 0; padding: 0; min-width: 0; }
+.model-prices input[type=number] { width: 9em; max-width: 100%; }
+.model-prices details { margin-block: .4rem; }
+.model-prices summary { cursor: pointer; }
+.model-prices table { margin-block: .6rem; }

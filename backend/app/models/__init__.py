@@ -729,6 +729,7 @@ class Batch(TimestampMixin, Base):
 
 
 class Variant(TimestampMixin, Base):
+    model_prices: Mapped[Optional[dict]] = mapped_column(JSONType)
     __tablename__ = "variants"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     deal_id: Mapped[str] = mapped_column(ForeignKey("deals.id"), index=True)

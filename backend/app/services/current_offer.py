@@ -119,6 +119,7 @@ def build(db: Session, deal: Deal) -> dict:
             issues.append({"level": "warn", "text": f"Цену вводили за 1 шт. при количестве {v.price_input_units}, сейчас {units} шт. — проверьте итог"})
 
         out.append({"id": v.id, "name": v.name, "units": units, "currency": cur, "currency_set": cur_set, "rate": rate or None, "vat_pct": vat,
+                    "multiple_models": sum(1 for p in deal.positions if not v.position_ids or p.id in v.position_ids) > 1,
                     "price": _money(price, rate, units, vat), "first": _money(_f(v.price_rub), rate, units, vat),
                     "change_pct": round((price - float(v.price_rub)) / float(v.price_rub) * 100, 2) if price is not None and v.price_rub else None,
                     "source": source, "client_payments": ao.get("client_payments") or [], "negotiated": bool(ao.get("negotiated")),

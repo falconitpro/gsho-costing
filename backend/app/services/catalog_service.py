@@ -99,8 +99,10 @@ def record_client_prices(db: Session, deal: Deal, user_id: Optional[str]) -> Non
         cur = (v.price_currency or "RUB").upper()
         k = float(v.price_fx_rate) if cur != "RUB" and v.price_fx_rate else None
         cur = cur if k else "RUB"
-        poss = [p for p in deal.positions if p.id in v.position_ids]
+        poss = [p for p in deal.positions if not v.position_ids or p.id in v.position_ids]
         total_qty = sum(p.qty for p in poss) or 1
+        snap = next((i.get("model_prices") for i in ((ver.calc_input or {}).get("variants", []) if ver else []) if i["id"] == v.id), None)
+        grid = (((rev.changes or {}).get(v.id) or {}).get("model_prices") if rev else None) or snap
         base = ((res.get("variants") or {}).get(v.id) or {}).get("base") or {}
         pos_cost = {pc["position_id"]: pc for pc in base.get("positions", [])}
         for p in poss:
@@ -109,11 +111,15 @@ def record_client_prices(db: Session, deal: Deal, user_id: Optional[str]) -> Non
             if rev is not None and v.price_rub:
                 share = share * v_price / v.price_rub   # скидки / надбавки редакции — пропорционально
             term = ((pc.get("delivery_term") or {}).get("text")) or f"{base.get('delivery_days', '')} дн."
-            db.add(ClientPriceHistory(
+            prices = [(p.qty, share / max(p.qty, 1), share)] if not grid else [
+                (r["qty"], r["unit"] * grid["rate"], r["amount"] * grid["rate"])
+                for r in grid["rows"] if r["position_id"] == p.id]
+            for count, unit_amount, line_amount in prices:
+                db.add(ClientPriceHistory(
                 client_id=deal.client_id, deal_id=deal.id, deal_number=deal.number, version_id=ver.id if ver else None,
                 version_no=ver.version_no if ver else deal.current_version_no, kp_no=f"КП-{deal.number[2:]}" + (f"/{rev.no}" if rev else ""), variant_id=v.id,
                 variant_name="" if v.is_default else v.name, factory_id=p.factory_id, factory_name=factories.get(p.factory_id, ""),
-                model=p.model, machine_type=(p.machine_type or "").strip(), execution_id=p.execution_id, qty=p.qty, unit_price_rub=round(share / max(p.qty, 1), 2), total_rub=round(share, 2),
+                model=p.model, machine_type=(p.machine_type or "").strip(), execution_id=p.execution_id, qty=count, unit_price_rub=round(unit_amount, 2), total_rub=round(line_amount, 2),
                 currency=cur, fx_rate=k,
                 payment_terms=v.client_payments or deal.client_payments or [], delivery_term=term, kp_brand=deal.kp_brand or "factory",
                 kp_path=(rev.kp_path if rev else ver.kp_path if ver else ""), manager_id=deal.manager_id, on=msk_today(), outcome=deal.outcome,

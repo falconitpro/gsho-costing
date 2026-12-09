@@ -223,7 +223,8 @@ def analytics(deal: Deal, ver: DealVersion, st: dict, rows: list[NegotiationStep
     now = sum(s["price_rub"] for s in st.values())
     res = (ver.calc_result or {}).get("variants") or {}
     cost = sum(((res.get(vid) or {}).get("base") or {}).get("cost_total_rub") or 0 for vid in st)
-    m0 = round((first - cost) / first * 100, 2) if first and cost else None
+    fx_first = sum(((res.get(vid) or {}).get("base") or {}).get("client_fx_diff_rub") or 0 for vid in st)
+    m0 = round((first + fx_first - cost) / first * 100, 2) if first and cost else None
     m1 = rows[-1].margin_pct if rows else m0
     start = msk_date(ver.created_at) if ver.created_at else None
     end = msk_date(rows[-1].created_at) if rows and rows[-1].created_at else None
