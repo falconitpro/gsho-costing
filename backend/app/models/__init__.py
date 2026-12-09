@@ -217,18 +217,17 @@ class MachineSection(TimestampMixin, Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     code: Mapped[str] = mapped_column(String(16), unique=True)            # LHD, TRK, TRN…
     name: Mapped[str] = mapped_column(String(255), unique=True)
-    name_en: Mapped[str] = mapped_column(String(255), default="", server_default="")
+    name_zh: Mapped[str] = mapped_column(String(255), default="", server_default="")
     sort: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
 class MachineType(TimestampMixin, Base):
     """Справочник типов машин (задача 7): каталог, шаблоны технических характеристик, нормативы по типу.
-    D-313: вид классификатора — раздел, код, английское название. При вводе заявок выбираются только утверждённые виды с разделом."""
+    D-313: вид классификатора — раздел, код, китайское название (name_zh). При вводе заявок выбираются только утверждённые виды с разделом."""
     __tablename__ = "machine_types"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     name: Mapped[str] = mapped_column(String(255), unique=True)
     name_zh: Mapped[str] = mapped_column(String(255), default="")
-    name_en: Mapped[str] = mapped_column(String(255), default="", server_default="")
     section_id: Mapped[Optional[str]] = mapped_column(ForeignKey("machine_sections.id"), index=True)
     code: Mapped[str] = mapped_column(String(32), default="", server_default="")      # LHD-014: номер позиции классификатора
     no: Mapped[Optional[int]] = mapped_column(Integer)

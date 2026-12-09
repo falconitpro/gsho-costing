@@ -1,6 +1,6 @@
 /** D-313: выбор вида техники при вводе заявки — только виды классификатора (по разделам). Прежнее значение позиции,
  *  которого нет в классификаторе, показывается отдельной строкой и не теряется. Новые виды и разделы — Каталог → Классификатор. */
-export type MType = { id: string; name: string; status?: string; section_id?: string | null; section_name?: string; code?: string; name_en?: string };
+export type MType = { id: string; name: string; status?: string; section_id?: string | null; section_name?: string; code?: string; name_zh?: string };
 
 export const inCatalog = (t: MType) => !!t.section_id;
 
@@ -25,7 +25,7 @@ export default function MachineTypeSelect({ types, value, onChange, placeholder 
       {value && !cur && <option value="__other">{value} (нет в классификаторе)</option>}
       {groups.map((g) => (
         <optgroup key={g.name} label={g.name}>
-          {g.items.map((t) => <option key={t.id} value={t.name}>{t.name}{t.status === "pending" ? " — на утверждении" : ""}</option>)}
+          {g.items.map((t) => <option key={t.id} value={t.name}>{t.name}{t.name_zh ? ` · ${t.name_zh}` : ""}{t.status === "pending" ? " — на утверждении" : ""}</option>)}
         </optgroup>))}
     </select>);
 }

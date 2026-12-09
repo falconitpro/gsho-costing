@@ -3362,8 +3362,8 @@ a.wt-row-main { text-decoration: none; }
 .mc-add input { flex: 1; min-width: 180px; }
 .mc-add .mc-code-in { flex: 0 0 110px; min-width: 0; }
 .mc-table { width: 100%; table-layout: fixed; }
-.mc-table th:nth-child(1) { width: 96px; } .mc-table th:nth-child(3) { width: 26%; } .mc-table th:nth-child(4) { width: 14%; }
-.mc-table th:nth-child(5) { width: 80px; } .mc-table th:nth-child(6) { width: 190px; }
+.mc-table th:nth-child(1) { width: 96px; } .mc-table th:nth-child(3) { width: 28%; }
+.mc-table th:nth-child(4) { width: 80px; } .mc-table th:nth-child(5) { width: 190px; }
 .mc-table td { overflow-wrap: anywhere; }
 .mc-table td.mc-code { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); }
 .mc .link-btn { background: none; border: 0; border-bottom: 1px dashed var(--muted); padding: 0; color: inherit; cursor: pointer; text-align: left; font: inherit; }

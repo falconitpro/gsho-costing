@@ -492,7 +492,6 @@ async def catalog_import_apply(file: UploadFile = File(...), mapping: str = Form
 class MachineTypeIn(BaseModel):
     name: str
     name_zh: str = ""
-    name_en: str = ""
     section_id: Optional[str] = None     # D-313: раздел классификатора; без раздела вид в заявках не предлагается
 
 
@@ -535,7 +534,7 @@ def create_machine_type(body: MachineTypeIn, db: Session = Depends(get_db), user
     sec = db.get(MachineSection, body.section_id) if body.section_id else None
     if body.section_id and sec is None:
         raise HTTPException(422, "Раздел не найден")
-    t = MachineType(name=name, name_zh=body.name_zh.strip(), name_en=" ".join(body.name_en.split()),
+    t = MachineType(name=name, name_zh=body.name_zh.strip(),
                     status="approved" if user.can("catalog", 2) else "pending", proposed_by=user.id)
     if sec is not None:
         t.section_id = sec.id
@@ -554,21 +553,18 @@ def create_machine_type(body: MachineTypeIn, db: Session = Depends(get_db), user
 
 class MachineTypePatch(BaseModel):
     name_zh: Optional[str] = None
-    name_en: Optional[str] = None
     section_id: Optional[str] = None     # перенос в другой раздел или привязка прежнего вида к классификатору
 
 
 @router.patch("/refs/machine-types/{type_id}")
 def patch_machine_type(type_id: str, body: MachineTypePatch, db: Session = Depends(get_db), user: CurrentUser = Depends(_catalog_editor)):
-    """D-313: КД / ЗГД — английское и китайское название, раздел. Код вида при переносе меняется на код нового раздела, номер сохраняется."""
+    """D-313: КД / ЗГД — китайское название, раздел. Код вида при переносе меняется на код нового раздела, номер сохраняется."""
     t = db.get(MachineType, type_id)
     if t is None:
         raise HTTPException(404)
     before = serialize(t)
     if body.name_zh is not None:
         t.name_zh = body.name_zh.strip()
-    if body.name_en is not None:
-        t.name_en = " ".join(body.name_en.split())
     if body.section_id is not None and body.section_id != t.section_id:
         sec = db.get(MachineSection, body.section_id)
         if sec is None:
@@ -588,12 +584,12 @@ def patch_machine_type(type_id: str, body: MachineTypePatch, db: Session = Depen
 class MachineSectionIn(BaseModel):
     code: str
     name: str
-    name_en: str = ""
+    name_zh: str = ""
 
 
 class MachineSectionPatch(BaseModel):
     name: Optional[str] = None
-    name_en: Optional[str] = None
+    name_zh: Optional[str] = None
     sort: Optional[int] = None
 
 
@@ -614,7 +610,7 @@ def create_machine_section(body: MachineSectionIn, db: Session = Depends(get_db)
         raise HTTPException(422, "Укажите название раздела")
     if db.scalar(select(MachineSection).where((MachineSection.code == code) | (func.lower(MachineSection.name) == name.lower()))):
         raise HTTPException(409, "Раздел с таким кодом или названием уже есть")
-    sec = MachineSection(code=code, name=name, name_en=" ".join(body.name_en.split()), sort=(db.scalar(select(func.max(MachineSection.sort))) or 0) + 1)
+    sec = MachineSection(code=code, name=name, name_zh=body.name_zh.strip(), sort=(db.scalar(select(func.max(MachineSection.sort))) or 0) + 1)
     db.add(sec)
     db.flush()
     audit(db, user.id, None, "machine_section", sec.id, "create", after=serialize(sec))
@@ -635,8 +631,8 @@ def patch_machine_section(section_id: str, body: MachineSectionPatch, db: Sessio
         if db.scalar(select(MachineSection).where(func.lower(MachineSection.name) == name.lower(), MachineSection.id != sec.id)):
             raise HTTPException(409, "Раздел с таким названием уже есть")
         sec.name = name
-    if body.name_en is not None:
-        sec.name_en = " ".join(body.name_en.split())
+    if body.name_zh is not None:
+        sec.name_zh = body.name_zh.strip()
     if body.sort is not None:
         sec.sort = body.sort
     audit(db, user.id, None, "machine_section", sec.id, "update", before=before, after=serialize(sec))
