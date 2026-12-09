@@ -1,4 +1,5 @@
-"""D-313: классификатор техники — 10 разделов и 70 видов из файла, добавление разделов и видов, миграция 097 на рабочей схеме."""
+"""D-313: классификатор техники — 10 разделов и 70 видов из файла, русские коды и номера по порядку в разделе,
+добавление разделов и видов, миграции 097 и 098 на рабочей схеме."""
 import os
 import re
 import shutil
@@ -17,53 +18,62 @@ from tests.test_api_flow import client, _ok, H, MGR, CD  # noqa: F401,E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SQL = ROOT / "migrations" / "097_machine_catalog.sql"
+SQL98 = ROOT / "migrations" / "098_machine_codes_in_section.sql"
 
 
-def test_sql_matches_asset():
-    from app.services.machine_catalog import load, sql
-    assert SQL.read_text(encoding="utf-8") == sql(), "пересоберите: python -m scripts.machine_catalog_sql > migrations/097_machine_catalog.sql"
+def test_asset_codes_in_section():
+    from app.services.machine_catalog import load
     data = load()
     assert len(data["sections"]) == 10 and len(data["types"]) == 70
+    assert [s["code"] for s in data["sections"]] == ["ПДМ", "ШАС", "КРП", "ОБН", "ТРН", "СЕР", "СПО", "КФР", "ПОД", "ТЕХ"]
     assert len({t["code"] for t in data["types"]}) == 70 and all(t["name_zh"] for t in data["types"]) and all(s["name_zh"] for s in data["sections"])
+    for s in data["sections"]:   # номера по порядку с 01, без пропусков
+        ts = [t for t in data["types"] if t["section"] == s["code"]]
+        assert [t["no"] for t in ts] == list(range(1, len(ts) + 1)) and all(t["code"] == f"{s['code']}-{t['no']:02d}" for t in ts)
+    assert set(data["legacy_codes"].values()) == {s["code"] for s in data["sections"]}
     assert not any("name_en" in x for x in data["types"] + data["sections"])
 
 
 def test_catalog_loaded_and_grouped(client):
     types = _ok(client.get("/api/refs/machine-types", headers=H(MGR)))
     cat = [t for t in types if t["section_id"]]
-    assert {t["code"] for t in cat} >= {"LHD-014", "TRN-063", "AUX-177"}
-    lhd = next(t for t in cat if t["code"] == "LHD-014")
-    assert lhd["name"] == "Подземная погрузочно-доставочная машина" and lhd["name_zh"] == "地下铲运机"
-    assert lhd["section_code"] == "LHD" and lhd["status"] == "approved" and len(lhd["ref_images"]) == 2
+    assert {t["code"] for t in cat} >= {"ПДМ-01", "ПДМ-04", "ШАС-03", "ТРН-01", "СЕР-20", "ТЕХ-10"}
+    lhd = next(t for t in cat if t["code"] == "ПДМ-01")
+    assert lhd["name"] == "Подземная погрузочно-доставочная машина" and lhd["name_zh"] == "地下铲运机" and lhd["no"] == 1
+    assert lhd["section_code"] == "ПДМ" and lhd["status"] == "approved" and len(lhd["ref_images"]) == 2
+    assert next(t for t in cat if t["code"] == "ШАС-01")["name"] == "Подземный шахтный самосвал"
     # порядок: разделы по порядку файла, виды без раздела — в конце
     first_free = next((i for i, t in enumerate(types) if not t["section_id"]), len(types))
     assert all(t["section_id"] for t in types[:first_free]) and not any(t["section_id"] for t in types[first_free:])
     secs = _ok(client.get("/api/refs/machine-sections", headers=H(MGR)))
-    assert [s["code"] for s in secs[:3]] == ["LHD", "TRK", "GSE"] and secs[0]["types"] >= 4
+    assert [s["code"] for s in secs[:3]] == ["ПДМ", "ШАС", "КРП"] and secs[0]["types"] >= 4
 
 
 def test_add_section_and_types(client):
-    code = "Z" + uuid.uuid4().hex[:5].upper()
+    code = "Б" + "".join("АБВГДЕЖЗИК"[int(c, 16) % 10] for c in uuid.uuid4().hex[:5])
     assert client.post("/api/refs/machine-sections", headers=H(MGR), json={"code": code, "name": "Буровая техника " + code}).status_code == 403
-    assert client.post("/api/refs/machine-sections", headers=H(CD), json={"code": "б1", "name": "x"}).status_code == 422
+    assert client.post("/api/refs/machine-sections", headers=H(CD), json={"code": "1Б", "name": "x"}).status_code == 422
     sec = _ok(client.post("/api/refs/machine-sections", headers=H(CD), json={"code": code.lower(), "name": " Буровая  техника " + code}), 201)
     assert sec["code"] == code and sec["name"] == "Буровая техника " + code
     assert client.post("/api/refs/machine-sections", headers=H(CD), json={"code": code, "name": "другое"}).status_code == 409
-    # КД заводит вид в разделе: следующий номер, код раздела
+    # КД заводит вид в разделе: номер по порядку в разделе, код раздела
     t = _ok(client.post("/api/refs/machine-types", headers=H(CD), json={"name": "Буровая каретка " + code, "name_zh": "掘进钻车", "section_id": sec["id"]}), 201)
-    assert t["name_zh"] == "掘进钻车" and t["status"] == "approved" and t["section_code"] == code and t["no"] >= 178 and t["code"] == f"{code}-{t['no']:03d}"
+    assert t["name_zh"] == "掘进钻车" and t["status"] == "approved" and t["section_code"] == code and t["no"] == 1 and t["code"] == f"{code}-01"
     # менеджер предлагает вид — на утверждение, но уже в разделе
     m = _ok(client.post("/api/refs/machine-types", headers=H(MGR), json={"name": "Анкероустановщик " + code, "section_id": sec["id"]}), 201)
-    assert m["status"] == "pending" and m["section_id"] == sec["id"]
+    assert m["status"] == "pending" and m["section_id"] == sec["id"] and m["code"] == f"{code}-02"
     # прежний вид без раздела привязывается к разделу; правят только КД / ЗГД
     old = _ok(client.post("/api/refs/machine-types", headers=H(CD), json={"name": "Прежний тип " + code}), 201)
     assert old["section_id"] is None and old["code"] == ""
     assert client.patch(f"/api/refs/machine-types/{old['id']}", headers=H(MGR), json={"section_id": sec["id"]}).status_code == 403
     moved = _ok(client.patch(f"/api/refs/machine-types/{old['id']}", headers=H(CD), json={"section_id": sec["id"], "name_zh": "旧类型"}))
-    assert moved["section_code"] == code and moved["code"].startswith(code + "-") and moved["name_zh"] == "旧类型"
-    lhd = next(s for s in _ok(client.get("/api/refs/machine-sections", headers=H(CD))) if s["code"] == "LHD")
+    assert moved["section_code"] == code and moved["code"] == f"{code}-03" and moved["name_zh"] == "旧类型"
+    # перенос в другой раздел: вид последний в новом разделе, в прежнем номера без пропусков
+    lhd = next(s for s in _ok(client.get("/api/refs/machine-sections", headers=H(CD))) if s["code"] == "ПДМ")
     back = _ok(client.patch(f"/api/refs/machine-types/{t['id']}", headers=H(CD), json={"section_id": lhd["id"]}))
-    assert back["code"] == f"LHD-{t['no']:03d}"
+    assert back["code"] == f"ПДМ-{lhd['types'] + 1:02d}" and back["no"] == lhd["types"] + 1
+    left = {x["id"]: x["code"] for x in _ok(client.get("/api/refs/machine-types", headers=H(CD))) if x["section_id"] == sec["id"]}
+    assert left == {m["id"]: f"{code}-01", old["id"]: f"{code}-02"}
     assert _ok(client.patch(f"/api/refs/machine-sections/{sec['id']}", headers=H(CD), json={"name_zh": "钻孔设备"}))["name_zh"] == "钻孔设备"
 
 
@@ -76,7 +86,7 @@ def test_ensure_idempotent(client):
 
 
 @pytest.mark.skipif(not shutil.which("psql") and not os.environ.get("CI"), reason="нет psql (локально)")
-def test_migration_097_on_prod_schema_links_existing_types():
+def test_migrations_097_098_on_prod_schema():
     from tests.test_prod_schema_baseline import BASELINE, MIGRATIONS, _last_in_baseline, _psql
     base = make_url(os.environ["DATABASE_URL"])
     name = f"mc097_{uuid.uuid4().hex[:8]}"
@@ -104,6 +114,17 @@ def test_migration_097_on_prod_schema_links_existing_types():
             assert tuple(t2) == (None, "", "approved")
             imgs = c.scalar(text("SELECT ref_images FROM machine_types WHERE code = 'TRN-067'"))
             assert len(imgs) == 4 and imgs[0]["file"].endswith(".png")
+        _psql(url, stdin=SQL98.read_text())
+        _psql(url, stdin=SQL98.read_text())   # повторный запуск ничего не меняет
+        from app.services.machine_catalog import load
+        data = load()
+        with eng.connect() as c:
+            assert [r[0] for r in c.execute(text("SELECT code FROM machine_sections ORDER BY sort"))] == [s["code"] for s in data["sections"]]
+            got = dict(c.execute(text("SELECT lower(name), code FROM machine_types WHERE section_id IS NOT NULL")).all())
+            assert got == {t["name"].lower(): t["code"] for t in data["types"]}   # то же, что ensure() на стенде
+            t1 = c.execute(text("SELECT name_zh, code, no FROM machine_types WHERE id = 't1'")).one()
+            assert tuple(t1) == ("地下矿用卡车", "ШАС-01", 1)
+            assert c.scalar(text("SELECT code FROM machine_types WHERE id = 't2'")) == ""
     finally:
         eng.dispose()
         with admin.connect() as c:

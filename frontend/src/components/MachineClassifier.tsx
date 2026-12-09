@@ -86,7 +86,7 @@ export default function MachineClassifier({ editor, onChanged }: { editor: boole
         <div className="card">
           <h3>Новый раздел</h3>
           <div className="row mc-add">
-            <input className="mc-code-in" placeholder="код (DRL)" value={newSec.code} onChange={(e) => setNewSec({ ...newSec, code: e.target.value.toUpperCase() })} />
+            <input className="mc-code-in" placeholder="код (БУР)" value={newSec.code} onChange={(e) => setNewSec({ ...newSec, code: e.target.value.toUpperCase() })} />
             <input placeholder="название раздела" value={newSec.name} onChange={(e) => setNewSec({ ...newSec, name: e.target.value })} />
             <input placeholder="название CN" value={newSec.name_zh} onChange={(e) => setNewSec({ ...newSec, name_zh: e.target.value })} />
             <button type="button" className="btn" disabled={!newSec.code.trim() || !newSec.name.trim()}

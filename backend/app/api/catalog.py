@@ -14,7 +14,7 @@ from ..core.files import file_response
 from ..core.roles import Role
 from ..db import get_db
 from ..models import Position, EquipmentExecution, EquipmentModel, Factory, FactoryPriceHistory, Glossary, MachineSection, MachineType, TechParamTemplate
-from ..services import catalog_service as cs, tech_params_service as tps
+from ..services import catalog_service as cs, machine_catalog, tech_params_service as tps
 from ..services.deal_service import audit
 from .common import get_deal_or_404, serialize
 from ..core.clock import today as msk_today
@@ -515,15 +515,10 @@ def machine_types(db: Session = Depends(get_db), user: CurrentUser = Depends(get
     return [_type_out(t, secs) for t in sorted(rows, key=key)]
 
 
-def _next_type_code(db: Session, sec: MachineSection) -> tuple[int, str]:
-    no = (db.scalar(select(func.max(MachineType.no))) or 0) + 1
-    return no, f"{sec.code}-{no:03d}"
-
-
 @router.post("/refs/machine-types", status_code=201)
 def create_machine_type(body: MachineTypeIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Тип заводится по ходу работы: КД/ЗГД — сразу подтверждённый, менеджер — на подтверждение.
-    D-313: новый вид — в разделе классификатора, получает следующий номер и код раздела (LHD-178)."""
+    D-313: новый вид — в разделе классификатора, получает следующий номер в разделе (ПДМ-05)."""
     if db.scalar(select(MachineType).where(MachineType.name == body.name)):
         raise HTTPException(409, "Такой тип уже есть")
     name = " ".join(body.name.split())
@@ -538,7 +533,8 @@ def create_machine_type(body: MachineTypeIn, db: Session = Depends(get_db), user
                     status="approved" if user.can("catalog", 2) else "pending", proposed_by=user.id)
     if sec is not None:
         t.section_id = sec.id
-        t.no, t.code = _next_type_code(db, sec)
+        t.no = machine_catalog.next_no(db, sec)
+        t.code = machine_catalog.type_code(sec.code, t.no)
     db.add(t)
     db.flush()
     if t.status == "pending":   # D-071: новый тип утверждают КД или ЗГД — уведомление; до утверждения позиция заполняется по типовому шаблону
@@ -558,7 +554,8 @@ class MachineTypePatch(BaseModel):
 
 @router.patch("/refs/machine-types/{type_id}")
 def patch_machine_type(type_id: str, body: MachineTypePatch, db: Session = Depends(get_db), user: CurrentUser = Depends(_catalog_editor)):
-    """D-313: КД / ЗГД — китайское название, раздел. Код вида при переносе меняется на код нового раздела, номер сохраняется."""
+    """D-313: КД / ЗГД — китайское название, раздел. При переносе вид становится последним в новом разделе,
+    номера в прежнем разделе выстраиваются заново без пропусков."""
     t = db.get(MachineType, type_id)
     if t is None:
         raise HTTPException(404)
@@ -569,11 +566,11 @@ def patch_machine_type(type_id: str, body: MachineTypePatch, db: Session = Depen
         sec = db.get(MachineSection, body.section_id)
         if sec is None:
             raise HTTPException(422, "Раздел не найден")
-        t.section_id = sec.id
-        if t.no is None:
-            t.no, t.code = _next_type_code(db, sec)
-        else:
-            t.code = f"{sec.code}-{t.no:03d}"
+        old = db.get(MachineSection, t.section_id) if t.section_id else None
+        t.no = machine_catalog.next_no(db, sec)
+        t.section_id, t.code = sec.id, machine_catalog.type_code(sec.code, t.no)
+        if old is not None:
+            machine_catalog.renumber(db, old)
     audit(db, user.id, None, "machine_type", t.id, "update", before=before, after=serialize(t))
     db.commit()
     return _type_out(t, _sections(db))
@@ -604,8 +601,8 @@ def create_machine_section(body: MachineSectionIn, db: Session = Depends(get_db)
     import re
     code = body.code.strip().upper()
     name = " ".join(body.name.split())
-    if not re.fullmatch(r"[A-Z][A-Z0-9]{1,15}", code):
-        raise HTTPException(422, "Код раздела — латиница и цифры, 2–16 знаков (например, DRL)")
+    if not re.fullmatch(r"[А-ЯЁA-Z][А-ЯЁA-Z0-9]{1,15}", code):
+        raise HTTPException(422, "Код раздела — буквы и цифры, 2–16 знаков (например, БУР)")
     if not name:
         raise HTTPException(422, "Укажите название раздела")
     if db.scalar(select(MachineSection).where((MachineSection.code == code) | (func.lower(MachineSection.name) == name.lower()))):

@@ -215,7 +215,7 @@ class MachineSection(TimestampMixin, Base):
     """D-313: раздел классификатора техники (ПДМ, самосвалы, транспортная техника…). Разделы добавляют КД и ЗГД."""
     __tablename__ = "machine_sections"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    code: Mapped[str] = mapped_column(String(16), unique=True)            # LHD, TRK, TRN…
+    code: Mapped[str] = mapped_column(String(16), unique=True)            # ПДМ, ШАС, ТРН… (D-313, 098)
     name: Mapped[str] = mapped_column(String(255), unique=True)
     name_zh: Mapped[str] = mapped_column(String(255), default="", server_default="")
     sort: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
@@ -229,7 +229,7 @@ class MachineType(TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(255), unique=True)
     name_zh: Mapped[str] = mapped_column(String(255), default="")
     section_id: Mapped[Optional[str]] = mapped_column(ForeignKey("machine_sections.id"), index=True)
-    code: Mapped[str] = mapped_column(String(32), default="", server_default="")      # LHD-014: номер позиции классификатора
+    code: Mapped[str] = mapped_column(String(32), default="", server_default="")      # ПДМ-01: код раздела и номер по порядку в разделе
     no: Mapped[Optional[int]] = mapped_column(Integer)
     ref_images: Mapped[list[dict]] = mapped_column(JSONType, default=list, server_default="[]")   # изображения из библиотеки классификатора {file, title, note}
     status: Mapped[str] = mapped_column(String(16), default="approved")   # approved | pending (предложен менеджером)
