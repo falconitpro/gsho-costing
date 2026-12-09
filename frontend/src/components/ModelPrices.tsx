@@ -6,7 +6,7 @@ type Discount = { kind: "amount" | "percent"; value: string };
 type Item = { unit: string; count: number; discount: Discount };
 export type PricePlan = { prices: Record<string, Item>; discount: Discount };
 type Row = { position_id: string; qty: number; unit: number; amount: number; profit_unit: number; margin_unit: number };
-type Result = { needs_reason: boolean; rate: number; rows: Row[]; amount: number; margin: number; profit: number; models: Record<string, { margin: number; profit: number; cost: number }> };
+type Result = { needs_reason: boolean; rate: number; rows: Row[]; amount: number; margin: number; profit: number; quote?: {revision: number; extras: number; net: number; gross: number; vat_pct: number; profit: number | null; margin: number | null; multiple: boolean}; models: Record<string, { margin: number; profit: number; cost: number }> };
 const zero = (): Discount => ({ kind: "percent", value: "0" });
 const fmt = (n: number) => n.toLocaleString("ru-RU", {maximumFractionDigits: 2});
 
@@ -26,7 +26,8 @@ export default function ModelPrices({dealId, vid, positions, currency, saved, re
   async function run(save: boolean) {
     setBusy(true); setMsg("");
     try {
-      const r = await api.post<Result & {no?: number}>(`/api/deals/${dealId}/variants/${vid}/model-prices?preview=${!save}`, {...plan, reason});
+      const guard = save && result?.quote ? `&expected_revision=${result.quote.revision}` : "";
+      const r = await api.post<Result & {no?: number}>(`/api/deals/${dealId}/variants/${vid}/model-prices?preview=${!save}${guard}`, {...plan, reason});
       if (save) {setMsg(r.no ? `Создана редакция КП № ${r.no}. Клиенту не отправлена.` : "Цены по моделям сохранены"); setResult(null); reload();}
       else setResult(r);
     } catch (e) {setMsg((e as Error).message); setResult(null);} finally {setBusy(false);}
@@ -47,7 +48,12 @@ export default function ModelPrices({dealId, vid, positions, currency, saved, re
     {result && <><table><thead><tr><th>Модель</th><th>Шт.</th><th>Цена/шт.</th><th>Сумма</th><th>Прибыль/шт., ₽</th><th>Маржа/шт.</th></tr></thead><tbody>
       {result.rows.map((r,i) => {const p = positions.find(x => x.id === r.position_id)!;
         return <tr key={i}><td>{designation(p)}</td><td>{r.qty}</td><td>{fmt(r.unit)}</td><td>{fmt(r.amount)}</td><td>{fmt(r.profit_unit)}</td><td>{fmt(r.margin_unit)}%</td></tr>;})}</tbody></table>
-      <p>Итого: {fmt(result.amount)} {currency} без НДС · прибыль {fmt(result.profit)} ₽ · маржа {fmt(result.margin)}%.</p>
+      <p>Оборудование после скидок: {fmt(result.amount)} {currency} без НДС · прибыль {fmt(result.profit)} ₽ · маржа {fmt(result.margin)}%.</p>
+      {result.quote && <div>
+        <p>Дополнительные услуги: {fmt(result.quote.extras)} {currency} без НДС.</p>
+        <p><b>{result.quote.multiple ? "Итого по выбранному варианту" : "Итого по КП"}: {fmt(result.quote.net)} {currency} без НДС · {fmt(result.quote.gross)} {currency} с НДС {fmt(result.quote.vat_pct)}%.</b></p>
+        <p>Прибыль редакции{result.quote.multiple ? " (все варианты)" : ""}: {result.quote.profit == null ? "—" : fmt(result.quote.profit) + " ₽"} · маржа {result.quote.margin == null ? "—" : fmt(result.quote.margin) + "%"}.</p>
+      </div>}
       <details><summary>Итог по каждой модели</summary><table><thead><tr><th>Модель</th><th>Себестоимость, ₽</th><th>Прибыль, ₽</th><th>Маржа</th></tr></thead><tbody>
       {positions.map(p => {const e = result.models[p.id]; return <tr key={p.id}><td>{designation(p)}</td><td>{fmt(e.cost)}</td><td>{fmt(e.profit)}</td><td>{fmt(e.margin)}%</td></tr>;})}</tbody></table></details>
       {result.needs_reason && <label>Причина цены ниже порога или убытка <input value={reason} onChange={e => setReason(e.target.value)}/></label>}

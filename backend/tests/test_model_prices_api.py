@@ -49,3 +49,49 @@ def test_multi_model_kp(client):
         assert f.status_code == 200
         text = " ".join(c.text for t in Document(BytesIO(f.content)).tables for row in t.rows for c in row.cells)
         assert expected in text and all(m in text for m in ["ACY307G","AJK320C","AJK315H"])
+
+    def history():
+        return get(root+"/kp/revisions", CD)["rows"]
+
+    original = client.get(root+"/kp/revisions/"+r1["id"]+"/file", headers=H(CD)).content
+    # Profit includes the client FX effect. The default 530k schedule reproduces the approved calculation.
+    initial = {"prices": {i: {"unit": n} for i, n in zip(ids, [30000, 40000, 50000])}}
+    assert history()[0]["margin_pct"] == post(url, initial)["margin"]
+    rate = after["rate"]
+    extra = round(rate * 10000, 2)
+    post(root+"/kp/revisions", {"changes": {vid: {"extras": [{"name": "Обучение", "price_rub": extra}]}},
+                               "description": "Отдельная услуга"}, CD, 201)
+    assert client.post(url+"?preview=false&expected_revision=2", headers=H(CD), json=p).status_code == 409
+    before_history = history()
+    pv = post(url, p)
+    q = pv["quote"]
+    assert pv["amount"] == 527600 and q["extras"] == 10000 and q["net"] == 537600
+    assert before_history[-1]["margin_pct"] == q["margin"]
+    assert q["gross"] == round(q["net"] * (1 + q["vat_pct"] / 100), 2)
+    assert history() == before_history
+    issued = post(url+f"?preview=false&expected_revision={q['revision']}", p)
+    assert issued["margin_pct"] == q["margin"] and history()[-1]["price"] == q["net"]
+    assert history()[-1]["sent_at"] is None
+    file = client.get(root+"/kp/revisions/"+issued["id"]+"/file", headers=H(CD))
+    rows = {r.cells[0].text: r.cells[-1].text for t in Document(BytesIO(file.content)).tables for r in t.rows}
+    for label, amount in [("Стоимость оборудования, CNY без НДС", pv["amount"]), ("Обучение", q["extras"]),
+                          ("Итого, CNY без НДС", q["net"]), (f"Итого, CNY с НДС {q['vat_pct']:g} %", q["gross"])]:
+        assert rows[label] == f"{amount:,.2f}".replace(",", " ")
+    assert client.get(root+"/kp/revisions/"+r1["id"]+"/file", headers=H(CD)).content == original
+
+    # Duplicate through the real workflow, then try bad data only on the duplicate.
+    clone = post(root+"/duplicate", {"copy_calcs": True, "comment": "ТЕСТ. Ошибочные данные. Не отправлять."}, CD, 201)
+    dup = "/api/deals/"+clone["id"]
+    assert clone["id"] != deal["id"] and clone["status"] == "draft" and clone["offer"]["price_rub"] is None
+    assert sorted((x["model"],x["qty"]) for x in clone["positions"]) == [("ACY307G",7),("AJK315H",4),("AJK320C",3)]
+    post(dup+"/send-to-calc",{},MGR)
+    post(dup+"/logistics/complete",{},LOG)
+    new_url = dup+"/variants/"+clone["offer"]["id"]+"/model-prices"
+    clean = {x["id"]: {"unit": 30000} for x in clone["positions"]}
+    first = next(iter(clean))
+    for prices in [{}, {**clean, first: {"unit": -1}}, {**clean, first: {"unit": 0}},
+                   {**clean, first: {"unit": 1, "count": 15}}, {**clean, first: {"unit": 123, "count": 1, "discount": {"value": 100}}}]:
+        r = client.post(new_url+"?preview=false", headers=H(CD), json={"prices": prices})
+        assert r.status_code == 422, r.text
+    assert get(dup, CD)["offer"]["price_rub"] is None and get(dup+"/kp/revisions",CD)["rows"] == []
+    assert get(root, CD)["status"] == "approved" and history()[-1]["id"] == issued["id"]
