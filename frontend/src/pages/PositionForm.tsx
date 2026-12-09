@@ -61,7 +61,7 @@ export default function PositionForm({ dealId, position, initial, onDone, onCanc
   const [advance, setAdvance] = useState({ pct: 30, days: 5 });
   const [prod, setProd] = useState<{ value: string; unit: string; fixed_date: string; start_event: string }>({ value: position?.production_term?.value != null ? String(position.production_term.value) : "", unit: position?.production_term?.unit || "calendar_days", fixed_date: position?.production_term?.fixed_date || "", start_event: position?.production_term?.start_event || "factory_contract" });
   const prodFixed = !!position?.production_term?.fixed;   // зафиксирован КД / ЗГД — меняется только на экране «Расчёт и утверждение»
-  const [dterm, setDterm] = useState<{ unit: string; start_event: string }>({ unit: position?.delivery_term?.unit || "calendar_days", start_event: position?.delivery_term?.start_event || "client_contract" });
+  const [dterm, setDterm] = useState({ ...position?.delivery_term, unit: position?.delivery_term?.unit || "calendar_days", start_event: position?.delivery_term?.start_event || "client_contract" });
   const [tree, setTree] = useState<Tree>([]);
   const [countries, setCountries] = useState<string[]>([]);
   const [execId, setExecId] = useState(position?.execution_id || "");

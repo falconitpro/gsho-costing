@@ -265,11 +265,11 @@ export default function ApprovalScreen({ deal, me, reload }: { deal: Deal; me: M
             )}
             {terms.length > 0 && (
               <div style={{ marginTop: 10 }}>
-                <b>Срок поставки клиенту по позициям</b> <span className="muted">(расчёт × 1,1 → округление до целой недели; в КП)</span>
+                <b>Срок поставки клиенту по позициям</b> <span className="muted">(базовый план для КП; если не задан, прогноз по цепочке с резервом и округлением)</span>
                 <table style={{ marginTop: 4 }}><thead><tr><th>Позиция</th><th>Точка отсчёта</th><th className="num">Расчёт</th><th className="num">С резервом</th><th>В КП</th><th>Готовность</th><th>CMR</th><th>Поставка</th></tr></thead>
                   <tbody>{terms.map((t) => t.delivery_term && (
                     <tr key={t.position_id}><td>{t.model}</td><td>{fmtDate(t.delivery_term.start_on)}</td><td className="num">{t.delivery_term.calc_days}{t.delivery_term.install_days ? ` (+${t.delivery_term.install_days} установка опций РФ)` : ""}</td>
-                      <td className="num">{t.delivery_term.with_reserve}</td><td><b>{t.delivery_term.text}</b></td><td>{fmtDate(t.events.readiness)}</td><td>{fmtDate(t.events.border)}</td><td>{fmtDate(t.events.delivery)}</td></tr>))}</tbody></table>
+                      <td className="num">{t.delivery_term.with_reserve}</td><td><b>{t.delivery_term.text}</b>{t.delivery_term.target_on && <div>План: {fmtDate(t.delivery_term.target_on)}. Прогноз по цепочке с резервом: {t.delivery_term.operational_promised} кал. дн. Денежные потоки рассчитаны по цепочке.</div>}</td><td>{fmtDate(t.events.readiness)}</td><td>{fmtDate(t.events.border)}</td><td>{fmtDate(t.events.delivery)}</td></tr>))}</tbody></table>
               </div>
             )}
             {base?.payment_dates && base.payment_dates.length > 0 && (

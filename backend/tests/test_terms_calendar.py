@@ -40,6 +40,27 @@ def test_delivery_term_reserve_and_rounding():
     assert wd.promised % 5 == 0 and wd.promised >= wd.with_reserve
 
 
+def test_base_client_plan_is_separate_from_factory_forecast_and_cashflow():
+    from datetime import timedelta
+    inp = sample_deal(price_a=125_000_000)
+    for p in inp.positions:
+        p.delivery_term = DeliveryTerm(start_event="client_prepayment")
+    before = calc_deal(inp).variants["V1"]
+    for p in inp.positions:
+        p.delivery_term.base_plan_days = 180
+    after = calc_deal(inp).variants["V1"]
+    for name in ("optimistic", "pessimistic"):
+        assert after[name] == before[name]
+    for p, prev in zip(after["base"].positions, before["base"].positions, strict=True):
+        term = p.delivery_term
+        assert term.promised == 180 and term.text == "180 календарных дней с даты поступления аванса"
+        assert term.target_on == term.start_on + timedelta(days=180)
+        assert term.operational_promised == prev.delivery_term.promised
+        assert p.events == prev.events and p.factory_payment_dates == prev.factory_payment_dates
+    assert after["base"].payment_dates == before["base"].payment_dates
+    assert after["base"].profit_rub == before["base"].profit_rub
+
+
 def test_payment_events_border_lc_and_advance_guarantee():
     inp = sample_deal(price_a=125_000_000)
     v = inp.variants[0]

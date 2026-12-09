@@ -189,6 +189,10 @@ def payment_terms(deal_id: str, body: PaymentTermsIn, db: Session = Depends(get_
     deal = get_deal_or_404(db, deal_id, user)
     if not user.can("payment_terms", 2):
         raise HTTPException(403, "Условия оплаты задаёт коммерческий директор")
+    for term in (body.delivery_terms or {}).values():
+        days = term.get("base_plan_days")
+        if days is not None and (type(days) is not int or not 1 <= days <= 3650):
+            raise HTTPException(422, "Базовый план: введите целое число от 1 до 3650 календарных дней")
     before = {"client_payments": deal.client_payments, "bank_guarantee": deal.bank_guarantee}
     if body.client_payments is not None:
         deal.client_payments = body.client_payments

@@ -364,7 +364,7 @@ def _variant_scenario(inp: DealCalcInput, variant: VariantInput, scen: ScenarioP
         start_map = {"client_contract": PaymentEvent.CONTRACT, "client_prepayment": PaymentEvent.CLIENT_PREPAYMENT, "lc_opened": PaymentEvent.LC_OPENED}
         install_before = sum(o.install_days for o in p.local_options if o.needs_install and o.install_stage == "before_handover")
         dterm = client_delivery_term(p.delivery_term, ev[start_map[p.delivery_term.start_event]], ev[PaymentEvent.DELIVERY],
-                                     inp.delivery_reserve_pct, cal, install_before)
+                                     inp.delivery_reserve_pct, cal, install_before, base_scenario=s == ScenarioName.BASE)
 
         pos_costs.append(PositionCost(position_id=p.id, scenario=s, items_rub=items, items_fx=items_fx,
                                       customs_value_rub=round(customs_value, 2), total_rub=0.0,

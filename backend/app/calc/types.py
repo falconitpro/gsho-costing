@@ -103,6 +103,7 @@ class DeliveryTerm(BaseModel):
 
     unit: Literal["calendar_days", "working_days", "weeks"] = "calendar_days"
     start_event: Literal["client_contract", "client_prepayment", "lc_opened"] = "client_contract"
+    base_plan_days: Optional[int] = None  # явный клиентский план; только календарные дни и базовый сценарий
 
 
 class LocalOptionInput(BaseModel):
@@ -415,6 +416,8 @@ class DeliveryTermResult(BaseModel):
     promised: int                        # после резерва и округления вверх до целой недели
     text: str                            # «105 календарных дней с даты подписания контракта»
     install_days: int = 0                # добавлено за установку опций РФ до передачи клиенту
+    operational_promised: Optional[int] = None  # прогноз цепочки с резервом при заданном плане
+    target_on: Optional[date] = None     # не факт и не ожидаемая дата денежных потоков
 
 
 class PositionCost(BaseModel):

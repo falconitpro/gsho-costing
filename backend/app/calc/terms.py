@@ -73,7 +73,7 @@ def _round_up_week(value: float, unit: str) -> int:
 
 
 def client_delivery_term(term: DeliveryTerm, start_on: date, delivery_on: date, reserve_pct: float, cal: WorkCalendar,
-                         install_days: int = 0) -> DeliveryTermResult:
+                         install_days: int = 0, *, base_scenario: bool = False) -> DeliveryTermResult:
     cal_days = max((delivery_on - start_on).days, 0)
     if term.unit == "working_days":
         base = cal.working_days_between(start_on, delivery_on)
@@ -83,7 +83,12 @@ def client_delivery_term(term: DeliveryTerm, start_on: date, delivery_on: date, 
         base = cal_days
     with_reserve = base * (1 + reserve_pct / 100.0)
     promised = _round_up_week(with_reserve, term.unit)
+    forecast, target_on = None, None
+    if base_scenario and term.unit == "calendar_days" and term.base_plan_days and 0 < term.base_plan_days <= 3650:
+        forecast, promised = promised, term.base_plan_days
+        target_on = start_on + timedelta(days=promised)
     text = f"{promised} {_plural(promised, term.unit)} {START_TITLES[term.start_event]}"
     return DeliveryTermResult(start_event=term.start_event, start_on=start_on, delivery_on=delivery_on,
                               calc_days=int(round(base)), unit=term.unit, reserve_pct=reserve_pct,
-                              with_reserve=round(with_reserve, 2), promised=promised, text=text, install_days=install_days)
+                              with_reserve=round(with_reserve, 2), promised=promised, text=text, install_days=install_days,
+                              operational_promised=forecast, target_on=target_on)
