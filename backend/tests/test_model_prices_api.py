@@ -8,7 +8,7 @@ def test_multi_model_kp(client, monkeypatch, tmp_path):
         return _ok(client.get(path, headers=H(who)))
     def post(path, body, who=CD, code=200):
         return _ok(client.post(path, headers=H(who), json=body), code)
-    customer = get("/api/refs/clients")[0]["id"]
+    customer = get("/api/refs/clients?q=7701234567")[0]["id"]
     factory = get("/api/refs/factories")[0]["id"]
     deal = post("/api/deals", {"client_id":customer,"site":"Проверка построчного КП"}, MGR, 201)
     root = "/api/deals/" + deal["id"]
@@ -119,6 +119,7 @@ def test_multi_model_kp(client, monkeypatch, tmp_path):
         d=db.get(Deal,deal["id"]);saved=d.accepted_kp
         assert saved["offer"]["net"]==537600 and saved["offer"]["base"]==527600
         assert saved["offer"]["extras"]==[["Обучение",10000]]
+        assert saved["offer"]["schedule"]["currency"]=="CNY" and len(saved["offer"]["schedule"]["rows"])==4
         assert deal_client_terms(d,db)[1:]==(655872,"CNY")
         ctx=build_sale_context(db,d,SaleChoice())
         assert ctx["totals"]["amount"]==655872 and ctx["totals"]["vat_amount"]==118272

@@ -882,7 +882,10 @@ def _build_kp_file(db: Session, deal: Deal, ver: DealVersion, changes: Optional[
             capture[v.id]["service_detail"] = service_block if kv.service_line else None
             capture[v.id]["rate"] = float(v.price_fx_rate or 1) if kp_currency else 1
             schedule = ((changes or {}).get(v.id) or {}).get("model_prices") or next((i.get("model_prices") for i in (ver.calc_input or {}).get("variants",[]) if i["id"]==v.id),None) or {}
-            capture[v.id]["weights"] = [{"position_id":r["position_id"], "amount":r["amount"]} for r in schedule.get("rows",[])]
+            capture[v.id]["schedule"] = {k:schedule[k] for k in ("qty","currency","rate") if k in schedule}
+            if schedule:
+                capture[v.id]["schedule"]["plan"]={k:schedule["plan"][k] for k in ("prices","discount") if k in (schedule.get("plan") or {})}
+                capture[v.id]["schedule"]["rows"]=[{k:r[k] for k in ("position_id","qty","unit","amount") if k in r} for r in schedule.get("rows",[])]
     if not revision_no:
         ver.kp_meta = {"kp_brand": deal.kp_brand, "kp_images_mode": deal.kp_images_mode, "images_in_document": sum(len(v) for v in images.values()),
                        "attachments": [os.path.basename(f) for f in attach_files]}

@@ -128,7 +128,7 @@ def negotiated(db: Session, deal: Deal) -> dict[str, dict]:
     from .accepted_kp import active
     if a := active(deal):
         o=a["offer"]
-        return {a["variant_id"]: {"price_rub":round(o["net"]*o["rate"],2), "model_prices":{"rows":o["weights"]} if o["weights"] else {},
+        return {a["variant_id"]: {"price_rub":round(o["net"]*o["rate"],2), "model_prices":o["schedule"],
                                   "client_payments":o["payments"], "revision_no":a["revision"]}}
     for v in deal.variants:          # D-109: цена — из «Цен предложения»: редакция КП без услуг, добавленных в КП
         if not v.in_kp or v.price_rub is None:
@@ -310,7 +310,7 @@ def build_calc_input(db: Session, deal: Deal, calc_date: date | None = None) -> 
         cp = _lines(nv.get("client_payments") or v.client_payments or deal.client_payments)
         variants.append(VariantInput(
             id=v.id, name=v.name, position_ids=v.position_ids, price_rub=nv.get("price_rub", v.price_rub), service_in_kp=v.service_in_kp,
-            model_prices=nv.get("model_prices") or v.model_prices or {},
+            model_prices=nv.get("model_prices", v.model_prices) or {},
             client_payments=cp or default_client or VariantInput.model_fields["client_payments"].default_factory(),
             client_payments_default=not cp,
             overhead_pct_override=v.overhead_pct_override, overhead_override_comment=v.overhead_override_comment or "",
