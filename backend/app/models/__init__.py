@@ -18,7 +18,7 @@ from sqlalchemy import (
 )
 from sqlalchemy import text as sa_text
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from ..core.workflow import DealStatus
 from ..db import Base
@@ -892,6 +892,13 @@ class Task(TimestampMixin, Base):
     done_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     overdue_notified: Mapped[bool] = mapped_column(Boolean, default=False)
     needs_reassignment: Mapped[bool] = mapped_column(Boolean, default=False)   # исполнитель отключён — задачу нужно передать (04 §5.2)
+
+    @validates("title")
+    def _fit_title(self, _key: str, value: str) -> str:
+        """Заголовок задачи — до 255 символов: длинная причина («Повторное утверждение: …», «Доработка: …») обрезается
+        с многоточием, полный текст остаётся в журнале и ленте сделки. Раньше такая причина роняла запрос с ошибкой 500."""
+        value = value or ""
+        return value if len(value) <= 255 else value[:254].rstrip() + "…"
 
 
 class Approval(Base):
