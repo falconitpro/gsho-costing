@@ -47,7 +47,7 @@ export const DELIVERY_START: Record<string, string> = { client_contract: "с п�
 
 export interface ProductionTerm { value?: number | null; unit?: string; fixed_date?: string | null; start_event?: string;
   source?: string; set_by?: string | null; set_at?: string | null; comment?: string; fixed?: boolean }   // откуда срок и зафиксирован ли КД / ЗГД (D-065)
-export interface DeliveryTerm { unit?: string; start_event?: string }
+export interface DeliveryTerm { unit?: string; start_event?: string; base_plan_days?: number | null }
 
 export interface TechParamRow {
   id?: string; no: number; code: string; name_ru: string; name_zh: string; unit: string; customer_requirement_ru: string; customer_requirement_zh?: string;
@@ -97,7 +97,7 @@ export interface Deal {
 export interface CashGap { amount_rub: number; starts_on: string | null; days: number }
 export interface CashflowPoint { on: string; inflow: number; outflow: number; balance: number }
 export interface Sensitivity { margin_delta_pct_per_1pct_fx: number; margin_delta_rub_per_1pct_fx: number; breakeven_fx_factor: number | null; breakeven_rate_base_ccy: number | null }
-export interface DeliveryTermResult { start_event: string; start_on: string; delivery_on: string; calc_days: number; unit: string; reserve_pct: number; with_reserve: number; promised: number; text: string; install_days: number }
+export interface DeliveryTermResult { start_event: string; start_on: string; delivery_on: string; calc_days: number; unit: string; reserve_pct: number; with_reserve: number; promised: number; text: string; install_days: number; operational_promised?: number | null; target_on?: string | null }
 export interface ScenarioResult {
   variant_id: string; scenario: string; items_rub: Record<string, number>; cost_total_rub: number; cost_total_base_ccy: number;
   price_rub: number | null; margin_pct: number | null; markup_pct: number | null; profit_rub: number | null; profit_before_finance_rub: number | null;

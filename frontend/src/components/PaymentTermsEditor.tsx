@@ -47,13 +47,16 @@ export default function PaymentTermsEditor({ deal, calc, onSaved }: { deal: Deal
   const [variantPay, setVariantPay] = useState<Record<string, PaymentLine[]>>(Object.fromEntries(deal.variants.filter((v) => !v.is_default).map((v) => [v.id, v.client_payments || []])));
   const [factory, setFactory] = useState<Record<string, PaymentLine[]>>(Object.fromEntries(pt.positions.map((p) => [p.id, p.factory_payments || []])));
   const [bg, setBg] = useState<{ enabled: boolean; mode: string; value: number }>({ ...pt.advance_guarantee_default, ...(pt.bank_guarantee as { enabled?: boolean; mode?: string; value?: number }) });
-  const [terms, setTerms] = useState<Record<string, { unit: string; start_event: string }>>(Object.fromEntries(pt.positions.map((p) => [p.id, { unit: p.delivery_term?.unit || "calendar_days", start_event: p.delivery_term?.start_event || "client_contract" }])));
+  const [terms, setTerms] = useState<Record<string, { unit: string; start_event: string; base_plan_days?: number | null }>>(Object.fromEntries(pt.positions.map((p) => [p.id, { ...p.delivery_term, unit: p.delivery_term?.unit || "calendar_days", start_event: p.delivery_term?.start_event || "client_contract" }])));
   const [msg, setMsg] = useState("");
   const history = useUndoHistory({ client, variantPay, factory, bg, terms },
     (st) => { setClient(st.client); setVariantPay(st.variantPay); setFactory(st.factory); setBg(st.bg); setTerms(st.terms); });
   useEffect(() => { api.get<Scheme[]>("/api/refs/payment-schemes").then(setSchemes); }, []);
   const toLines = (ls: PaymentLine[]) => ls.map((l, i) => ({ ...l, no: i + 1 }));
   async function save() {
+    if (Object.values(terms).some(t => t.base_plan_days != null && (!Number.isInteger(t.base_plan_days) || t.base_plan_days < 1 || t.base_plan_days > 3650))) {
+      setMsg("Базовый план: введите целое число от 1 до 3650 дней или оставьте поле пустым."); return;
+    }
     try {
       const r = await api.post<{ cd_checks: string[] }>(`/api/deals/${deal.id}/payment-terms`, {
         client_payments: deal.has_alternatives ? undefined : toLines(client), variant_payments: deal.has_alternatives ? Object.fromEntries(Object.entries(variantPay).map(([k, v]) => [k, toLines(v)])) : undefined,
@@ -106,6 +109,7 @@ export default function PaymentTermsEditor({ deal, calc, onSaved }: { deal: Deal
                 <select value={terms[p.id].unit} onChange={(e) => setTerms({ ...terms, [p.id]: { ...terms[p.id], unit: e.target.value } })}>{["calendar_days", "working_days", "weeks"].map((u) => <option key={u} value={u}>{TERM_UNITS[u]}</option>)}</select>
                 <select value={terms[p.id].start_event} onChange={(e) => setTerms({ ...terms, [p.id]: { ...terms[p.id], start_event: e.target.value } })}>{Object.entries(DELIVERY_START).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select>
                 <span className="muted">производство: {p.production_term?.value ?? "—"} {TERM_UNITS[p.production_term?.unit || "calendar_days"]}</span>
+                {terms[p.id].unit === "calendar_days" && <label>Базовый план клиенту, кал. дн. <input type="number" min={1} max={3650} placeholder="авто" value={terms[p.id].base_plan_days ?? ""} onChange={(e) => setTerms({...terms, [p.id]: {...terms[p.id], base_plan_days: e.target.value === "" ? null : Number(e.target.value)}})} /></label>}
               </div>
             </div>))}
       </div>

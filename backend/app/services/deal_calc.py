@@ -231,6 +231,10 @@ def build_calc_input(db: Session, deal: Deal, calc_date: date | None = None) -> 
             service = ServiceSummary(cost_fx=Money(**res["total_fx_part"]), cost_rub=res["total_rub_part"], show_in_kp=sc.get("show_in_kp", False))
         fp = _lines(p.factory_payments)
         dterm = {k: v for k, v in (p.delivery_term or {}).items() if k in DeliveryTerm.model_fields}
+        # Исходные сроки могут прийти из старой формы/импорта: неверный необязательный план не ломает расчёт.
+        n_days = dterm.get("base_plan_days")
+        if type(n_days) is not int or not 1 <= n_days <= 3650:
+            dterm.pop("base_plan_days", None)
         _cert = lv.split(_num(lg.get("certification_rub")), lv.included(lg, "certification_rub"), vat_in_pct)
         positions.append(PositionInput(
             id=p.id, factory=p.factory_id, model=p.designation, machine_type=p.machine_type or "", qty=p.qty, unit_price=p.unit_price,
