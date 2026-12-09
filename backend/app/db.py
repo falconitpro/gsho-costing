@@ -47,6 +47,8 @@ def init_db() -> None:
     ensure_hr_events_guard(engine)   # кадровые события — только добавление (D-205)
     backfill_contact_links()
     vat_22_once()
+    from .services.machine_catalog import ensure_engine
+    ensure_engine(engine)   # классификатор техники (D-313), на рабочем сервере — migrations/097
 
 
 def backfill_contact_links() -> None:

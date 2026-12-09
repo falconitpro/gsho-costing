@@ -13,7 +13,7 @@ from ..core.auth import CurrentUser, get_current_user
 from ..core.files import file_response
 from ..core.roles import Role
 from ..db import get_db
-from ..models import Position, EquipmentExecution, EquipmentModel, Factory, FactoryPriceHistory, Glossary, MachineType, TechParamTemplate
+from ..models import Position, EquipmentExecution, EquipmentModel, Factory, FactoryPriceHistory, Glossary, MachineSection, MachineType, TechParamTemplate
 from ..services import catalog_service as cs, tech_params_service as tps
 from ..services.deal_service import audit
 from .common import get_deal_or_404, serialize
@@ -492,16 +492,39 @@ async def catalog_import_apply(file: UploadFile = File(...), mapping: str = Form
 class MachineTypeIn(BaseModel):
     name: str
     name_zh: str = ""
+    name_en: str = ""
+    section_id: Optional[str] = None     # D-313: раздел классификатора; без раздела вид в заявках не предлагается
+
+
+def _type_out(t: MachineType, sections: dict[str, MachineSection]) -> dict:
+    d = serialize(t)
+    sec = sections.get(t.section_id or "")
+    d["section_code"], d["section_name"] = (sec.code, sec.name) if sec else ("", "")
+    return d
+
+
+def _sections(db: Session) -> dict[str, MachineSection]:
+    return {s.id: s for s in db.scalars(select(MachineSection)).all()}
 
 
 @router.get("/refs/machine-types")
 def machine_types(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    return [serialize(t) for t in db.scalars(select(MachineType).order_by(MachineType.name)).all()]
+    """Виды машин: по разделам классификатора (порядок раздела, номер позиции), затем виды без раздела (прежние)."""
+    secs = _sections(db)
+    rows = db.scalars(select(MachineType)).all()
+    key = lambda t: (0, secs[t.section_id].sort, t.no or 10**6, t.name.lower()) if t.section_id in secs else (1, 0, 0, t.name.lower())
+    return [_type_out(t, secs) for t in sorted(rows, key=key)]
+
+
+def _next_type_code(db: Session, sec: MachineSection) -> tuple[int, str]:
+    no = (db.scalar(select(func.max(MachineType.no))) or 0) + 1
+    return no, f"{sec.code}-{no:03d}"
 
 
 @router.post("/refs/machine-types", status_code=201)
 def create_machine_type(body: MachineTypeIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    """Тип заводится по ходу работы: КД/ЗГД — сразу подтверждённый, менеджер — на подтверждение."""
+    """Тип заводится по ходу работы: КД/ЗГД — сразу подтверждённый, менеджер — на подтверждение.
+    D-313: новый вид — в разделе классификатора, получает следующий номер и код раздела (LHD-178)."""
     if db.scalar(select(MachineType).where(MachineType.name == body.name)):
         raise HTTPException(409, "Такой тип уже есть")
     name = " ".join(body.name.split())
@@ -509,7 +532,14 @@ def create_machine_type(body: MachineTypeIn, db: Session = Depends(get_db), user
         raise HTTPException(422, "Укажите название типа")
     if db.scalar(select(MachineType).where(func.lower(MachineType.name) == name.lower())):
         raise HTTPException(409, "Такой тип уже есть")
-    t = MachineType(name=name, name_zh=body.name_zh, status="approved" if user.can("catalog", 2) else "pending", proposed_by=user.id)
+    sec = db.get(MachineSection, body.section_id) if body.section_id else None
+    if body.section_id and sec is None:
+        raise HTTPException(422, "Раздел не найден")
+    t = MachineType(name=name, name_zh=body.name_zh.strip(), name_en=" ".join(body.name_en.split()),
+                    status="approved" if user.can("catalog", 2) else "pending", proposed_by=user.id)
+    if sec is not None:
+        t.section_id = sec.id
+        t.no, t.code = _next_type_code(db, sec)
     db.add(t)
     db.flush()
     if t.status == "pending":   # D-071: новый тип утверждают КД или ЗГД — уведомление; до утверждения позиция заполняется по типовому шаблону
@@ -517,8 +547,101 @@ def create_machine_type(body: MachineTypeIn, db: Session = Depends(get_db), user
         from ..services.legal_contracts import role_users
         for u in role_users(db, "cd", "gd"):
             notify(db, None, u.id, "machine_type", None, f"Новый тип техники «{name}» на утверждение ({user.display_name}): Каталог → На подтверждение")
+    audit(db, user.id, None, "machine_type", t.id, "create", after=serialize(t))
     db.commit()
-    return serialize(t)
+    return _type_out(t, _sections(db))
+
+
+class MachineTypePatch(BaseModel):
+    name_zh: Optional[str] = None
+    name_en: Optional[str] = None
+    section_id: Optional[str] = None     # перенос в другой раздел или привязка прежнего вида к классификатору
+
+
+@router.patch("/refs/machine-types/{type_id}")
+def patch_machine_type(type_id: str, body: MachineTypePatch, db: Session = Depends(get_db), user: CurrentUser = Depends(_catalog_editor)):
+    """D-313: КД / ЗГД — английское и китайское название, раздел. Код вида при переносе меняется на код нового раздела, номер сохраняется."""
+    t = db.get(MachineType, type_id)
+    if t is None:
+        raise HTTPException(404)
+    before = serialize(t)
+    if body.name_zh is not None:
+        t.name_zh = body.name_zh.strip()
+    if body.name_en is not None:
+        t.name_en = " ".join(body.name_en.split())
+    if body.section_id is not None and body.section_id != t.section_id:
+        sec = db.get(MachineSection, body.section_id)
+        if sec is None:
+            raise HTTPException(422, "Раздел не найден")
+        t.section_id = sec.id
+        if t.no is None:
+            t.no, t.code = _next_type_code(db, sec)
+        else:
+            t.code = f"{sec.code}-{t.no:03d}"
+    audit(db, user.id, None, "machine_type", t.id, "update", before=before, after=serialize(t))
+    db.commit()
+    return _type_out(t, _sections(db))
+
+
+# ------------------------------------------------------------------ разделы классификатора (D-313)
+
+class MachineSectionIn(BaseModel):
+    code: str
+    name: str
+    name_en: str = ""
+
+
+class MachineSectionPatch(BaseModel):
+    name: Optional[str] = None
+    name_en: Optional[str] = None
+    sort: Optional[int] = None
+
+
+@router.get("/refs/machine-sections")
+def machine_sections(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    counts = dict(db.execute(select(MachineType.section_id, func.count()).where(MachineType.section_id.is_not(None)).group_by(MachineType.section_id)).all())
+    return [{**serialize(s), "types": counts.get(s.id, 0)} for s in db.scalars(select(MachineSection).order_by(MachineSection.sort, MachineSection.name)).all()]
+
+
+@router.post("/refs/machine-sections", status_code=201)
+def create_machine_section(body: MachineSectionIn, db: Session = Depends(get_db), user: CurrentUser = Depends(_catalog_editor)):
+    import re
+    code = body.code.strip().upper()
+    name = " ".join(body.name.split())
+    if not re.fullmatch(r"[A-Z][A-Z0-9]{1,15}", code):
+        raise HTTPException(422, "Код раздела — латиница и цифры, 2–16 знаков (например, DRL)")
+    if not name:
+        raise HTTPException(422, "Укажите название раздела")
+    if db.scalar(select(MachineSection).where((MachineSection.code == code) | (func.lower(MachineSection.name) == name.lower()))):
+        raise HTTPException(409, "Раздел с таким кодом или названием уже есть")
+    sec = MachineSection(code=code, name=name, name_en=" ".join(body.name_en.split()), sort=(db.scalar(select(func.max(MachineSection.sort))) or 0) + 1)
+    db.add(sec)
+    db.flush()
+    audit(db, user.id, None, "machine_section", sec.id, "create", after=serialize(sec))
+    db.commit()
+    return {**serialize(sec), "types": 0}
+
+
+@router.patch("/refs/machine-sections/{section_id}")
+def patch_machine_section(section_id: str, body: MachineSectionPatch, db: Session = Depends(get_db), user: CurrentUser = Depends(_catalog_editor)):
+    sec = db.get(MachineSection, section_id)
+    if sec is None:
+        raise HTTPException(404)
+    before = serialize(sec)
+    if body.name is not None:
+        name = " ".join(body.name.split())
+        if not name:
+            raise HTTPException(422, "Укажите название раздела")
+        if db.scalar(select(MachineSection).where(func.lower(MachineSection.name) == name.lower(), MachineSection.id != sec.id)):
+            raise HTTPException(409, "Раздел с таким названием уже есть")
+        sec.name = name
+    if body.name_en is not None:
+        sec.name_en = " ".join(body.name_en.split())
+    if body.sort is not None:
+        sec.sort = body.sort
+    audit(db, user.id, None, "machine_section", sec.id, "update", before=before, after=serialize(sec))
+    db.commit()
+    return serialize(sec)
 
 
 @router.post("/refs/machine-types/{type_id}/approve")

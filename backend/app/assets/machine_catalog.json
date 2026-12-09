@@ -1,0 +1,699 @@
+{
+ "source": "Mining_CRM_full_catalog_177.xlsx (09.12.2026), 70 позиций",
+ "sections": [
+  {
+   "code": "LHD",
+   "name": "Погрузочно-доставочные машины",
+   "sort": 1
+  },
+  {
+   "code": "TRK",
+   "name": "Подземные самосвалы",
+   "sort": 2
+  },
+  {
+   "code": "GSE",
+   "name": "Крепёжная техника",
+   "sort": 3
+  },
+  {
+   "code": "SCL",
+   "name": "Машины для оборки пород и разрушения негабарита",
+   "sort": 4
+  },
+  {
+   "code": "TRN",
+   "name": "Транспортная техника",
+   "sort": 5
+  },
+  {
+   "code": "UTL",
+   "name": "Специализированные и сервисные машины",
+   "sort": 6
+  },
+  {
+   "code": "SPC",
+   "name": "Специализированное оборудование",
+   "sort": 7
+  },
+  {
+   "code": "POT",
+   "name": "Специализированная техника для калийных и фосфатных рудников",
+   "sort": 8
+  },
+  {
+   "code": "HST",
+   "name": "Подъёмное и шахтное оборудование",
+   "sort": 9
+  },
+  {
+   "code": "AUX",
+   "name": "Техника технологического обеспечения",
+   "sort": 10
+  }
+ ],
+ "types": [
+  {
+   "no": 14,
+   "code": "LHD-014",
+   "section": "LHD",
+   "name": "Подземная погрузочно-доставочная машина",
+   "name_en": "Underground LHD",
+   "ref_images": [
+    {
+     "file": "10_jinhua_paus_wj10fba_yellow.png",
+     "title": "JINHUA PAUS WJ-10FB(A) — жёлтая ПДМ",
+     "note": "Визуальная реконструкция по исходному файлу"
+    },
+    {
+     "file": "11_jinhua_paus_wj10fba_white.png",
+     "title": "JINHUA PAUS WJ-10FB(A) — белая ПДМ",
+     "note": "Белая версия по фотографии в исходном файле"
+    }
+   ]
+  },
+  {
+   "no": 15,
+   "code": "LHD-015",
+   "section": "LHD",
+   "name": "Дизельная ПДМ",
+   "name_en": "Diesel LHD",
+   "ref_images": []
+  },
+  {
+   "no": 16,
+   "code": "LHD-016",
+   "section": "LHD",
+   "name": "Электрическая кабельная ПДМ",
+   "name_en": "Cable Electric LHD",
+   "ref_images": []
+  },
+  {
+   "no": 17,
+   "code": "LHD-017",
+   "section": "LHD",
+   "name": "Аккумуляторная ПДМ",
+   "name_en": "Battery Electric LHD",
+   "ref_images": []
+  },
+  {
+   "no": 25,
+   "code": "TRK-025",
+   "section": "TRK",
+   "name": "Подземный шахтный самосвал",
+   "name_en": "Underground Mining Truck",
+   "ref_images": []
+  },
+  {
+   "no": 26,
+   "code": "TRK-026",
+   "section": "TRK",
+   "name": "Шарнирно-сочленённый самосвал",
+   "name_en": "Articulated Underground Truck",
+   "ref_images": []
+  },
+  {
+   "no": 31,
+   "code": "TRK-031",
+   "section": "TRK",
+   "name": "Шахтный самосвал на АКБ",
+   "name_en": "Battery Electric Truck",
+   "ref_images": []
+  },
+  {
+   "no": 51,
+   "code": "GSE-051",
+   "section": "GSE",
+   "name": "Торкрет-установка",
+   "name_en": "Shotcrete Sprayer",
+   "ref_images": []
+  },
+  {
+   "no": 54,
+   "code": "GSE-054",
+   "section": "GSE",
+   "name": "Машина для нанесения набрызг-бетона",
+   "name_en": "Concrete Spraying Machine",
+   "ref_images": []
+  },
+  {
+   "no": 55,
+   "code": "SCL-055",
+   "section": "SCL",
+   "name": "Машина для оборки кровли и стен",
+   "name_en": "Underground Scaler",
+   "ref_images": []
+  },
+  {
+   "no": 58,
+   "code": "SCL-058",
+   "section": "SCL",
+   "name": "Подземный гидравлический бутобой",
+   "name_en": "Underground Rock Breaker",
+   "ref_images": []
+  },
+  {
+   "no": 59,
+   "code": "SCL-059",
+   "section": "SCL",
+   "name": "Машина для вторичного дробления",
+   "name_en": "Secondary Breaking Machine",
+   "ref_images": []
+  },
+  {
+   "no": 60,
+   "code": "SCL-060",
+   "section": "SCL",
+   "name": "Гидравлический разрушитель негабарита",
+   "name_en": "Hydraulic Rock Breaker",
+   "ref_images": []
+  },
+  {
+   "no": 61,
+   "code": "SCL-061",
+   "section": "SCL",
+   "name": "Манипулятор с гидромолотом",
+   "name_en": "Rock Breaker Boom",
+   "ref_images": []
+  },
+  {
+   "no": 63,
+   "code": "TRN-063",
+   "section": "TRN",
+   "name": "Шахтный пассажирский автомобиль",
+   "name_en": "Personnel Carrier",
+   "ref_images": [
+    {
+     "file": "01_paus_minca18a_personnel_carrier.png",
+     "title": "PAUS MinCa 18 A — пассажирская машина",
+     "note": "Точное функциональное соответствие категории; концептуальный визуальный аналог"
+    }
+   ]
+  },
+  {
+   "no": 64,
+   "code": "TRN-064",
+   "section": "TRN",
+   "name": "Шахтный микроавтобус",
+   "name_en": "Underground Minibus",
+   "ref_images": []
+  },
+  {
+   "no": 65,
+   "code": "TRN-065",
+   "section": "TRN",
+   "name": "Шахтный автобус",
+   "name_en": "Underground Bus",
+   "ref_images": [
+    {
+     "file": "12_shili_ru10_mine_bus.png",
+     "title": "SHILI RU-10 — шахтный автобус",
+     "note": "Жёлтая CRM-иконка по исходному файлу"
+    }
+   ]
+  },
+  {
+   "no": 66,
+   "code": "TRN-066",
+   "section": "TRN",
+   "name": "Шахтный сочленённый автобус",
+   "name_en": "Articulated Personnel Carrier",
+   "ref_images": []
+  },
+  {
+   "no": 67,
+   "code": "TRN-067",
+   "section": "TRN",
+   "name": "Подземный грузовой автомобиль",
+   "name_en": "Underground Utility Truck",
+   "ref_images": [
+    {
+     "file": "02_paus_underground_utility_carrier.png",
+     "title": "Подземная транспортная машина PAUS-типа",
+     "note": "Общий типовой образ; не заводская модель"
+    },
+    {
+     "file": "03_underground_cargo_platform_truck_APPROVED.png",
+     "title": "Подземный грузовой автомобиль с бортовой платформой — утверждённый",
+     "note": "Утверждённая пользователем основная версия"
+    },
+    {
+     "file": "04_paus_uni40_cargo_platform.png",
+     "title": "PAUS UNI 40 — бортовая платформа",
+     "note": "Сочленённый грузовой носитель; близкая функциональная категория"
+    },
+    {
+     "file": "13_shili_fl05_crew_truck.png",
+     "title": "SHILI FL-0.5 — грузопассажирская машина",
+     "note": "Жёлтая CRM-иконка по исходному файлу"
+    }
+   ]
+  },
+  {
+   "no": 68,
+   "code": "TRN-068",
+   "section": "TRN",
+   "name": "Подземный тягач",
+   "name_en": "Underground Tractor",
+   "ref_images": []
+  },
+  {
+   "no": 69,
+   "code": "TRN-069",
+   "section": "TRN",
+   "name": "Подземный прицеп",
+   "name_en": "Underground Trailer",
+   "ref_images": []
+  },
+  {
+   "no": 70,
+   "code": "TRN-070",
+   "section": "TRN",
+   "name": "Подземный полуприцеп",
+   "name_en": "Underground Semi-Trailer",
+   "ref_images": []
+  },
+  {
+   "no": 71,
+   "code": "TRN-071",
+   "section": "TRN",
+   "name": "Машина для перевозки длинномерных грузов",
+   "name_en": "Long Material Carrier",
+   "ref_images": []
+  },
+  {
+   "no": 72,
+   "code": "TRN-072",
+   "section": "TRN",
+   "name": "Машина для перевозки оборудования",
+   "name_en": "Equipment Carrier",
+   "ref_images": [
+    {
+     "file": "06_paus_uni50_5_carrier.png",
+     "title": "PAUS UNI 50-5 — универсальный носитель",
+     "note": "Машина для перевозки оборудования; концептуальный аналог"
+    },
+    {
+     "file": "07_paus_universa55_carrier.png",
+     "title": "PAUS UNIVERSA 55",
+     "note": "Универсальный носитель; концептуальный аналог"
+    },
+    {
+     "file": "08_paus_articulated_utility_carrier.png",
+     "title": "Сочленённая универсальная машина PAUS-типа",
+     "note": "Универсальная конфигурация"
+    }
+   ]
+  },
+  {
+   "no": 73,
+   "code": "TRN-073",
+   "section": "TRN",
+   "name": "Машина для перевозки бурового инструмента",
+   "name_en": "Drill Steel Carrier",
+   "ref_images": []
+  },
+  {
+   "no": 74,
+   "code": "TRN-074",
+   "section": "TRN",
+   "name": "Шахтный электровоз",
+   "name_en": "Mine Locomotive",
+   "ref_images": []
+  },
+  {
+   "no": 75,
+   "code": "TRN-075",
+   "section": "TRN",
+   "name": "Шахтная вагонетка",
+   "name_en": "Mine Rail Car",
+   "ref_images": []
+  },
+  {
+   "no": 76,
+   "code": "TRN-076",
+   "section": "TRN",
+   "name": "Подземная грузовая платформа",
+   "name_en": "Underground Transport Platform",
+   "ref_images": []
+  },
+  {
+   "no": 77,
+   "code": "UTL-077",
+   "section": "UTL",
+   "name": "Сервисная машина",
+   "name_en": "Service Vehicle",
+   "ref_images": [
+    {
+     "file": "05_paus_uni40_tanker_module.png",
+     "title": "PAUS UNI 40 — цистерновый модуль",
+     "note": "Специализированная сервисная конфигурация"
+    },
+    {
+     "file": "09_underground_tanker_service_vehicle.png",
+     "title": "Подземная сервисная машина с цистерной",
+     "note": "Сервисная машина; точный тип цистерны не уточнён"
+    }
+   ]
+  },
+  {
+   "no": 78,
+   "code": "UTL-078",
+   "section": "UTL",
+   "name": "Передвижная ремонтная мастерская",
+   "name_en": "Mobile Workshop",
+   "ref_images": []
+  },
+  {
+   "no": 79,
+   "code": "UTL-079",
+   "section": "UTL",
+   "name": "Машина технического обслуживания",
+   "name_en": "Maintenance Vehicle",
+   "ref_images": []
+  },
+  {
+   "no": 80,
+   "code": "UTL-080",
+   "section": "UTL",
+   "name": "Подземный топливозаправщик",
+   "name_en": "Underground Fuel Truck",
+   "ref_images": []
+  },
+  {
+   "no": 81,
+   "code": "UTL-081",
+   "section": "UTL",
+   "name": "Маслозаправочная машина",
+   "name_en": "Lubrication Truck",
+   "ref_images": []
+  },
+  {
+   "no": 82,
+   "code": "UTL-082",
+   "section": "UTL",
+   "name": "Машина для перевозки взрывчатых веществ",
+   "name_en": "Explosives Transport Vehicle",
+   "ref_images": []
+  },
+  {
+   "no": 83,
+   "code": "UTL-083",
+   "section": "UTL",
+   "name": "Машина для зарядки взрывных скважин",
+   "name_en": "Explosives Charging Vehicle",
+   "ref_images": []
+  },
+  {
+   "no": 84,
+   "code": "UTL-084",
+   "section": "UTL",
+   "name": "Эмульсионная зарядная машина",
+   "name_en": "Emulsion Charging Unit",
+   "ref_images": []
+  },
+  {
+   "no": 85,
+   "code": "UTL-085",
+   "section": "UTL",
+   "name": "Подземный водовоз",
+   "name_en": "Underground Water Truck",
+   "ref_images": []
+  },
+  {
+   "no": 86,
+   "code": "UTL-086",
+   "section": "UTL",
+   "name": "Моечная машина",
+   "name_en": "Underground Wash Truck",
+   "ref_images": []
+  },
+  {
+   "no": 87,
+   "code": "UTL-087",
+   "section": "UTL",
+   "name": "Подземная пожарная машина",
+   "name_en": "Underground Fire Truck",
+   "ref_images": []
+  },
+  {
+   "no": 88,
+   "code": "UTL-088",
+   "section": "UTL",
+   "name": "Аварийно-спасательная машина",
+   "name_en": "Mine Rescue Vehicle",
+   "ref_images": []
+  },
+  {
+   "no": 89,
+   "code": "UTL-089",
+   "section": "UTL",
+   "name": "Подземный автокран",
+   "name_en": "Underground Crane Truck",
+   "ref_images": []
+  },
+  {
+   "no": 90,
+   "code": "UTL-090",
+   "section": "UTL",
+   "name": "Кран-манипулятор",
+   "name_en": "Truck Mounted Crane",
+   "ref_images": []
+  },
+  {
+   "no": 91,
+   "code": "UTL-091",
+   "section": "UTL",
+   "name": "Ножничный подъёмник",
+   "name_en": "Scissor Lift",
+   "ref_images": []
+  },
+  {
+   "no": 92,
+   "code": "UTL-092",
+   "section": "UTL",
+   "name": "Коленчатый подъёмник",
+   "name_en": "Articulating Boom Lift",
+   "ref_images": []
+  },
+  {
+   "no": 93,
+   "code": "UTL-093",
+   "section": "UTL",
+   "name": "Машина для замены шин",
+   "name_en": "Underground Tire Handler",
+   "ref_images": []
+  },
+  {
+   "no": 94,
+   "code": "UTL-094",
+   "section": "UTL",
+   "name": "Машина для транспортировки шин",
+   "name_en": "Tire Carrier",
+   "ref_images": []
+  },
+  {
+   "no": 95,
+   "code": "UTL-095",
+   "section": "UTL",
+   "name": "Машина для обслуживания аккумуляторов",
+   "name_en": "Battery Service Vehicle",
+   "ref_images": []
+  },
+  {
+   "no": 96,
+   "code": "UTL-096",
+   "section": "UTL",
+   "name": "Мобильная компрессорная станция на шасси",
+   "name_en": "Mobile Compressor Vehicle",
+   "ref_images": []
+  },
+  {
+   "no": 140,
+   "code": "SPC-140",
+   "section": "SPC",
+   "name": "Подземная маркшейдерская машина",
+   "name_en": "Mine Survey Vehicle",
+   "ref_images": []
+  },
+  {
+   "no": 141,
+   "code": "SPC-141",
+   "section": "SPC",
+   "name": "Инспекционная машина",
+   "name_en": "Mine Inspection Vehicle",
+   "ref_images": []
+  },
+  {
+   "no": 144,
+   "code": "SPC-144",
+   "section": "SPC",
+   "name": "Машина для пылеподавления",
+   "name_en": "Dust Suppression Vehicle",
+   "ref_images": []
+  },
+  {
+   "no": 145,
+   "code": "SPC-145",
+   "section": "SPC",
+   "name": "Машина для орошения выработок",
+   "name_en": "Underground Spraying Vehicle",
+   "ref_images": []
+  },
+  {
+   "no": 146,
+   "code": "SPC-146",
+   "section": "SPC",
+   "name": "Машина для очистки водоотводных канав",
+   "name_en": "Mine Drainage Cleaning Machine",
+   "ref_images": []
+  },
+  {
+   "no": 147,
+   "code": "SPC-147",
+   "section": "SPC",
+   "name": "Машина для обслуживания коммуникаций",
+   "name_en": "Mine Infrastructure Service Vehicle",
+   "ref_images": []
+  },
+  {
+   "no": 153,
+   "code": "POT-153",
+   "section": "POT",
+   "name": "Самоходный шахтный транспортёр",
+   "name_en": "Battery Hauler",
+   "ref_images": []
+  },
+  {
+   "no": 154,
+   "code": "POT-154",
+   "section": "POT",
+   "name": "Машина для крепления кровли",
+   "name_en": "Roof Bolter",
+   "ref_images": []
+  },
+  {
+   "no": 158,
+   "code": "POT-158",
+   "section": "POT",
+   "name": "Машина для транспортировки калийной руды",
+   "name_en": "Potash Haulage Vehicle",
+   "ref_images": []
+  },
+  {
+   "no": 165,
+   "code": "HST-165",
+   "section": "HST",
+   "name": "Подъёмная машина для материалов",
+   "name_en": "Material Hoist",
+   "ref_images": []
+  },
+  {
+   "no": 166,
+   "code": "HST-166",
+   "section": "HST",
+   "name": "Шахтная подъёмная платформа",
+   "name_en": "Mine Shaft Platform",
+   "ref_images": []
+  },
+  {
+   "no": 167,
+   "code": "HST-167",
+   "section": "HST",
+   "name": "Установка для монтажа шахтных коммуникаций",
+   "name_en": "Shaft Installation Equipment",
+   "ref_images": []
+  },
+  {
+   "no": 168,
+   "code": "AUX-168",
+   "section": "AUX",
+   "name": "Подземная бетономешалка",
+   "name_en": "Underground Concrete Mixer",
+   "ref_images": [
+    {
+     "file": "14_underground_mixer_front_bucket.png",
+     "title": "Подземный миксер — передний ковш",
+     "note": "Самоходный миксер; визуальная реконструкция"
+    },
+    {
+     "file": "15_underground_mixer_rear_engine.png",
+     "title": "Подземный миксер — моторный отсек",
+     "note": "Дополнительная отрисовка миксера"
+    }
+   ]
+  },
+  {
+   "no": 169,
+   "code": "AUX-169",
+   "section": "AUX",
+   "name": "Машина для перевозки бетона",
+   "name_en": "Concrete Transport Vehicle",
+   "ref_images": []
+  },
+  {
+   "no": 170,
+   "code": "AUX-170",
+   "section": "AUX",
+   "name": "Машина для доставки крепёжных материалов",
+   "name_en": "Ground Support Material Carrier",
+   "ref_images": []
+  },
+  {
+   "no": 171,
+   "code": "AUX-171",
+   "section": "AUX",
+   "name": "Машина для перевозки труб",
+   "name_en": "Pipe Carrier",
+   "ref_images": []
+  },
+  {
+   "no": 172,
+   "code": "AUX-172",
+   "section": "AUX",
+   "name": "Машина для монтажа труб",
+   "name_en": "Pipe Installation Vehicle",
+   "ref_images": []
+  },
+  {
+   "no": 173,
+   "code": "AUX-173",
+   "section": "AUX",
+   "name": "Машина для перевозки металлических конструкций",
+   "name_en": "Steel Structure Carrier",
+   "ref_images": []
+  },
+  {
+   "no": 174,
+   "code": "AUX-174",
+   "section": "AUX",
+   "name": "Машина для перевозки рельсов",
+   "name_en": "Rail Carrier",
+   "ref_images": []
+  },
+  {
+   "no": 175,
+   "code": "AUX-175",
+   "section": "AUX",
+   "name": "Машина для монтажа рельсов",
+   "name_en": "Rail Installation Vehicle",
+   "ref_images": []
+  },
+  {
+   "no": 176,
+   "code": "AUX-176",
+   "section": "AUX",
+   "name": "Машина для обслуживания конвейеров",
+   "name_en": "Conveyor Maintenance Vehicle",
+   "ref_images": []
+  },
+  {
+   "no": 177,
+   "code": "AUX-177",
+   "section": "AUX",
+   "name": "Машина для транспортировки гидравлического оборудования",
+   "name_en": "Hydraulic Equipment Carrier",
+   "ref_images": []
+  }
+ ]
+}

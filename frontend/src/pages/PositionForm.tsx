@@ -4,6 +4,7 @@ import { DELIVERY_START, PRODUCTION_START, TERM_UNITS, type Position } from "../
 import { collectFields, cmpCode, type RfqFieldData } from "../components/Questionnaire";
 import { UndoButton, useUndoHistory } from "../undo";
 import { askPrompt } from "../components/Dialogs";
+import MachineTypeSelect, { type MType } from "../components/MachineTypeSelect";
 import SpecAi, { type SpecRow } from "../components/SpecAi";
 import { ErrorState, Loading } from "../components/States";
 
@@ -27,7 +28,6 @@ const OWN_CODES = new Set(["0.7", "1.1", "1.2", "13.1", "13.2", "13.3", "13.4", 
 type Extra = { id?: string; name: string; unit: string; req: string; val: string; comm: string; tpl?: boolean; hdr?: boolean; required?: boolean; block?: string };
 type Blk = { id: string; area: "h" | "t"; title: string; toks: string[] };
 type TplRow = { code: string; name_ru: string; name_zh: string; unit: string; required: boolean; section: string };
-type MType = { id: string; name: string; status?: string };
 let xSeq = 0;
 const newKey = () => `x${++xSeq}`;
 
@@ -69,8 +69,6 @@ export default function PositionForm({ dealId, position, initial, onDone, onCanc
   const [busy, setBusy] = useState(false);
   const [ref, setRef] = useState<PriceRef | null>(null);
   const [types, setTypes] = useState<MType[]>([]);
-  const [newType, setNewType] = useState<string | null>(null);
-  const [typeMsg, setTypeMsg] = useState("");
   // D-069: ответ завода (завод, модель, цена, сроки) часто приходит позже — блок свёрнут, пока данных завода нет
   const [factoryOpen, setFactoryOpen] = useState(!!(position && (position.factory_id || position.unit_price || position.model)));
 
@@ -219,16 +217,6 @@ export default function PositionForm({ dealId, position, initial, onDone, onCanc
   const updX = (k: string, patch: Partial<Extra>) => setExtras((e) => ({ ...e, [k]: { ...e[k], ...patch } }));
   const [focusKey, setFocusKey] = useState<string | null>(null);
   useEffect(() => { if (focusKey) { (document.querySelector(`[data-x="${focusKey}"]`) as HTMLInputElement | null)?.focus(); setFocusKey(null); } }, [focusKey, blocks]);
-  // новый тип техники: КД / ЗГД — сразу в справочник, менеджер — на утверждение КД / ЗГД (D-071)
-  async function addType() {
-    const n = (newType || "").trim(); if (!n) return;
-    try {
-      const t = await api.post<MType>("/api/refs/machine-types", { name: n });
-      setTypes((ts) => [...ts, t].sort((a, b) => a.name.localeCompare(b.name, "ru"))); set("1.1", t.name); setNewType(null);
-      setTypeMsg(t.status === "pending" ? `Тип «${t.name}» отправлен на утверждение КД / ЗГД. Пока он не утверждён и у него нет своего шаблона, таблица заполняется по типовому шаблону.` : `Тип «${t.name}» добавлен в справочник.`);
-    } catch (e) { setTypeMsg((e as Error).message); }
-  }
-
   // обязательные поля — «Настройки → Заявка» (D-069): при создании и перед расчётом
   const rq = schema?.required_fields || { create: ["machine_type", "qty"], calc: ["factory", "model", "qty", "unit_price", "currency"], fields: {} as ReqFields["fields"] };
   const filled: Record<string, boolean> = {
@@ -413,19 +401,8 @@ export default function PositionForm({ dealId, position, initial, onDone, onCanc
         </div>
         <div className="pf-grid">
           <PfField {...fp("machine_type")} title="Тип техники">
-            {newType === null ? (
-              <select value={typeObj ? typeObj.name : typeName ? "__other" : ""} onChange={(e) => { if (e.target.value === "__new") { setNewType(""); return; } if (e.target.value !== "__other") { set("1.1", e.target.value); setTypeMsg(""); } }}>
-                <option value="">— выберите тип —</option>
-                {typeName && !typeObj && <option value="__other">{typeName} (нет в справочнике)</option>}
-                {types.map((t) => <option key={t.id} value={t.name}>{t.name}{t.status === "pending" ? " — на утверждении" : ""}</option>)}
-                <option value="__new">+ Добавить новый тип…</option>
-              </select>
-            ) : (
-              <div className="pf-inline pf-two">
-                <input autoFocus value={newType} placeholder="название нового типа" onChange={(e) => setNewType(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addType(); } if (e.key === "Escape") setNewType(null); }} />
-                <div className="row" style={{ gap: 4 }}><button className="btn" disabled={!newType.trim()} onClick={addType}>Добавить</button><button className="btn ghost" onClick={() => setNewType(null)}>×</button></div>
-              </div>)}
+            <MachineTypeSelect types={types} value={typeName} onChange={(n) => set("1.1", n)} />
+            {!typeObj?.section_id && <span className="muted pf-sub">нужного вида нет — Каталог → Классификатор</span>}
             {typeObj?.status === "pending" && <span className="muted pf-sub">тип на утверждении КД / ЗГД</span>}
           </PfField>
           <PfField {...fp("qty")} title="Количество, шт."><input type="number" min="1" value={vals["13.4"] || ""} onChange={(e) => set("13.4", e.target.value)} /></PfField>
@@ -437,7 +414,6 @@ export default function PositionForm({ dealId, position, initial, onDone, onCanc
               {tree.map((f) => f.types.map((t) => t.models.map((m) => m.executions.map((x) => <option key={x.id} value={x.id}>{f.factory} › {t.machine_type} › {designation(m)} › {x.name} ({x.params} парам.)</option>))))}
             </select></PfField>
         </div>
-        {typeMsg && <div className="alert ok" style={{ marginTop: 8 }}>{typeMsg}</div>}
         {hBlocks.length > 0 && <div style={{ marginTop: 12 }}>{table(hBlocks, false)}</div>}
       </section>
 
