@@ -1,7 +1,8 @@
 """D-313: классификатор техники — разделы и виды машин.
 
 Исходный перечень — assets/machine_catalog.json (файл Mining_CRM_full_catalog_177.xlsx, 70 позиций). На рабочем сервере его
-заносит migrations/097_machine_catalog.sql, на dev и тестовом стенде — ensure() из init_db. Оба пути одинаковы:
+заносит migrations/097_machine_catalog.sql (коды по файлу, LHD-014) и 098 (русские коды разделов, номера по порядку внутри
+раздела: ПДМ-01), на dev и тестовом стенде — ensure() из init_db. Оба пути дают одно и то же:
 - раздел ищется по коду, вид — по названию без учёта регистра;
 - вид, который уже есть в справочнике без раздела, получает раздел, код и китайское название (если своего не было); у вида с разделом ничего не меняется
   (правки КД / ЗГД не затираются);
@@ -26,12 +27,35 @@ def load() -> dict:
     return json.loads(ASSET.read_text(encoding="utf-8"))
 
 
+def type_code(section_code: str, no: int) -> str:
+    """Код вида: код раздела и номер по порядку внутри раздела — ПДМ-01, СЕР-20, ТРН-100."""
+    return f"{section_code}-{no:02d}"
+
+
+def renumber(db: Session, section: MachineSection) -> None:
+    """Номера видов раздела по порядку без пропусков: прежний порядок (номер, затем название) сохраняется."""
+    db.flush()
+    rows = db.scalars(select(MachineType).where(MachineType.section_id == section.id)).all()
+    for i, t in enumerate(sorted(rows, key=lambda t: (t.no is None, t.no or 0, t.name.lower())), 1):
+        if t.no != i or t.code != type_code(section.code, i):
+            t.no, t.code = i, type_code(section.code, i)
+
+
+def next_no(db: Session, section: MachineSection) -> int:
+    return (db.scalar(select(func.max(MachineType.no)).where(MachineType.section_id == section.id)) or 0) + 1
+
+
 def ensure(db: Session) -> dict:
     data = load()
+    legacy = {new: old for old, new in data.get("legacy_codes", {}).items()}
     by_code: dict[str, MachineSection] = {}
     added_sections = 0
     for s in data["sections"]:
         sec = db.scalar(select(MachineSection).where(MachineSection.code == s["code"]))
+        if sec is None and s["code"] in legacy:   # раздел, заведённый с латинским кодом (до 098), получает русский
+            sec = db.scalar(select(MachineSection).where(MachineSection.code == legacy[s["code"]]))
+            if sec is not None:
+                sec.code = s["code"]
         if sec is None:
             sec = db.scalar(select(MachineSection).where(func.lower(MachineSection.name) == s["name"].lower()))
         if sec is None:
@@ -49,11 +73,13 @@ def ensure(db: Session) -> dict:
                                ref_images=t["ref_images"], status="approved"))
             added += 1
         elif mt.section_id is None:
-            mt.section_id, mt.code, mt.no = sec.id, mt.code or t["code"], mt.no or t["no"]
+            mt.section_id, mt.no = sec.id, t["no"]
             mt.name_zh = mt.name_zh or t["name_zh"]
             mt.ref_images = mt.ref_images or t["ref_images"]
             mt.status = "approved"
             linked += 1
+    for sec in db.scalars(select(MachineSection)).all():
+        renumber(db, sec)
     db.flush()
     return {"sections": added_sections, "types_added": added, "types_linked": linked}
 
@@ -63,49 +89,3 @@ def ensure_engine(engine) -> None:
     with Session(engine) as db:
         ensure(db)
         db.commit()
-
-
-def sql() -> str:
-    """Текст migrations/097 — тот же порядок, что ensure(). Пересобрать: python -m scripts.machine_catalog_sql > migrations/097_…"""
-    def q(v) -> str:
-        return "'" + str(v).replace("'", "''") + "'"
-    data = load()
-    out = [
-        "-- 097 (D-313): классификатор техники — разделы и виды машин. Источник: backend/app/assets/machine_catalog.json",
-        "-- (" + data["source"] + "). Собрано python -m scripts.machine_catalog_sql. Прежние виды не удаляются и не меняются,",
-        "-- если у них уже есть раздел; виды с таким же названием без раздела получают раздел, код и китайское название (своё сохраняется).",
-        "BEGIN;",
-        "",
-        "CREATE TABLE IF NOT EXISTS machine_sections (",
-        "    id VARCHAR(36) PRIMARY KEY,",
-        "    code VARCHAR(16) NOT NULL UNIQUE,",
-        "    name VARCHAR(255) NOT NULL UNIQUE,",
-        "    name_zh VARCHAR(255) NOT NULL DEFAULT '',",
-        "    sort INTEGER NOT NULL DEFAULT 0,",
-        "    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),",
-        "    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()",
-        ");",
-        "ALTER TABLE machine_types ADD COLUMN IF NOT EXISTS section_id VARCHAR(36) REFERENCES machine_sections(id);",
-        "ALTER TABLE machine_types ADD COLUMN IF NOT EXISTS code VARCHAR(32) NOT NULL DEFAULT '';",
-        "ALTER TABLE machine_types ADD COLUMN IF NOT EXISTS no INTEGER;",
-        "ALTER TABLE machine_types ADD COLUMN IF NOT EXISTS ref_images JSONB NOT NULL DEFAULT '[]'::jsonb;",
-        "CREATE INDEX IF NOT EXISTS ix_machine_types_section_id ON machine_types (section_id);",
-        "",
-    ]
-    for s in data["sections"]:
-        out.append("INSERT INTO machine_sections (id, code, name, name_zh, sort) SELECT gen_random_uuid()::text, "
-                   f"{q(s['code'])}, {q(s['name'])}, {q(s.get('name_zh', ''))}, {s['sort']} WHERE NOT EXISTS "
-                   f"(SELECT 1 FROM machine_sections WHERE code = {q(s['code'])} OR lower(name) = lower({q(s['name'])}));")
-    out.append("")
-    for t in data["types"]:
-        sec = f"(SELECT id FROM machine_sections WHERE code = {q(t['section'])})"
-        img = q(json.dumps(t["ref_images"], ensure_ascii=False)) + "::jsonb"
-        out.append(f"UPDATE machine_types SET section_id = {sec}, code = CASE WHEN code = '' THEN {q(t['code'])} ELSE code END, "
-                   f"no = COALESCE(no, {t['no']}), name_zh = CASE WHEN name_zh = '' THEN {q(t['name_zh'])} ELSE name_zh END, "
-                   f"ref_images = CASE WHEN ref_images = '[]'::jsonb THEN {img} ELSE ref_images END, status = 'approved', updated_at = now() "
-                   f"WHERE lower(name) = lower({q(t['name'])}) AND section_id IS NULL;")
-        out.append("INSERT INTO machine_types (id, name, name_zh, section_id, code, no, ref_images, status, created_at, updated_at) "
-                   f"SELECT gen_random_uuid()::text, {q(t['name'])}, {q(t['name_zh'])}, {sec}, {q(t['code'])}, {t['no']}, {img}, "
-                   f"'approved', now(), now() WHERE NOT EXISTS (SELECT 1 FROM machine_types WHERE lower(name) = lower({q(t['name'])}));")
-    out += ["", "COMMIT;", ""]
-    return "\n".join(out)
