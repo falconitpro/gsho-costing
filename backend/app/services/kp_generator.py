@@ -162,14 +162,15 @@ def build_kp(data: KpData, path: str) -> str:
         ["Комплектация и опции"] + [v.configuration for v in data.variants],
         ["Базис поставки"] + [v.basis for v in data.variants],
         ["Срок поставки"] + [v.delivery_term_text or f"{v.delivery_days} дн." for v in data.variants],
-        [f"Цена за единицу, {data.currency} без НДС"] + [(f"за комплект: {(v.base_total_rub if v.base_total_rub is not None else v.total_rub):,.0f}" if v.per_set else f"{v.unit_price_rub:,.0f}").replace(",", " ")
+        [f"Цена за единицу, {data.currency} без НДС"] + [("см. спецификацию по моделям" if v.model_lines else f"за комплект: {(v.base_total_rub if v.base_total_rub is not None else v.total_rub):,.0f}" if v.per_set else f"{v.unit_price_rub:,.0f}").replace(",", " ")
                                                          for v in data.variants],
         ["Условия оплаты"] + [v.payment_terms for v in data.variants],
         ["Гарантия"] + [v.warranty for v in data.variants],
     ]
     if any(v.service_line for v in data.variants):
         rows.append(["Сервис до наработки"] + [v.service_line or "—" for v in data.variants])
-    money = lambda x: f"{x:,.0f}".replace(",", " ")   # noqa: E731
+    places = 2 if any(v.model_lines for v in data.variants) else 0
+    money = lambda x: f"{x:,.{places}f}".replace(",", " ")   # noqa: E731
     if any(v.extra_lines or v.adjustments for v in data.variants):
         rows.append([f"Стоимость оборудования, {data.currency} без НДС"] + [money(v.base_total_rub if v.base_total_rub is not None else v.total_rub) for v in data.variants])
         names = list(dict.fromkeys(n for v in data.variants for n, _ in v.extra_lines))
@@ -183,7 +184,6 @@ def build_kp(data: KpData, path: str) -> str:
         for lbl in labels:
             vals = [next((("−" if a < 0 else "+") + money(abs(a)) for ll, a in v.adjustments if ll == lbl), "—") for v in data.variants]
             rows.append([lbl] + vals)
-    places = 2 if any(v.model_lines for v in data.variants) else 0
     rows.append([f"Итого, {data.currency} без НДС"] + [f"{v.total_rub:,.{places}f}".replace(",", " ") for v in data.variants])
     rows.append([f"Итого, {data.currency} с НДС {data.variants[0].vat_pct:.0f} %"] +
                 [f"{v.total_rub * (1 + v.vat_pct / 100):,.{places}f}".replace(",", " ") for v in data.variants])

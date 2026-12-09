@@ -242,9 +242,11 @@ class PriceIn(BaseModel):
 
 
 @router.post("/variants/{vid}/model-prices")
-def model_prices(deal_id: str, vid: str, body: Schedule, preview: bool = True,
+def model_prices(deal_id: str, vid: str, body: Schedule, preview: bool = True, expected_revision: Optional[int] = None,
                  db: Session = Depends(get_db), user: CurrentUser = Depends(CD)):
     deal = get_deal_or_404(db, deal_id, user)
+    if not preview:
+        db.refresh(deal, with_for_update=True)
     v = db.scalar(select(Variant).where(Variant.id == vid, Variant.deal_id == deal.id).with_for_update())
     if not v:
         raise HTTPException(404)
@@ -271,7 +273,8 @@ def model_prices(deal_id: str, vid: str, body: Schedule, preview: bool = True,
     if _contract_ccy(db, deal, inp)["code"] == cur:
         vi.client_currency = cur
         vi.client_fx_rate = rate
-    base = calc_deal(inp).variants[vid]["base"]
+    calculated = calc_deal(inp).variants
+    base = calculated[vid]["base"]
     result = {"rows": [dict(row) for row in rows], "rate": rate, "currency": cur, "amount": amount, "margin": base.margin_pct, "profit": base.profit_rub, "models": {}}
     for pc in base.positions:
         sales = pc.price_rub or 0
@@ -287,17 +290,36 @@ def model_prices(deal_id: str, vid: str, body: Schedule, preview: bool = True,
             line["profit_unit"] = round(unit_profit, 2)
             line["margin_unit"] = round(unit_profit / unit_sales * 100, 2)
     result["needs_reason"] = revised and (base.margin_pct < inp.thresholds.margin_for(rub) or any(x["margin_unit"] < 0 for x in result["rows"]))
+    if revised:
+        ver = _approved_version(db, deal)
+        prev = _last_revision(db, deal, ver)
+        current_no = prev.no if prev else 0
+        if expected_revision is not None and current_no != expected_revision:
+            raise HTTPException(409, "Редакция КП изменилась. Обновите страницу и проверьте цены ещё раз.")
+        if cur != (_kp_currency(deal) or "RUB"):
+            raise HTTPException(409, "Валюты построчной спецификации и КП должны совпадать")
+        changes = dict((prev.changes if prev else {}) or {})
+        existing = changes.get(vid) or {}
+        if existing.get("adjustments"):
+            raise HTTPException(409, "В действующем КП есть отдельная скидка или надбавка. Сначала согласуйте её замену в редакторе КП.")
+        changes[vid] = {**existing, "model_prices": schedule, "base_rub": rub}
+        totals = revision_totals(deal, ver, changes)
+        economics = {k: (calculated[k]["base"].cost_total_rub, calculated[k]["base"].client_fx_diff_rub or 0) for k in totals}
+        quote_rub, quote_profit, quote_margin = _revision_economics(totals, economics)
+        selected = totals[vid]
+        net = selected["total"] / rate
+        vat = float(settings_service.get(db, "sales_vat_pct") or 22.0)
+        result["quote"] = {"revision": current_no, "extras": round(sum(a or 0 for _, a in selected["extras"]) / rate, 2),
+                           "net": round(net, 2), "gross": round(net * (1 + vat / 100), 2), "vat_pct": vat,
+                           "margin": quote_margin, "profit": quote_profit, "multiple": len(totals) > 1}
+        result["needs_reason"] = result["needs_reason"] or quote_margin is None or quote_margin < inp.thresholds.margin_for(quote_rub)
     if preview:
         return result
     if result["needs_reason"] and not body.reason.strip():
         raise HTTPException(422, "Для выпуска укажите причину цены ниже порога или убыточной позиции")
     if revised:
-        ver = _approved_version(db, deal)
-        prev = _last_revision(db, deal, ver)
-        changes = dict((prev.changes if prev else {}) or {})
-        changes[vid] = {**(changes.get(vid) or {}), "model_prices": schedule, "base_rub": rub, "adjustments": []}
         return _save_revision(deal, ver, changes, body.reason.strip() or "Изменены построчные цены и скидки моделей", db, user,
-                              {vid: (base.cost_total_rub, base.client_fx_diff_rub)})
+                              economics)
     before = v.model_prices
     v.model_prices, v.price_mode, v.price_amount, v.price_rub = schedule, "amount", amount, rub
     v.price_currency, v.price_fx_rate = cur, rate
@@ -1110,14 +1132,16 @@ def kp_revisions(deal_id: str, db: Session = Depends(get_db), user: CurrentUser 
     if ver is None:
         return {"rows": [], "variants": [], "can_edit": False}
     users = {u.id: u.display_name for u in db.scalars(select(User)).all()}
-    base_total = sum(float(v.price_rub or 0) for v in deal.variants if v.in_kp and v.price_rub is not None)
-    cost = None
-    try:
-        cost = sum(((ver.calc_result or {}).get("variants") or {}).get(v.id, {}).get("base", {}).get("cost_total_rub") or 0
-                   for v in deal.variants if v.in_kp and v.price_rub is not None)
-    except Exception:
-        pass
     kp_vars = [v for v in deal.variants if v.in_kp and v.price_rub is not None]
+    snapshots = (ver.calc_result or {}).get("variants") or {}
+    bases = {v.id: (snapshots.get(v.id) or {}).get("base") or {} for v in kp_vars}
+    original = {v.id: float(bases[v.id].get("price_rub") if bases[v.id].get("price_rub") is not None else v.price_rub) for v in kp_vars}
+    base_total = sum(original.values())
+    base_margin = None
+    if len(bases) == 1:
+        base_margin = next(iter(bases.values())).get("margin_pct")
+    elif base_total and all(b.get("profit_rub") is not None for b in bases.values()):
+        base_margin = sum(b["profit_rub"] for b in bases.values()) / base_total * 100
     cur, rates = _kp_history_currency(db, deal, kp_vars)
 
     def money(prices: dict, total_rub: Optional[float], before_rub: Optional[float]) -> dict:
@@ -1140,8 +1164,8 @@ def kp_revisions(deal_id: str, db: Session = Depends(get_db), user: CurrentUser 
 
     rows = [{"id": None, "no": 0, "at": ver.created_at.isoformat() if ver.created_at else None, "author": users.get(ver.created_by or "", ""),
              "description": f"КП по утверждённой версии расчёта {ver.version_no}", "price_rub": base_total, "price_before_rub": None,
-             "margin_pct": round((base_total - cost) / base_total * 100, 2) if cost and base_total else None, "has_file": bool(ver.kp_path),
-             "changes": {}, "sent_at": None, **money({v.id: float(v.price_rub) for v in kp_vars}, base_total, None)}]
+             "margin_pct": base_margin, "has_file": bool(ver.kp_path),
+             "changes": {}, "sent_at": None, **money(original, base_total, None)}]
     for r in db.scalars(select(KpRevision).where(KpRevision.deal_id == deal.id, KpRevision.version_id == ver.id).order_by(KpRevision.no)).all():
         prices = {vid: float(x) for vid, x in (r.prices or {}).items() if x is not None} or ({kp_vars[0].id: float(r.price_rub)} if len(kp_vars) == 1 and r.price_rub is not None else {})
         rows.append({"id": r.id, "no": r.no, "at": r.created_at.isoformat() if r.created_at else None, "author": users.get(r.created_by or "", ""),
@@ -1208,7 +1232,13 @@ def kp_revision_preview(deal_id: str, body: KpRevisionIn, db: Session = Depends(
     deal = get_deal_or_404(db, deal_id, user)
     _cd_gd(user)
     ver = _approved_version(db, deal)
-    totals = revision_totals(deal, ver, _carry_negotiation(db, deal, ver, body.changes))
+    changes = _carry_negotiation(db, deal, ver, body.changes)
+    totals = revision_totals(deal, ver, changes)
+    economics = _current_model_economics(db, deal, changes, totals)
+    if economics:
+        for k, t in totals.items():
+            t["cost"] = economics[k][0]
+            t["margin_pct"] = _revision_economics({k: t}, economics)[2]
     return {"variants": totals, "threshold_pct": _thr_for(db, sum((t.get("total") or 0) for t in totals.values()) or None)}
 
 
@@ -1217,6 +1247,7 @@ def kp_revision_create(deal_id: str, body: KpRevisionIn, db: Session = Depends(g
     """Новая редакция КП: файл КП с изменениями (скидки, надбавки, услуги, комплектация), цена, маржа, описание изменений."""
     deal = get_deal_or_404(db, deal_id, user)
     _cd_gd(user)
+    db.refresh(deal, with_for_update=True)
     if deal.status not in (DealStatus.APPROVED, DealStatus.KP_SENT):
         raise HTTPException(409, "КП изменяют после утверждения расчёта (до заключения контракта)")
     if not body.description.strip():
@@ -1225,6 +1256,23 @@ def kp_revision_create(deal_id: str, body: KpRevisionIn, db: Session = Depends(g
     if any("model_prices" in (c or {}) for c in body.changes.values()):
         raise HTTPException(422, "Построчные цены задаются через таблицу моделей")
     return _save_revision(deal, ver, _carry_negotiation(db, deal, ver, body.changes), body.description, db, user)
+
+
+def _revision_economics(totals, economics):
+    total = round(sum(t["total"] for t in totals.values()), 2)
+    costs = [(economics or {}).get(k, (t["cost"], 0)) for k, t in totals.items()]
+    if not costs or any(c is None for c, _ in costs):
+        return total, None, None
+    profit = round(total + sum((fx or 0) - c for c, fx in costs), 2)
+    return total, profit, round(profit / total * 100, 2) if total else None
+
+
+def _current_model_economics(db, deal, changes, totals):
+    """При правке услуг оставляем экономику действующих построчных цен, включая курсовую разницу."""
+    if not any(v.id in totals and (v.model_prices or (changes.get(v.id) or {}).get("model_prices")) for v in deal.variants):
+        return None
+    calculated = calc_deal(build_calc_input(db, deal)).variants
+    return {k: (calculated[k]["base"].cost_total_rub, calculated[k]["base"].client_fx_diff_rub or 0) for k in totals}
 
 
 def _save_revision(deal, ver, changes, description, db, user, economics=None):
@@ -1238,11 +1286,9 @@ def _save_revision(deal, ver, changes, description, db, user, economics=None):
     stored = adapters.storage().upload(path, deal.storage_folder, "05_kp", os.path.basename(path))
     db.add(Attachment(deal_id=deal.id, folder="05_kp", entity="version", entity_id=ver.id, file_name=os.path.basename(path),
                       storage_path=stored.path, storage_url=stored.url, sha256=stored.sha256, size=stored.size, uploaded_by=user.id))
-    total = round(sum(t["total"] for t in totals.values()), 2)
-    cost = sum((economics or {}).get(k, (t["cost"] or 0, 0))[0] for k, t in totals.items())
-    fx_diff = sum(x[1] for x in (economics or {}).values())
+    total, _, margin = _revision_economics(totals, economics or _current_model_economics(db, deal, changes, totals))
     rev = KpRevision(deal_id=deal.id, version_id=ver.id, no=no, created_by=user.id, description=description.strip(), changes=changes,
-                     price_before_rub=before, price_rub=total, margin_pct=round((total + fx_diff - cost) / total * 100, 2) if cost and total else None,
+                     price_before_rub=before, price_rub=total, margin_pct=margin,
                      prices={k: t["total"] for k, t in totals.items()}, kp_path=stored.path)
     db.add(rev)
     audit(db, user.id, deal.id, "kp", ver.id, "kp_revision", {"price_rub": before}, {"no": no, "price_rub": total, "description": rev.description})
