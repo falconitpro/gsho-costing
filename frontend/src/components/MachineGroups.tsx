@@ -23,7 +23,7 @@ export default function MachineGroups({dealId,plan}:{dealId:string;plan:GroupPla
     {base.revision===0 && <p>Распределение ещё не сохранено.</p>}
     {plan.lines.map(l=><fieldset key={l.n} disabled={!editable}>
       <legend>Строка {l.n}: {l.designation} · распределено {total(l.n)} из {l.qty} шт.</legend>
-      {rows.map((r,i)=>r.line!==l.n?null:<div className="row" key={i} style={{flexWrap:"wrap"}}>
+      {rows.map((r,i)=>r.line!==l.n?null:<div className="row" key={i}>
         <label className="f">Группа<input maxLength={100} value={r.label} onChange={e=>patch(i,{label:e.target.value})}/></label>
         <label className="f">Машин<input type="number" min={1} max={l.qty} value={r.qty||""} onChange={e=>patch(i,{qty:Number(e.target.value)})}/></label>
         <label className="f">План поставки<input type="date" value={r.planned_delivery||""} onChange={e=>patch(i,{planned_delivery:e.target.value||null})}/></label>
