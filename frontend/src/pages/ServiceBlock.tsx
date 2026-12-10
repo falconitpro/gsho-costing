@@ -6,6 +6,7 @@ import type { Deal, Me } from "../types";
 type Op = { name: string; hours: number; qualification: string; spare_part_rows: number[] };
 type Reg = { name: string; interval_hours: number; operations: Op[] };
 type Defaults = { target_hours: number; service_hours?: number | null; deal_hours?: number | null; hours_per_month: number; regulations: Reg[]; spare_parts: { row: number; name: string; unit_price: number; interval_hours: number | null }[]; rates: Record<string, number>; region_norms: Record<string, number>;
+  engineer_pay_mode?: "salary" | "hourly"; engineer_hour_rate_rub?: number;
   warranty?: { pct: number; by_type_pct: number; overridden: boolean; factory_price: number; currency: string; amount: number } };
 type Result = { rows: { month: number; hours_cum: number; regulations: string[]; labour_hours: number; labour_rub: number; visits: number; visit_rub: number; spare_parts_fx: number; total_rub_part: number }[];
   executions: Record<string, number>; labour_rub: number; visits_rub: number; spare_parts_fx: { amount: number; currency: string }; reserve_fx: { amount: number }; total_rub_part: number; total_fx_part: { amount: number; currency: string } };
@@ -21,6 +22,8 @@ export default function ServiceBlock({ deal, me, reload }: { deal: Deal; me: Me;
   const [crew, setCrew] = useState(2);
   const [commissioning, setCommissioning] = useState(0);
   const [training, setTraining] = useState(0);
+  const [payMode, setPayMode] = useState<"salary" | "hourly">("salary");   // D-312: оклад или за закрытые часы
+  const [hourRate, setHourRate] = useState(0);
   const [warrantyPct, setWarrantyPct] = useState("");   // пусто — по настройке типа машины
   const [res, setRes] = useState<Result | null>(null);
   const [err, setErr] = useState("");
@@ -36,6 +39,7 @@ export default function ServiceBlock({ deal, me, reload }: { deal: Deal; me: Me;
     api.get<Defaults>(`/api/deals/${deal.id}/service/positions/${pid}/defaults`).then((x) => {
       history.accept(); setD(x);
       setHoursMode(x.service_hours == null ? "deal" : x.service_hours === 0 ? "none" : "own"); setOwnHours(x.service_hours ? String(x.service_hours) : ""); setHoursReason(""); setHpm(String(x.hours_per_month)); setWarrantyPct(x.warranty?.overridden ? String(x.warranty.pct) : "");
+      setPayMode(x.engineer_pay_mode || "salary"); setHourRate(x.engineer_hour_rate_rub || 0);
       setRegs(x.regulations.length ? x.regulations.map((r) => ({ ...r, name: ru(r.name), operations: r.operations.map((o) => ({ ...o, name: ru(o.name) })) })) : [{ name: "ТО-1", interval_hours: 250, operations: [{ name: "Осмотр, смазка", hours: 2, qualification: "mechanic", spare_part_rows: [] }] },
         { name: "ТО-2", interval_hours: 500, operations: [{ name: "Замена масла и фильтров двигателя", hours: 4, qualification: "engineer_2", spare_part_rows: [] }] }]);
       const existing = (positions.find((p) => p.id === pid)?.service_calc as { result?: Result } | undefined)?.result;
@@ -46,6 +50,7 @@ export default function ServiceBlock({ deal, me, reload }: { deal: Deal; me: Me;
   async function calc() {
     try {
       const r = await api.post<Result>(`/api/deals/${deal.id}/service/positions/${pid}/calc`, { regulations: regs, hours_per_month: Number(hpm), crew_size: crew, commissioning_rub: commissioning, training_rub: training, show_in_kp: true,
+        engineer_pay_mode: payMode, engineer_hour_rate_rub: payMode === "hourly" ? hourRate : null,
         warranty_reserve_pct: warrantyPct === "" ? null : Number(warrantyPct.replace(",", ".")) });
       setRes(r); setErr(""); reload();
     } catch (e) { setErr((e as Error).message); }
@@ -83,6 +88,9 @@ export default function ServiceBlock({ deal, me, reload }: { deal: Deal; me: Me;
           <label className="f">Бригада, чел<input type="number" value={crew} disabled={!canEdit} onChange={(e) => setCrew(Number(e.target.value))} /></label>
           <label className="f">Шеф-монтаж и ПНР, RUB<input type="number" value={commissioning} disabled={!canEdit} onChange={(e) => setCommissioning(Number(e.target.value))} /></label>
           <label className="f">Обучение (14.8), RUB<input type="number" value={training} disabled={!canEdit} onChange={(e) => setTraining(Number(e.target.value))} /></label>
+          <label className="f" title="Оклад: работы инженеров входят в себестоимость сделки, но не в платёжный календарь (зарплата уже в постоянных расходах). За закрытые часы: часы × ставка, оплата после закрытия месяца работ.">Оплата своих инженеров
+            <select value={payMode} disabled={!canEdit} onChange={(e) => setPayMode(e.target.value as "salary" | "hourly")}><option value="salary">оклад (постоянные расходы)</option><option value="hourly">за закрытые часы по ставке</option></select></label>
+          {payMode === "hourly" && <label className="f">Ставка за 1 закрытый час, RUB<input type="number" value={hourRate} disabled={!canEdit} onChange={(e) => setHourRate(Number(e.target.value))} /></label>}
         </div>
         {d?.warranty && (
           <div className="row" style={{ marginTop: 8, padding: 8, background: "#fafafa", borderRadius: 4, flexWrap: "wrap" }}>

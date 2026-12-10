@@ -58,6 +58,7 @@ export interface LocalOption {
   id: string; position_id: string; name: string; qty: number; supplier: string; cost: number; currency: string; supplier_lead_days: number; needs_install: boolean;
   install_stage: string; installer: string; install_days: number; install_cost_rub: number; status: string; comment: string; tech_param_id?: string | null;
   param_name_ru?: string | null; param_unit?: string | null; param_value_ru?: string | null;
+  vat_rate?: number | null; vat_effective?: number | null; vat_from_contract?: boolean;   // D-312: суммы без НДС; null — «НДС не указан»
 }
 export interface PositionImage {
   id: string; position_id: string; attachment_id: string; kind: string; source: string; caption: string; has_factory_logo: boolean; in_kp: boolean; kp_order: number;

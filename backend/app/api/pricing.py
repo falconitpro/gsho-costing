@@ -122,9 +122,17 @@ def get_calc(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
 
 
 def _cd_deal_dict(deal: Deal) -> dict:
+    from sqlalchemy.orm import object_session
+    from ..models import Contract
+    from ..services.deal_calc import option_vat_pct
+    db = object_session(deal)
+
+    def vat(o):   # D-312: ставка опции или договора поставщика; None — «НДС не указан»
+        return option_vat_pct(o, db.get(Contract, o.contract_id) if (db is not None and o.contract_id) else None)
     return {"payment_terms_set": payment_terms_set(deal),
             "positions": [{"model": p.designation, "factory_payments": p.factory_payments,
                            "local_options": [{"name": o.name, "cost": o.cost, "supplier_lead_days": o.supplier_lead_days,
+                                              "vat_pct": vat(o),
                                               "param": next(({"name": r.name_ru, "value": r.value_ru} for r in (p.tech_param_rows or []) if r.id == o.tech_param_id), None)}
                                              for o in (p.local_option_rows or [])]}
                           for p in deal.positions]}

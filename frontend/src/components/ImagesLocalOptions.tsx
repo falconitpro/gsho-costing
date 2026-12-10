@@ -55,7 +55,10 @@ export function ImagesBlock({ dealId, position, me, onChanged }: { dealId: strin
   );
 }
 
-const EMPTY: Omit<LocalOption, "id" | "position_id" | "status"> = { name: "", qty: 1, supplier: "", cost: 0, currency: "RUB", supplier_lead_days: 30, needs_install: true, install_stage: "during_commissioning", installer: "service", install_days: 0, install_cost_rub: 0, comment: "", tech_param_id: null, param_name_ru: "", param_unit: "", param_value_ru: "" };
+const VAT_RATES = [0, 5, 7, 10, 20, 22];
+const vatLabel = (r: number) => (r === 0 ? "без НДС (0 %)" : `${r} %`);
+
+const EMPTY: Omit<LocalOption, "id" | "position_id" | "status"> = { name: "", qty: 1, supplier: "", cost: 0, currency: "RUB", supplier_lead_days: 30, needs_install: true, install_stage: "during_commissioning", installer: "service", install_days: 0, install_cost_rub: 0, vat_rate: null, comment: "", tech_param_id: null, param_name_ru: "", param_unit: "", param_value_ru: "" };
 
 /** Задача 6: опции, реализуемые в России — не идут заводу, статья «Доукомплектование в РФ», задачи на закупку и установку. */
 export function LocalOptionsBlock({ dealId, position, me, onChanged }: { dealId: string; position: Position; me: Me; onChanged: () => void }) {
@@ -69,6 +72,16 @@ export function LocalOptionsBlock({ dealId, position, me, onChanged }: { dealId:
   const paramRows = (position.tech_param_rows || []).filter((r) => r.local_ru || !options.some((o) => o.tech_param_id === r.id));
   const NEW = "__new__";
   const rowOf = (id?: string | null) => (position.tech_param_rows || []).find((r) => r.id === id);
+  const noVat = options.filter((o) => o.vat_effective == null);
+  const [vatAsk, setVatAsk] = useState(false);
+  const [vatSel, setVatSel] = useState<Record<string, string>>({});
+  useEffect(() => { if (canEdit && noVat.length) setVatAsk(true); }, [canEdit, noVat.length]);   // D-312: обязательное подтверждение при открытии
+  async function confirmVat() {
+    try {
+      for (const o of noVat) await api.patch(`${base}/${o.id}`, { vat_rate: Number(vatSel[o.id]) });
+      setVatAsk(false); setVatSel({}); setErr(""); onChanged();
+    } catch (e) { setErr((e as Error).message); }
+  }
   const paramOk = (form.tech_param_id === NEW ? !!(form.param_name_ru || "").trim() : !!form.tech_param_id) && !!(form.param_value_ru || "").trim();
   async function save() {
     try {
@@ -86,13 +99,14 @@ export function LocalOptionsBlock({ dealId, position, me, onChanged }: { dealId:
       {err && <div className="alert error">{err}</div>}
       {options.length > 0 && (
         <table style={{ marginTop: 6 }}>
-          <thead><tr><th>Опция</th><th>Характеристика для КП</th><th className="num">Кол-во{(position.qty || 1) > 1 ? " на 1 машину" : ""}</th><th>Поставщик</th><th className="num">Стоимость</th><th className="num">Срок поставщика, дн</th><th>Установка</th><th className="num">Монтаж, дн / RUB</th><th>Статус</th>{canEdit && <th />}</tr></thead>
+          <thead><tr><th>Опция</th><th>Характеристика для КП</th><th className="num">Кол-во{(position.qty || 1) > 1 ? " на 1 машину" : ""}</th><th>Поставщик</th><th className="num">Стоимость без НДС</th><th>НДС</th><th className="num">Срок поставщика, дн</th><th>Установка</th><th className="num">Монтаж, дн / RUB</th><th>Статус</th>{canEdit && <th />}</tr></thead>
           <tbody>{options.map((o) => (
             <tr key={o.id}>
               <td>{o.name}{o.comment && <div className="muted" style={{ fontSize: 11 }}>{o.comment}</div>}</td>
               <td>{(() => { const r = rowOf(o.tech_param_id); return r && (r.value_ru || "").trim() ? <span>{r.name_ru}: {r.value_ru}{r.unit ? ` ${r.unit}` : ""}</span> : <span className="badge warn">{r ? `${r.name_ru}: не заполнена` : "не привязана"}</span>; })()}</td><td className="num">{(o as { per_unit?: boolean }).per_unit || (position.qty || 1) === 1 ? o.qty : <span title="добавлена до 19.11.2026 — количество на всю позицию">{o.qty} <span className="muted">(на все {position.qty} шт.)</span></span>}
                 {(o as { per_unit?: boolean }).per_unit && (position.qty || 1) > 1 && <div className="muted" style={{ fontSize: 11 }}>в расчёт × {position.qty} = {o.qty * (position.qty || 1)}</div>}</td><td>{o.supplier || "—"}</td>
-              <td className="num">{o.cost ? `${fmtRub(o.cost)} ${o.currency}` : <span className="badge warn">нет КП</span>}</td><td className="num">{o.supplier_lead_days}</td>
+              <td className="num">{o.cost ? `${fmtRub(o.cost)} ${o.currency}` : <span className="badge warn">нет КП</span>}</td>
+              <td>{o.vat_effective == null ? <span className="badge warn">НДС не указан</span> : <span title={o.vat_from_contract ? "по договору поставщика" : ""}>{vatLabel(o.vat_effective)}{o.vat_from_contract ? " (договор)" : ""}</span>}</td><td className="num">{o.supplier_lead_days}</td>
               <td>{o.needs_install ? (o.install_stage === "before_handover" ? "до передачи клиенту (+ к сроку поставки)" : "на месте во время ПНР") + ` · ${o.installer === "service" ? "сервис" : "подрядчик"}` : "не требуется"}</td>
               <td className="num">{o.install_days} / {fmtRub(o.install_cost_rub)}</td>
               <td><span className={"badge " + (o.status === "approved" || o.status === "installed" ? "ok" : o.status === "estimate" ? "warn" : "")}>{{ estimate: "оценка", approved: "утверждена", ordered: "заказана", received: "получена", installed: "установлена" }[o.status] || o.status}</span></td>
@@ -114,8 +128,10 @@ export function LocalOptionsBlock({ dealId, position, me, onChanged }: { dealId:
           <label className="f">Итоговое значение для КП (что получит клиент)<input value={form.param_value_ru || ""} placeholder="например, Ansul A-101, автоматическая" onChange={(e) => setForm({ ...form, param_value_ru: e.target.value })} /></label>
           <label className="f">Количество{(position.qty || 1) > 1 ? ` на 1 машину (× ${position.qty})` : ""}<input type="number" value={form.qty} onChange={(e) => setForm({ ...form, qty: Number(e.target.value) })} /></label>
           <label className="f">Поставщик<input value={form.supplier} onChange={(e) => setForm({ ...form, supplier: e.target.value })} /></label>
-          <label className="f">Стоимость за ед. / валюта<div className="row"><input type="number" value={form.cost} onChange={(e) => setForm({ ...form, cost: Number(e.target.value) })} />
+          <label className="f">Стоимость за ед. без НДС / валюта<div className="row"><input type="number" value={form.cost} onChange={(e) => setForm({ ...form, cost: Number(e.target.value) })} />
             <select value={form.currency} onChange={(e) => setForm({ ...form, currency: e.target.value })}><option>RUB</option><option>CNY</option><option>USD</option><option>EUR</option></select></div></label>
+          <label className="f">НДС поставщика<select value={form.vat_rate == null ? "" : String(form.vat_rate)} onChange={(e) => setForm({ ...form, vat_rate: e.target.value === "" ? null : Number(e.target.value) })}>
+            <option value="">— не указан —</option>{VAT_RATES.map((r) => <option key={r} value={r}>{vatLabel(r)}</option>)}</select></label>
           <label className="f">Срок поставки поставщика, дн<input type="number" value={form.supplier_lead_days} onChange={(e) => setForm({ ...form, supplier_lead_days: Number(e.target.value) })} /></label>
           <label className="f">Установка<div className="row"><input type="checkbox" checked={form.needs_install} onChange={(e) => setForm({ ...form, needs_install: e.target.checked })} />
             <select value={form.install_stage} disabled={!form.needs_install} onChange={(e) => setForm({ ...form, install_stage: e.target.value })}>
@@ -129,6 +145,18 @@ export function LocalOptionsBlock({ dealId, position, me, onChanged }: { dealId:
         </div>
       )}
       {options.length === 0 && !canEdit && <div className="muted">Нет опций, реализуемых в России</div>}
+      {vatAsk && noVat.length > 0 && (
+        <div className="modal-backdrop">
+          <div className="card poa-modal modal-640">
+            <div className="poa-modal-head"><b>Подтвердите НДС опций РФ</b></div>
+            <p className="muted modal-body">Стоимость опций считается без НДС. Для опций ниже ставка не указана — выберите ставку поставщика (0 — без НДС). Суммы не пересчитываются; входящий НДС уйдёт к вычету. Без подтверждения КД не сможет утвердить расчёт.</p>
+            <table className="modal-body"><tbody>{noVat.map((o) => (
+              <tr key={o.id}><td>{o.name}</td><td className="num">{o.cost ? `${fmtRub(o.cost)} ${o.currency}` : "—"}</td>
+                <td><select value={vatSel[o.id] ?? ""} onChange={(e) => setVatSel({ ...vatSel, [o.id]: e.target.value })}><option value="">— выберите —</option>{VAT_RATES.map((r) => <option key={r} value={r}>{vatLabel(r)}</option>)}</select></td></tr>))}</tbody></table>
+            <div className="row modal-actions"><button className="btn" disabled={noVat.some((o) => !vatSel[o.id])} onClick={confirmVat}>Подтвердить</button>
+              <button className="btn ghost" onClick={() => setVatAsk(false)} title="окно появится снова при следующем открытии">позже</button></div>
+          </div>
+        </div>)}
     </div>
   );
 }

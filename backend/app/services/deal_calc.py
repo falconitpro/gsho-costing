@@ -100,17 +100,74 @@ def _production_term(raw: dict | None) -> ProductionTerm | None:
     return ProductionTerm(**data)
 
 
-def _local_options(rows: list[LocalOption], units: int = 1) -> list[LocalOptionInput]:
+def option_vat_pct(o, contract=None) -> float | None:
+    """D-312: ставка НДС опции РФ — своя или из договора поставщика; None — «НДС не указан» (нужно подтверждение)."""
+    rate = getattr(o, "vat_rate", None)
+    if rate is not None:
+        return float(rate)
+    if contract is not None:
+        if (getattr(contract, "vat_mode", "") or "") == "none":
+            return 0.0
+        if contract.vat_rate is not None:
+            return float(contract.vat_rate)
+    return None
+
+
+def install_trip(o, units: int, norms: dict, crew: int, rate: float) -> tuple[float, float]:
+    """D-312: выезд своей службы на монтаж опции РФ. До передачи клиенту — отдельный выезд (проезд, проживание, суточные, время в пути);
+    во время ПНР — тот же выезд, что на ПНР: добавляются только сутки монтажа (проживание и суточные). → (с НДС, без НДС)."""
+    if not o.needs_install or (getattr(o, "installer", None) or "service") != "service" or not (o.install_days or 0):
+        return 0.0, 0.0
+    days = (o.install_days or 0) * (max(1, units) if getattr(o, "per_unit", False) else 1)
+    lodging, per_diem = _num(norms.get("lodging_rub_per_day")), _num(norms.get("per_diem_rub"))
+    travel = days * lodging * crew
+    other = days * per_diem * crew
+    if (o.install_stage or "during_commissioning") == "before_handover":
+        travel += _num(norms.get("travel_rub")) * crew
+        other += _num(norms.get("travel_hours")) * rate * crew
+    return round(travel, 2), round(other, 2)
+
+
+def _local_options(rows: list[LocalOption], units: int = 1, contracts: dict | None = None, norms: dict | None = None,
+                   crew: int = 2, rate: float = 0.0) -> list[LocalOptionInput]:
     """Доукомплектование в РФ (D-089): количество и монтаж опции — на 1 машину, в расчёт × количество позиции;
-    прежние опции (без признака) — как вводились, на всю позицию."""
+    прежние опции (без признака) — как вводились, на всю позицию. D-312: суммы без НДС, ставка НДС, выезд своей службы."""
     out = []
     for o in rows:
         m = max(1, units) if getattr(o, "per_unit", False) else 1
+        trip = install_trip(o, units, norms or {}, crew, rate)
         out.append(LocalOptionInput(id=o.id, name=o.name, qty=(o.qty or 1) * m, cost=_num(o.cost), currency=o.currency or "RUB",
                                     supplier_lead_days=o.supplier_lead_days or 0, needs_install=bool(o.needs_install),
                                     install_stage=o.install_stage or "during_commissioning", install_days=o.install_days or 0,
-                                    install_cost_rub=_num(o.install_cost_rub) * m))
+                                    install_cost_rub=_num(o.install_cost_rub) * m,
+                                    vat_pct=option_vat_pct(o, (contracts or {}).get(getattr(o, "contract_id", None))),
+                                    installer="contractor" if getattr(o, "installer", None) == "contractor" else "service",
+                                    trip_travel_rub=trip[0], trip_other_rub=trip[1]))
     return out
+
+
+def service_summary(sc: dict) -> ServiceSummary | None:
+    """Итог сервиса позиции; D-312: помесячные платежи — из исходных данных расчёта сервиса (пересчёт детерминирован).
+    Если пересчёт не совпал с сохранённым итогом (исходные данные менялись вне расчёта) — прежний порядок, одной суммой на ПНР."""
+    res = sc.get("result")
+    if not res:
+        return None
+    summary = ServiceSummary(cost_fx=Money(**res["total_fx_part"]), cost_rub=res["total_rub_part"], show_in_kp=sc.get("show_in_kp", False))
+    if not sc.get("input"):
+        return summary
+    from ..calc.service import ServiceInput, calc_service
+    from ..calc.types import ServiceMonth
+    try:
+        r = calc_service(ServiceInput(**sc["input"]))
+    except Exception:   # noqa: BLE001 — старый формат исходных данных: прежний порядок
+        return summary
+    if abs(r.total_rub_part - summary.cost_rub) > 1 or abs(r.total_fx_part.amount - summary.cost_fx.amount) > 1:
+        return summary
+    summary.months = [ServiceMonth(month=x.month, labour_rub=x.labour_rub + x.visit_hours_rub, travel_rub=x.visit_travel_rub,
+                                   per_diem_rub=x.visit_per_diem_rub) for x in r.rows if x.labour_rub or x.visit_rub]
+    summary.commissioning_rub = r.commissioning_rub + r.training_rub
+    summary.engineer_pay_mode = r.engineer_pay_mode
+    return summary
 
 
 def negotiated(db: Session, deal: Deal) -> dict[str, dict]:
@@ -218,7 +275,17 @@ def build_calc_input(db: Session, deal: Deal, calc_date: date | None = None) -> 
         guarantee_rate_pct=s["guarantee_rate_pct"],
         import_vat_in_cost=s["import_vat_in_cost"], advance_guarantee=AdvanceGuarantee(**{k: v for k, v in ag.items() if k in AdvanceGuarantee.model_fields}),
         local_options_order_reserve_days=int(s.get("local_options_order_reserve_days") or 14),
+        trip_vat_pct=float(s.get("service_trip_vat_pct") if s.get("service_trip_vat_pct") is not None else 22.0),
     )
+    # D-312: договоры поставщиков опций РФ (ставка НДС по умолчанию) и нормативы выезда своей службы на монтаж
+    from ..models import Contract
+    ids = {o.contract_id for p in deal.positions for o in (p.local_option_rows or []) if o.contract_id}
+    contracts = {c.id: c for c in db.scalars(select(Contract).where(Contract.id.in_(ids))).all()} if ids else {}
+    norms = (s.get("region_norms") or {}).get(deal.region or "", (s.get("region_norms") or {}).get("default", {}))
+    crew = int(s.get("install_crew_size") or 2)
+    rates = s.get("labour_rates_rub_per_hour") or {}
+    trip_rate = float(s.get("engineer_hour_rate_rub") or 0) if s.get("engineer_pay_mode") == "hourly" and s.get("engineer_hour_rate_rub") \
+        else float(max(rates.values()) if rates else 0)
     default_factory = _lines(s.get("default_factory_payment_scheme") or [])
     default_client = _lines(s.get("default_client_payment_scheme") or [])
     thresholds = Thresholds(margin_threshold_pct=s["margin_threshold_pct"], cash_gap_limit_rub=s["cash_gap_limit_rub"],
@@ -241,8 +308,7 @@ def build_calc_input(db: Session, deal: Deal, calc_date: date | None = None) -> 
         sc = p.service_calc or {}
         service = None
         if deal.service_flag and p.service_hours != 0 and sc.get("result"):
-            res = sc["result"]
-            service = ServiceSummary(cost_fx=Money(**res["total_fx_part"]), cost_rub=res["total_rub_part"], show_in_kp=sc.get("show_in_kp", False))
+            service = service_summary(sc)
         fp = _lines(p.factory_payments)
         dterm = {k: v for k, v in (p.delivery_term or {}).items() if k in DeliveryTerm.model_fields}
         # Исходные сроки могут прийти из старой формы/импорта: неверный необязательный план не ломает расчёт.
@@ -255,7 +321,7 @@ def build_calc_input(db: Session, deal: Deal, calc_date: date | None = None) -> 
             options_price=_num(p.options_price), currency=p.currency, production_days=p.production_days or 90, delivery_days=p.delivery_days,
             production_term=_production_term(p.production_term), delivery_term=DeliveryTerm(**dterm),
             factory_payments=fp or default_factory or PositionInput.model_fields["factory_payments"].default_factory(),
-            factory_payments_default=not fp, local_options=_local_options(p.local_option_rows or [], p.qty or 1),
+            factory_payments_default=not fp, local_options=_local_options(p.local_option_rows or [], p.qty or 1, contracts, norms, crew, trip_rate),
             actual_events=_dates(p.actual_events),
             domestic_logistics=Money(**dl), export_formalities=Money(**ef),
             hs_code=lg.get("hs_code") or "", duty_pct=_num(lg.get("duty_pct")), vat_pct=_num(lg.get("vat_pct"), 22.0),

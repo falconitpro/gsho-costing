@@ -117,6 +117,14 @@ def _payment_date(line: PaymentLine, events: dict[PaymentEvent, date], inp: Deal
 ADVANCE_EVENTS = {PaymentEvent.CONTRACT, PaymentEvent.CLIENT_PREPAYMENT, PaymentEvent.LC_OPENED}
 
 
+def _add_months(d: date, n: int) -> date:
+    """Та же дата через n месяцев; для 29–31 числа — последний день месяца."""
+    m = d.month - 1 + n
+    y, m = d.year + m // 12, m % 12 + 1
+    import calendar as _cal
+    return date(y, m, min(d.day, _cal.monthrange(y, m)[1]))
+
+
 def _vat_quarter_payments(q_start: date, cal: Optional[WorkCalendar] = None) -> list[date]:
     """НДС за квартал платится равными долями не позднее 28-го числа каждого из трёх месяцев следующего квартала (п. 1 ст. 174 НК РФ);
     28-е число в выходной или праздник — следующий рабочий день (п. 7 ст. 6.1 НК РФ)."""
@@ -333,32 +341,79 @@ def _variant_scenario(inp: DealCalcInput, variant: VariantInput, scen: ScenarioP
             sv = p.service
             k = fx.rate(sv.cost_fx.currency, ev[PaymentEvent.DELIVERY], s, f"{p.id}/service", None, fx_mult)
             items_fx["service"] = sv.cost_fx
-            items["service"] = sv.cost_fx.amount * k + sv.cost_rub
             fx_rub = sv.cost_fx.amount * k
-            # валютная часть (ЗИП, резерв) и рублёвая часть (работы, выезды, ПНР, обучение) — отдельными платежами:
-            # комиссии за конвертацию и перевод начисляются только на валютную часть
-            if fx_rub:
-                flows.append(Flow(on=ev[PaymentEvent.COMMISSIONING], amount_rub=-fx_rub, kind="service", ref=f"{p.id}/fx",
-                                  fx_amount=sv.cost_fx.amount, currency=sv.cost_fx.currency))
-            if sv.cost_rub:
-                flows.append(Flow(on=ev[PaymentEvent.COMMISSIONING], amount_rub=-sv.cost_rub, kind="service", ref=f"{p.id}/rub"))
+            items["service"] = fx_rub + sv.cost_rub
+            if sv.months:
+                # D-312 (этап 4): ЗИП к ТО ввозится вместе с машиной — оплата заводу к готовности, пошлина и ввозной НДС на дату ДТ;
+                # работы и выезды — по месяцам графика ТО от даты ПНР; ПНР и обучение — на дату ПНР.
+                if fx_rub:
+                    flows.append(Flow(on=ev[PaymentEvent.READINESS], amount_rub=-fx_rub, kind="service_zip", ref=f"{p.id}/zip",
+                                      fx_amount=sv.cost_fx.amount, currency=sv.cost_fx.currency))
+                    zip_duty = fx_rub * p.duty_pct / 100.0
+                    zip_vat = (fx_rub + zip_duty) * p.vat_pct / 100.0
+                    items["service"] += zip_duty + (zip_vat if inp.finance.import_vat_in_cost else 0.0)
+                    if zip_duty:
+                        flows.append(Flow(on=decl, amount_rub=-zip_duty, kind="customs", ref=f"{p.id}/zip/duty"))
+                    if zip_vat:
+                        flows.append(Flow(on=decl, amount_rub=-zip_vat, kind="customs", ref=f"{p.id}/zip/vat"))
+                comm = ev[PaymentEvent.COMMISSIONING]
+                if sv.commissioning_rub:
+                    flows.append(Flow(on=comm, amount_rub=-sv.commissioning_rub, kind="service_labour", ref=f"{p.id}/commissioning"))
+                tv = inp.finance.trip_vat_pct / 100.0
+                trip_vat = 0.0
+                for m in sv.months:
+                    start, end = _add_months(comm, m.month - 1), _add_months(comm, m.month)
+                    if m.labour_rub:   # работы оплачиваются после закрытия месяца
+                        flows.append(Flow(on=end, amount_rub=-m.labour_rub, kind="service_labour", ref=f"{p.id}/labour/{m.month}"))
+                    if m.travel_rub:   # проезд и проживание — до выезда; входящий НДС к вычету в квартале оплаты
+                        vat = m.travel_rub * tv / (1 + tv)
+                        trip_vat += vat
+                        flows.append(Flow(on=start, amount_rub=-(m.travel_rub - vat), kind="service_trip", ref=f"{p.id}/trip/{m.month}"))
+                        if vat:
+                            flows.append(Flow(on=start, amount_rub=-vat, kind="input_vat", ref=f"{p.id}/trip/{m.month}/in_vat"))
+                    if m.per_diem_rub:
+                        flows.append(Flow(on=start, amount_rub=-m.per_diem_rub, kind="service_trip", ref=f"{p.id}/per_diem/{m.month}"))
+                items["service"] -= trip_vat
+            else:
+                # прежний порядок (расчёт сервиса без помесячных данных): валютная часть (ЗИП, резерв) и рублёвая часть одной суммой на ПНР
+                if fx_rub:
+                    flows.append(Flow(on=ev[PaymentEvent.COMMISSIONING], amount_rub=-fx_rub, kind="service", ref=f"{p.id}/fx",
+                                      fx_amount=sv.cost_fx.amount, currency=sv.cost_fx.currency))
+                if sv.cost_rub:
+                    flows.append(Flow(on=ev[PaymentEvent.COMMISSIONING], amount_rub=-sv.cost_rub, kind="service", ref=f"{p.id}/rub"))
 
         # 13. Гарантийный резерв — % от п.1
         items["warranty_reserve"] = items["factory_price"] * p.warranty_reserve_pct / 100.0
 
-        # 15. Доукомплектование в РФ (задача 6): закупка + монтаж; отток на плановую дату заказа
+        # 15. Доукомплектование в РФ (задача 6): закупка + монтаж; отток на плановую дату заказа.
+        # D-312 (этап 4): суммы — без НДС; НДС по ставке опции — отдельным платежом и к вычету в квартале оплаты.
+        # Монтаж своей службой: выезд по нормативам региона; во время ПНР — тот же выезд, только дополнительные сутки.
         for o in p.local_options:
             needed_by = ev[PaymentEvent.DECLARATION] if o.install_stage == "before_handover" else ev[PaymentEvent.COMMISSIONING]
             order_on = needed_by - timedelta(days=o.supplier_lead_days + inp.finance.local_options_order_reserve_days)
             order_on = max(order_on, ev[PaymentEvent.CONTRACT])
             k = fx.rate(o.currency, order_on, s, f"{p.id}/опция РФ {o.name}", None, fx_mult)
             purchase = o.cost * o.qty * k
-            items["local_completion"] += purchase + o.install_cost_rub
+            ov = (o.vat_pct or 0.0) / 100.0
+            tv = inp.finance.trip_vat_pct / 100.0
+            trip_vat = o.trip_travel_rub * tv / (1 + tv)
+            items["local_completion"] += purchase + o.install_cost_rub + (o.trip_travel_rub - trip_vat) + o.trip_other_rub
             if purchase:
-                flows.append(Flow(on=order_on, amount_rub=-purchase, kind="other", ref=f"{p.id}/local/{o.id}",
+                flows.append(Flow(on=order_on, amount_rub=-purchase, kind="rf_addon", ref=f"{p.id}/local/{o.id}",
                                   fx_amount=o.cost * o.qty if o.currency != "RUB" else 0.0, currency=o.currency))
+                if ov:
+                    flows.append(Flow(on=order_on, amount_rub=-purchase * ov, kind="input_vat", ref=f"{p.id}/local/{o.id}/in_vat"))
             if o.install_cost_rub:
-                flows.append(Flow(on=needed_by, amount_rub=-o.install_cost_rub, kind="other", ref=f"{p.id}/install/{o.id}"))
+                own = o.installer == "service"
+                flows.append(Flow(on=needed_by, amount_rub=-o.install_cost_rub, kind="service_labour" if own else "rf_addon", ref=f"{p.id}/install/{o.id}"))
+                if ov and not own:   # подрядчик — с НДС по ставке опции; работы своей службы — без НДС
+                    flows.append(Flow(on=needed_by, amount_rub=-o.install_cost_rub * ov, kind="input_vat", ref=f"{p.id}/install/{o.id}/in_vat"))
+            if o.trip_travel_rub:
+                flows.append(Flow(on=needed_by, amount_rub=-(o.trip_travel_rub - trip_vat), kind="service_trip", ref=f"{p.id}/install_trip/{o.id}"))
+                if trip_vat:
+                    flows.append(Flow(on=needed_by, amount_rub=-trip_vat, kind="input_vat", ref=f"{p.id}/install_trip/{o.id}/in_vat"))
+            if o.trip_other_rub:
+                flows.append(Flow(on=needed_by, amount_rub=-o.trip_other_rub, kind="service_trip", ref=f"{p.id}/install_trip/{o.id}/other"))
 
         # срок поставки клиенту (задача 3): от точки отсчёта клиента до поставки, с резервом и округлением
         start_map = {"client_contract": PaymentEvent.CONTRACT, "client_prepayment": PaymentEvent.CLIENT_PREPAYMENT, "lc_opened": PaymentEvent.LC_OPENED}

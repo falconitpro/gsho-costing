@@ -518,7 +518,7 @@ async def s8_execution_branches(browser):
     pos = [api(MGR, "POST", f"/api/deals/{did}/positions", {"factory_id": factory["id"], "machine_type": "ПДМ", "currency": "CNY", "model": f"E2E-{x}{run}",
                                                              "qty": 1, "unit_price": 1000000}) for x in "AB"]
     var = api(MGR, "GET", f"/api/deals/{did}")["offer"]
-    opt = api(MGR, "POST", f"/api/deals/{did}/positions/{pos[0]['id']}/local-options", {"name": "Пожаротушение", "cost": 150000, "currency": "RUB",
+    opt = api(MGR, "POST", f"/api/deals/{did}/positions/{pos[0]['id']}/local-options", {"name": "Пожаротушение", "cost": 150000, "currency": "RUB", "vat_rate": 22,
               "supplier_lead_days": 20, "needs_install": True, "install_stage": "before_handover", "install_days": 3, "install_cost_rub": 30000,
                "param_name_ru": "Система пожаротушения", "param_value_ru": "автоматическая, установлена в РФ"})
     mt = api(MGR, "GET", "/api/tasks/my")
