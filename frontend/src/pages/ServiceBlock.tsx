@@ -5,7 +5,7 @@ import type { Deal, Me } from "../types";
 
 type Op = { name: string; hours: number; qualification: string; spare_part_rows: number[] };
 type Reg = { name: string; interval_hours: number; operations: Op[] };
-type Defaults = { target_hours: number; hours_per_month: number; regulations: Reg[]; spare_parts: { row: number; name: string; unit_price: number; interval_hours: number | null }[]; rates: Record<string, number>; region_norms: Record<string, number>;
+type Defaults = { target_hours: number; service_hours?: number | null; deal_hours?: number | null; hours_per_month: number; regulations: Reg[]; spare_parts: { row: number; name: string; unit_price: number; interval_hours: number | null }[]; rates: Record<string, number>; region_norms: Record<string, number>;
   warranty?: { pct: number; by_type_pct: number; overridden: boolean; factory_price: number; currency: string; amount: number } };
 type Result = { rows: { month: number; hours_cum: number; regulations: string[]; labour_hours: number; labour_rub: number; visits: number; visit_rub: number; spare_parts_fx: number; total_rub_part: number }[];
   executions: Record<string, number>; labour_rub: number; visits_rub: number; spare_parts_fx: { amount: number; currency: string }; reserve_fx: { amount: number }; total_rub_part: number; total_fx_part: { amount: number; currency: string } };
@@ -24,13 +24,18 @@ export default function ServiceBlock({ deal, me, reload }: { deal: Deal; me: Me;
   const [warrantyPct, setWarrantyPct] = useState("");   // пусто — по настройке типа машины
   const [res, setRes] = useState<Result | null>(null);
   const [err, setErr] = useState("");
+  const [hoursMode, setHoursMode] = useState("deal");   // deal | none | own
+  const [ownHours, setOwnHours] = useState("");
+  const [hoursReason, setHoursReason] = useState("");
+  const canHours = deal.service_flag && (me.roles.some((r) => ["service_head", "cd", "gd"].includes(r.code))) && ["draft", "logistics_calc", "service_calc", "rework"].includes(deal.status);
   const history = useUndoHistory({ regs, hpm, crew, commissioning, training, warrantyPct },
     (st) => { setRegs(st.regs); setHpm(st.hpm); setCrew(st.crew); setCommissioning(st.commissioning); setTraining(st.training); setWarrantyPct(st.warrantyPct); }, pid);
 
   useEffect(() => {
     if (!pid) return;
     api.get<Defaults>(`/api/deals/${deal.id}/service/positions/${pid}/defaults`).then((x) => {
-      history.accept(); setD(x); setHpm(String(x.hours_per_month)); setWarrantyPct(x.warranty?.overridden ? String(x.warranty.pct) : "");
+      history.accept(); setD(x);
+      setHoursMode(x.service_hours == null ? "deal" : x.service_hours === 0 ? "none" : "own"); setOwnHours(x.service_hours ? String(x.service_hours) : ""); setHoursReason(""); setHpm(String(x.hours_per_month)); setWarrantyPct(x.warranty?.overridden ? String(x.warranty.pct) : "");
       setRegs(x.regulations.length ? x.regulations.map((r) => ({ ...r, name: ru(r.name), operations: r.operations.map((o) => ({ ...o, name: ru(o.name) })) })) : [{ name: "ТО-1", interval_hours: 250, operations: [{ name: "Осмотр, смазка", hours: 2, qualification: "mechanic", spare_part_rows: [] }] },
         { name: "ТО-2", interval_hours: 500, operations: [{ name: "Замена масла и фильтров двигателя", hours: 4, qualification: "engineer_2", spare_part_rows: [] }] }]);
       const existing = (positions.find((p) => p.id === pid)?.service_calc as { result?: Result } | undefined)?.result;
@@ -45,16 +50,35 @@ export default function ServiceBlock({ deal, me, reload }: { deal: Deal; me: Me;
       setRes(r); setErr(""); reload();
     } catch (e) { setErr((e as Error).message); }
   }
+  async function saveHours() {
+    const hours = hoursMode === "deal" ? null : hoursMode === "none" ? 0 : Number(ownHours.replace(",", "."));
+    try {
+      await api.put(`/api/deals/${deal.id}/service/positions/${pid}/hours`, { hours, reason: hoursReason });
+      setErr(""); setRes(null); reload();
+      const x = await api.get<Defaults>(`/api/deals/${deal.id}/service/positions/${pid}/defaults`); setD(x); setHoursReason("");
+    } catch (e) { setErr((e as Error).message); }
+  }
   const updReg = (i: number, patch: Partial<Reg>) => setRegs(regs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const updOp = (i: number, k: number, patch: Partial<Op>) => updReg(i, { operations: regs[i].operations.map((o, j) => (j === k ? { ...o, ...patch } : o)) });
 
   return (
     <>
       {err && <div className="alert error">{err}</div>}
+      {canHours && pid && <div className="card">
+        <h3>Ресурс сервиса позиции</h3>
+        <p className="muted">В сделке: {d?.deal_hours ? `${d.deal_hours} м·ч` : "не задан"}. Для отдельной позиции можно задать свой ресурс или исключить её из сервиса. Прежний расчёт сервиса позиции сбрасывается.</p>
+        <div className="row">
+          <label className="f">Ресурс<select value={hoursMode} onChange={(e) => setHoursMode(e.target.value)}>
+            <option value="deal">Как в сделке</option><option value="own">Свой ресурс</option><option value="none">Сервис не требуется</option></select></label>
+          {hoursMode === "own" && <label className="f">м·ч<input type="number" min={100} value={ownHours} onChange={(e) => setOwnHours(e.target.value)} /></label>}
+          <label className="f">Основание<input value={hoursReason} maxLength={300} placeholder="Например, п. 3.2 ТЗ" onChange={(e) => setHoursReason(e.target.value)} /></label>
+          <button className="btn secondary" disabled={hoursReason.trim().length < 3 || (hoursMode === "own" && !ownHours)} onClick={saveHours}>Сохранить ресурс</button>
+        </div>
+      </div>}
       <div className="card">
         <div className="row">
-          <label className="f">Позиция<select value={pid} onChange={(e) => setPid(e.target.value)}>{positions.map((p) => <option key={p.id} value={p.id}>{designation(p)} × {p.qty}</option>)}</select></label>
-          <label className="f">Целевая наработка, м·ч<input value={d?.target_hours ?? ""} disabled /></label>
+          <label className="f">Позиция<select value={pid} onChange={(e) => setPid(e.target.value)}>{positions.map((p) => <option key={p.id} value={p.id}>{designation(p)} × {p.qty}{p.service_hours === 0 ? " · без сервиса" : p.service_hours ? ` · ${p.service_hours} м·ч` : ""}</option>)}</select></label>
+          <label className="f">Целевая наработка, м·ч<input value={d?.service_hours === 0 ? "не требуется" : d?.target_hours ?? ""} disabled /></label>
           <label className="f">Интенсивность, м·ч/мес<input type="number" value={hpm} disabled={!canEdit} onChange={(e) => setHpm(e.target.value)} /></label>
           <label className="f">Бригада, чел<input type="number" value={crew} disabled={!canEdit} onChange={(e) => setCrew(Number(e.target.value))} /></label>
           <label className="f">Шеф-монтаж и ПНР, RUB<input type="number" value={commissioning} disabled={!canEdit} onChange={(e) => setCommissioning(Number(e.target.value))} /></label>

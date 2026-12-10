@@ -240,7 +240,7 @@ def build_calc_input(db: Session, deal: Deal, calc_date: date | None = None) -> 
         dl["amount"], ef["amount"] = _num(dl.get("amount")) * mult, _num(ef.get("amount")) * mult
         sc = p.service_calc or {}
         service = None
-        if deal.service_flag and sc.get("result"):
+        if deal.service_flag and p.service_hours != 0 and sc.get("result"):
             res = sc["result"]
             service = ServiceSummary(cost_fx=Money(**res["total_fx_part"]), cost_rub=res["total_rub_part"], show_in_kp=sc.get("show_in_kp", False))
         fp = _lines(p.factory_payments)
