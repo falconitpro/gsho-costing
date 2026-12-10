@@ -19,7 +19,8 @@ export type Profile = { id: string; owner_kind: string; owner_id: string; kind: 
   org_phone: string; org_email: string; contacts_readonly?: boolean;
   extra: Record<string, string>; check_status: string; check_status_title: string; checked_at: string | null; checked_by_name: string; lawyer_comment: string; is_active: boolean;
   country_fields: { key: string; title: string }[]; banks: Bank[]; summary: string; history: Hist[] };
-type Resp = { owner_name: string; items: Profile[]; can_edit: boolean; can_check: boolean; can_verify_bank: boolean; can_delete?: boolean };
+type Resp = { owner_name: string; items: Profile[]; can_edit: boolean; can_check: boolean; can_verify_bank: boolean; can_delete?: boolean; lock_filled?: boolean; can_change_filled?: boolean };
+const filled = (v: unknown) => !(v == null || v === "" || v === false);
 type Dicts = { profile_kinds: Record<string, string>; check_status: Record<string, string>; country_fields: Record<string, { key: string; title: string }[]> };
 
 const FIELD_T: Record<string, string> = { kind: "тип", title: "название", is_default: "по умолчанию", country: "страна", names: "наименования", opf: "ОПФ", reg_number: "рег. номер", tax_number: "налоговый номер",
@@ -43,12 +44,12 @@ function History({ items }: { items: Hist[] }) {
 }
 
 /** Карточка одного банковского профиля: просмотр, правка, архив, подтверждение. */
-function BankCard({ b, canEdit, canVerify, onSaved, onMsg }: { b: Bank; canEdit: boolean; canVerify: boolean; onSaved: () => void; onMsg: (m: string) => void }) {
+function BankCard({ b, canEdit, canVerify, onSaved, onMsg, locked = false }: { b: Bank; canEdit: boolean; canVerify: boolean; onSaved: () => void; onMsg: (m: string) => void; locked?: boolean }) {
   const [edit, setEdit] = useState(false);
   const [f, setF] = useState<Partial<Bank>>(b);
   useEffect(() => setF(b), [b]);
   const save = () => api.put(`/api/legal/banks/${b.id}`, f).then(() => { setEdit(false); onSaved(); }).catch((e) => onMsg((e as Error).message));
-  const inp = (k: keyof Bank, t: string, w = 160) => <label className="f">{t}<input style={{ width: w }} value={String(f[k] ?? "")} onChange={(e) => setF({ ...f, [k]: e.target.value })} /></label>;
+  const inp = (k: keyof Bank, t: string, w = 160) => <label className="f">{t}<input style={{ width: w }} value={String(f[k] ?? "")} disabled={locked && filled(b[k])} onChange={(e) => setF({ ...f, [k]: e.target.value })} /></label>;
   const archived = b.status === "archived";
   return (
     <div style={{ border: "1px solid var(--line)", borderLeft: `4px solid ${archived ? "var(--line)" : b.verified ? "var(--ok)" : "var(--warn)"}`, borderRadius: 8, padding: "8px 12px", marginBottom: 6, opacity: archived ? .7 : 1, background: "#fff" }}>
@@ -58,16 +59,16 @@ function BankCard({ b, canEdit, canVerify, onSaved, onMsg }: { b: Bank; canEdit:
           <div className="muted" style={{ fontSize: 12 }}>{[b.bank_name, b.account && `счёт ${b.account}`, b.bik && `БИК ${b.bik}`, b.swift && `SWIFT ${b.swift}`, b.corr_account && `к/с ${b.corr_account}`, b.purpose].filter(Boolean).join(" · ")}</div></div>
         <div className="row" style={{ gap: 6 }}>
           {!archived && canVerify && !b.verified && <button className="btn ghost" style={{ padding: "3px 10px", fontSize: 12 }} onClick={() => api.post(`/api/legal/banks/${b.id}/verify`).then(onSaved).catch((e) => onMsg((e as Error).message))}>Подтвердить</button>}
-          {canEdit && !archived && <button className="btn ghost" style={{ padding: "3px 10px", fontSize: 12 }} onClick={() => setEdit(!edit)}>{edit ? "свернуть" : "изменить"}</button>}
-          {canEdit && !archived && <button className="btn ghost" style={{ padding: "3px 10px", fontSize: 12, color: "var(--muted)", borderColor: "var(--line)" }} onClick={async () => { if ((await askConfirm("Перевести реквизиты в архив? В новые документы они подставляться не будут."))) api.post(`/api/legal/banks/${b.id}/archive`).then(onSaved).catch((e) => onMsg((e as Error).message)); }}>в архив</button>}
+          {canEdit && !archived && <button className="btn ghost" style={{ padding: "3px 10px", fontSize: 12 }} onClick={() => setEdit(!edit)}>{edit ? "свернуть" : locked ? "дополнить" : "изменить"}</button>}
+          {canEdit && !archived && !locked && <button className="btn ghost" style={{ padding: "3px 10px", fontSize: 12, color: "var(--muted)", borderColor: "var(--line)" }} onClick={async () => { if ((await askConfirm("Перевести реквизиты в архив? В новые документы они подставляться не будут."))) api.post(`/api/legal/banks/${b.id}/archive`).then(onSaved).catch((e) => onMsg((e as Error).message)); }}>в архив</button>}
         </div>
       </div>
       {edit && (
         <div style={{ marginTop: 8 }}>
           <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>{inp("title", "Название", 150)}{inp("currency", "Валюта", 60)}{inp("country", "Страна", 70)}{inp("beneficiary", "Получатель платежа", 220)}{inp("bank_name", "Банк", 220)}{inp("bank_address", "Адрес банка", 260)}
             {inp("account", "Счёт", 200)}{inp("bik", "БИК", 100)}{inp("swift", "SWIFT", 110)}{inp("corr_account", "Корр. счёт", 200)}{inp("corr_bank", "Банк-корреспондент", 200)}{inp("purpose", "Назначение", 220)}
-            <label className="f">Действует с<input type="date" value={String(f.valid_from || "").slice(0, 10)} onChange={(e) => setF({ ...f, valid_from: e.target.value || null })} /></label>
-            <label className="f">по<input type="date" value={String(f.valid_to || "").slice(0, 10)} onChange={(e) => setF({ ...f, valid_to: e.target.value || null })} /></label></div>
+            <label className="f">Действует с<input type="date" value={String(f.valid_from || "").slice(0, 10)} disabled={locked && filled(b.valid_from)} onChange={(e) => setF({ ...f, valid_from: e.target.value || null })} /></label>
+            <label className="f">по<input type="date" value={String(f.valid_to || "").slice(0, 10)} disabled={locked && filled(b.valid_to)} onChange={(e) => setF({ ...f, valid_to: e.target.value || null })} /></label></div>
           <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>Изменение счёта, банка, БИК/SWIFT снимает отметку «подтверждены» — ФД или юрист подтвердит заново.</div>
           <div className="row" style={{ marginTop: 6, gap: 6 }}><button className="btn" onClick={save}>Сохранить</button><button className="btn ghost" onClick={() => { setEdit(false); setF(b); }}>Отмена</button></div>
         </div>)}
@@ -76,8 +77,13 @@ function BankCard({ b, canEdit, canVerify, onSaved, onMsg }: { b: Bank; canEdit:
 }
 
 /** Один юридический профиль: форма по группам полей, банковские профили, проверка юристом, история. */
-function ProfileCard({ p, dicts, canEdit, canCheck, canVerify, canDelete, onSaved, onMsg, open, onToggle }: { p: Profile; dicts: Dicts; canEdit: boolean; canCheck: boolean; canVerify: boolean; canDelete: boolean; onSaved: () => void; onMsg: (m: string) => void; open: boolean; onToggle: () => void }) {
+function ProfileCard({ p, dicts, canEdit, canCheck, canVerify, canDelete, onSaved, onMsg, open, onToggle, lockFilled = false, canChangeFilled = true }: { p: Profile; dicts: Dicts; canEdit: boolean; canCheck: boolean; canVerify: boolean; canDelete: boolean; onSaved: () => void; onMsg: (m: string) => void; open: boolean; onToggle: () => void; lockFilled?: boolean; canChangeFilled?: boolean }) {
   const [f, setF] = useState<Profile>(p);
+  const [unlocked, setUnlocked] = useState(false);
+  // компании группы: заполненное защищено; «Изменить» — ЗГД, ФД, юрист, КД; пустые поля, новые строки и сканы — все, кто ведёт карточку
+  const locked = lockFilled && !unlocked;
+  const ro = (orig: unknown) => !canEdit || (locked && filled(orig));
+  const od = (id?: string) => (p.documents || []).find((x) => x.id === id);
   const [dirty, setDirty] = useState(false);
   useUnsaved(dirty, "юридический профиль");
   const [newBank, setNewBank] = useState<Partial<Bank> | null>(null);
@@ -91,9 +97,9 @@ function ProfileCard({ p, dicts, canEdit, canCheck, canVerify, canDelete, onSave
   const save = () => {
     const { id, owner_kind, owner_id, kind_title, check_status, check_status_title, checked_at, checked_by_name, country_fields, banks, summary, history, ...body } = f;
     void id; void owner_kind; void owner_id; void kind_title; void check_status; void check_status_title; void checked_at; void checked_by_name; void country_fields; void banks; void summary; void history;
-    api.put(`/api/legal/profiles/${p.id}`, body).then(() => { setDirty(false); onSaved(); onMsg("Профиль сохранён"); }).catch((e) => onMsg((e as Error).message));
+    api.put(`/api/legal/profiles/${p.id}`, body).then(() => { setDirty(false); setUnlocked(false); onSaved(); onMsg("Профиль сохранён"); }).catch((e) => onMsg((e as Error).message));
   };
-  const inp = (k: keyof Profile, t: string, ph = "") => <label className="f">{t}<input value={String(f[k] ?? "")} placeholder={ph} disabled={!canEdit} onChange={(e) => set({ [k]: e.target.value } as Partial<Profile>)} /></label>;
+  const inp = (k: keyof Profile, t: string, ph = "") => <label className="f">{t}<input value={String(f[k] ?? "")} placeholder={ph} disabled={ro(p[k])} onChange={(e) => set({ [k]: e.target.value } as Partial<Profile>)} /></label>;
   const isRu = f.kind === "ru_customer" || f.kind === "own" || f.country === "RU";
   const isCn = f.kind === "cn_factory";
   const checkColor = p.check_status === "checked" ? "ok" : p.check_status === "issues" ? "bad" : "warn";
@@ -108,20 +114,26 @@ function ProfileCard({ p, dicts, canEdit, canCheck, canVerify, canDelete, onSave
       </div>
       {open && (
         <div style={{ marginTop: 8 }}>
+          {lockFilled && canEdit && <div className={`lp-lock${locked ? "" : " open"}`}>
+            {locked ? <span>Заполненные поля защищены от правки. Пустые поля можно заполнить, добавить документ, скан или счёт.</span>
+              : <span>Режим изменения: заполненные поля открыты. Изменения попадут в историю, проверка юриста снимется.</span>}
+            {canChangeFilled ? <button type="button" className="btn ghost" onClick={() => { if (!locked) { setF(p); setDirty(false); } setUnlocked(!unlocked); }}>{locked ? "Изменить" : "Завершить изменение"}</button>
+              : <span className="muted">Изменить заполненное могут ЗГД, ФД, юрист или КД.</span>}
+          </div>}
           <div className="grid cols-3">
             {inp("title", "Название профиля", "Головной офис / Филиал …")}
-            <label className="f">Тип контрагента<select value={f.kind} disabled={!canEdit} onChange={(e) => set({ kind: e.target.value })}>{Object.entries(dicts.profile_kinds).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
-            <label className="f">Страна / по умолчанию<div className="row"><input style={{ width: 70 }} value={f.country} disabled={!canEdit} onChange={(e) => set({ country: e.target.value.toUpperCase() })} />
-              <label className="row" style={{ fontSize: 12 }}><input type="checkbox" checked={f.is_default} disabled={!canEdit} onChange={(e) => set({ is_default: e.target.checked })} /> подставлять в договоры</label></div></label>
+            <label className="f">Тип контрагента<select value={f.kind} disabled={ro(p.kind)} onChange={(e) => set({ kind: e.target.value })}>{Object.entries(dicts.profile_kinds).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
+            <label className="f">Страна / по умолчанию<div className="row"><input style={{ width: 70 }} value={f.country} disabled={ro(p.country)} onChange={(e) => set({ country: e.target.value.toUpperCase() })} />
+              <label className="row" style={{ fontSize: 12 }}><input type="checkbox" checked={f.is_default} disabled={ro(p.is_default)} onChange={(e) => set({ is_default: e.target.checked })} /> подставлять в договоры</label></div></label>
           </div>
           <div className="muted" style={{ fontSize: 11, letterSpacing: ".4px", textTransform: "uppercase", margin: "8px 0 2px" }}>Наименования</div>
           <div className="grid cols-3">
-            <label className="f">Полное (RU)<input value={f.names.ru.full} disabled={!canEdit} onChange={(e) => setName("ru", "full", e.target.value)} /></label>
-            <label className="f">Краткое (RU)<input value={f.names.ru.short} disabled={!canEdit} onChange={(e) => setName("ru", "short", e.target.value)} /></label>
+            <label className="f">Полное (RU)<input value={f.names.ru.full} disabled={ro(p.names?.ru?.full)} onChange={(e) => setName("ru", "full", e.target.value)} /></label>
+            <label className="f">Краткое (RU)<input value={f.names.ru.short} disabled={ro(p.names?.ru?.short)} onChange={(e) => setName("ru", "short", e.target.value)} /></label>
             {inp("opf", "Организационно-правовая форма", "ООО / АО / Co., Ltd.")}
-            <label className="f">Полное (EN)<input value={f.names.en.full} disabled={!canEdit} onChange={(e) => setName("en", "full", e.target.value)} /></label>
-            <label className="f">Краткое (EN)<input value={f.names.en.short} disabled={!canEdit} onChange={(e) => setName("en", "short", e.target.value)} /></label>
-            <label className="f">Наименование (中文)<input value={f.names.zh.full} disabled={!canEdit} onChange={(e) => setName("zh", "full", e.target.value)} /></label>
+            <label className="f">Полное (EN)<input value={f.names.en.full} disabled={ro(p.names?.en?.full)} onChange={(e) => setName("en", "full", e.target.value)} /></label>
+            <label className="f">Краткое (EN)<input value={f.names.en.short} disabled={ro(p.names?.en?.short)} onChange={(e) => setName("en", "short", e.target.value)} /></label>
+            <label className="f">Наименование (中文)<input value={f.names.zh.full} disabled={ro(p.names?.zh?.full)} onChange={(e) => setName("zh", "full", e.target.value)} /></label>
           </div>
           <div className="muted" style={{ fontSize: 11, letterSpacing: ".4px", textTransform: "uppercase", margin: "8px 0 2px" }}>Регистрация</div>
           <div className="grid cols-3">
@@ -129,7 +141,7 @@ function ProfileCard({ p, dicts, canEdit, canCheck, canVerify, canDelete, onSave
             {isRu ? inp("kpp", "КПП") : inp("reg_number", isCn ? "Регистрационный номер (если отличается)" : "Регистрационный номер")}
             {isRu && inp("reg_number", "ОГРН / ОГРНИП")}
             {inp("legal_address", "Юридический адрес")}{inp("actual_address", isCn ? "Адрес (中文)" : "Фактический адрес")}{inp("postal_address", "Почтовый адрес")}
-            {(dicts.country_fields[f.kind] || []).map((cf) => <label key={cf.key} className="f">{cf.title}<input value={f.extra[cf.key] || ""} disabled={!canEdit} onChange={(e) => set({ extra: { ...f.extra, [cf.key]: e.target.value } })} /></label>)}
+            {(dicts.country_fields[f.kind] || []).map((cf) => <label key={cf.key} className="f">{cf.title}<input value={f.extra[cf.key] || ""} disabled={ro((p.extra || {})[cf.key])} onChange={(e) => set({ extra: { ...f.extra, [cf.key]: e.target.value } })} /></label>)}
           </div>
           <div className="muted" style={{ fontSize: 11, letterSpacing: ".4px", textTransform: "uppercase", margin: "8px 0 2px" }}>Руководитель и подписант</div>
           <div className="grid cols-3">
@@ -141,24 +153,24 @@ function ProfileCard({ p, dicts, canEdit, canCheck, canVerify, canDelete, onSave
           <div className="muted" style={{ fontSize: 11, letterSpacing: ".4px", textTransform: "uppercase", margin: "8px 0 2px" }}>Доверенности и регистрационные документы</div>
           <table className="lp-scroll" style={{ fontSize: 12 }}><thead><tr><th>Доверенность: кому</th><th>№</th><th>Выдана</th><th>Действует до</th><th>Полномочия</th><th>Статус и контакт</th>{canEdit && <th />}</tr></thead>
             <tbody>{(f.powers_of_attorney || []).map((d, i) => <tr key={i}>
-              {(["person", "number", "issued_on", "valid_until", "scope"] as const).map((k) => <td key={k}><input type={k.includes("_on") || k.includes("until") ? "date" : "text"} value={d[k] || ""} disabled={!canEdit} style={{ width: k === "scope" ? 220 : k === "person" ? 180 : 120 }}
+              {(["person", "number", "issued_on", "valid_until", "scope"] as const).map((k) => <td key={k}><input type={k.includes("_on") || k.includes("until") ? "date" : "text"} value={d[k] || ""} disabled={ro((p.powers_of_attorney || [])[i]?.[k])} style={{ width: k === "scope" ? 220 : k === "person" ? 180 : 120 }}
                 onChange={(e) => set({ powers_of_attorney: f.powers_of_attorney.map((x, j) => (j === i ? { ...x, [k]: e.target.value } : x)) })} /></td>)}
               <td className="lp-poa">{d.status === "expired" ? <span className="badge bad" title="полномочия по этой доверенности не действуют">истекла</span>
                 : d.status === "active" ? <span className="badge ok">действует</span> : <span className="badge warn">срок не указан</span>}
                 {f.contacts_readonly && <ContactPick clientId={p.owner_id} value={d.contact_id || ""} disabled={!canEdit}
                   onChange={(cid, name) => set({ powers_of_attorney: f.powers_of_attorney.map((x, j) => (j === i ? { ...x, contact_id: cid || null, person: x.person || name } : x)) })} />}</td>
-              {canEdit && <td><button className="btn ghost" style={{ padding: "0 6px" }} onClick={() => set({ powers_of_attorney: f.powers_of_attorney.filter((_, j) => j !== i) })}>×</button></td>}</tr>)}
+              {canEdit && <td>{(!locked || !(p.powers_of_attorney || [])[i]) && <button className="btn ghost" style={{ padding: "0 6px" }} onClick={() => set({ powers_of_attorney: f.powers_of_attorney.filter((_, j) => j !== i) })}>×</button>}</td>}</tr>)}
               {canEdit && <tr><td colSpan={7}><button className="btn ghost" style={{ padding: "2px 8px", fontSize: 12 }} onClick={() => set({ powers_of_attorney: [...(f.powers_of_attorney || []), { person: "", number: "", issued_on: "", valid_until: "", scope: "" }] })}>+ доверенность</button></td></tr>}</tbody></table>
           <table className="lp-scroll" style={{ fontSize: 12, marginTop: 4 }}><thead><tr><th>Документ</th><th>№</th><th>Дата</th><th>Действует до</th><th>Скан</th>{canEdit && <th />}</tr></thead>
             <tbody>{(f.documents || []).map((d, i) => <tr key={d.id || i}>
-              {(["title", "number", "issued_on", "valid_until"] as const).map((k) => <td key={k}><input type={k.includes("_on") || k.includes("until") ? "date" : "text"} value={d[k] || ""} disabled={!canEdit} style={{ width: k === "title" ? 240 : 120 }}
+              {(["title", "number", "issued_on", "valid_until"] as const).map((k) => <td key={k}><input type={k.includes("_on") || k.includes("until") ? "date" : "text"} value={d[k] || ""} disabled={ro(od(d.id)?.[k])} style={{ width: k === "title" ? 240 : 120 }}
                 onChange={(e) => set({ documents: f.documents.map((x, j) => (j === i ? { ...x, [k]: e.target.value } : x)) })} /></td>)}
               <td style={{ whiteSpace: "nowrap" }}>{d.file ? <><a href={`/api/legal/profiles/${p.id}/documents/${d.file.id}`} target="_blank" rel="noreferrer">{d.file.name}</a><span className="muted"> · {Math.max(1, Math.round(d.file.size / 1024))} КБ</span>
-                  {canEdit && <button className="btn ghost" style={{ padding: "0 6px", marginLeft: 4 }} title="убрать файл" onClick={() => api.del(`/api/legal/profiles/${p.id}/documents/${d.file!.id}`).then(onSaved).catch((e) => onMsg((e as Error).message))}>×</button>}</>
+                  {canEdit && !locked && <button className="btn ghost" style={{ padding: "0 6px", marginLeft: 4 }} title="убрать файл" onClick={() => api.del(`/api/legal/profiles/${p.id}/documents/${d.file!.id}`).then(onSaved).catch((e) => onMsg((e as Error).message))}>×</button>}</>
                 : canEdit && d.id ? <label className="btn ghost" style={{ padding: "1px 8px", fontSize: 11, cursor: "pointer" }}>приложить<input type="file" accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff,.docx,.zip" style={{ display: "none" }}
                   onChange={(e) => { const fl = e.target.files?.[0]; if (fl) api.upload(`/api/legal/profiles/${p.id}/documents`, fl, { doc_id: d.id!, title: d.title }).then(onSaved).catch((er) => onMsg((er as Error).message)); e.target.value = ""; }} /></label>
                 : canEdit ? <span className="muted" title="сначала сохраните профиль">после сохранения</span> : <span className="muted">—</span>}</td>
-              {canEdit && <td><button className="btn ghost" style={{ padding: "0 6px" }} onClick={() => set({ documents: f.documents.filter((_, j) => j !== i) })}>×</button></td>}</tr>)}
+              {canEdit && <td>{(!locked || !od(d.id)) && <button className="btn ghost" style={{ padding: "0 6px" }} onClick={() => set({ documents: f.documents.filter((_, j) => j !== i) })}>×</button>}</td>}</tr>)}
               {canEdit && <tr><td colSpan={6}><div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
                 <button className="btn ghost" style={{ padding: "2px 8px", fontSize: 12 }} onClick={() => set({ documents: [...(f.documents || []), { id: crypto.randomUUID().replace(/-/g, ""), title: "", number: "", issued_on: "", valid_until: "" }] })}>+ документ (устав, свидетельство, лицензия…)</button>
                 <label className="btn ghost" style={{ padding: "2px 8px", fontSize: 12, cursor: "pointer" }} title="загрузить скан — строка документа создастся по имени файла">+ скан файлом<input type="file" accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff,.docx,.zip" style={{ display: "none" }}
@@ -166,21 +178,21 @@ function ProfileCard({ p, dicts, canEdit, canCheck, canVerify, canDelete, onSave
           {f.contacts_readonly ? <ClientLegalContacts clientId={p.owner_id} legacy={f.contacts || []} /> : <>
           <div className="muted" style={{ fontSize: 11, letterSpacing: ".4px", textTransform: "uppercase", margin: "8px 0 2px" }}>Контактные лица</div>
           <table className="lp-scroll" style={{ fontSize: 12 }}><tbody>{(f.contacts || []).map((c, i) => <tr key={i}>
-            {(["name", "position", "phone", "email"] as const).map((k) => <td key={k}><input placeholder={{ name: "имя", position: "должность", phone: "телефон", email: "e-mail" }[k]} value={c[k] || ""} disabled={!canEdit} style={{ width: 170 }}
+            {(["name", "position", "phone", "email"] as const).map((k) => <td key={k}><input placeholder={{ name: "имя", position: "должность", phone: "телефон", email: "e-mail" }[k]} value={c[k] || ""} disabled={ro((p.contacts || [])[i]?.[k])} style={{ width: 170 }}
               onChange={(e) => set({ contacts: f.contacts.map((x, j) => (j === i ? { ...x, [k]: e.target.value } : x)) })} /></td>)}
-            {canEdit && <td><button className="btn ghost" style={{ padding: "0 6px" }} onClick={() => set({ contacts: f.contacts.filter((_, j) => j !== i) })}>×</button></td>}</tr>)}
+            {canEdit && <td>{(!locked || !(p.contacts || [])[i]) && <button className="btn ghost" style={{ padding: "0 6px" }} onClick={() => set({ contacts: f.contacts.filter((_, j) => j !== i) })}>×</button>}</td>}</tr>)}
             {canEdit && <tr><td colSpan={5}><button className="btn ghost" style={{ padding: "2px 8px", fontSize: 12 }} onClick={() => set({ contacts: [...(f.contacts || []), { name: "", position: "", phone: "", email: "" }] })}>+ контакт</button></td></tr>}</tbody></table>
           </>}
           <label className="f" style={{ marginTop: 6 }}>Комментарий юриста<textarea rows={2} value={f.lawyer_comment} disabled={!canEdit && !canCheck} onChange={(e) => set({ lawyer_comment: e.target.value })} /></label>
           <div className="row" style={{ marginTop: 8, gap: 6, flexWrap: "wrap" }}>
             {canEdit && <button className="btn" disabled={!dirty} onClick={save}>Сохранить профиль</button>}
-            {canEdit && isRu && <button className="btn secondary" title="заполнить наименования, ОГРН, КПП, адрес и руководителя из ЕГРЮЛ/ЕГРИП по ИНН" disabled={!/^\d{10}$|^\d{12}$/.test(f.tax_number)} onClick={() => fillByInn()}>Заполнить по ИНН</button>}
+            {canEdit && isRu && !locked && <button className="btn secondary" title="заполнить наименования, ОГРН, КПП, адрес и руководителя из ЕГРЮЛ/ЕГРИП по ИНН" disabled={!/^\d{10}$|^\d{12}$/.test(f.tax_number)} onClick={() => fillByInn()}>Заполнить по ИНН</button>}
             <a className="btn ghost" href={`/api/legal/profiles/${p.id}/card`} title="карточка компании с реквизитами и счетами — DOCX для отправки контрагенту">Карточка DOCX</a>
             <a className="btn ghost" href={`/api/legal/profiles/${p.id}/card?fmt=pdf`} target="_blank" rel="noreferrer">Карточка PDF</a>
             {canCheck && <>
               <button className="btn secondary" onClick={() => api.post(`/api/legal/profiles/${p.id}/check`, { status: "checked", comment: f.lawyer_comment }).then(onSaved).catch((e) => onMsg((e as Error).message))}>Проверен юристом</button>
               <button className="btn ghost" style={{ color: "var(--bad)" }} onClick={() => api.post(`/api/legal/profiles/${p.id}/check`, { status: "issues", comment: f.lawyer_comment }).then(onSaved).catch((e) => onMsg((e as Error).message))}>Есть замечания</button></>}
-            {canEdit && p.is_active && <button className="btn ghost" style={{ marginLeft: "auto", color: "var(--muted)", borderColor: "var(--line)" }} onClick={async () => { if ((await askConfirm("Перевести профиль в архив? В новые договоры он подставляться не будет."))) api.put(`/api/legal/profiles/${p.id}`, { is_active: false, is_default: false }).then(onSaved).catch((e) => onMsg((e as Error).message)); }}>в архив</button>}
+            {canEdit && p.is_active && !locked && <button className="btn ghost" style={{ marginLeft: "auto", color: "var(--muted)", borderColor: "var(--line)" }} onClick={async () => { if ((await askConfirm("Перевести профиль в архив? В новые договоры он подставляться не будет."))) api.put(`/api/legal/profiles/${p.id}`, { is_active: false, is_default: false }).then(onSaved).catch((e) => onMsg((e as Error).message)); }}>в архив</button>}
             {canDelete && <button className="btn ghost" style={{ color: "var(--bad)", marginLeft: p.is_active && canEdit ? 0 : "auto" }} title="только ЗГД; профиль, использованный в пакетах или реквизитах контракта, удалить нельзя"
               onClick={async () => { if ((await askConfirm(`Удалить профиль «${p.title || "без названия"}» вместе со счетами и сканами? Действие необратимо.`))) api.del<{ message: string }>(`/api/legal/profiles/${p.id}`).then((r) => { onSaved(); onMsg(r.message); }).catch((e) => onMsg((e as Error).message)); }}>Удалить</button>}
           </div>
@@ -201,7 +213,7 @@ function ProfileCard({ p, dicts, canEdit, canCheck, canVerify, canDelete, onSave
                 <button className="btn" disabled={!newBank.bank_name && !newBank.account} onClick={() => api.post(`/api/legal/profiles/${p.id}/banks`, newBank).then(() => { setNewBank(null); onSaved(); }).catch((e) => onMsg((e as Error).message))}>Добавить счёт</button>
                 <button className="btn ghost" onClick={() => setNewBank(null)}>Отмена</button></div>
             </div>)}
-          {p.banks.map((b) => <BankCard key={b.id} b={b} canEdit={canEdit} canVerify={canVerify} onSaved={onSaved} onMsg={onMsg} />)}
+          {p.banks.map((b) => <BankCard key={b.id} b={b} canEdit={canEdit} canVerify={canVerify} onSaved={onSaved} onMsg={onMsg} locked={locked} />)}
           <History items={p.history} />
         </div>)}
     </div>);
@@ -229,7 +241,7 @@ export default function LegalProfileBlock({ ownerKind, ownerId, title = "Юри�
       </div>
       <p className="muted" style={{ margin: "4px 0 8px", fontSize: 12 }}>Юрлицо, регистрация, адреса, подписант и доверенности, банковские реквизиты со статусом и подтверждением. Профиль «по умолчанию» подставляется в договоры; первый профиль создан из карточки автоматически.</p>
       {msg && <div className="muted" style={{ fontSize: 12 }}>{msg}</div>}
-      {data.items.map((p) => <ProfileCard key={p.id} p={p} dicts={dicts} canEdit={data.can_edit} canCheck={data.can_check} canVerify={data.can_verify_bank} canDelete={!!data.can_delete} onSaved={load} onMsg={setMsg} open={open === p.id} onToggle={() => setOpen(open === p.id ? null : p.id)} />)}
+      {data.items.map((p) => <ProfileCard key={p.id} p={p} dicts={dicts} canEdit={data.can_edit} canCheck={data.can_check} canVerify={data.can_verify_bank} canDelete={!!data.can_delete} onSaved={load} onMsg={setMsg} lockFilled={!!data.lock_filled} canChangeFilled={data.can_change_filled !== false} open={open === p.id} onToggle={() => setOpen(open === p.id ? null : p.id)} />)}
     </div>);
 }
 

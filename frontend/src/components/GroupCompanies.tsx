@@ -12,7 +12,7 @@ export type Own = { id: string; code: string; name: string; country: string; cur
   warehouse?: string; is_employer?: boolean; doc_prefix?: string; notes?: string; channels?: Record<string, string>;
   stats?: { docs: number; no_scan: number; expired: number; expiring: number; contracts: number; deals: number };
   profiles: { id: string; summary: string; check_status_title: string; banks: { status: string; verified: boolean; currency: string }[] }[] };
-export type OwnList = { items: Own[]; can_edit: boolean; can_manage?: boolean; can_set_default?: boolean };
+export type OwnList = { items: Own[]; can_edit: boolean; can_manage?: boolean; can_set_default?: boolean; can_change_filled?: boolean; can_poa?: boolean; can_contracts?: boolean };
 type Sec = "req" | "poa" | "contracts" | "settings";
 const SECS: [Sec, string][] = [["req", "Реквизиты, счета и документы"], ["poa", "Доверенности"], ["contracts", "Договоры"], ["settings", "Настройки"]];
 type Meta = { warehouse_kinds: Record<string, string>; currencies: string[] };
@@ -58,12 +58,12 @@ export default function GroupCompanies({ own, reload }: { own: OwnList; reload: 
               }}>Сделать продавцом по умолчанию</button>}
           </div>
           <div className="tabs gc-tabs" role="tablist">
-            {SECS.filter(([k]) => k !== "settings" || own.can_manage).map(([k, t]) => <button key={k} role="tab" aria-selected={sec === k} className={sec === k ? "active" : ""} onClick={() => go(cur.code, k)}>{t}</button>)}
+            {SECS.filter(([k]) => (k !== "settings" || own.can_manage) && (k !== "poa" || own.can_poa !== false) && (k !== "contracts" || own.can_contracts !== false)).map(([k, t]) => <button key={k} role="tab" aria-selected={sec === k} className={sec === k ? "active" : ""} onClick={() => go(cur.code, k)}>{t}</button>)}
           </div>
           {sec === "req" && <LegalProfileBlock key={cur.id} ownerKind="own" ownerId={cur.id} title={`Юридический профиль — ${cur.name}`} />}
-          {sec === "poa" && <PoaBlock key={cur.id} entityId={cur.id} compact />}
-          {sec === "contracts" && <ContractsBlock key={cur.id} entityId={cur.id} compact />}
-          {sec === "settings" && own.can_manage && <EntityForm key={cur.id} title="Настройки компании" id={cur.id} default_seller={!!cur.is_default_seller}
+          {sec === "poa" && own.can_poa !== false && <PoaBlock key={cur.id} entityId={cur.id} compact />}
+          {sec === "contracts" && own.can_contracts !== false && <ContractsBlock key={cur.id} entityId={cur.id} compact />}
+          {sec === "settings" && own.can_manage && <EntityForm key={cur.id} title="Настройки компании" id={cur.id} default_seller={!!cur.is_default_seller} canChange={own.can_change_filled !== false}
             init={{ code: cur.code, name: cur.name, country: cur.country, currency: cur.currency, warehouse: cur.warehouse || "none", sells_to_clients: cur.sells_to_clients, is_active: cur.is_active, notes: cur.notes || "" }}
             channels={cur.channels} onDone={(code) => { reload(); if (code && code !== cur.code) go(code, "settings"); }} />}
         </>}
@@ -72,8 +72,11 @@ export default function GroupCompanies({ own, reload }: { own: OwnList; reload: 
   );
 }
 
-function EntityForm({ title, id, init, channels, default_seller, onDone }: { title: string; id?: string; init: typeof EMPTY; channels?: Record<string, string>; default_seller?: boolean; onDone: (code?: string) => void }) {
+function EntityForm({ title, id, init, channels, default_seller, canChange = true, onDone }: { title: string; id?: string; init: typeof EMPTY; channels?: Record<string, string>; default_seller?: boolean; canChange?: boolean; onDone: (code?: string) => void }) {
   const [v, setV] = useState(init);
+  // существующая компания: заполненные поля открываются кнопкой «Изменить» (ЗГД, ФД, юрист, КД)
+  const [open, setOpen] = useState(!id);
+  const lk = (orig: unknown) => !open && !(orig == null || orig === "");
   const [ch, setCh] = useState<Record<string, string>>(channels || {});
   const [meta, setMeta] = useState<Meta | null>(null);
   const [err, setErr] = useState("");
@@ -90,24 +93,27 @@ function EntityForm({ title, id, init, channels, default_seller, onDone }: { tit
   return <div className="card gc-form">
     <b>{title}</b>
     <div className="grid cols-3">
-      <label className="f">Название<input value={v.name} onChange={(e) => setV({ ...v, name: e.target.value })} placeholder="ООО «…»" /></label>
-      <label className="f">Код (латиница)<input value={v.code} maxLength={16} onChange={(e) => setV({ ...v, code: e.target.value })} placeholder="ru2" /></label>
-      <label className="f">Страна<input value={v.country} onChange={(e) => setV({ ...v, country: e.target.value })} placeholder="RU" /></label>
-      <label className="f">Валюта учёта<select value={v.currency} onChange={(e) => setV({ ...v, currency: e.target.value })}>{(meta?.currencies || [v.currency]).map((c) => <option key={c}>{c}</option>)}</select></label>
-      <label className="f">Склад<select value={v.warehouse} onChange={(e) => setV({ ...v, warehouse: e.target.value })}>
+      <label className="f">Название<input value={v.name} disabled={lk(init.name)} onChange={(e) => setV({ ...v, name: e.target.value })} placeholder="ООО «…»" /></label>
+      <label className="f">Код (латиница)<input value={v.code} disabled={lk(init.code)} maxLength={16} onChange={(e) => setV({ ...v, code: e.target.value })} placeholder="ru2" /></label>
+      <label className="f">Страна<input value={v.country} disabled={lk(init.country)} onChange={(e) => setV({ ...v, country: e.target.value })} placeholder="RU" /></label>
+      <label className="f">Валюта учёта<select value={v.currency} disabled={!open} onChange={(e) => setV({ ...v, currency: e.target.value })}>{(meta?.currencies || [v.currency]).map((c) => <option key={c}>{c}</option>)}</select></label>
+      <label className="f">Склад<select value={v.warehouse} disabled={!open} onChange={(e) => setV({ ...v, warehouse: e.target.value })}>
         {Object.entries(meta?.warehouse_kinds || { none: "нет склада" }).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
-      <label className="f">Почтовый профиль<input value={ch.mail_profile || ""} onChange={(e) => setCh({ ...ch, mail_profile: e.target.value })} /></label>
-      <label className="f">Адрес отправителя<input value={ch.mail_from || ""} onChange={(e) => setCh({ ...ch, mail_from: e.target.value })} /></label>
-      <label className="f">Профиль WeCom<input value={ch.wecom_profile || ""} onChange={(e) => setCh({ ...ch, wecom_profile: e.target.value })} /></label>
-      <label className="f">Примечание<input value={v.notes} onChange={(e) => setV({ ...v, notes: e.target.value })} /></label>
+      <label className="f">Почтовый профиль<input value={ch.mail_profile || ""} disabled={lk((channels || {}).mail_profile)} onChange={(e) => setCh({ ...ch, mail_profile: e.target.value })} /></label>
+      <label className="f">Адрес отправителя<input value={ch.mail_from || ""} disabled={lk((channels || {}).mail_from)} onChange={(e) => setCh({ ...ch, mail_from: e.target.value })} /></label>
+      <label className="f">Профиль WeCom<input value={ch.wecom_profile || ""} disabled={lk((channels || {}).wecom_profile)} onChange={(e) => setCh({ ...ch, wecom_profile: e.target.value })} /></label>
+      <label className="f">Примечание<input value={v.notes} disabled={lk(init.notes)} onChange={(e) => setV({ ...v, notes: e.target.value })} /></label>
     </div>
     <div className="row gc-checks">
-      <label title={default_seller ? "продавец по умолчанию — сначала назначьте другого" : ""}><input type="checkbox" checked={v.sells_to_clients} disabled={default_seller} onChange={(e) => setV({ ...v, sells_to_clients: e.target.checked })} /> продаёт клиентам</label>
-      <label><input type="checkbox" checked={v.is_active} disabled={default_seller} onChange={(e) => setV({ ...v, is_active: e.target.checked })} /> действует</label>
+      <label title={default_seller ? "продавец по умолчанию — сначала назначьте другого" : ""}><input type="checkbox" checked={v.sells_to_clients} disabled={default_seller || !open} onChange={(e) => setV({ ...v, sells_to_clients: e.target.checked })} /> продаёт клиентам</label>
+      <label><input type="checkbox" checked={v.is_active} disabled={default_seller || !open} onChange={(e) => setV({ ...v, is_active: e.target.checked })} /> действует</label>
     </div>
     <p className="muted gc-note">Пароли и ключи почты и WeCom хранятся только в настройках сервера.</p>
     {err && <div className="alert error">{err}</div>}
-    <div className="row gc-acts"><button type="button" className="btn primary" disabled={busy || !v.name.trim() || !v.code.trim()} onClick={save}>Сохранить</button>
+    {!open && <div className="lp-lock">Заполненные поля защищены от правки.{canChange ? <button type="button" className="btn ghost" onClick={() => setOpen(true)}>Изменить</button>
+      : <span className="muted">Изменить могут ЗГД, ФД, юрист или КД.</span>}</div>}
+    <div className="row gc-acts">{open && <button type="button" className="btn primary" disabled={busy || !v.name.trim() || !v.code.trim()} onClick={save}>Сохранить</button>}
+      {id && open && <button type="button" className="btn ghost" onClick={() => { setV(init); setCh(channels || {}); setOpen(false); }}>Отмена</button>}
       {!id && <button type="button" className="btn ghost" onClick={() => onDone()}>Отмена</button>}</div>
   </div>;
 }

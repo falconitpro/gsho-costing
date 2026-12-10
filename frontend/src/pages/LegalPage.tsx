@@ -21,7 +21,8 @@ export default function LegalPage({ me }: { me: Me }) {
   const full = me.roles.some((r) => ["cd", "fd", "gd", "lawyer", "admin", "manager"].includes(r.code));   // остальные сотрудники видят только договоры
   const observer = me.roles.every((r) => r.code === "observer");
   // остальные сотрудники — договоры, претензии и контрагенты; наблюдатель — только контрагенты (как раньше)
-  const tabs = full ? TABS : TABS.filter(([k]) => k === "counterparties" || (!observer && (k === "contracts" || k === "claims")));
+  const clerk = me.roles.some((r) => r.code === "clerk");   // офис-менеджер: реквизиты, сканы и документы компаний группы
+  const tabs = full ? TABS : TABS.filter(([k]) => k === "counterparties" || (!observer && (k === "contracts" || k === "claims")) || (clerk && k === "group"));
   const loc = useLocation();
   const nav = useNavigate();
   const raw = new URLSearchParams(loc.search).get("tab");
@@ -50,7 +51,7 @@ export default function LegalPage({ me }: { me: Me }) {
   };
   const [own, setOwn] = useState<OwnList | null>(null);
   const [msg, setMsg] = useState("");
-  const loadOwn = () => { if (full) api.get<OwnList>("/api/legal/own").then(setOwn).catch((e) => setMsg((e as Error).message)); };
+  const loadOwn = () => { if (full || clerk) api.get<OwnList>("/api/legal/own").then(setOwn).catch((e) => setMsg((e as Error).message)); };
   useEffect(loadOwn, []);   // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <>
