@@ -177,6 +177,8 @@ def test_multi_model_kp(client, monkeypatch, tmp_path):
     assert patch_rf(o_ajk["id"],{"clear":["name"]}).status_code==422
     rf=_ok(client.delete(exc,headers=H(CD)))
     assert next(x for x in rf["rows"] if x["id"]==o_acy["id"])["state"]=="late"
+    for o in (o_acy,o_ajk):   # общая БД тестов: опции РФ открывают сделку закупкам (а наблюдателю с ролью закупок в других тестах)
+        assert client.delete(root+"/positions/"+o["position_id"]+"/local-options/"+o["id"],headers=H(CD)).status_code==204
     source_after = get(source_root,CD)
     assert source_after["offer"]["price_rub"] is None
     assert source_after["status"]=="lost"  # штатное закрытие альтернатив: дубликат не песочница
