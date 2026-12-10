@@ -55,7 +55,7 @@ def test_menu_counter_mine_only():
             return r.json()
 
         if adjust_due(today) == today:     # сегодня рабочий день — срок не переносится
-            mk(MGR, due_on=today.isoformat())                              # своя, срок сегодня → today
+            mk(MGR, due_on=today.isoformat(), due_time="23:59")            # своя, срок сегодня → today (время — чтобы не просрочилась к вечеру)
         mk(MGR)                                                            # своя новая без срока → today (свежая)
         mk(MGR, due_on=_past_workday())                                    # своя просроченная → overdue
         mk(OTHER, assignee_ids=[mgr_id], due_on=_past_workday())           # мне поставили, просрочена → overdue
