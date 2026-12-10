@@ -519,7 +519,8 @@ async def s8_execution_branches(browser):
                                                              "qty": 1, "unit_price": 1000000}) for x in "AB"]
     var = api(MGR, "GET", f"/api/deals/{did}")["offer"]
     opt = api(MGR, "POST", f"/api/deals/{did}/positions/{pos[0]['id']}/local-options", {"name": "Пожаротушение", "cost": 150000, "currency": "RUB",
-              "supplier_lead_days": 20, "needs_install": True, "install_stage": "before_handover", "install_days": 3, "install_cost_rub": 30000})
+              "supplier_lead_days": 20, "needs_install": True, "install_stage": "before_handover", "install_days": 3, "install_cost_rub": 30000,
+               "param_name_ru": "Система пожаротушения", "param_value_ru": "автоматическая, установлена в РФ"})
     mt = api(MGR, "GET", "/api/tasks/my")
     mt = mt if isinstance(mt, list) else mt.get("items", [])
     check_true(scn, "стоимость и срок опции внесены сразу — задачи «Запросить КП поставщиков» нет",
