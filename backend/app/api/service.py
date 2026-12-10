@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..calc.service import MaintenanceRegulation, RegionNorms, ServiceInput, SparePartRow, calc_service
-from ..core.auth import CurrentUser, require_roles
+from ..core.auth import CurrentUser, get_current_user, require_roles
 from ..core.roles import Role
 from ..core.workflow import DealState, DealStatus, block_completed
 from ..db import get_db
@@ -50,7 +50,8 @@ def defaults(deal_id: str, pos_id: str, db: Session = Depends(get_db), user: Cur
     from ..services.catalog_service import find_model
     cat = find_model(db, pos.factory_id, pos.model, pos.machine_type)
     return {
-        "machine_type": pos.machine_type, "model": pos.model, "qty": pos.qty, "target_hours": deal.target_hours or 10000,
+        "machine_type": pos.machine_type, "model": pos.model, "qty": pos.qty, "target_hours": hours_for(deal, pos),
+        "service_hours": pos.service_hours, "deal_hours": deal.target_hours,
         "hours_per_month": (cat.default_hours_per_month if cat and cat.default_hours_per_month else None)
                            or s["hours_per_month_by_type"].get(pos.machine_type, s["hours_per_month_by_type"]["default"]),
         "regulations": cat.maintenance_regulations if cat else [],
@@ -60,6 +61,51 @@ def defaults(deal_id: str, pos_id: str, db: Session = Depends(get_db), user: Cur
         # гарантийные случаи: % от цены завода (статья 13 себестоимости) — по позиции или по типу машины из настроек
         "warranty": _warranty(pos, s),
     }
+
+
+def hours_for(deal, pos) -> float:
+    """Ресурс сервиса позиции: собственный, иначе общий по сделке."""
+    return pos.service_hours if pos.service_hours is not None else (deal.target_hours or 10000)
+
+
+def needs_service(pos) -> bool:
+    return pos.service_hours != 0
+
+
+class HoursIn(BaseModel):
+    hours: float | None = None      # None — как в сделке, 0 — сервис не требуется
+    reason: str = ""
+
+
+@router.put("/positions/{pos_id}/hours")
+def set_hours(deal_id: str, pos_id: str, body: HoursIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Ресурс сервиса отдельной позиции (ТЗ клиента: часть машин на 4000 м·ч, часть на 8000, часть без сервиса).
+    Руководитель сервиса, КД или ЗГД; только до утверждения расчёта. Прежний расчёт позиции сбрасывается."""
+    deal = get_deal_or_404(db, deal_id, user)
+    if not user.has(Role.SERVICE_HEAD, Role.CD, Role.GD):
+        raise HTTPException(403, "Ресурс сервиса позиции меняют руководитель сервиса, КД или ЗГД")
+    if not deal.service_flag:
+        raise HTTPException(409, "Флаг «Сервис до наработки» не активен")
+    if deal.status not in (DealStatus.DRAFT, DealStatus.LOGISTICS_CALC, DealStatus.SERVICE_CALC, DealStatus.REWORK) or deal.archived_at:
+        raise HTTPException(409, "Ресурс сервиса меняется только до утверждения расчёта или на доработке")
+    pos = db.get(Position, pos_id)
+    if pos is None or pos.deal_id != deal.id:
+        raise HTTPException(404)
+    if body.hours is not None and not (body.hours == 0 or 100 <= body.hours <= 100000):
+        raise HTTPException(422, "Ресурс сервиса: 0 (не требуется) или от 100 до 100 000 м·ч")
+    if len(body.reason.strip()) < 3:
+        raise HTTPException(422, "Укажите основание, например пункт ТЗ")
+    before = pos.service_hours
+    if before == body.hours:
+        return {"service_hours": pos.service_hours, "target_hours": hours_for(deal, pos), "changed": False}
+    pos.service_hours = body.hours
+    sc = dict(pos.service_calc or {})
+    had = bool(sc.pop("result", None)); sc.pop("input", None)
+    pos.service_calc = sc
+    deal.service_done = False   # состав сервиса изменился — блок завершают заново
+    audit(db, user.id, deal.id, "position", pos.id, "service_hours", {"service_hours": before}, {"service_hours": body.hours}, body.reason.strip())
+    db.commit()
+    return {"service_hours": pos.service_hours, "target_hours": hours_for(deal, pos), "changed": True, "calc_reset": had}
 
 
 def _warranty(pos: Position, s: dict) -> dict:
@@ -81,6 +127,8 @@ def calc(deal_id: str, pos_id: str, body: ServiceCalcIn, db: Session = Depends(g
     pos = db.get(Position, pos_id)
     if pos is None or pos.deal_id != deal.id:
         raise HTTPException(404)
+    if not needs_service(pos):
+        raise HTTPException(409, "Для позиции сервис не требуется — расчёт не выполняется")
     d = defaults(deal_id, pos_id, db, user)
     region = d["region_norms"]
     inp = ServiceInput(
@@ -113,7 +161,9 @@ def calc(deal_id: str, pos_id: str, body: ServiceCalcIn, db: Session = Depends(g
 @router.post("/complete")
 def complete(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(SERVICE)):
     deal = get_deal_or_404(db, deal_id, user)
-    missing = [p.designation for p in deal.positions if not (p.service_calc or {}).get("result")]
+    missing = [p.designation for p in deal.positions if needs_service(p) and not (p.service_calc or {}).get("result")]
+    if not any(needs_service(p) for p in deal.positions):
+        raise HTTPException(422, "Ни одной позиции с сервисом — снимите флаг «Сервис до наработки»")
     if missing:
         raise HTTPException(422, {"message": "Сервис не рассчитан для позиций", "positions": missing})
     st = DealState(status=deal.status, service_flag=deal.service_flag, logistics_done=deal.logistics_done, service_done=deal.service_done)

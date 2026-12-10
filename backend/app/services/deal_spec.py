@@ -65,18 +65,52 @@ def read_text(db, user_id: Optional[str], path: str) -> tuple[str, int]:
         raise ValueError("Старый формат Word (.doc) — сохраните файл как .docx или PDF")
     text = (_table_text(path) if ext in (".xlsx", ".xlsm", ".xls", ".csv") else _eml_text(path) if ext == ".eml" else file_text(path))
     if len(text.strip()) >= 200:
-        return text, 0
+        if ext != ".pdf":
+            return text, 0
+        return _mixed_pdf_text(db, user_id, path, text)
     imgs = page_images(path, OCR_MAX_PAGES)
     if not imgs:
         return text, 0
-    from . import ai_gateway as gw
-    llm = gw.llm_for(db, user_id, "deal_ocr")
-    parts = []
-    for i in range(0, len(imgs), 3):
-        r = llm.vision("Это страницы технического задания или запроса клиента на горную технику. Перепиши текст дословно, "
-                       "сохраняя таблицы построчно (параметр | значение), числа и единицы измерения. Нечитаемое — [неразборчиво]. Только текст.", imgs[i:i + 3])
-        parts.append(r.text or "")
+    parts = [_ocr(db, user_id, imgs[i:i + 3]) for i in range(0, len(imgs), 3)]
     return "\n".join(parts), len(imgs)
+
+
+OCR_PROMPT = ("Это страницы технического задания или запроса клиента на горную технику. Перепиши текст дословно, "
+              "сохраняя таблицы построчно (параметр | значение), числа и единицы измерения. Нечитаемое — [неразборчиво]. Только текст.")
+SCAN_PAGE_CHARS = 40   # страница PDF с меньшим текстовым слоем, но с изображением, считается сканом
+
+
+def _ocr(db, user_id: Optional[str], imgs: list[tuple[str, bytes]]) -> str:
+    from . import ai_gateway as gw
+    return gw.llm_for(db, user_id, "deal_ocr").vision(OCR_PROMPT, imgs).text or ""
+
+
+def scan_pages(path: str) -> list[int]:
+    """Номера страниц PDF (с 0), где почти нет текстового слоя, но есть изображение, — вставленные сканы."""
+    try:
+        import pymupdf
+        with pymupdf.open(path) as pdf:
+            return [i for i, page in enumerate(pdf) if len(page.get_text().strip()) < SCAN_PAGE_CHARS and page.get_images()]
+    except Exception:   # noqa: BLE001 — повреждённый файл читается как есть
+        return []
+
+
+def _mixed_pdf_text(db, user_id: Optional[str], path: str, text: str) -> tuple[str, int]:
+    """PDF, где часть страниц — текст, часть — скан: сканы распознаются и встают на своё место.
+    Раньше при ≥200 символах текста сканы молча пропадали, и требования со скан-страниц не попадали в опросник."""
+    scans = scan_pages(path)
+    if not scans:
+        return text, 0
+    import pymupdf
+    with pymupdf.open(path) as pdf:
+        pages = [page.get_text() for page in pdf]
+        todo = scans[:OCR_MAX_PAGES]
+        for i in todo:
+            img = ("image/jpeg", pdf[i].get_pixmap(dpi=150).tobytes("jpeg"))
+            pages[i] = f"[Страница {i + 1}, распознано со скана]\n" + _ocr(db, user_id, [img])
+        for i in scans[OCR_MAX_PAGES:]:
+            pages[i] = f"[Страница {i + 1}: скан не распознан — превышен предел {OCR_MAX_PAGES} страниц, проверьте вручную]"
+    return "\n".join(pages), len(todo)
 
 
 def _num_tokens(s: Any) -> list[str]:
