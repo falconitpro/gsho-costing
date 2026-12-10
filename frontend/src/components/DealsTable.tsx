@@ -191,6 +191,8 @@ export function dealEvents(d: Row): TimelineEvent[] {
   return ev;
 }
 const KIND_TITLE = { kp: "приём КП", decision: "решение клиента", exec: "этап исполнения", delivery: "поставка по договору" };
+/** «с 28.11» — с какой даты есть просроченные сроки. */
+const fmtDay = (iso: string) => `с ${iso.slice(8, 10)}.${iso.slice(5, 7)}`;
 export function Timeline({ rows, day, setDay }: { rows: Row[]; day: string; setDay: (d: string) => void }) {
   const ev = rows.flatMap(dealEvents);
   const t0 = new Date(todayIso());
@@ -206,7 +208,7 @@ export function Timeline({ rows, day, setDay }: { rows: Row[]; day: string; setD
     </button>;
   };
   return <div className="dl-tl" aria-label="Ближайшие сроки">
-    {late.length > 0 && cell("late", <><b>просрочено</b></>, late, " late")}
+    {late.length > 0 && cell("late", <><span className="dl-tl-wd">просрочено</span><b>{fmtDay(late.reduce((m, e) => (e.on < m ? e.on : m), late[0].on))}</b></>, late, " late")}
     {dates.map((iso, i) => { const x = new Date(iso); const wd = x.toLocaleDateString("ru-RU", { weekday: "short" });
       return cell(iso, <><span className="dl-tl-wd">{i === 0 ? "сегодня" : wd}</span><b>{x.getDate()}</b></>, ev.filter((e) => e.on === iso), x.getDay() === 0 || x.getDay() === 6 ? " we" : ""); })}
     <div className="dl-tl-legend"><span className="dl-tl-dot kp">·</span> приём КП <span className="dl-tl-dot decision">·</span> решение <span className="dl-tl-dot delivery">·</span> поставка <span className="dl-tl-dot exec">·</span> этап</div>
