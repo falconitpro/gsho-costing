@@ -3554,3 +3554,24 @@ a.wt-row-main { text-decoration: none; }
 .dp-trial { outline: 2px dashed var(--accent); outline-offset: -2px; }
 .dp-trial-bar { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; color: var(--accent); }
 
+/* D-316: запрос клиента */
+.creq-ver { max-width: 320px; }
+.creq-new { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.creq-files { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+.creq-actions { gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.creq-block { margin: 10px 0; }
+.creq-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.creq-list li { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.creq-open { background: var(--warn-bg); }
+.creq-quote { font-size: 12px; color: var(--muted); }
+.creq-scroll { overflow-x: auto; max-width: 100%; }
+.creq-table { width: 100%; margin-top: 8px; }
+.creq-table td { vertical-align: top; }
+.creq-table input:not([type="checkbox"]), .creq-table select { width: 100%; min-width: 120px; }
+.creq-table input.cr-qty { width: 70px; min-width: 70px; }
+.creq-flag { display: block; margin: 2px 0; white-space: normal; }
+.creq-tools { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.creq-removed td { opacity: .55; text-decoration: line-through; }
+.creq-removed td.cr-tools { text-decoration: none; opacity: 1; }
+.creq-reqs > td { background: var(--bg); }
+.creq-dec { gap: 4px; flex-wrap: wrap; }
