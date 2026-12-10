@@ -606,6 +606,8 @@ class PositionTechParam(TimestampMixin, Base):
     filled_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
     # D-316: откуда требование — {file, page, sheet, quote, request_id, item_id, key}; пусто — введено вручную
     source_ref: Mapped[dict] = mapped_column(JSONType, default=dict, server_default="{}")
+    # D-317: решение по отклонению ответа завода — {decision, comment, value, by, by_name, at, option_id, task_id}; пусто — решения нет
+    deviation: Mapped[dict] = mapped_column(JSONType, default=dict, server_default="{}")
 
 
 class LocalOption(TimestampMixin, Base):

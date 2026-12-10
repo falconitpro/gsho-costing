@@ -17,6 +17,7 @@ export default function KpActions({ dealId, status, canAct, canMark = canAct, on
   const [msg, setMsg] = useState("");
   const [mailOn, setMailOn] = useState(false);
   const [file,setFile]=useState<{no:number;hash:string}|null>(null);
+  const [devWarn, setDevWarn] = useState<string[]>([]);   // D-317: отклонения от ТЗ без решения — предупреждение, не блокировка
   const ready = ["approved", "kp_sent", "contract", "execution"].includes(status);
   useEffect(() => { if (ready) api.get<{ mail_configured: boolean }>(`/api/deals/${dealId}/kp/recipients`).then((r) => setMailOn(r.mail_configured)).catch(() => undefined); }, [dealId, ready]);
   if (!ready) return null;
@@ -29,6 +30,7 @@ export default function KpActions({ dealId, status, canAct, canMark = canAct, on
   async function openSend() {
     const r = await api.get<{ candidate_file:{no:number;hash:string}|null; candidates: Candidate[]; subject: string; body: string; client_id: string | null }>(`/api/deals/${dealId}/kp/recipients`);
     setFile(r.candidate_file);
+    api.get<{ warnings: string[] }>(`/api/deals/${dealId}/deviations`).then((d) => setDevWarn(d.warnings || [])).catch(() => setDevWarn([]));
     setCand(r.candidates); setClientId(r.client_id); setPicked({ p: { to: [], cc: [] }, ok: false }); setKey(newDispatchKey());
     setSubject(r.subject); setBody(r.body); setOpen(true); setMsg("");
   }
@@ -65,6 +67,7 @@ export default function KpActions({ dealId, status, canAct, canMark = canAct, on
         <div className="card" style={{ marginTop: 8, borderColor: "var(--accent)" }}>
           <h2 style={{ marginTop: 0 }}>{mailOn ? "Отправить КП клиенту" : "КП отправлено клиенту"}</h2>
           {!mailOn && <div className="muted" style={{ marginBottom: 4 }}>Почта на сервере не подключена: отметьте, кому вы отправили КП своей почтой, — статус, лента, задачи и история цен обновятся так же, как при отправке из системы.</div>}
+          {devWarn.map((w) => <div key={w} className="alert warn kp-dev-warn">{w}</div>)}
           <KpRecipients dealId={dealId} candidates={cand} clientId={clientId} onChange={(p, ok) => setPicked({ p, ok })} />
           {!mailOn && file && <p>Подтверждаю отправку файла: {file.no ? "редакция "+file.no : "исходное КП"} (SHA-256: {file.hash.slice(0,12)}…). Если отправили другой файл, не ставьте отметку.</p>}
           {mailOn && <>
