@@ -167,6 +167,8 @@ def service_summary(sc: dict) -> ServiceSummary | None:
                                    per_diem_rub=x.visit_per_diem_rub) for x in r.rows if x.labour_rub or x.visit_rub]
     summary.commissioning_rub = r.commissioning_rub + r.training_rub
     summary.engineer_pay_mode = r.engineer_pay_mode
+    if r.engineer_pay_mode == "hourly":
+        summary.engineer_hour_rate_rub = float(sc["input"].get("engineer_hour_rate_rub") or 0)
     return summary
 
 

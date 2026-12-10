@@ -259,7 +259,7 @@ def sync_calculation(db: Session, deal, user_id: Optional[str] = None) -> SyncSt
         inactive_reason = "" if won and not closed else ("сделка закрыта" if closed else "сделка не выиграна или отменена")
 
         def spec(key: str, no: int, on, amount, currency: str, direction: str, cp_kind: str, cp_id, cp_name: str, title: str, event: str,
-                 basis: dict, side_contracts: list) -> LineSpec:
+                 basis: dict, side_contracts: list, line_target=None) -> LineSpec:
             amt = dec(amount)
             fields = {"deal_id": deal.id, "contract_id": None, "legal_entity_id": None, "counterparty_kind": cp_kind, "counterparty_id": cp_id,
                       "counterparty_name_snapshot": (cp_name or "")[:255], "direction": direction, "nature": "forecast", "title": title[:255], "event_code": event,
@@ -267,7 +267,7 @@ def sync_calculation(db: Session, deal, user_id: Optional[str] = None) -> SyncSt
                       "event_on": None, "event_is_fact": False, "forecast_on": _date(on), "superseded_by_id": None}
             active, reason = (won and not closed), inactive_reason
             if active and side_contracts:
-                target = _contract_line(db, side_contracts, no)
+                target = line_target(side_contracts) if line_target else _contract_line(db, side_contracts, no)
                 nums = ", ".join(c.number for c in side_contracts)
                 fields["superseded_by_id"] = target.id if target else None
                 active, reason = False, (f"заменено строкой договора {nums}" if target else f"заменено договором {nums}: построчное соответствие не установлено")
@@ -297,6 +297,7 @@ def sync_calculation(db: Session, deal, user_id: Optional[str] = None) -> SyncSt
                                   fac.id if fac else None, fac.name if fac else "", f"{deal.number}: прогноз оплаты заводу ({pos.model if pos else 'позиция'}) — строка {no}",
                                   str(row.get("event") or ""), {"position_id": pc.get("position_id"), "line": {k: row.get(k) for k in ("no", "event", "on", "amount", "currency")}},
                                   fac_contracts))
+            specs.extend(_other_specs(db, deal, pc, pos, fac, fac_contracts, contracts, spec))
         st = project_lines(db, "calculation", ver.id, specs, user_id, deal.id, "строка удалена из утверждённого расчёта")
         st.contracts = 1
     db.flush()
@@ -317,3 +318,94 @@ def sync_calculation(db: Session, deal, user_id: Optional[str] = None) -> SyncSt
             audit(db, user_id, deal.id, "finance_obligation", o.id, "conflict", comment="прогноз замещён, а разнесения остались на прогнозной строке")
             st.conflicts += 1
     return st
+
+
+# ------------------------------------------------------------------ D-314 (этап 4б): сервис и опции РФ из утверждённого расчёта
+
+def _single_line(db: Session, contracts: list) -> Optional[FinanceObligation]:
+    """Договор поставщика опции с одной строкой графика — прогноз закупки замещается этой строкой; иначе — договором целиком."""
+    if len(contracts) != 1:
+        return None
+    rows = db.scalars(select(FinanceObligation).where(FinanceObligation.source_type == "contract", FinanceObligation.source_id == contracts[0].id,
+                                                      FinanceObligation.is_active.is_(True))).all()
+    return rows[0] if len(rows) == 1 else None
+
+
+def _closed_hours(db: Session, deal_id: str, position_id: str, comm: Optional[date]) -> dict[int, dict]:
+    """Закрытые наряды по машинам позиции, по месяцам графика ТО от даты ПНР: часы (факт, без факта — норматив) и номера."""
+    from ...core.clock import msk_date
+    from ...models import ClientMachine, WorkOrder, WorkOrderWork
+    if comm is None:
+        return {}
+    mids = [m.id for m in db.scalars(select(ClientMachine).where(ClientMachine.deal_id == deal_id, ClientMachine.position_id == position_id)).all()]
+    if not mids:
+        return {}
+    out: dict[int, dict] = {}
+    for wo in db.scalars(select(WorkOrder).where(WorkOrder.machine_id.in_(mids), WorkOrder.status == "closed")).all():
+        d = msk_date(wo.closed_at)
+        if d is None or d < comm:
+            continue
+        m = (d.year - comm.year) * 12 + d.month - comm.month + (0 if d.day < comm.day else 1)
+        hours = sum(float(w.actual_hours if w.actual_hours is not None else (w.norm_hours or 0))
+                    for w in db.scalars(select(WorkOrderWork).where(WorkOrderWork.work_order_id == wo.id)).all())
+        x = out.setdefault(max(m, 1), {"hours": 0.0, "orders": []})
+        x["hours"] += hours
+        x["orders"].append(wo.number)
+    return out
+
+
+def _other_specs(db: Session, deal, pc: dict, pos, fac, fac_contracts: list, contracts: list, spec) -> list[LineSpec]:
+    """Прогноз прочих платежей позиции: ЗИП заводу, работы и выезды сервиса, закупка и монтаж опций РФ.
+    - работы своих инженеров на окладе не попадают (зарплата — в постоянных расходах); за закрытые часы — попадают,
+      а закрытые наряды месяца заменяют прогноз месяца фактом: часы × ставка 1 часа;
+    - опцию РФ замещает подписанный расходный договор, привязанный к опции (D-127); ЗИП — подписанный договор с заводом;
+    - пошлина и НДС на ввоз ЗИП — вместе с таможней машины (в календарь из расчёта пока не выводятся)."""
+    from ...models import LocalOption
+    hourly = (pc.get("engineer_pay_mode") or "salary") == "hourly"
+    rate = float(pc.get("engineer_hour_rate_rub") or 0)
+    pid = pc.get("position_id")
+    model = pos.model if pos else "позиция"
+    comm = _date((pc.get("events") or {}).get("commissioning"))
+    fact = _closed_hours(db, deal.id, pid, comm) if hourly and rate > 0 else {}
+    by_id = {c.id: c for c in contracts if c.direction == "expense"}
+    out: list[LineSpec] = []
+    for i, row in enumerate(pc.get("other_payment_dates") or []):
+        kind, ref = row.get("kind"), str(row.get("ref") or "")
+        if kind == "service_labour" and not hourly:
+            continue
+        opt = db.get(LocalOption, row["option_id"]) if row.get("option_id") else None
+        oname = f"«{opt.name}»" if opt else ""
+        month = row.get("month")
+        on, amount, cur = row.get("on"), row.get("amount"), (str(row.get("currency") or "RUB").upper())
+        extra: dict = {"line": {k: row.get(k) for k in ("ref", "kind", "on", "amount", "currency", "vat_rub", "month")}}
+        side: list = []
+        target = None
+        cp_kind, cp_id, cp_name = "other", None, ""
+        if kind == "service_zip":
+            cp_kind, cp_id, cp_name = "factory", fac.id if fac else None, fac.name if fac else ""
+            label, side = "ЗИП к ТО заводу (ввоз с машиной)", fac_contracts
+            target = lambda _c: None   # noqa: E731 — ЗИП в графике договора с заводом отдельной строкой не выделяется
+        elif kind == "rf_addon":
+            cp_name = (opt.supplier if opt else "") or "Поставщик опции РФ"
+            label = f"опция РФ {oname} — " + ("закупка" if ref.startswith("local/") else "монтаж подрядчиком")
+            c = by_id.get(opt.contract_id) if opt and opt.contract_id else None
+            side = [c] if c is not None else []
+            target = (lambda cs: _single_line(db, cs)) if ref.startswith("local/") else (lambda _c: None)
+        elif kind == "service_trip":
+            cp_name = "Выезды сервиса: проезд, проживание, суточные"
+            label = ("выезд на монтаж опции РФ " + oname) if ref.startswith("install_trip/") else \
+                (f"суточные, месяц ТО {month}" if ref.startswith("per_diem/") else f"проезд и проживание, месяц ТО {month}")
+        else:   # service_labour, режим «за закрытые часы»
+            cp_name = "Инженеры сервиса (оплата за закрытые часы)"
+            label = "ПНР и обучение — работы инженеров" if ref == "commissioning" else \
+                (f"монтаж опции РФ {oname} своей службой" if ref.startswith("install/") else f"работы инженеров, месяц ТО {month}")
+            if ref.startswith("labour/") and month in fact:
+                f = fact[month]
+                amount = round(f["hours"] * rate, 2)
+                label += f" — факт по закрытым нарядам {', '.join(f['orders'])}"
+                extra["fact"] = {"hours": round(f["hours"], 2), "rate_rub": rate, "orders": f["orders"], "forecast_rub": row.get("amount")}
+        if row.get("vat_rub"):
+            label += " (с НДС)"
+        out.append(spec(f"other:{pid}:{ref}", 1000 + i, on, amount, cur, "out", cp_kind, cp_id, cp_name,
+                        f"{deal.number}: прогноз — {label} ({model})", kind, {"position_id": pid, **extra}, side, target))
+    return out

@@ -183,6 +183,35 @@ def _line_amount(line: PaymentLine, total: float) -> float:
     return total * (line.share_pct or 0.0) / 100.0
 
 
+
+OTHER_KINDS = ("service_zip", "service_labour", "service_trip", "rf_addon")
+
+
+def _other_dates(flows: list[Flow], p: PositionInput) -> list[dict]:
+    """D-314 (этап 4б): прочие платежи позиции для платёжного календаря. Входящий НДС (ref …/in_vat) — в той же строке:
+    поставщику платим сумму с НДС. Пошлина и НДС на ввоз ЗИП идут вместе с таможней машины и сюда не входят."""
+    pre = f"{p.id}/"
+    vat = {f.ref[:-len("/in_vat")]: -f.amount_rub for f in flows if f.kind == "input_vat" and f.ref.startswith(pre) and f.ref.endswith("/in_vat")}
+    opts = {o.id: o for o in p.local_options}
+    out: list[dict] = []
+    for f in flows:
+        if f.kind not in OTHER_KINDS or not f.ref.startswith(pre):
+            continue
+        parts = f.ref[len(pre):].split("/")
+        opt_id = parts[1] if parts[0] in ("local", "install", "install_trip") and len(parts) > 1 else None
+        month = int(parts[1]) if parts[0] in ("labour", "trip", "per_diem") and len(parts) > 1 and parts[1].isdigit() else None
+        v = vat.get(f.ref, 0.0)
+        net = -f.amount_rub
+        row = {"ref": f.ref[len(pre):], "kind": f.kind, "on": f.on, "amount_rub": round(net + v, 2), "vat_rub": round(v, 2),
+               "amount": round(net + v, 2), "currency": "RUB", "option_id": opt_id, "month": month,
+               "installer": opts[opt_id].installer if opt_id in opts else None}
+        if f.currency and f.currency != "RUB" and f.fx_amount:   # валютная закупка (ЗИП заводу, опция у иностранного поставщика)
+            k = net / f.fx_amount if f.fx_amount else 1.0
+            row.update(amount=round(f.fx_amount + (v / k if k else 0.0), 2), currency=f.currency)
+        out.append(row)
+    return out
+
+
 def _alloc_weights(positions: list[PositionInput], method: AllocationMethod, fx_rate: dict[str, float]) -> dict[str, float]:
     if method == AllocationMethod.WEIGHT:
         raw = {p.id: p.weight_kg for p in positions}
@@ -424,7 +453,9 @@ def _variant_scenario(inp: DealCalcInput, variant: VariantInput, scen: ScenarioP
         pos_costs.append(PositionCost(position_id=p.id, scenario=s, items_rub=items, items_fx=items_fx,
                                       customs_value_rub=round(customs_value, 2), total_rub=0.0,
                                       events={e.value: d for e, d in ev.items()}, delivery_term=dterm,
-                                      factory_payment_dates=factory_dates))
+                                      factory_payment_dates=factory_dates, other_payment_dates=_other_dates(flows, p),
+                                      engineer_pay_mode=p.service.engineer_pay_mode if p.service else "salary",
+                                      engineer_hour_rate_rub=p.service.engineer_hour_rate_rub if p.service else 0.0))
         items_fx_all[p.id] = items_fx
 
     # --- уровень варианта: притоки клиента, стоимость денег, накладные

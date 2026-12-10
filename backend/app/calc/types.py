@@ -253,6 +253,7 @@ class ServiceSummary(BaseModel):
     months: list[ServiceMonth] = Field(default_factory=list)
     commissioning_rub: float = 0.0          # ПНР и обучение — на дату ПНР
     engineer_pay_mode: str = "salary"       # salary — оклад (постоянные расходы); hourly — за закрытые часы
+    engineer_hour_rate_rub: float = 0.0     # D-314: ставка 1 часа (режим hourly) — для факта по закрытым нарядам
 
 
 class PositionInput(BaseModel):
@@ -451,6 +452,11 @@ class PositionCost(BaseModel):
     events: dict[str, date] = Field(default_factory=dict)            # плановые даты событий позиции
     delivery_term: Optional[DeliveryTermResult] = None
     factory_payment_dates: list[dict] = Field(default_factory=list)  # график заводу: no, event, on, amount, currency, amount_rub
+    # D-314 (этап 4б): прочие платежи позиции для платёжного календаря — ЗИП заводу, работы и выезды сервиса, опции РФ:
+    # ref, kind, on, amount_rub (с НДС), vat_rub, amount, currency, option_id, month; engineer_pay_mode — режим оплаты инженеров
+    other_payment_dates: list[dict] = Field(default_factory=list)
+    engineer_pay_mode: str = "salary"
+    engineer_hour_rate_rub: float = 0.0
 
 
 class CashGap(BaseModel):
