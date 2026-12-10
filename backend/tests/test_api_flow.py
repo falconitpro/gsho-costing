@@ -545,7 +545,7 @@ def test_tech_params_offers_images_local_options(client, tmp_path):
     assert any(t["deal_id"] == did and "Отобрать заводы" in t["title"] for t in _ok(client.get("/api/tasks/my", headers=H(CD))))
     assert client.post(f"/api/deals/{did}/offers/select", headers=H(MGR), json={"offer_ids": [o["id"] for o in offers]}).status_code == 403
     sel = _ok(client.post(f"/api/deals/{did}/offers/select", headers=H(CD), json={"offer_ids": [o["id"] for o in offers], "copy_calcs": True}))
-    assert len(sel["created_deals"]) == 1 and sel["created_deals"][0]["number"] == deal["number"] + "-2"
+    assert len(sel["created_deals"]) == 1 and sel["created_deals"][0]["number"] == deal["number"] + "-1"
     nxt = _ok(client.post("/api/deals", headers=H(MGR), json={"client_id": clients[0]["id"], "site": "x"}), 201)   # дубль не сдвигает нумерацию
     assert int(nxt["number"].split("-")[2]) == int(deal["number"].split("-")[2]) + 1
     # пропуск в нумерации (старые данные) не даёт повторного номера

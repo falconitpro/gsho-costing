@@ -19,6 +19,7 @@ def test_multi_model_kp(client, monkeypatch, tmp_path):
     # Приёмка на настоящем дубликате API: источник остаётся в черновике без цены.
     source_root = root
     deal = post(root+"/duplicate",{"copy_calcs":True,"comment":"Контрольный дубликат на изолированном стенде"},CD,201)
+    assert deal["number"] == get(source_root)["number"] + "-1"   # первая копия заявки — «-1»
     root = "/api/deals/"+deal["id"]
     price_order=["ACY307G","AJK320C","AJK315H"]
     ids = [next(p["id"] for p in deal["positions"] if p["model"]==m) for m in price_order]
@@ -88,6 +89,7 @@ def test_multi_model_kp(client, monkeypatch, tmp_path):
     # Duplicate through the real workflow, then try bad data only on the duplicate.
     clone = post(root+"/duplicate", {"copy_calcs": True, "comment": "ТЕСТ. Ошибочные данные. Не отправлять."}, CD, 201)
     dup = "/api/deals/"+clone["id"]
+    assert clone["number"] == get(source_root)["number"] + "-2"  # следующая копия той же заявки — «-2»
     assert clone["id"] != deal["id"] and clone["status"] == "draft" and clone["offer"]["price_rub"] is None
     assert sorted((x["model"],x["qty"]) for x in clone["positions"]) == [("ACY307G",7),("AJK315H",4),("AJK320C",3)]
     post(dup+"/send-to-calc",{},MGR)
