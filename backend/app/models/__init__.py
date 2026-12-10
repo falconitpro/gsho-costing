@@ -1064,6 +1064,9 @@ class NotificationLog(Base):
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     error: Mapped[str] = mapped_column(Text, default="")
     read_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # канал «в системе»: когда прочитано
+    popup: Mapped[bool] = mapped_column(Boolean, default=False)                         # всплывающее окно (задачи, поручения)
+    popup_closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # окно закрыто (уведомление может остаться непрочитанным)
+    popup_snooze_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # «отложить»: показать снова после
     link: Mapped[Optional[str]] = mapped_column(String(300))   # куда ведёт уведомление (поддержка: /support/<id>); без содержимого
 
 
@@ -3001,6 +3004,7 @@ class Assignment(TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(16), default="new")
     due_on: Mapped[date] = mapped_column(Date)
     first_due_on: Mapped[date] = mapped_column(Date)
+    due_time: Mapped[str] = mapped_column(String(5), default="")              # ЧЧ:ММ МСК; пусто — 17:00
     source_url: Mapped[str] = mapped_column(String(300), default="")          # откуда поручение: сделка, проблема из очереди
     source_key: Mapped[str] = mapped_column(String(160), default="")          # ключ сигнала очереди «Требует вмешательства»
     source_title: Mapped[str] = mapped_column(String(255), default="")
@@ -3583,6 +3587,7 @@ class WorkTask(TimestampMixin, Base):
     priority: Mapped[str] = mapped_column(String(16), default="medium")          # low | medium | high | critical
     status: Mapped[str] = mapped_column(String(16), default="new", index=True)   # new | in_progress | waiting | done | cancelled
     due_on: Mapped[Optional[date]] = mapped_column(Date)
+    due_time: Mapped[str] = mapped_column(String(5), default="")                 # ЧЧ:ММ МСК; пусто — 17:00
     first_due_on: Mapped[Optional[date]] = mapped_column(Date)
     postpone_count: Mapped[int] = mapped_column(Integer, default=0)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))

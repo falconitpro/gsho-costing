@@ -150,11 +150,27 @@ def allowed(user, a: Assignment) -> list[str]:
     return out
 
 
-def _notify(db: Session, a: Assignment, user_ids, text: str, exclude: Optional[str]) -> None:
+def _norm_time(v):
+    from .deadlines import norm_time
+    return norm_time(v)
+
+
+def _eff(v):
+    from .deadlines import effective
+    return effective(v)
+
+
+def _label(d, t):
+    from .deadlines import label
+    return label(d, t)
+
+
+def _notify(db: Session, a: Assignment, user_ids, text: str, exclude: Optional[str], email: bool = True) -> None:
     """Во все каналы сотрудника (в системе; e-mail и мессенджеры — когда подключены), замещающему — тоже (D-154/D-155)."""
     from .deal_service import notify
     for uid in dict.fromkeys(u for u in user_ids if u and u != exclude):
-        notify(db, None, uid, "assignment", None, f"Поручение {a.number} «{a.title[:80]}»: {text}"[:500], f"/assignments?open={a.id}")
+        notify(db, None, uid, "assignment", None, f"Поручение {a.number} «{a.title[:80]}»: {text}"[:500], f"/assignments?open={a.id}",
+               popup=True, email=email)
 
 
 def _event(db: Session, a: Assignment, by: Optional[str], action: str, frm: str, to: str, comment: str = "", data: Optional[dict] = None) -> None:
@@ -162,7 +178,7 @@ def _event(db: Session, a: Assignment, by: Optional[str], action: str, frm: str,
 
 
 def create(db: Session, user, *, title: str, body: str, mode: str, assignee_id: str, due_on: date, priority: str = "normal",
-           kind: str = "task", direction_key: str = "", source_url: str = "", source_key: str = "", source_title: str = "",
+           kind: str = "task", due_time: str = "", direction_key: str = "", source_url: str = "", source_key: str = "", source_title: str = "",
            expected_result: str = "") -> Assignment:
     if not user.has(Role.GD):
         raise HTTPException(403, "Поручения создаёт заместитель генерального директора")
@@ -207,21 +223,21 @@ def create(db: Session, user, *, title: str, body: str, mode: str, assignee_id: 
     a = Assignment(number=f"П-{year}-{seq:03d}", seq=seq, year=year, kind=kind, title=title[:255], body=(body or "").strip(),
                    expected_result=(expected_result or "").strip(),
                    priority=priority, mode=mode, direction_key=direction_key, author_id=user.id, assignee_id=assignee_id,
-                   head_id=head_id, status="new", due_on=due_on, first_due_on=due_on, source_url=source_url[:300],
+                   head_id=head_id, status="new", due_on=due_on, due_time=_norm_time(due_time), first_due_on=due_on, source_url=source_url[:300],
                    source_key=source_key[:160], source_title=source_title[:255])
     db.add(a)
     db.flush()
     _event(db, a, user.id, "create", "", "new", data={"mode": mode, "assignee_id": assignee_id, "head_id": head_id, "due_on": due_on.isoformat(),
                                                        "priority": priority, "direction": direction_key})
     what = KIND_TITLES[kind]
-    _notify(db, a, [assignee_id], f"новое {what}, срок {due_on:%d.%m.%Y}", user.id)
+    _notify(db, a, [assignee_id], f"новое {what}, срок {_label(due_on, a.due_time)}", user.id)
     if head_id:
         _notify(db, a, [head_id], f"{what} вашему сотруднику {target.display_name} (для сведения)", user.id)
     return a
 
 
 def act(db: Session, user, a: Assignment, action: str, *, comment: str = "", report: str = "", due_on: Optional[date] = None,
-        executor_id: Optional[str] = None) -> Assignment:
+        executor_id: Optional[str] = None, due_time: Optional[str] = None) -> Assignment:
     if action not in ACTIONS:
         raise HTTPException(422, "Неизвестное действие")
     if not can_see(user, a):
@@ -243,10 +259,13 @@ def act(db: Session, user, a: Assignment, action: str, *, comment: str = "", rep
         from .finance.cashview import moscow_today
         if due_on < moscow_today():
             raise HTTPException(422, "Новый срок не может быть в прошлом")
-        if due_on == a.due_on:
+        new_time = _norm_time(due_time) if due_time is not None else (a.due_time or "")
+        if due_on == a.due_on and new_time == (a.due_time or ""):
             raise HTTPException(422, "Срок не изменился")
         data = {"from": a.due_on.isoformat(), "to": due_on.isoformat()}
-        a.due_on = due_on
+        if a.due_time or new_time:
+            data.update(from_time=_eff(a.due_time), to_time=_eff(new_time))
+        a.due_on, a.due_time = due_on, new_time
     elif action == "delegate":
         ex = db.get(User, executor_id) if executor_id else None
         if not ex or not ex.is_active:
@@ -282,17 +301,25 @@ def act(db: Session, user, a: Assignment, action: str, *, comment: str = "", rep
         "submit": (controllers, f"{who} сдал(а) результат на проверку"),
         "approve": (workers + [a.head_id], "результат принят"),
         "return": (workers, f"возвращено на доработку — {comment[:160]}"),
-        "reschedule": (workers + [a.head_id], f"срок перенесён на {a.due_on:%d.%m.%Y} — {comment[:120]}"),
+        "reschedule": (workers + [a.head_id], f"срок перенесён на {_label(a.due_on, a.due_time)} — {comment[:120]}"),
         "delegate": ([a.executor_id, a.author_id], f"{who} передал(а) выполнение"),
         "cancel": (workers + [a.head_id], f"отменено — {comment[:160]}"),
         "comment": (controllers + workers + [a.head_id], f"комментарий {who}: {comment[:160]}"),
     }[action]
-    _notify(db, a, msg[0], msg[1], user.id)
+    if action in ("approve", "cancel"):   # поручение закрыто — прежние окна и уведомления не ждут действия
+        from .notification_kinds import close_link_notices
+        close_link_notices(db, f"/assignments?open={a.id}")
+    _notify(db, a, msg[0], msg[1], user.id, email=action != "comment")   # комментарии — окно в CRM, без письма
     return a
 
 
+def overdue_of(a: Assignment) -> bool:
+    from .deadlines import is_overdue
+    return a.status in OPEN and is_overdue(a.due_on, a.due_time)
+
+
 def as_dict(a: Assignment, names: dict[str, str], today: date, user=None) -> dict:
-    overdue = a.status in OPEN and a.due_on < today
+    overdue = overdue_of(a)
     return {"id": a.id, "number": a.number, "kind": a.kind, "kind_title": KIND_TITLES.get(a.kind, a.kind), "title": a.title, "body": a.body, "expected_result": a.expected_result or "",
             "priority": a.priority, "priority_title": PRIORITY_TITLES.get(a.priority, a.priority), "mode": a.mode,
             "direction_key": a.direction_key, "direction": DIRECTION_TITLES.get(a.direction_key, ""),
@@ -302,7 +329,7 @@ def as_dict(a: Assignment, names: dict[str, str], today: date, user=None) -> dic
             "head": names.get(a.head_id or "", ""), "head_id": a.head_id,
             "status": a.status, "status_title": STATUS_TITLES.get(a.status, a.status), "overdue": overdue,
             "overdue_days": (today - a.due_on).days if overdue else 0,
-            "due_on": a.due_on.isoformat(), "first_due_on": a.first_due_on.isoformat(), "rescheduled": a.due_on != a.first_due_on,
+            "due_on": a.due_on.isoformat(), "due_time": a.due_time or "", "due_time_eff": _eff(a.due_time), "first_due_on": a.first_due_on.isoformat(), "rescheduled": a.due_on != a.first_due_on,
             "source_url": a.source_url, "source_title": a.source_title, "source_key": a.source_key,
             "report": a.report, "block_reason": a.block_reason,
             "created_at": a.created_at.isoformat() if a.created_at else None, "done_at": a.done_at.isoformat() if a.done_at else None,
@@ -323,7 +350,7 @@ def summary(db: Session, user, today: date, names: dict[str, str]) -> dict:
     rows = db.scalars(visible_query(user).where(Assignment.status.in_(OPEN))).all()
     pr = {"critical": 0, "high": 1, "normal": 2}
     top = sorted(rows, key=lambda a: (0 if a.status == "review" else 1, a.due_on >= today, pr.get(a.priority, 2), a.due_on))[:5]
-    return {"open": sum(1 for a in rows if a.status != "review"), "overdue": sum(1 for a in rows if a.due_on < today),
+    return {"open": sum(1 for a in rows if a.status != "review"), "overdue": sum(1 for a in rows if overdue_of(a)),
             "today": sum(1 for a in rows if a.due_on == today), "review": sum(1 for a in rows if a.status == "review"),
             "items": [as_dict(a, names, today, user) for a in top], "url": "/assignments", "create_url": "/assignments?new=1",
             "source": "поручения ЗГД"}

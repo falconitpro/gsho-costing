@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
@@ -22,7 +22,7 @@ EVENT_TITLES = {"assignment": "Поручение", "deputy": "Замещени�
                 "logistics_choice": "Выбор логистики", "negotiation_below_threshold": "Торги ниже порога", "self_approval": "Самоутверждение цены",
                 "mirror_offer": "Предложение компании группы", "mirror_changed": "Предложение изменилось", "parts_eta": "Срок поставки ЗЧ",
                 "parts_receipt": "Приёмка на склад", "parts_inventory": "Инвентаризация", "parts_margin": "КП по запчастям", "parts_to": "ТО машины",
-                "markup_policy": "Наценки", "user_change": "Карточка сотрудника", "task_new": "Задача", "task_overdue": "Просрочена задача", "factory_decision": "Поставщик", "user_change_decision": "Карточка сотрудника", "visa_required": "Нужна виза", "calc_ready": "Расчёт готов", "won": "Выиграна", "execution": "Исполнение", "draft_stale": "Черновик без движения", "draft_archive_warn": "Черновик уйдёт в архив", "draft_auto_archived": "Черновик в архиве", "deal_archived": "Архив", "deal_deleted": "Удаление", "task": "Задача", "task_new": "Задача", "task_overdue": "Просрочка", "legal_doc": "Документы", "acceptance": "Приёмка",
+                "markup_policy": "Наценки", "user_change": "Карточка сотрудника", "task_new": "Задача", "work_task_assigned": "Задача", "work_task_watch": "Наблюдатель задачи", "work_task_due": "Срок задачи", "work_task_done": "Задача выполнена", "task_overdue": "Просрочена задача", "factory_decision": "Поставщик", "user_change_decision": "Карточка сотрудника", "visa_required": "Нужна виза", "calc_ready": "Расчёт готов", "won": "Выиграна", "execution": "Исполнение", "draft_stale": "Черновик без движения", "draft_archive_warn": "Черновик уйдёт в архив", "draft_auto_archived": "Черновик в архиве", "deal_archived": "Архив", "deal_deleted": "Удаление", "task": "Задача", "task_new": "Задача", "task_overdue": "Просрочка", "legal_doc": "Документы", "acceptance": "Приёмка",
                 "rework": "Доработка", "approval": "Утверждение", "parts_sla": "Запчасти", "to_reminder": "ТО машины",
                 "backup": "Резервные копии", "security": "Безопасность",
                 "access_review": "Пересмотр прав", "security_alert": "Предупреждение безопасности",
@@ -85,8 +85,49 @@ def mark_read(body: ReadIn, db: Session = Depends(get_db), user: CurrentUser = D
     return unread_count(db, user)
 
 
+POPUP_DAYS = 7   # окно показывается неделю; дальше уведомление остаётся в колокольчике
+
+
+@router.get("/popups")
+def popups(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Всплывающие окна о задачах и поручениях: непрочитанные, не закрытые, не отложенные; свежие — первыми (до 5)."""
+    now = datetime.now(timezone.utc)
+    q = select(NotificationLog).where(
+        NotificationLog.user_id == user.id, NotificationLog.channel == "app", NotificationLog.popup.is_(True),
+        NotificationLog.read_at.is_(None), NotificationLog.popup_closed_at.is_(None),
+        NotificationLog.at >= now - timedelta(days=POPUP_DAYS),
+        (NotificationLog.popup_snooze_until.is_(None)) | (NotificationLog.popup_snooze_until <= now))
+    total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
+    rows = db.scalars(q.order_by(NotificationLog.at.desc()).limit(5)).all()   # свежие — сверху; остальные ждут в колокольчике
+    deals = {d.id: d.number for d in db.scalars(select(Deal).where(Deal.id.in_({r.deal_id for r in rows if r.deal_id}))).all()} if rows else {}
+    return {"total": int(total), "items": [{
+        "id": r.id, "at": r.at.isoformat() if r.at else None, "event": r.event, "event_title": EVENT_TITLES.get(r.event, r.event),
+        "text": r.text, "url": (f"/deals/{r.deal_id}" if r.deal_id and not r.link else r.link), "deal_number": deals.get(r.deal_id, ""),
+        "level": level(r.event, r.text)} for r in rows]}
+
+
+class PopupIn(BaseModel):
+    ids: list[str]
+    action: str = "close"          # close — закрыть окно (в колокольчике остаётся); read — прочитано; snooze — отложить
+    minutes: int = 60
+
+
+@router.post("/popups")
+def popup_action(body: PopupIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    if body.action not in ("close", "read", "snooze") or not body.ids:
+        raise HTTPException(422, "Неверное действие")
+    now = datetime.now(timezone.utc)
+    vals = {"close": {"popup_closed_at": now}, "read": {"popup_closed_at": now, "read_at": now},
+            "snooze": {"popup_snooze_until": now + timedelta(minutes=max(5, min(body.minutes, 24 * 60)))}}[body.action]
+    db.execute(update(NotificationLog).where(NotificationLog.user_id == user.id, NotificationLog.channel == "app",
+                                             NotificationLog.id.in_(body.ids[:50])).values(**vals))
+    db.commit()
+    return popups(db, user)
+
+
 class SettingsIn(BaseModel):
-    digest: bool
+    digest: Optional[bool] = None
+    task_email: Optional[bool] = None   # дублировать задачи и поручения на почту (по умолчанию — да)
 
 
 @router.get("/settings")
@@ -96,7 +137,7 @@ def get_settings_(db: Session = Depends(get_db), user: CurrentUser = Depends(get
     u = db.get(User, user.id)
     n = ((u.prefs if u else None) or {}).get("notify", {})
     return {"digest": bool(n.get("digest", True)), "digest_hour": DIGEST_HOUR, "digest_time": f"{DIGEST_HOUR}:{DIGEST_MINUTE:02d}",
-            "email": (u.email if u else "")}
+            "task_email": bool(n.get("task_email", True)), "email": (u.email if u else "")}
 
 
 @router.put("/settings")
@@ -105,7 +146,10 @@ def put_settings(body: SettingsIn, db: Session = Depends(get_db), user: CurrentU
     u = db.get(User, user.id)
     prefs = dict(u.prefs or {})
     n = dict(prefs.get("notify") or {})
-    n["digest"] = body.digest
+    if body.digest is not None:
+        n["digest"] = body.digest
+    if body.task_email is not None:
+        n["task_email"] = body.task_email
     prefs["notify"] = n
     u.prefs = prefs
     db.commit()

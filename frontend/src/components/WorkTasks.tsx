@@ -15,7 +15,7 @@ type WT = {
   id: string; seq: number; title: string; details: string; kind: "own" | "delegated" | "to_me" | "watch";
   author_id: string; author: string; assignee_ids: string[]; assignees: string[]; watcher_ids: string[]; watchers: string[];
   project: string; priority: string; priority_title: string; status: string; status_title: string;
-  due_on: string | null; first_due_on: string | null; postpone_count: number; overdue: boolean; days_left: number | null;
+  due_on: string | null; due_time?: string; due_time_eff?: string; first_due_on: string | null; postpone_count: number; overdue: boolean; days_left: number | null;
   completed_at: string | null; created_at: string | null; deal: Deal; comments: number; files: number;
   can_edit: boolean; can_status: boolean; can_delete: boolean; assignment_id?: string | null;
   comment_list?: { id: string; author: string; body: string; at: string | null; mine: boolean }[];
@@ -116,7 +116,7 @@ export default function WorkTasks() {
                   </span>
                 </button>
                 <span className={`wt-due ${t.overdue ? "bad" : t.days_left === 0 ? "warn" : ""}`}>
-                  {t.status === "done" ? `вып. ${ddmm(t.completed_at)}` : t.due_on ? (t.overdue ? `${ddmm(t.due_on)} · ${-(t.days_left || 0)} дн.` : ddmm(t.due_on)) : "—"}
+                  {t.status === "done" ? `вып. ${ddmm(t.completed_at)}` : t.due_on ? (t.overdue ? (t.days_left === 0 ? `сегодня ${t.due_time_eff || "17:00"}` : `${ddmm(t.due_on)} · ${-(t.days_left || 0)} дн.`) : `${ddmm(t.due_on)}${t.due_time || t.days_left === 0 ? ` ${t.due_time_eff || "17:00"}` : ""}`) : "—"}
                   {t.postpone_count > 0 && <small> перенос ×{t.postpone_count}</small>}</span>
               </li>))}</ul>
           </section>))}
@@ -142,14 +142,14 @@ function DealPick({ value, onChange }: { value: Deal; onChange: (d: Deal) => voi
 }
 
 export function TaskForm({ meta, onClose, onDone, initialDeal = null }: { meta: Meta; onClose: () => void; onDone: (id: string) => void; initialDeal?: Deal }) {
-  const [f, setF] = useState({ title: "", details: "", assignee_ids: [] as string[], watcher_ids: [] as string[], project: "", priority: "medium", due_on: "" });
+  const [f, setF] = useState({ title: "", details: "", assignee_ids: [] as string[], watcher_ids: [] as string[], project: "", priority: "medium", due_on: "", due_time: "" });
   const [deal, setDeal] = useState<Deal>(initialDeal);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const people = meta.people.filter((p) => p.id !== meta.me);
   const save = () => {
     setBusy(true); setErr("");
-    api.post<WT>("/api/work-tasks", { ...f, due_on: f.due_on || null, deal_id: deal?.id || null }).then((t) => onDone(t.id)).catch((e) => setErr((e as Error).message)).finally(() => setBusy(false));
+    api.post<WT>("/api/work-tasks", { ...f, due_on: f.due_on || null, due_time: f.due_on ? f.due_time : "", deal_id: deal?.id || null }).then((t) => onDone(t.id)).catch((e) => setErr((e as Error).message)).finally(() => setBusy(false));
   };
   return (
     <SecurityModal title="Новая задача" onClose={onClose} width={640}>
@@ -159,6 +159,7 @@ export function TaskForm({ meta, onClose, onDone, initialDeal = null }: { meta: 
         <PeoplePick label="Исполнители (пусто — своя задача)" people={people} value={f.assignee_ids} onChange={(v) => setF({ ...f, assignee_ids: v })} />
         <div className="wt-form-row">
           <label className="f"><span>Срок</span><input type="date" value={f.due_on} onChange={(e) => setF({ ...f, due_on: e.target.value })} /></label>
+          <label className="f wt-time"><span>Время</span><input type="time" value={f.due_time} disabled={!f.due_on} placeholder="17:00" onChange={(e) => setF({ ...f, due_time: e.target.value })} /></label>
           <label className="f"><span>Приоритет</span><select value={f.priority} onChange={(e) => setF({ ...f, priority: e.target.value })}>{Object.entries(meta.priorities).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
           <ProjectPick meta={meta} value={f.project} onChange={(v) => setF({ ...f, project: v })} />
         </div>
@@ -166,7 +167,7 @@ export function TaskForm({ meta, onClose, onDone, initialDeal = null }: { meta: 
         <PeoplePick label="Наблюдатели" people={meta.people} value={f.watcher_ids} onChange={(v) => setF({ ...f, watcher_ids: v })} hint="видят задачу и могут комментировать" />
         {err && <div className="alert error">{err}</div>}
         <div className="asg-actions"><button className="btn" disabled={busy || !f.title.trim()} onClick={save}>Поставить</button><button className="btn ghost" onClick={onClose}>Отмена</button></div>
-        <p className="muted wt-note">Срок на выходной или праздник переносится на рабочий день перед ним. Исполнители получат уведомление в CRM.</p>
+        <p className="muted wt-note">Время не указано — срок до 17:00 МСК. Срок на выходной или праздник переносится на рабочий день перед ним. Исполнители и наблюдатели получат окно в CRM и письмо.</p>
       </div>
     </SecurityModal>);
 }
@@ -183,14 +184,16 @@ export function TaskCard({ id, meta, onClose, onChanged }: { id: string; meta: M
   const [err, setErr] = useState("");
   const [text, setText] = useState("");
   const [due, setDue] = useState("");
+  const [time, setTime] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [conv, setConv] = useState(false);
-  const apply = (r: WT) => { setT(r); setDue(r.due_on || ""); setReason(""); onChanged(); };
-  useEffect(() => { api.get<WT>(`/api/work-tasks/${id}`).then((r) => { setT(r); setDue(r.due_on || ""); }).catch((e) => setErr((e as Error).message)); }, [id]);
+  const apply = (r: WT) => { setT(r); setDue(r.due_on || ""); setTime(r.due_time || ""); setReason(""); onChanged(); };
+  useEffect(() => { api.get<WT>(`/api/work-tasks/${id}`).then((r) => { setT(r); setDue(r.due_on || ""); setTime(r.due_time || ""); }).catch((e) => setErr((e as Error).message)); }, [id]);
   const patch = (body: Record<string, unknown>) => { setBusy(true); setErr(""); return api.patch<WT>(`/api/work-tasks/${id}`, body).then(apply).catch((e) => setErr((e as Error).message)).finally(() => setBusy(false)); };
   if (!t) return <SecurityModal title="Задача" onClose={onClose} width={720}>{err ? <div className="alert error">{err}</div> : <Loading p />}</SecurityModal>;
-  const later = !!(t.due_on && due && due > t.due_on);
+  const later = !!(t.due_on && due && `${due} ${time || "17:00"}` > `${t.due_on} ${t.due_time || "17:00"}`);
+  const dueChanged = due !== (t.due_on || "") || (!!due && time !== (t.due_time || ""));
   const needReason = later && !t.can_edit;
   const people = meta.people.filter((p) => p.id !== t.author_id);
   return (
@@ -217,9 +220,10 @@ export function TaskCard({ id, meta, onClose, onChanged }: { id: string; meta: M
         </div>
         <div className="wt-due-edit">
           <label className="f"><span>Срок</span><input type="date" disabled={!t.can_status} value={due} onChange={(e) => setDue(e.target.value)} /></label>
+          <label className="f wt-time"><span>Время</span><input type="time" disabled={!t.can_status || !due} value={time} placeholder="17:00" onChange={(e) => setTime(e.target.value)} /></label>
           {t.can_status && <span className="wt-quick"><button type="button" className="btn ghost" onClick={() => setDue(addDays(t.due_on, 1))}>+1 раб. день</button><button type="button" className="btn ghost" onClick={() => setDue(addDays(t.due_on, 3))}>+3 раб. дня</button></span>}
           {needReason && <label className="f wt-reason"><span>Причина переноса</span><input value={reason} onChange={(e) => setReason(e.target.value)} /></label>}
-          {t.can_status && due !== (t.due_on || "") && <button className="btn" disabled={busy || (needReason && !reason.trim())} onClick={() => patch({ due_on: due || null, postpone_reason: reason })}>Сохранить срок</button>}
+          {t.can_status && dueChanged && <button className="btn" disabled={busy || (needReason && !reason.trim())} onClick={() => patch({ due_on: due || null, due_time: due ? time : "", postpone_reason: reason })}>Сохранить срок</button>}
         </div>
         {t.can_edit ? <label className="f"><span>Подробности</span><textarea rows={4} defaultValue={t.details} onBlur={(e) => e.target.value !== t.details && patch({ details: e.target.value })} /></label>
           : t.details && <div className="wt-details">{t.details}</div>}

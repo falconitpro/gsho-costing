@@ -111,6 +111,7 @@ class AssignmentIn(BaseModel):
     assignee_id: str
     direction_key: str = ""
     due_on: date
+    due_time: str = ""
     priority: str = "normal"
     kind: str = "task"
     source_url: str = ""
@@ -123,6 +124,7 @@ class ActionIn(BaseModel):
     comment: str = ""
     report: str = ""
     due_on: Optional[date] = None
+    due_time: Optional[str] = None
     executor_id: Optional[str] = None
 
 
@@ -146,10 +148,12 @@ def list_assignments(scope: str = "all", status: str = "open", db: Session = Dep
     elif status == "today":
         q = q.where(Assignment.status.in_(svc.OPEN), Assignment.due_on == today)
     elif status == "overdue":
-        q = q.where(Assignment.status.in_(svc.OPEN), Assignment.due_on < today)
+        q = q.where(Assignment.status.in_(svc.OPEN), Assignment.due_on <= today)
     elif status in svc.STATUS_TITLES:
         q = q.where(Assignment.status == status)
     rows = db.scalars(q.order_by(Assignment.due_on, Assignment.seq)).all()
+    if status == "overdue":   # срок с временем: «сегодня 17:00» просрочено с 17:00
+        rows = [a for a in rows if svc.overdue_of(a)]
     names = _names(db)
     pr = {"critical": 0, "high": 1, "normal": 2}
     items = sorted((svc.as_dict(a, names, today, user) for a in rows), key=lambda x: (not x["overdue"], pr.get(x["priority"], 2), x["due_on"]))
@@ -186,7 +190,7 @@ def assignment_action(aid: str, body: ActionIn, db: Session = Depends(get_db), u
     a = db.get(Assignment, aid)
     if not a or not svc.can_see(user, a):
         raise HTTPException(404, "Поручение не найдено")
-    svc.act(db, user, a, body.action, comment=body.comment, report=body.report, due_on=body.due_on, executor_id=body.executor_id)
+    svc.act(db, user, a, body.action, comment=body.comment, report=body.report, due_on=body.due_on, executor_id=body.executor_id, due_time=body.due_time)
     db.commit()
     return get_assignment(a.id, db, user)
 

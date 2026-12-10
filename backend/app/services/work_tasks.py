@@ -23,9 +23,9 @@ from ..models import Deal, User, WorkTask, WorkTaskComment, WorkTaskFile
 STATUSES = {"new": "Новая", "in_progress": "В работе", "waiting": "Ждём ответа", "done": "Выполнена", "cancelled": "Отменена"}
 OPEN = ("new", "in_progress", "waiting")
 PRIORITIES = {"low": "Низкий", "medium": "Обычный", "high": "Высокий", "critical": "Критичный"}
-AUTHOR_FIELDS = {"title", "details", "assignee_ids", "watcher_ids", "project", "priority", "status", "due_on", "postpone_reason",
+AUTHOR_FIELDS = {"title", "details", "assignee_ids", "watcher_ids", "project", "priority", "status", "due_on", "due_time", "postpone_reason",
                  "estimate_minutes", "deal_id"}
-ASSIGNEE_FIELDS = {"status", "due_on", "postpone_reason"}
+ASSIGNEE_FIELDS = {"status", "due_on", "due_time", "postpone_reason"}
 
 
 def now() -> datetime:
@@ -85,7 +85,8 @@ def _people(db: Session, ids: set[str]) -> dict[str, str]:
 def as_dict(db: Session, t: WorkTask, user_id: str, today: date, names: Optional[dict] = None, counts: Optional[dict] = None,
             deals: Optional[dict] = None) -> dict:
     names = names if names is not None else _people(db, {t.author_id, *(t.assignee_ids or []), *(t.watcher_ids or [])})
-    overdue = bool(t.due_on and t.due_on < today and t.status in OPEN)
+    from .deadlines import effective, is_overdue
+    overdue = bool(t.status in OPEN and is_overdue(t.due_on, t.due_time))
     d = (deals or {}).get(t.deal_id) if t.deal_id else None
     if t.deal_id and deals is None:
         dd = db.get(Deal, t.deal_id)
@@ -99,6 +100,7 @@ def as_dict(db: Session, t: WorkTask, user_id: str, today: date, names: Optional
             "project": t.project, "priority": t.priority, "priority_title": PRIORITIES.get(t.priority, t.priority),
             "status": t.status, "status_title": STATUSES.get(t.status, t.status),
             "due_on": t.due_on.isoformat() if t.due_on else None, "first_due_on": t.first_due_on.isoformat() if t.first_due_on else None,
+            "due_time": t.due_time or "", "due_time_eff": effective(t.due_time) if t.due_on else "",
             "postpone_count": t.postpone_count, "overdue": overdue, "days_left": (t.due_on - today).days if t.due_on else None,
             "completed_at": t.completed_at.isoformat() if t.completed_at else None,
             "created_at": t.created_at.isoformat() if t.created_at else None, "estimate_minutes": t.estimate_minutes,
@@ -141,8 +143,9 @@ def create(db: Session, user, data: dict) -> WorkTask:
     title = (data.get("title") or "").strip()
     if not title:
         raise HTTPException(422, "Введите название")
+    from .deadlines import norm_time
     due = adjust_due(data.get("due_on"))
-    t = WorkTask(seq=next_seq(db), title=title[:500], details=(data.get("details") or "").strip(), author_id=user.id,
+    t = WorkTask(due_time=norm_time(data.get("due_time")) if due else "", seq=next_seq(db), title=title[:500], details=(data.get("details") or "").strip(), author_id=user.id,
                  assignee_ids=[i for i in _check_people(db, data.get("assignee_ids") or []) if i != user.id] or [],
                  watcher_ids=_check_people(db, data.get("watcher_ids") or []), project=(data.get("project") or "").strip()[:255],
                  priority=data.get("priority") if data.get("priority") in PRIORITIES else "medium", status="new",
@@ -169,21 +172,25 @@ def update(db: Session, user, t: WorkTask, data: dict) -> list[str]:
         comment(db, t, user.id, f"Статус: {STATUSES[t.status]} → {STATUSES[st]}")
         t.status = st
         t.completed_at = now() if st == "done" else None
-    if "due_on" in data:
-        new = adjust_due(data["due_on"])
-        if new != t.due_on:
+    if "due_on" in data or "due_time" in data:
+        from .deadlines import deadline, label, norm_time
+        new = adjust_due(data["due_on"]) if "due_on" in data else t.due_on
+        new_time = (norm_time(data.get("due_time")) if "due_time" in data else (t.due_time or "")) if new else ""
+        old_dl, new_dl = deadline(t.due_on, t.due_time), deadline(new, new_time)
+        if new_dl != old_dl:
             reason = (data.get("postpone_reason") or "").strip()
-            if t.due_on and new and new > t.due_on:
+            if old_dl and new_dl and new_dl > old_dl:
                 if "author" not in roles and not reason:
                     raise HTTPException(422, "Укажите причину переноса срока")
                 t.postpone_count += 1
-                comment(db, t, user.id, f"Срок перенесён: {t.due_on:%d.%m.%Y} → {new:%d.%m.%Y}" + (f". Причина: {reason}" if reason else ""))
-            elif t.due_on or new:
-                comment(db, t, user.id, f"Срок: {t.due_on:%d.%m.%Y} → {new:%d.%m.%Y}" if t.due_on and new else
-                        (f"Срок: {new:%d.%m.%Y}" if new else "Срок снят"))
+                comment(db, t, user.id, f"Срок перенесён: {label(t.due_on, t.due_time)} → {label(new, new_time)}" + (f". Причина: {reason}" if reason else ""))
+            elif old_dl or new_dl:
+                comment(db, t, user.id, f"Срок: {label(t.due_on, t.due_time)} → {label(new, new_time)}" if old_dl and new_dl else
+                        (f"Срок: {label(new, new_time)}" if new_dl else "Срок снят"))
             if t.first_due_on is None:
                 t.first_due_on = new
             t.due_on = new
+            t.due_time = new_time
     added: list[str] = []
     if "author" in roles:
         if "title" in data:
