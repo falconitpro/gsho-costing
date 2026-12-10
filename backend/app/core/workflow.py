@@ -211,6 +211,8 @@ def cd_checks(deal: dict[str, Any]) -> list[str]:
         for o in p.get("local_options") or []:
             if not o.get("cost") or not o.get("supplier_lead_days"):
                 errors.append(f"Опция РФ «{o.get('name')}»: не заданы стоимость и срок поставки поставщика.")
+            if "vat_pct" in o and o.get("vat_pct") is None:   # D-312: суммы опций — без НДС, ставка подтверждается вручную
+                errors.append(f"Опция РФ «{o.get('name')}»: подтвердите НДС (ставка не указана).")
             if "param" in o and not ((o.get("param") or {}).get("value") or "").strip():   # КП: опция видна клиенту как характеристика машины
                 errors.append(f"Опция РФ «{o.get('name')}» ({p.get('model') or '?'}): заполните характеристику для КП в листе технических характеристик.")
     return errors

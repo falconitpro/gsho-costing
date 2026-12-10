@@ -209,6 +209,7 @@ class LocalOptionIn(BaseModel):
     installer: str = "service"
     install_days: int = 0
     install_cost_rub: float = 0.0
+    vat_rate: Optional[float] = None   # D-312: стоимость — без НДС; ставка НДС поставщика (0 — без НДС); None — «НДС не указан»
     comment: str = ""
     tech_param_id: Optional[str] = None
     quote_attachment_id: Optional[str] = None
@@ -216,6 +217,19 @@ class LocalOptionIn(BaseModel):
     param_name_ru: Optional[str] = None     # новый параметр, если в листе его нет
     param_unit: Optional[str] = None
     param_value_ru: Optional[str] = None
+
+
+def _check_vat(v) -> None:
+    """D-312: ставка НДС опции РФ — из перечня; пусто — «НДС не указан» (виза КД потребует подтверждения)."""
+    from ..services.rf_addons import VAT_RATES
+    if v is None:
+        return
+    try:
+        ok = float(v) in VAT_RATES
+    except (TypeError, ValueError):
+        ok = False
+    if not ok:
+        raise HTTPException(422, "Ставка НДС: 0 (без НДС), 5, 7, 10, 20 или 22 %")
 
 
 PARAM_FIELDS = ("param_name_ru", "param_unit", "param_value_ru")
@@ -280,6 +294,7 @@ def add_option(deal_id: str, pos_id: str, body: LocalOptionIn, db: Session = Dep
     pos = _pos(db, deal, pos_id)
     if body.install_stage not in ("before_handover", "during_commissioning"):
         raise HTTPException(422, "Когда устанавливается: до передачи клиенту или во время ПНР")
+    _check_vat(body.vat_rate)
     data = body.model_dump()
     o = LocalOption(deal_id=deal.id, position_id=pos.id, per_unit=True, **{k: v for k, v in data.items() if k not in PARAM_FIELDS})   # D-089: на 1 машину
     db.add(o)
@@ -300,6 +315,8 @@ def patch_option(deal_id: str, pos_id: str, opt_id: str, body: dict, db: Session
     if o is None or o.position_id != pos_id:
         raise HTTPException(404)
     allowed = (set(LocalOptionIn.model_fields) - set(PARAM_FIELDS)) | {"status"}
+    if "vat_rate" in body:
+        _check_vat(body["vat_rate"])
     before = serialize(o)
     old_param = o.tech_param_id
     for k, v in body.items():

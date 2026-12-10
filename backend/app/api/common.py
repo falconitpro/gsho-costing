@@ -108,6 +108,15 @@ def position_payload(p) -> dict[str, Any]:
     d = serialize(p)
     d["tech_param_rows"] = [serialize(r) for r in (p.tech_param_rows or [])]        # задача 4
     d["local_options"] = [serialize(o) for o in (p.local_option_rows or [])]        # задача 6
+    if d["local_options"]:   # D-312: действующая ставка НДС — опции или договора поставщика; None — «НДС не указан»
+        from sqlalchemy.orm import object_session
+        from ..models import Contract
+        from ..services.deal_calc import option_vat_pct
+        db = object_session(p)
+        for o, row in zip(p.local_option_rows, d["local_options"]):
+            c = db.get(Contract, o.contract_id) if (db is not None and o.contract_id) else None
+            row["vat_effective"] = option_vat_pct(o, c)
+            row["vat_from_contract"] = o.vat_rate is None and row["vat_effective"] is not None
     d["images"] = [serialize(i) for i in (p.image_rows or [])]                      # задача 10
     # код ТН ВЭД из карточки оборудования каталога — подсказка логисту, пока в позиции код не введён
     if not (p.logistics or {}).get("hs_code"):

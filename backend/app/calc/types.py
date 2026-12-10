@@ -119,6 +119,11 @@ class LocalOptionInput(BaseModel):
     install_stage: Literal["before_handover", "during_commissioning"] = "during_commissioning"
     install_days: int = 0
     install_cost_rub: float = 0.0
+    # D-312 (этап 4): суммы опции — без НДС; vat_pct — ставка строки или договора поставщика, None — «НДС не указан»
+    vat_pct: Optional[float] = None
+    installer: Literal["service", "contractor"] = "service"
+    trip_travel_rub: float = 0.0     # выезд своей службы на монтаж: проезд и проживание (с НДС)
+    trip_other_rub: float = 0.0      # суточные и время в пути (без НДС)
 
 
 class ScenarioName(str, Enum):
@@ -195,6 +200,7 @@ class FinanceSettings(BaseModel):
     import_vat_in_cost: bool = False         # включать ли сумму ввозного НДС в статью 7 (иначе — вычет в квартале ввоза; стоимость денег — через ст. 11)
     cashflow_bucket_days: int = 7            # недельные корзины
     local_options_order_reserve_days: int = 14   # запас при заказе опций РФ (задача 6)
+    trip_vat_pct: float = 22.0               # D-312: НДС в нормативах выездов (проезд, проживание) — входит в норматив, к вычету
 
 
 class OverheadStep(BaseModel):
@@ -228,12 +234,25 @@ class Thresholds(BaseModel):
         return self.margin_scale[-1].pct
 
 
+class ServiceMonth(BaseModel):
+    """Месяц графика ТО от даты ПНР (D-312): работы и выезды. ЗИП (валютная часть) ввозится вместе с машиной."""
+
+    month: int
+    labour_rub: float = 0.0          # работы своих инженеров и оплата времени в пути
+    travel_rub: float = 0.0          # проезд и проживание, с НДС (входящий НДС — к вычету)
+    per_diem_rub: float = 0.0        # суточные, без НДС
+
+
 class ServiceSummary(BaseModel):
     """Итог блока сервиса, попадает в статью 12."""
 
     cost_fx: Money = Field(default_factory=lambda: Money(amount=0.0, currency="CNY"))  # ЗИП, валютная часть
     cost_rub: float = 0.0   # работы, выезды, обучение, резервы — рублёвая часть
     show_in_kp: bool = False
+    # D-312 (этап 4): платежи сервиса по месяцам графика ТО. Пусто — прежний порядок (одной суммой на дату ПНР).
+    months: list[ServiceMonth] = Field(default_factory=list)
+    commissioning_rub: float = 0.0          # ПНР и обучение — на дату ПНР
+    engineer_pay_mode: str = "salary"       # salary — оклад (постоянные расходы); hourly — за закрытые часы
 
 
 class PositionInput(BaseModel):

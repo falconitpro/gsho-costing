@@ -483,7 +483,7 @@ def test_tech_params_offers_images_local_options(client, tmp_path):
     ac = next(r for r in rows if r["name_ru"] == "Кондиционер кабины")
     assert next(r for r in rows if r["no"] == first["no"])["customer_requirement_ru"] == "не менее 5 т"
     # задача 6: кондиционер реализуется в России → опция, задачи менеджеру/сервису/КД, не идёт заводу
-    _ok(client.post(f"/api/deals/{did}/positions/{pid}/local-options", headers=H(MGR), json={"name": "Кондиционер кабины", "cost": 250000, "currency": "RUB",
+    _ok(client.post(f"/api/deals/{did}/positions/{pid}/local-options", headers=H(MGR), json={"name": "Кондиционер кабины", "cost": 250000, "currency": "RUB", "vat_rate": 22,
                                                                                                 "supplier_lead_days": 20, "install_stage": "before_handover", "install_days": 3, "tech_param_id": ac["id"],
                                                                                                 "param_value_ru": "есть, 5 кВт"}), 201)
     # без параметра листа характеристик опцию не завести: клиент должен увидеть её в характеристиках машины

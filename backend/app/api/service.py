@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -37,6 +38,9 @@ class ServiceCalcIn(BaseModel):
     warranty_reserve_pct: float | None = None   # гарантийные случаи по позиции, % от цены завода; None — по настройке типа машины
     save_regulations_to_catalog: bool = True
     show_in_kp: bool = False
+    # D-312: оплата своих инженеров — оклад (постоянные расходы) или за закрытые часы по ставке 1 часа; None — по настройке
+    engineer_pay_mode: Literal["salary", "hourly"] | None = None
+    engineer_hour_rate_rub: float | None = None
 
 
 @router.get("/positions/{pos_id}/defaults")
@@ -60,6 +64,8 @@ def defaults(deal_id: str, pos_id: str, db: Session = Depends(get_db), user: Cur
         "unplanned_reserve_pct": s["unplanned_reserve_pct"], "training_rfq": (pos.tech_params or {}).get("14.8", {}).get("value"),
         # гарантийные случаи: % от цены завода (статья 13 себестоимости) — по позиции или по типу машины из настроек
         "warranty": _warranty(pos, s),
+        "engineer_pay_mode": ((pos.service_calc or {}).get("input") or {}).get("engineer_pay_mode") or s.get("engineer_pay_mode") or "salary",
+        "engineer_hour_rate_rub": ((pos.service_calc or {}).get("input") or {}).get("engineer_hour_rate_rub") or s.get("engineer_hour_rate_rub") or 0,
     }
 
 
@@ -131,6 +137,10 @@ def calc(deal_id: str, pos_id: str, body: ServiceCalcIn, db: Session = Depends(g
         raise HTTPException(409, "Для позиции сервис не требуется — расчёт не выполняется")
     d = defaults(deal_id, pos_id, db, user)
     region = d["region_norms"]
+    pay_mode = body.engineer_pay_mode or d["engineer_pay_mode"]
+    hour_rate = float(body.engineer_hour_rate_rub if body.engineer_hour_rate_rub is not None else d["engineer_hour_rate_rub"] or 0)
+    if pay_mode == "hourly" and hour_rate <= 0:
+        raise HTTPException(422, "Для оплаты за закрытые часы укажите ставку за 1 час")
     inp = ServiceInput(
         machine_type=pos.machine_type, model=pos.model, qty=pos.qty, target_hours=d["target_hours"],
         hours_per_month=body.hours_per_month or d["hours_per_month"], regulations=body.regulations,
@@ -139,6 +149,7 @@ def calc(deal_id: str, pos_id: str, body: ServiceCalcIn, db: Session = Depends(g
         rates_rub_per_hour=d["rates"], region=RegionNorms(**{k: v for k, v in region.items() if k in RegionNorms.model_fields}),
         crew_size=body.crew_size, visit_days_default=body.visit_days_default, visit_overrides=body.visit_overrides,
         commissioning_rub=body.commissioning_rub, training_rub=body.training_rub, unplanned_reserve_pct=d["unplanned_reserve_pct"],
+        engineer_pay_mode=pay_mode, engineer_hour_rate_rub=hour_rate if pay_mode == "hourly" else 0.0,
     )
     res = calc_service(inp)
     if "warranty_reserve_pct" in body.model_fields_set:

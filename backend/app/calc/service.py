@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -66,6 +66,9 @@ class ServiceInput(BaseModel):
     training_rub: float = 0.0         # обучение персонала (14.8)
     unplanned_reserve_pct: float = 5.0  # % от стоимости ЗИП
     spare_parts_currency: str = "CNY"
+    # D-312: оплата своих инженеров. salary — оклад (постоянные расходы компании); hourly — за закрытые часы по ставке за 1 час
+    engineer_pay_mode: Literal["salary", "hourly"] = "salary"
+    engineer_hour_rate_rub: float = 0.0
 
 
 class ServiceMonthRow(BaseModel):
@@ -78,6 +81,10 @@ class ServiceMonthRow(BaseModel):
     visit_rub: float
     spare_parts_fx: float
     total_rub_part: float
+    # D-312: состав выездов для НДС и дат платежей (старые расчёты — 0, пересчитываются из исходных данных)
+    visit_travel_rub: float = 0.0      # проезд и проживание — с входящим НДС
+    visit_per_diem_rub: float = 0.0    # суточные — без НДС
+    visit_hours_rub: float = 0.0       # оплата времени в пути — работа инженеров
 
 
 class ServiceResult(BaseModel):
@@ -91,12 +98,22 @@ class ServiceResult(BaseModel):
     training_rub: float
     total_rub_part: float
     total_fx_part: Money
+    engineer_pay_mode: str = "salary"
 
     def summary(self, show_in_kp: bool = False) -> ServiceSummary:
         return ServiceSummary(cost_fx=self.total_fx_part, cost_rub=self.total_rub_part, show_in_kp=show_in_kp)
 
 
+def effective_rates(inp: ServiceInput) -> dict[str, float]:
+    """Ставки работ: по квалификации из настроек; при оплате за закрытые часы — одна ставка за 1 час для всех (D-312)."""
+    if inp.engineer_pay_mode == "hourly" and inp.engineer_hour_rate_rub > 0:
+        return {k: inp.engineer_hour_rate_rub for k in (inp.rates_rub_per_hour or {"engineer": 0.0})}
+    return dict(inp.rates_rub_per_hour)
+
+
 def calc_service(inp: ServiceInput) -> ServiceResult:
+    rates = effective_rates(inp)
+    hourly = inp.engineer_pay_mode == "hourly" and inp.engineer_hour_rate_rub > 0
     months_total = max(1, math.ceil(inp.target_hours / max(inp.hours_per_month, 1)))
     executions = {r.name: int(inp.target_hours // r.interval_hours) for r in inp.regulations}
 
@@ -122,29 +139,31 @@ def calc_service(inp: ServiceInput) -> ServiceResult:
         for r in regs:
             for op in r.operations:
                 labour_h += op.hours * inp.qty
-                labour_rub += op.hours * inp.qty * inp.rates_rub_per_hour.get(op.qualification, 0.0)
+                labour_rub += op.hours * inp.qty * (inp.engineer_hour_rate_rub if hourly else rates.get(op.qualification, 0.0))
                 for row in op.spare_part_rows:
                     s = sp_by_row.get(row)
                     if s:
                         sp_fx += s.unit_price * s.qty_per_service * inp.qty
         visits = 0
-        visit_rub = 0.0
+        visit_rub = travel_rub = per_diem_rub = hours_rub = 0.0
         if regs:
             ov = inp.visit_overrides.get(m, {})
             visits = int(ov.get("visits", 1))
             days = int(ov.get("days", inp.visit_days_default))
             crew = int(ov.get("crew", inp.crew_size))
-            rate = max(inp.rates_rub_per_hour.values()) if inp.rates_rub_per_hour else 0.0
-            per_visit = crew * (inp.region.travel_rub + days * (inp.region.lodging_rub_per_day + inp.region.per_diem_rub)
-                                + inp.region.travel_hours * rate)
-            visit_rub = visits * per_visit
+            rate = max(rates.values()) if rates else 0.0
+            travel_rub = visits * crew * (inp.region.travel_rub + days * inp.region.lodging_rub_per_day)
+            per_diem_rub = visits * crew * days * inp.region.per_diem_rub
+            hours_rub = visits * crew * inp.region.travel_hours * rate
+            visit_rub = travel_rub + per_diem_rub + hours_rub
         labour_total += labour_rub
         visits_total += visit_rub
         sp_total += sp_fx
         rows.append(ServiceMonthRow(month=m, hours_cum=hours_cum, regulations=[r.name for r in regs],
                                     labour_hours=round(labour_h, 1), labour_rub=round(labour_rub, 2), visits=visits,
                                     visit_rub=round(visit_rub, 2), spare_parts_fx=round(sp_fx, 2),
-                                    total_rub_part=round(labour_rub + visit_rub, 2)))
+                                    total_rub_part=round(labour_rub + visit_rub, 2), visit_travel_rub=round(travel_rub, 2),
+                                    visit_per_diem_rub=round(per_diem_rub, 2), visit_hours_rub=round(hours_rub, 2)))
 
     # если завод дал цену ЗИП за весь комплект (13.8) и строки без цен — используем её
     kit_total = sum(s.total_price or 0.0 for s in inp.spare_parts)
@@ -159,4 +178,5 @@ def calc_service(inp: ServiceInput) -> ServiceResult:
         commissioning_rub=inp.commissioning_rub, training_rub=inp.training_rub,
         total_rub_part=round(rub_part, 2),
         total_fx_part=Money(amount=round(sp_total + reserve, 2), currency=inp.spare_parts_currency),
+        engineer_pay_mode="hourly" if hourly else "salary",
     )
