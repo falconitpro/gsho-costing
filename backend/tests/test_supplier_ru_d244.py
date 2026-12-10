@@ -98,8 +98,13 @@ def test_contract_default_entity(client):
         bh = e.id
     with SessionLocal() as db:   # в общей тестовой базе могут быть и другие «Берг-Хаус …» — по умолчанию одна из них
         de = svc.default_entity(db)
-        assert "Берг-Хаус" in de.name
-        assert de.id == bh or len(de.name) <= len('ООО "Берг-Хаус"')
+        from app.services.group_seller import default_seller
+        ds = default_seller(db)
+        if ds is not None and ds.is_default_seller:   # продавец по умолчанию задан ЗГД явно — он важнее названия
+            assert de.id == ds.id
+        else:
+            assert "Берг-Хаус" in de.name
+            assert de.id == bh or len(de.name) <= len('ООО "Берг-Хаус"')
         dflt = de.id
     assert _ok(client.get("/api/legal/contracts", headers=H(GD)))["default_entity_id"] == dflt
     c = _ok(client.post("/api/legal/contracts", headers=H(GD), json={"kind": "services", "subject": "тест"}), 201)

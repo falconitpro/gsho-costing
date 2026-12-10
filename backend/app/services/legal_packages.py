@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .group_seller import deal_seller
 from ..calc.types import EVENT_TITLES, PaymentEvent
 from ..models import (BankProfile, Deal, DealVersion, Factory, LegalEntity, LegalPackage, LegalProfile, LegalZipSet, LocalOption, Position, PositionTechParam,
                       RfqImport, Template, User)
@@ -233,7 +234,7 @@ def build_context(db: Session, deal: Deal, ch: Choice) -> dict:
     # компания группы — покупатель (по умолчанию RU; выбор другой — только ФД/ЗГД/КД, проверяется в API)
     entities = db.scalars(select(LegalEntity).where(LegalEntity.is_active.is_(True))).all()
     own_entity = db.get(LegalEntity, ch.own_entity_id) if ch.own_entity_id else (
-        db.get(LegalEntity, mirror["entity_id"]) if mirror and mirror.get("entity_id") else next((e for e in entities if e.sells_to_clients), entities[0] if entities else None))
+        db.get(LegalEntity, mirror["entity_id"]) if mirror and mirror.get("entity_id") else (deal_seller(db, deal) or (entities[0] if entities else None)))
     own_profiles = lp.ensure_profiles(db, "own", own_entity.id) if own_entity else []
     own_profile = next((p for p in own_profiles if p.id == ch.own_profile_id), None) or next((p for p in own_profiles if p.is_default and p.is_active), own_profiles[0] if own_profiles else None)
     own_bank = None

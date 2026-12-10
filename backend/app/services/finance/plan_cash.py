@@ -167,9 +167,16 @@ def vat_forecast(db: Session, user, year: int, today: date) -> dict:
     from ..execution_service import won_variant
     months = [ZERO] * 12
     rows = []
-    default = fp.default_entity_id(db)
-    foreign = {c.deal_id for c in db.scalars(select(Contract).where(Contract.deal_id.is_not(None), Contract.cp_kind == "client",
-                                                                     Contract.own_entity_id.is_not(None), Contract.own_entity_id != default)).all()} if default else set()
+    from ...models import LegalEntity
+    ru = {e.id for e in db.scalars(select(LegalEntity)).all() if (e.country or "").upper() in ("RU", "РФ", "РОССИЯ")} or {x for x in [fp.default_entity_id(db)] if x}
+    # НДС РФ: продавец — российская компания группы (основная или второе юрлицо); договор с клиентом важнее продавца сделки
+    foreign = {d.id for d in db.scalars(select(Deal).where(Deal.seller_entity_id.is_not(None))).all() if d.seller_entity_id not in ru} if ru else set()
+    if ru:
+        for c in db.scalars(select(Contract).where(Contract.deal_id.is_not(None), Contract.cp_kind == "client", Contract.own_entity_id.is_not(None))).all():
+            if c.own_entity_id in ru:
+                foreign.discard(c.deal_id)
+            else:
+                foreign.add(c.deal_id)
     for d in db.scalars(select(Deal).where(Deal.archived_at.is_(None), Deal.deleted_at.is_(None))).all():
         if d.status not in POST_WIN_STATUSES or d.id in foreign or not d.approved_version_id:
             continue

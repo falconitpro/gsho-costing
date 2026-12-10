@@ -141,8 +141,8 @@ def fact_rows(db: Session, user, year: int) -> list[dict]:
 
 # ---------------------------------------------------------------- D-291: разрез по компаниям группы
 def default_entity_id(db: Session) -> Optional[str]:
-    from ...models import LegalEntity
-    e = db.scalar(select(LegalEntity).where(LegalEntity.sells_to_clients.is_(True)).order_by(LegalEntity.code).limit(1))
+    from ..group_seller import default_seller
+    e = default_seller(db)
     return e.id if e else None
 
 
@@ -154,11 +154,11 @@ def entities(db: Session) -> list[dict]:
 def _assign_entities(db: Session, rows: list[dict]) -> None:
     """Компания группы строки факта: продавец по договору с клиентом (юр. блок), иначе — компания, продающая клиентам (РФ).
     Поступления — компания обязательства."""
-    from ...models import Contract
+    from ...models import Contract, Deal
     default = default_entity_id(db)
-    by_deal = {}
+    by_deal = {d.id: d.seller_entity_id for d in db.scalars(select(Deal).where(Deal.seller_entity_id.is_not(None))).all()}   # продавец сделки
     for c in db.scalars(select(Contract).where(Contract.deal_id.is_not(None), Contract.cp_kind == "client", Contract.own_entity_id.is_not(None))).all():
-        by_deal.setdefault(c.deal_id, c.own_entity_id)
+        by_deal[c.deal_id] = c.own_entity_id   # договор с клиентом важнее
     for r in rows:
         if r.get("entity_id"):
             continue

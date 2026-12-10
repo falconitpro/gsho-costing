@@ -23,6 +23,7 @@ from ..core.roles import Role
 from ..core.workflow import DealStatus
 from ..db import get_db
 from ..models import Attachment, Deal, Factory, FeedEntry, LegalEntity, LegalPackage, LegalZipSet, Template
+from ..services.group_seller import deal_seller, deal_seller_id
 from ..services import legal_packages as svc
 from ..services import legal_profiles as lp
 from ..services.deal_service import audit, ensure_folders
@@ -126,7 +127,7 @@ def _check_entity_choice(db: Session, body: ChoiceIn, user: CurrentUser, deal: O
     e = db.get(LegalEntity, body.own_entity_id)
     if e is None:
         raise HTTPException(404, "Компания группы не найдена")
-    if not e.sells_to_clients and not user.has(Role.FD, Role.GD, Role.CD):
+    if (deal is None or e.id != deal_seller_id(db, deal)) and not e.sells_to_clients and not user.has(Role.FD, Role.GD, Role.CD):
         raise HTTPException(403, "Выбрать другую компанию группы покупателем могут ФД, ЗГД или КД")
 
 
@@ -138,7 +139,7 @@ def purchase_options(deal_id: str, db: Session = Depends(get_db), user: CurrentU
     entities = []
     for e in db.scalars(select(LegalEntity).where(LegalEntity.is_active.is_(True)).order_by(LegalEntity.sells_to_clients.desc(), LegalEntity.name)).all():
         profs = lp.ensure_profiles(db, "own", e.id)
-        entities.append({"id": e.id, "name": e.name, "code": e.code, "default": e.sells_to_clients, "currency": e.currency,
+        entities.append({"id": e.id, "name": e.name, "code": e.code, "default": e.id == deal_seller_id(db, deal), "currency": e.currency,
                          "profiles": [{"id": p.id, "title": p.title, "is_default": p.is_default, "summary": lp.profile_summary(p), "check_status": p.check_status,
                                        "banks": [{"id": b.id, "title": b.title, "currency": b.currency, "bank_name": b.bank_name, "account": b.account, "verified": b.verified} for b in p.banks if b.status == "active"]} for p in profs if p.is_active]})
     sup_profiles = {}
@@ -694,7 +695,7 @@ def sale_options(deal_id: str, db: Session = Depends(get_db), user: CurrentUser 
     sources = [{"id": a.id, "file_name": a.file_name, "uploaded_at": a.uploaded_at, "category": a.category, "comment": a.comment}
                for a in db.scalars(select(Attachment).where(Attachment.deal_id == deal.id, Attachment.entity == "deal_doc", Attachment.category.in_(("contract_form", "client_other"))).order_by(Attachment.uploaded_at.desc())).all()
                if ls_is_source(a.file_name) and "[src:" not in (a.comment or "")]
-    ent = next((e for e in db.scalars(select(LegalEntity).where(LegalEntity.is_active.is_(True))).all() if e.sells_to_clients), None)
+    ent = deal_seller(db, deal)   # продавец сделки
     own = []
     if ent:
         for p in lp.ensure_profiles(db, "own", ent.id):

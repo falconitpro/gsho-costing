@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import KpDeadline from "../components/KpDeadline";
+import DealSeller from "../components/DealSeller";
 import { useAutoTableCards } from "../components/useTableLabels";
 import { notifySaved, toast } from "../toast";
 import MachineArt, { machineKind } from "../components/MachineArt";
@@ -251,7 +252,7 @@ export default function DealCard({ me }: { me: Me }) {
           <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
             {(deal.positions || []).slice(0, 3).map((p) => `${p.qty} × ${designation(p)}`).join(" · ")}{(deal.positions || []).length > 3 && ` · ещё ${deal.positions.length - 3}`}
             {!POST_WIN_STATUSES.includes(deal.status) && !["lost", "cancelled"].includes(deal.status) && <KpDeadline deal={deal} canEdit={isOwner || has("cd")} onSaved={load} />} · версия {deal.current_version_no}
-            {deal.contract_number && ` · контракт ${deal.contract_number}`}{deal.factory_contract_number && ` · с заводом ${deal.factory_contract_number}`}
+            <DealSeller dealId={deal.id} seller={deal.seller} onSaved={load} />{deal.contract_number && ` · контракт ${deal.contract_number}`}{deal.factory_contract_number && ` · с заводом ${deal.factory_contract_number}`}
           </div>
         </div>
         <div className="row dc-acts" style={{ flexWrap: "wrap", justifyContent: "flex-end" }}>

@@ -50,7 +50,7 @@ def is_mirror(o: Optional[FactoryOffer]) -> bool:
     return bool(o and (o.mirror_of_id or o.end_supplier_id))
 
 
-def pick_route(db: Session, entity: LegalEntity, supplier: Factory) -> SupplyRoute:
+def pick_route(db: Session, entity: LegalEntity, supplier: Factory, seller_id: Optional[str] = None) -> SupplyRoute:
     """Маршрут: первая ступень — покупатель компания группы, последняя — компания, продающая клиенту.
     При нескольких — совпадающий по стране поставщика, затем самый короткий."""
     cands = []
@@ -66,7 +66,7 @@ def pick_route(db: Session, entity: LegalEntity, supplier: Factory) -> SupplyRou
         raise HTTPException(409, f"Нет маршрута поставки через «{entity.name}»: заведите маршрут «поставщик → {entity.name} → компания РФ» "
                                  "в разделе «Снабжение и склад → Настройки»")
     country = (supplier.country or "").upper()
-    cands.sort(key=lambda r: (0 if (r.supplier_country or "").upper() == country else 1, len(r.steps), r.name))
+    cands.sort(key=lambda r: (0 if seller_id and r.steps[-1].buyer_entity_id == seller_id else 1, 0 if (r.supplier_country or "").upper() == country else 1, len(r.steps), r.name))
     return cands[0]
 
 
@@ -155,7 +155,8 @@ def request_via_group(db: Session, deal: Deal, pos: Position, group_factory: Fac
         if group_entity(db, sup) is not None:
             raise HTTPException(422, f"«{sup.name}» — компания группы; конечным поставщиком должна быть внешняя компания")
         require_approved(sup, "отправить ему запрос")
-        route_ = route or pick_route(db, entity, sup)
+        from .group_seller import deal_seller_id
+        route_ = route or pick_route(db, entity, sup, deal_seller_id(db, deal))
         up = db.scalar(select(FactoryOffer).where(FactoryOffer.deal_id == deal.id, FactoryOffer.source_position_id == pos.id,
                                                   FactoryOffer.factory_id == group_factory.id, FactoryOffer.end_supplier_id == sup.id))
         if up is None:

@@ -103,6 +103,9 @@ def create_entity(body: EntityIn, db: Session = Depends(get_db), user: CurrentUs
     e = LegalEntity(**{**body.model_dump(exclude={"channels"}), "code": body.code.strip().lower(), "channels": body.channels or {}})
     db.add(e)
     db.flush()
+    if e.sells_to_clients and e.is_active and not db.scalar(select(LegalEntity).where(LegalEntity.id != e.id, LegalEntity.is_active.is_(True),
+                                                                                  (LegalEntity.is_default_seller.is_(True)) | (LegalEntity.sells_to_clients.is_(True)))):
+        e.is_default_seller = True   # первая компания-продавец — продавец по умолчанию
     audit(db, user.id, None, "legal_entity", e.id, "create", None, body.model_dump())
     db.commit()
     return serialize(e)
@@ -117,6 +120,8 @@ def update_entity(entity_id: str, body: EntityIn, db: Session = Depends(get_db),
     clash = db.scalar(select(LegalEntity).where(func.lower(LegalEntity.code) == body.code.strip().lower(), LegalEntity.id != entity_id))
     if clash:
         raise HTTPException(409, f"Код «{body.code}» уже занят компанией «{clash.name}»")
+    if e.is_default_seller and (not body.sells_to_clients or not body.is_active):
+        raise HTTPException(409, f"«{e.name}» — продавец по умолчанию: сначала ЗГД назначает продавцом по умолчанию другую компанию")
     before = serialize(e)
     for k, v in {**body.model_dump(exclude={"channels"}), "code": body.code.strip().lower()}.items():
         setattr(e, k, v)
