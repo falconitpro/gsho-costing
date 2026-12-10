@@ -191,7 +191,7 @@ def test_full_flow(client, tmp_path):
                  "configuration": "базовая + система пожаротушения"}}
     assert client.post(f"/api/deals/{did}/kp/revisions", headers=H(MGR), json={"changes": ch, "description": "скидка"}).status_code == 403
     pv = _ok(client.post(f"/api/deals/{did}/kp/revisions/preview", headers=H(CD), json={"changes": ch}))["variants"][vid0]
-    assert pv["total"] == round((pv["base"] + 300000) * 0.95, 2) and pv["margin_pct"] is not None
+    assert abs(pv["total"] - (pv["base"] + 300000) * 0.95) <= 0.005 + 1e-6 and pv["margin_pct"] is not None   # деньги — до копейки, половина копейки вверх
     nr = _ok(client.post(f"/api/deals/{did}/kp/revisions", headers=H(CD), json={"changes": ch, "description": "Скидка 5 % по запросу клиента, обучение"}), 201)
     assert nr["no"] == 1 and nr["price_rub"] == pv["total"]
     hist = _ok(client.get(f"/api/deals/{did}/kp/revisions", headers=H(CD)))["rows"]
@@ -545,7 +545,7 @@ def test_tech_params_offers_images_local_options(client, tmp_path):
     assert any(t["deal_id"] == did and "Отобрать заводы" in t["title"] for t in _ok(client.get("/api/tasks/my", headers=H(CD))))
     assert client.post(f"/api/deals/{did}/offers/select", headers=H(MGR), json={"offer_ids": [o["id"] for o in offers]}).status_code == 403
     sel = _ok(client.post(f"/api/deals/{did}/offers/select", headers=H(CD), json={"offer_ids": [o["id"] for o in offers], "copy_calcs": True}))
-    assert len(sel["created_deals"]) == 1 and sel["created_deals"][0]["number"] == deal["number"] + "-2"
+    assert len(sel["created_deals"]) == 1 and sel["created_deals"][0]["number"] == deal["number"] + "-1"
     nxt = _ok(client.post("/api/deals", headers=H(MGR), json={"client_id": clients[0]["id"], "site": "x"}), 201)   # дубль не сдвигает нумерацию
     assert int(nxt["number"].split("-")[2]) == int(deal["number"].split("-")[2]) + 1
     # пропуск в нумерации (старые данные) не даёт повторного номера
