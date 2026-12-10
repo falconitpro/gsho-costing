@@ -134,6 +134,10 @@ def build_sale_context(db: Session, deal: Deal, ch: SaleChoice) -> dict:
                       currency=o["currency"],items_count=len(items),units_count=sum(r["qty"] for r in items))
         src["items"]=src["params"]=f'Принятое КП: редакция {a["revision"]}; SHA-256 {a["sha256"]}'
         rule_ctx.update(currency=o["currency"],accepted_terms={k:o[k] for k in ("net","gross","currency","vat_rate","model_lines","items","options","extras","adjustments","configuration","delivery","warranty","service","payment_text")})
+    # Доукомплектование в РФ клиенту отдельно не показываем: итог — обычная характеристика машины
+    # (раздела «Доукомплектование в РФ» и пометок «в РФ» в договоре и спецификации нет; внутри CRM признак сохраняется)
+    params = [{**r, "comment": ""} if (r.get("comment") or "") == "реализуется в РФ" else r for r in params]
+    options_rows = []
     return {"accepted_terms": {k:v for k,v in a["offer"].items() if k not in ("schedule","rate")} if a else None, "own_entity": {"id": ent.id, "name": ent.name}, "client": {"id": client.id, "name": client.name}, "seller": seller, "buyer": buyer, "contract": contract, "items": items, "params": params,
             "options": options_rows, "zip": [], "totals": totals, "brand_company": brand_company, "forbidden_names": sorted(set(forbidden_names)), "rule_ctx": rule_ctx,
             "deal_version": {"id": ver.id if ver else None, "no": ver.version_no if ver else None}, "variant": {"id": v.id if v else None, "name": v.name if v else ""}, "sources": src, "language": "ru",

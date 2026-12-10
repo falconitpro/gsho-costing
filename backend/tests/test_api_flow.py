@@ -484,12 +484,15 @@ def test_tech_params_offers_images_local_options(client, tmp_path):
     assert next(r for r in rows if r["no"] == first["no"])["customer_requirement_ru"] == "не менее 5 т"
     # задача 6: кондиционер реализуется в России → опция, задачи менеджеру/сервису/КД, не идёт заводу
     _ok(client.post(f"/api/deals/{did}/positions/{pid}/local-options", headers=H(MGR), json={"name": "Кондиционер кабины", "cost": 250000, "currency": "RUB",
-                                                                                                "supplier_lead_days": 20, "install_stage": "before_handover", "install_days": 3, "tech_param_id": ac["id"]}), 201)
+                                                                                                "supplier_lead_days": 20, "install_stage": "before_handover", "install_days": 3, "tech_param_id": ac["id"],
+                                                                                                "param_value_ru": "есть, 5 кВт"}), 201)
+    # без параметра листа характеристик опцию не завести: клиент должен увидеть её в характеристиках машины
+    assert client.post(f"/api/deals/{did}/positions/{pid}/local-options", headers=H(MGR), json={"name": "Без параметра", "cost": 1}).status_code == 422
     tasks_svc = _ok(client.get("/api/tasks/my", headers=H(SVC)))
     assert any(t["deal_id"] == did and "установки" in t["title"] for t in tasks_svc)
     assert any(t["deal_id"] == did and "Утвердить стоимость" in t["title"] for t in _ok(client.get("/api/tasks/my", headers=H(CD))))
     tp = _ok(client.get(f"/api/deals/{did}/positions/{pid}/tech-params", headers=H(MGR)))
-    assert next(r for r in tp["rows"] if r["id"] == ac["id"])["local_ru"] is True
+    assert next(r for r in tp["rows"] if r["id"] == ac["id"])["local_ru"] is True and next(r for r in tp["rows"] if r["id"] == ac["id"])["value_ru"] == "есть, 5 кВт"
     # задача 10: изображение клиента, отправка заводу; выбор для КП — только КД
     png = _png(tmp_path / "scheme.png")
     with open(png, "rb") as fh:

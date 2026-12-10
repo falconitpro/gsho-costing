@@ -143,8 +143,8 @@ def test_multi_model_kp(client, monkeypatch, tmp_path):
     assert get(root+"/execution/stages")["machine_groups"]["groups"]==allocations
     # Этап 3: доукомплектование в РФ — группа машин, договор поставщика, НДС, срок не позже поставки группы.
     rf_path=root+"/execution/rf-addons"
-    o_acy=post(root+"/positions/"+ids[0]+"/local-options",{"name":"Пожаротушение","qty":1,"supplier":"ООО Тест","cost":100000,"supplier_lead_days":30},CD,201)
-    o_ajk=post(root+"/positions/"+ids[1]+"/local-options",{"name":"Видеорегистратор","qty":1,"supplier":"ООО Тест","cost":20000,"supplier_lead_days":20},CD,201)
+    o_acy=post(root+"/positions/"+ids[0]+"/local-options",{"name":"Пожаротушение","qty":1,"supplier":"ООО Тест","cost":100000,"supplier_lead_days":30,"param_name_ru":"Система пожаротушения","param_value_ru":"автоматическая"},CD,201)
+    o_ajk=post(root+"/positions/"+ids[1]+"/local-options",{"name":"Видеорегистратор","qty":1,"supplier":"ООО Тест","cost":20000,"supplier_lead_days":20,"param_name_ru":"Видеорегистратор","param_value_ru":"4 камеры"},CD,201)
     rf=get(rf_path,CD)
     by={r["id"]:r for r in rf["rows"]}
     assert by[o_acy["id"]]["groups"]==["Партия 1","Партия 2"] and "Выберите группу машин" in by[o_acy["id"]]["issues"]
@@ -177,6 +177,11 @@ def test_multi_model_kp(client, monkeypatch, tmp_path):
     assert patch_rf(o_ajk["id"],{"clear":["name"]}).status_code==422
     rf=_ok(client.delete(exc,headers=H(CD)))
     assert next(x for x in rf["rows"] if x["id"]==o_acy["id"])["state"]=="late"
+    with SessionLocal() as db:   # договор клиенту: доукомплектование в РФ отдельным разделом не показываем
+        ctx_rf=build_sale_context(db,db.get(Deal,deal["id"]),SaleChoice())
+        assert ctx_rf["options"]==[] and not any("РФ" in (p_.get("comment") or "") for p_ in ctx_rf["params"])
+    tp_rows=get(root+"/positions/"+ids[0]+"/tech-params",CD)["rows"]
+    assert any(r["name_ru"]=="Система пожаротушения" and r["value_ru"]=="автоматическая" and r["local_ru"] for r in tp_rows)
     for o in (o_acy,o_ajk):   # общая БД тестов: опции РФ открывают сделку закупкам (а наблюдателю с ролью закупок в других тестах)
         assert client.delete(root+"/positions/"+o["position_id"]+"/local-options/"+o["id"],headers=H(CD)).status_code==204
     source_after = get(source_root,CD)

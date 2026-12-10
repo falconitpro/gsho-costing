@@ -124,7 +124,9 @@ def get_calc(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
 def _cd_deal_dict(deal: Deal) -> dict:
     return {"payment_terms_set": payment_terms_set(deal),
             "positions": [{"model": p.designation, "factory_payments": p.factory_payments,
-                           "local_options": [{"name": o.name, "cost": o.cost, "supplier_lead_days": o.supplier_lead_days} for o in (p.local_option_rows or [])]}
+                           "local_options": [{"name": o.name, "cost": o.cost, "supplier_lead_days": o.supplier_lead_days,
+                                              "param": next(({"name": r.name_ru, "value": r.value_ru} for r in (p.tech_param_rows or []) if r.id == o.tech_param_id), None)}
+                                             for o in (p.local_option_rows or [])]}
                           for p in deal.positions]}
 
 
@@ -512,7 +514,7 @@ def submit(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depe
     require_chain_visa(db, deal)        # внутренняя цепочка утверждена ФД/ЗГД до КП (D-166)
     errors = cd_checks(_cd_deal_dict(deal))
     if errors:
-        raise HTTPException(422, {"message": "Перед утверждением задайте условия оплаты и оцените опции РФ", "errors": errors})
+        raise HTTPException(422, {"message": "Перед утверждением задайте условия оплаты, оцените опции РФ и заполните их характеристики для КП", "errors": errors})
     inp, res = run_calc(db, deal)
     from ..calc.costing import allocation_gaps
     gaps = allocation_gaps(inp)
