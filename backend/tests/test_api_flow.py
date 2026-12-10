@@ -191,7 +191,7 @@ def test_full_flow(client, tmp_path):
                  "configuration": "базовая + система пожаротушения"}}
     assert client.post(f"/api/deals/{did}/kp/revisions", headers=H(MGR), json={"changes": ch, "description": "скидка"}).status_code == 403
     pv = _ok(client.post(f"/api/deals/{did}/kp/revisions/preview", headers=H(CD), json={"changes": ch}))["variants"][vid0]
-    assert pv["total"] == round((pv["base"] + 300000) * 0.95, 2) and pv["margin_pct"] is not None
+    assert abs(pv["total"] - (pv["base"] + 300000) * 0.95) <= 0.005 + 1e-6 and pv["margin_pct"] is not None   # деньги — до копейки, половина копейки вверх
     nr = _ok(client.post(f"/api/deals/{did}/kp/revisions", headers=H(CD), json={"changes": ch, "description": "Скидка 5 % по запросу клиента, обучение"}), 201)
     assert nr["no"] == 1 and nr["price_rub"] == pv["total"]
     hist = _ok(client.get(f"/api/deals/{did}/kp/revisions", headers=H(CD)))["rows"]
