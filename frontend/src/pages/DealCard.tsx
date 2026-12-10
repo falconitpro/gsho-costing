@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import KpDeadline from "../components/KpDeadline";
 import { useAutoTableCards } from "../components/useTableLabels";
 import { notifySaved, toast } from "../toast";
 import MachineArt, { machineKind } from "../components/MachineArt";
@@ -249,7 +250,7 @@ export default function DealCard({ me }: { me: Me }) {
           </div>
           <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
             {(deal.positions || []).slice(0, 3).map((p) => `${p.qty} × ${designation(p)}`).join(" · ")}{(deal.positions || []).length > 3 && ` · ещё ${deal.positions.length - 3}`}
-            {!POST_WIN_STATUSES.includes(deal.status) && <> · срок КП {fmtDate(deal.kp_due)}</>} · версия {deal.current_version_no}
+            {!POST_WIN_STATUSES.includes(deal.status) && !["lost", "cancelled"].includes(deal.status) && <KpDeadline deal={deal} canEdit={isOwner || has("cd")} onSaved={load} />} · версия {deal.current_version_no}
             {deal.contract_number && ` · контракт ${deal.contract_number}`}{deal.factory_contract_number && ` · с заводом ${deal.factory_contract_number}`}
           </div>
         </div>

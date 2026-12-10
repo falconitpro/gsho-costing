@@ -36,6 +36,9 @@ class DealCreate(BaseModel):
     region: str = ""
     requested_at: date = Field(default_factory=date.today)
     kp_due: Optional[date] = None
+    kp_due_time: str = ""
+    tender_platform: str = ""
+    tender_number: str = ""
     priority: str = "normal"
     base_currency: str = "CNY"
     service_flag: bool = False
@@ -161,8 +164,11 @@ def list_deals(status: Optional[str] = None, archived: bool = False, db: Session
         for t in db.scalars(select(_Task).where(_Task.deal_id.in_(ids), _Task.done_at.is_(None))).all():
             if t.assignee_id == user.id or (t.assignee_id is None and t.role in {r.value for r in user.roles}):
                 my_tasks.setdefault(t.deal_id, []).append(t)
+    from ..services.deal_list import enrich
+    extra = enrich(db, deals, user, today, stages)
     for d in deals:
         row = serialize(d, exclude={"client_payments", "bank_guarantee", "operating_conditions", "scenario_override", "logistics_info"})
+        row.update(extra.get(d.id, {}))
         row["client_name"] = d.client.name if d.client else None
         row["status_detail"] = status_detail(d)
         row["manager_name"] = users.get(d.manager_id, "")
@@ -174,6 +180,9 @@ def list_deals(status: Optional[str] = None, archived: bool = False, db: Session
         # для сводной таблицы: наименование и количество отдельными столбцами, построчно по позициям
         row["equipment_lines"] = [{"qty": int(p.qty or 1), "name": " ".join(x for x in (p.machine_type or "", p.trademark or "", p.model or "") if x).strip()} for p in poss[:4]]
         row["equipment_more"] = max(0, len(poss) - 4)
+        # кратко для таблицы: «7×ACY307G · 3×AJK320C» (модель, иначе вид техники)
+        short = [f"{int(p.qty or 1)}×{(p.model or p.machine_type or '').strip()}" for p in poss[:3] if (p.model or p.machine_type)]
+        row["equipment_short"] = " · ".join(short) + (f" +{len(poss) - 3}" if len(poss) > 3 else "")
         mt = sorted(my_tasks.get(d.id, []), key=lambda t: (t.due or _date.max))
         row["my_tasks"] = [{"title": t.title, "due": t.due.isoformat() if t.due else None, "overdue": bool(t.due and t.due < today), "block": t.block} for t in mt]
         v = won_variant(d) if d.variants else None
@@ -353,6 +362,40 @@ def _editable_by_manager(deal: Deal, user: CurrentUser) -> None:
         raise HTTPException(403, "Редактировать исходные данные может только менеджер сделки")
     if deal.status not in (DealStatus.DRAFT, DealStatus.REWORK, DealStatus.APPROVED, DealStatus.KP_SENT):
         raise HTTPException(409, "Сделка на расчёте — верните её на доработку для изменений")
+
+
+class KpDeadlineIn(BaseModel):
+    """Срок приёма КП клиентом (тендер): дата, время окончания (МСК), площадка / способ подачи, номер закупки."""
+    kp_due: Optional[date] = None
+    kp_due_time: str = ""
+    tender_platform: str = ""
+    tender_number: str = ""
+
+
+@router.patch("/{deal_id}/kp-deadline")
+def update_kp_deadline(deal_id: str, body: KpDeadlineIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Клиент может перенести срок приёма предложений и после отправки КП — правка доступна до результата сделки
+    менеджеру сделки, КД и ЗГД (не требует возврата на доработку: на расчёт не влияет)."""
+    deal = get_deal_or_404(db, deal_id, user)
+    if not (is_deal_owner(user, deal) or user.has(Role.CD, Role.GD)):
+        raise HTTPException(403, "Срок приёма КП меняют менеджер сделки, КД или ЗГД")
+    if deal.status in (DealStatus.WON, DealStatus.CONTRACT, DealStatus.EXECUTION, DealStatus.CLOSED, DealStatus.LOST, DealStatus.CANCELLED):
+        raise HTTPException(409, "Результат по сделке уже есть — срок приёма КП не меняется")
+    t = (body.kp_due_time or "").strip()
+    if t:
+        import re
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t):
+            raise HTTPException(422, "Время окончания приёма — в формате ЧЧ:ММ")
+        if body.kp_due is None:
+            raise HTTPException(422, "Укажите дату приёма КП")
+    before = {k: (getattr(deal, k).isoformat() if k == "kp_due" and deal.kp_due else getattr(deal, k)) for k in ("kp_due", "kp_due_time", "tender_platform", "tender_number")}
+    deal.kp_due, deal.kp_due_time = body.kp_due, t
+    deal.tender_platform, deal.tender_number = body.tender_platform.strip()[:255], body.tender_number.strip()[:128]
+    after = {"kp_due": deal.kp_due.isoformat() if deal.kp_due else None, "kp_due_time": t, "tender_platform": deal.tender_platform, "tender_number": deal.tender_number}
+    audit(db, user.id, deal.id, "deal", deal.id, "kp_deadline", before, after)
+    db.commit()
+    db.refresh(deal)
+    return deal_payload(deal, user)
 
 
 @router.patch("/{deal_id}")
