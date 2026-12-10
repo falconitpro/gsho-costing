@@ -143,7 +143,7 @@ def _channels_of(user: User | None) -> list[str]:
 
 
 def notify(db: Session, deal: Deal | None, user_id: str | None, event: str, channels: list[str] | None, text: str, link: str | None = None,
-           *, popup: bool = False, email: bool = False) -> None:
+           *, popup: bool = False, email: bool = False, snooze_until=None) -> None:
     """Уведомление исполнителю — во все каналы, выбранные в его карточке (e-mail, мессенджеры, в системе).
     Канал без подключённой интеграции записывается в журнал со статусом «ожидает подключения».
     popup — всплывающее окно в CRM (задачи и поручения); email — продублировать на почту, даже если почта не выбрана
@@ -156,7 +156,7 @@ def notify(db: Session, deal: Deal | None, user_id: str | None, event: str, chan
         if (user.deputy_from is None or user.deputy_from <= today) and (user.deputy_to is None or user.deputy_to >= today):
             dep = db.get(User, user.deputy_id)
             if dep is not None and dep.is_active:
-                notify(db, deal, dep.id, event, channels, f"{text} (за {user.display_name})", link, popup=popup, email=email)
+                notify(db, deal, dep.id, event, channels, f"{text} (за {user.display_name})", link, popup=popup, email=email, snooze_until=snooze_until)
     # D-248: то же самое непрочитанное уведомление уже лежит у человека — второе не шлём ни в один канал (шум без новой информации)
     did = deal.id if deal else None
     if user_id and any(isinstance(o, NotificationLog) and o.user_id == user_id and o.channel == "app" and o.event == event and o.text == text
@@ -177,6 +177,7 @@ def notify(db: Session, deal: Deal | None, user_id: str | None, event: str, chan
             if ch == "app":
                 row.status = "sent"
                 row.popup = popup
+                row.popup_snooze_until = snooze_until if popup else None   # тихие часы: окно покажется после них
             elif ch == "email" and user:
                 from ..adapters.mail import OutgoingMail
                 to = [a for a in (user.email, contacts.get("extra_email")) if a]

@@ -1070,6 +1070,22 @@ class NotificationLog(Base):
     link: Mapped[Optional[str]] = mapped_column(String(300))   # куда ведёт уведомление (поддержка: /support/<id>); без содержимого
 
 
+class TaskReminder(Base):
+    """Напоминания о сроках задач и поручений (этап B, миграция 107). kind: day | hour | due | overdue — стандартные, отметка
+    об отправке (одна на срок due_key); custom — своё напоминание сотрудника на remind_at; off — «не напоминать» по задаче."""
+    __tablename__ = "task_reminders"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    obj_kind: Mapped[str] = mapped_column(String(16))          # work_task | assignment
+    obj_id: Mapped[str] = mapped_column(String(36))
+    user_id: Mapped[str] = mapped_column(String(36))
+    kind: Mapped[str] = mapped_column(String(16))
+    due_key: Mapped[str] = mapped_column(String(20), default="")
+    remind_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    note: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class ImportMapping(TimestampMixin, Base):
     """Задача 4: запомненное сопоставление столбцов импорта таблицы для клиента / завода (повторные загрузки)."""
     __tablename__ = "import_mappings"

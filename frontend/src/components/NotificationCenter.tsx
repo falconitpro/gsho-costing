@@ -10,6 +10,9 @@ type Level = "urgent" | "action" | "info";
 type Item = { id: string; at: string | null; event_title: string; text: string; deal_id: string | null; deal_number: string; url?: string | null; read: boolean; level?: Level };
 type Kind = "action" | "info";
 type Counts = { unread: number; info?: number; urgent?: number };
+// этап B: личные настройки напоминаний о сроках задач и поручений
+type Rem = { day: boolean; hour: boolean; due: boolean; overdue: boolean; popups: boolean; sound: boolean; email: boolean; quiet_from: string; quiet_to: string };
+const REM_KINDS: [keyof Rem, string][] = [["day", "за день, в 9:00"], ["hour", "за час"], ["due", "в срок"], ["overdue", "при просрочке"]];
 
 // D-248: уведомления одной сделки собираются в группу (порядок — по первому, т. е. самому срочному/свежему уведомлению группы)
 const groups = (items: Item[]) => {
@@ -30,7 +33,8 @@ export default function NotificationCenter() {
   const [kind, setKind] = useState<Kind>("action");
   const [err, setErr] = useState("");
   const [wide, setWide] = useState<Record<string, boolean>>({});   // D-248: развёрнутые группы по сделке
-  const [digest, setDigest] = useState<{ digest: boolean; digest_hour: number; digest_time?: string; email: string; task_email?: boolean } | null>(null);
+  const [digest, setDigest] = useState<{ digest: boolean; digest_hour: number; digest_time?: string; email: string; task_email?: boolean; reminders?: Rem } | null>(null);
+  const [remOpen, setRemOpen] = useState(false);
   const nav = useNavigate();
   const box = useRef<HTMLDivElement>(null);
   const poll = () => api.bg<Counts>("/api/notifications/unread-count").then(setC).catch(() => undefined);
@@ -67,6 +71,8 @@ export default function NotificationCenter() {
     if (await confirmLeave()) nav(to);
   };
   const toggleDigest = (on: boolean) => api.put<NonNullable<typeof digest>>("/api/notifications/settings", { digest: on }).then(setDigest).catch(() => undefined);
+  const setRem = (patch: Partial<Rem>) => api.put<NonNullable<typeof digest>>("/api/notifications/settings", { reminders: patch })
+    .then((r) => { setDigest(r); window.dispatchEvent(new CustomEvent("gsho:notify-settings", { detail: r.reminders })); }).catch((x) => setErr((x as Error).message));
   const toggleTaskEmail = (on: boolean) => api.put<NonNullable<typeof digest>>("/api/notifications/settings", { task_email: on }).then(setDigest).catch(() => undefined);
   const when = (iso: string | null) => (iso ? `${fmtDate(iso)} ${iso.slice(11, 16)}` : "");
   const urgent = c.urgent || 0;
@@ -129,6 +135,22 @@ export default function NotificationCenter() {
               <input type="checkbox" checked={digest.task_email !== false} onChange={(e) => toggleTaskEmail(e.target.checked)} />
               <span>Дублировать на почту новые задачи и поручения, смену срока и выполнение{digest.email ? ` (${digest.email})` : ""}</span>
             </label>
+          )}
+          {digest?.reminders && (
+            <div className="nc-rem">
+              <button type="button" className="linkbtn" aria-expanded={remOpen} onClick={() => setRemOpen(!remOpen)}>Напоминания о сроках задач и поручений {remOpen ? "▴" : "▾"}</button>
+              {remOpen && (() => { const r = digest.reminders!; return <div className="nc-rem-body">
+                <div className="nc-rem-row">{REM_KINDS.map(([k, t]) => <label key={k}><input type="checkbox" checked={!!r[k]} onChange={(e) => setRem({ [k]: e.target.checked })} /> {t}</label>)}</div>
+                <div className="nc-rem-row">
+                  <label><input type="checkbox" checked={r.popups} onChange={(e) => setRem({ popups: e.target.checked })} /> всплывающие окна</label>
+                  <label><input type="checkbox" checked={r.sound} onChange={(e) => setRem({ sound: e.target.checked })} /> звук</label>
+                  <label><input type="checkbox" checked={r.email} onChange={(e) => setRem({ email: e.target.checked })} /> на почту (за день, просрочка, свои)</label></div>
+                <div className="nc-rem-row">Тихие часы: с <input type="time" aria-label="Тихие часы с" value={r.quiet_from} onChange={(e) => setRem({ quiet_from: e.target.value })} />
+                  до <input type="time" aria-label="Тихие часы до" value={r.quiet_to} onChange={(e) => setRem({ quiet_to: e.target.value })} />
+                  {(r.quiet_from || r.quiet_to) && <button type="button" className="linkbtn" onClick={() => setRem({ quiet_from: "", quiet_to: "" })}>убрать</button>}</div>
+                <div className="muted">В тихие часы окна откладываются до их окончания. Наблюдателям приходит только просрочка.</div>
+              </div>; })()}
+            </div>
           )}
         </div>)}
     </div>

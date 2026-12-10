@@ -10,10 +10,25 @@ type Resp = { total: number; items: Pop[] };
 
 const POLL_MS = 20000;
 
+// короткий тихий сигнал без файла (Web Audio); браузер может не дать звук до первого действия на странице
+function beep() {
+  try {
+    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ctx = new Ctx();
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.value = 880; g.gain.value = 0.06;
+    o.connect(g); g.connect(ctx.destination);
+    o.start(); o.stop(ctx.currentTime + 0.18);
+    o.onended = () => { ctx.close().catch(() => undefined); };
+  } catch { /* звук недоступен */ }
+}
+
 export default function TaskPopups() {
   const [d, setD] = useState<Resp>({ total: 0, items: [] });
   const [snoozeFor, setSnoozeFor] = useState<string>("");
   const seen = useRef<Set<string>>(new Set());
+  const sound = useRef(false);
+  const first = useRef(true);   // окна, уже ждавшие при входе, — без звука (звук — по личной настройке)
   const nav = useNavigate();
   const loc = useLocation();
   // «свернуть» — окна не перекрывают экран, остаётся плашка с числом; выбор запоминается (localStorage)
@@ -24,17 +39,22 @@ export default function TaskPopups() {
     // вкладка свёрнута — дублируем системным уведомлением браузера (если сотрудник разрешил)
     const fresh = r.items.filter((x) => !seen.current.has(x.id));
     fresh.forEach((x) => seen.current.add(x.id));
+    if (fresh.length && sound.current && !first.current) beep();
+    first.current = false;
     if (fresh.length && document.hidden && "Notification" in window && Notification.permission === "granted") {
       fresh.slice(0, 3).forEach((x) => { try { new Notification(x.event_title, { body: x.text, tag: x.id }); } catch { /* браузер запретил */ } });
     }
   };
   const poll = () => api.bg<Resp>("/api/notifications/popups").then(apply).catch(() => undefined);
   useEffect(() => {
+    api.bg<{ reminders?: { sound?: boolean } }>("/api/notifications/settings").then((r) => { sound.current = !!r.reminders?.sound; }).catch(() => undefined);
+    const upd = (e: Event) => { sound.current = !!(e as CustomEvent<{ sound?: boolean }>).detail?.sound; };
+    window.addEventListener("gsho:notify-settings", upd);
     poll();
     const t = setInterval(poll, POLL_MS);
     const vis = () => { if (!document.hidden) poll(); };
     document.addEventListener("visibilitychange", vis);
-    return () => { clearInterval(t); document.removeEventListener("visibilitychange", vis); };
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", vis); window.removeEventListener("gsho:notify-settings", upd); };
   }, []);   // eslint-disable-line react-hooks/exhaustive-deps
   const act = (ids: string[], action: "close" | "read" | "snooze", minutes = 60) =>
     api.post<Resp>("/api/notifications/popups", { ids, action, minutes }).then(apply).catch(() => undefined);

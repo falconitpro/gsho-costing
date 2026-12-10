@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from ..core.auth import CurrentUser, get_current_user
 from ..db import get_db
 from ..models import Deal, NotificationLog
+from ..services import task_reminders as rem
 from ..services.notification_kinds import INFO_EVENTS, is_action, level
 
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
@@ -22,7 +23,7 @@ EVENT_TITLES = {"assignment": "Поручение", "deputy": "Замещени�
                 "logistics_choice": "Выбор логистики", "negotiation_below_threshold": "Торги ниже порога", "self_approval": "Самоутверждение цены",
                 "mirror_offer": "Предложение компании группы", "mirror_changed": "Предложение изменилось", "parts_eta": "Срок поставки ЗЧ",
                 "parts_receipt": "Приёмка на склад", "parts_inventory": "Инвентаризация", "parts_margin": "КП по запчастям", "parts_to": "ТО машины",
-                "markup_policy": "Наценки", "user_change": "Карточка сотрудника", "task_new": "Задача", "work_task_assigned": "Задача", "work_task_watch": "Наблюдатель задачи", "work_task_due": "Срок задачи", "work_task_done": "Задача выполнена", "task_overdue": "Просрочена задача", "factory_decision": "Поставщик", "user_change_decision": "Карточка сотрудника", "visa_required": "Нужна виза", "calc_ready": "Расчёт готов", "won": "Выиграна", "execution": "Исполнение", "draft_stale": "Черновик без движения", "draft_archive_warn": "Черновик уйдёт в архив", "draft_auto_archived": "Черновик в архиве", "deal_archived": "Архив", "deal_deleted": "Удаление", "task": "Задача", "task_new": "Задача", "task_overdue": "Просрочка", "legal_doc": "Документы", "acceptance": "Приёмка",
+                "markup_policy": "Наценки", "user_change": "Карточка сотрудника", "task_new": "Задача", "work_task_assigned": "Задача", "work_task_watch": "Наблюдатель задачи", "work_task_due": "Срок задачи", "work_task_done": "Задача выполнена", "task_reminder": "Напоминание о сроке", "task_overdue": "Просрочена задача", "factory_decision": "Поставщик", "user_change_decision": "Карточка сотрудника", "visa_required": "Нужна виза", "calc_ready": "Расчёт готов", "won": "Выиграна", "execution": "Исполнение", "draft_stale": "Черновик без движения", "draft_archive_warn": "Черновик уйдёт в архив", "draft_auto_archived": "Черновик в архиве", "deal_archived": "Архив", "deal_deleted": "Удаление", "task": "Задача", "task_new": "Задача", "task_overdue": "Просрочка", "legal_doc": "Документы", "acceptance": "Приёмка",
                 "rework": "Доработка", "approval": "Утверждение", "parts_sla": "Запчасти", "to_reminder": "ТО машины",
                 "backup": "Резервные копии", "security": "Безопасность",
                 "access_review": "Пересмотр прав", "security_alert": "Предупреждение безопасности",
@@ -128,6 +129,7 @@ def popup_action(body: PopupIn, db: Session = Depends(get_db), user: CurrentUser
 class SettingsIn(BaseModel):
     digest: Optional[bool] = None
     task_email: Optional[bool] = None   # дублировать задачи и поручения на почту (по умолчанию — да)
+    reminders: Optional[dict] = None    # этап B: day/hour/due/overdue, popups, sound, email, quiet_from/quiet_to
 
 
 @router.get("/settings")
@@ -137,7 +139,7 @@ def get_settings_(db: Session = Depends(get_db), user: CurrentUser = Depends(get
     u = db.get(User, user.id)
     n = ((u.prefs if u else None) or {}).get("notify", {})
     return {"digest": bool(n.get("digest", True)), "digest_hour": DIGEST_HOUR, "digest_time": f"{DIGEST_HOUR}:{DIGEST_MINUTE:02d}",
-            "task_email": bool(n.get("task_email", True)), "email": (u.email if u else "")}
+            "task_email": bool(n.get("task_email", True)), "email": (u.email if u else ""), "reminders": rem.settings_of(u)}
 
 
 @router.put("/settings")
@@ -152,8 +154,100 @@ def put_settings(body: SettingsIn, db: Session = Depends(get_db), user: CurrentU
         n["task_email"] = body.task_email
     prefs["notify"] = n
     u.prefs = prefs
+    if body.reminders is not None:
+        rem.save_settings(u, body.reminders)
     db.commit()
     return get_settings_(db, user)
+
+
+# ------------------------------------------------------------------ напоминания в карточке задачи и поручения (этап B)
+
+def _rem_obj(db: Session, user: CurrentUser, kind: str, oid: str):
+    o = rem.load(db, kind, oid)
+    if o is None:
+        raise HTTPException(404, "Задача не найдена")
+    ok = user.id in rem.participants(kind, o)
+    if not ok and kind == "assignment":
+        from ..services.assignments import can_see
+        ok = can_see(user, o)
+    if not ok:
+        raise HTTPException(403, "Напоминания ставят участники задачи")
+    return o
+
+
+@router.get("/reminders/{kind}/{oid}")
+def reminders_card(kind: str, oid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    return rem.card(db, user.id, kind, _rem_obj(db, user, kind, oid))
+
+
+class ReminderIn(BaseModel):
+    at: Optional[str] = None             # «ГГГГ-ММ-ДДTЧЧ:ММ» по Москве
+    minutes: Optional[int] = None        # через N минут
+    before_minutes: Optional[int] = None  # за N минут до срока
+    note: str = ""
+
+
+@router.post("/reminders/{kind}/{oid}", status_code=201)
+def reminder_add(kind: str, oid: str, body: ReminderIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..core.clock import MSK
+    from ..models import TaskReminder
+    from ..services.deadlines import deadline, now_utc
+    o = _rem_obj(db, user, kind, oid)
+    now = now_utc()
+    if body.at:
+        try:
+            at = datetime.fromisoformat(body.at[:16]).replace(tzinfo=MSK).astimezone(timezone.utc)
+        except ValueError:
+            raise HTTPException(422, "Время напоминания — ГГГГ-ММ-ДД ЧЧ:ММ")
+    elif body.minutes:
+        at = now + timedelta(minutes=max(1, min(body.minutes, 60 * 24 * 60)))
+    elif body.before_minutes:
+        dl = deadline(o.due_on, o.due_time)
+        if dl is None:
+            raise HTTPException(422, "У задачи нет срока")
+        at = dl.astimezone(timezone.utc) - timedelta(minutes=max(1, body.before_minutes))
+    else:
+        raise HTTPException(422, "Укажите время напоминания")
+    if at <= now:
+        raise HTTPException(422, "Время напоминания уже прошло")
+    if db.scalar(select(func.count()).select_from(TaskReminder).where(TaskReminder.obj_id == o.id, TaskReminder.user_id == user.id,
+                                                                     TaskReminder.kind == "custom", TaskReminder.sent_at.is_(None))) >= 10:
+        raise HTTPException(409, "Не больше 10 своих напоминаний по одной задаче")
+    db.add(TaskReminder(obj_kind=kind, obj_id=o.id, user_id=user.id, kind="custom", remind_at=at, note=body.note.strip()[:200]))
+    db.commit()
+    return rem.card(db, user.id, kind, o)
+
+
+@router.delete("/reminders/{kind}/{oid}/{rid}")
+def reminder_del(kind: str, oid: str, rid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..models import TaskReminder
+    o = _rem_obj(db, user, kind, oid)
+    r = db.get(TaskReminder, rid)
+    if r is None or r.user_id != user.id or r.obj_id != o.id or r.kind != "custom":
+        raise HTTPException(404, "Напоминание не найдено")
+    db.delete(r)
+    db.commit()
+    return rem.card(db, user.id, kind, o)
+
+
+class ReminderOffIn(BaseModel):
+    off: bool
+
+
+@router.put("/reminders/{kind}/{oid}/off")
+def reminder_off(kind: str, oid: str, body: ReminderOffIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """«Не напоминать по этой задаче» — стандартные напоминания этому сотруднику не уходят; свои — остаются."""
+    from ..models import TaskReminder
+    o = _rem_obj(db, user, kind, oid)
+    rows = db.scalars(select(TaskReminder).where(TaskReminder.obj_kind == kind, TaskReminder.obj_id == o.id,
+                                                 TaskReminder.user_id == user.id, TaskReminder.kind == "off")).all()
+    if body.off and not rows:
+        db.add(TaskReminder(obj_kind=kind, obj_id=o.id, user_id=user.id, kind="off"))
+    if not body.off:
+        for r in rows:
+            db.delete(r)
+    db.commit()
+    return rem.card(db, user.id, kind, o)
 
 
 from ..services.notify_digest import DIGEST_HOUR, DIGEST_MINUTE  # noqa: E402
