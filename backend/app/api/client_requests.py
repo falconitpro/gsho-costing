@@ -335,6 +335,8 @@ def _confirm(db: Session, deal: Deal, r: ClientRequest, user: CurrentUser) -> di
                     title=f"Клиент исключил машины в версии ТЗ v{r.version} — удалите или оставьте позиции ({len(res['removed'])})",
                     due=add_business_days(msk_today(), 2)))
     audit(db, user.id, deal.id, "client_request", r.id, "confirm", after={"version": r.version, **{k: len(v) for k, v in res.items()}})
+    from ..services.legal_remarks import start_parallel
+    res["started"] = start_parallel(db, deal, r, user.id)   # D-318: логист, сервис, юрист и опросники заводам — одновременно
     return res
 
 

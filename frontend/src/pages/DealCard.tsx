@@ -41,6 +41,7 @@ import { payText } from "../components/PaymentTermsEditor";
 import { askConfirm, askPrompt } from "../components/Dialogs";
 import { Loading } from "../components/States";
 import ClientRequestTab from "../components/ClientRequestTab";
+import WaitingSummary from "../components/WaitingSummary";
 import DeviationsPanel from "../components/DeviationsPanel";
 
 type Tab = "overview" | "acceptance" | "main" | "request" | "positions" | "offers" | "logistics" | "service" | "pricing" | "execution" | "planfact" | "documents" | "legal" | "catalog" | "feed" | "versions";
@@ -321,6 +322,7 @@ export default function DealCard({ me }: { me: Me }) {
           <EntryGrid entries={saleTabs.map(entryOf)} />
           <h2 style={{ margin: "4px 0 8px" }}>История и файлы</h2>
           <EntryGrid entries={historyTabs.map(entryOf)} />
+          <WaitingSummary dealId={deal.id} stamp={deal} onOpen={(t) => { if (!nvAvail.includes(t as Tab)) return false; nvPick(t as Tab); return true; }} />
           <DealWorkTasks deal={deal} />
         </>)}
 
