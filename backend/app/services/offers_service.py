@@ -35,7 +35,8 @@ def duplicate_deal(db: Session, deal: Deal, user_id: str, offer_id: Optional[str
     siblings = len(db.scalars(select(Deal.id).where(Deal.request_group_id == deal.request_group_id)).all()) or 1
     base_no = deal.number.split("-")[0:3]
     root = "-".join(base_no) if len(base_no) >= 3 else deal.number
-    number = f"{root}-{siblings + 1}"
+    # первая копия — «-1» (D-2026-0033-1), следующие — «-2», «-3»…; исходная заявка остаётся без суффикса
+    number = f"{root}-{siblings}"
     while db.scalar(select(Deal.id).where(Deal.number == number)):
         number = number.rsplit("-", 1)[0] + f"-{int(number.rsplit('-', 1)[1]) + 1}"
     new = Deal(number=number, client_id=deal.client_id, contact=deal.contact, site=deal.site, region=deal.region, requested_at=deal.requested_at,

@@ -6,6 +6,7 @@ import { UndoButton, useUndoHistory } from "../undo";
 import { askPrompt } from "../components/Dialogs";
 import MachineTypeSelect, { type MType } from "../components/MachineTypeSelect";
 import SpecAi, { type SpecRow } from "../components/SpecAi";
+import FactoryAi, { type FactoryRow } from "../components/FactoryAi";
 import { ErrorState, Loading } from "../components/States";
 
 type Factory = { id: string; name: string; trademarks?: string[] };
@@ -315,6 +316,20 @@ export default function PositionForm({ dealId, position, initial, onDone, onCanc
     }
   };
 
+  // ИИ как инструмент: черновик сверки ответа завода — значения завода и комментарий по каждой строке; решение за человеком
+  const factoryRows: FactoryRow[] = tBlocks.flatMap((b) => b.toks.map((t): FactoryRow | null => {
+    if (t.startsWith("x:")) { const x = extras[t.slice(2)]; return x && x.name.trim() ? { key: t, name: x.name, unit: x.unit, requirement: x.req, current: x.val } : null; }
+    const f = fieldByCode.get(t.slice(2)); return f ? { key: t, name: f.name, unit: f.unit || "", requirement: reqs[f.code] || "", current: vals[f.code] || "" } : null;
+  })).filter((r): r is FactoryRow => !!r);
+  const applyFactory = (items: { key: string; value: string; comment: string }[]) => {
+    const v: Record<string, string> = {}, c: Record<string, string> = {};
+    for (const it of items) {
+      if (it.key.startsWith("x:")) updX(it.key.slice(2), { val: it.value, comm: it.comment });
+      else { v[it.key.slice(2)] = it.value; c[it.key.slice(2)] = it.comment; }
+    }
+    if (Object.keys(v).length) { setVals((s) => ({ ...s, ...v })); setComms((s) => ({ ...s, ...c })); }
+  };
+
   // таблица строк по блокам: шапка (только значения) и шаблон типа (порядок, свои строки)
   const table = (bl: Blk[], editable: boolean) => (
     <div className="pf-table-wrap">
@@ -430,6 +445,7 @@ export default function PositionForm({ dealId, position, initial, onDone, onCanc
           <p className="muted pf-hint">{tpl?.inherited ? "У этого типа пока нет своего шаблона — таблица по типовому. " : "Шаблон типа из каталога. "}
             Требования клиента — в колонку «Требование клиента», значения завода — из ответа завода (можно позже или импортом файла). Стрелки ↑ ↓ меняют порядок, «+» — своя строка ниже.</p>
           {tpl !== null && <SpecAi dealId={dealId} rows={specRows} auto={!position && !!initial?.aitz} onApply={applySpec} />}
+          {tpl !== null && <FactoryAi dealId={dealId} rows={factoryRows} onApply={applyFactory} />}
           {tpl === null ? <Loading p text="Загрузка шаблона…" /> : table(tBlocks, true)}
         </>)}
       </section>

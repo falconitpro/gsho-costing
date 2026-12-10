@@ -65,18 +65,52 @@ def read_text(db, user_id: Optional[str], path: str) -> tuple[str, int]:
         raise ValueError("Старый формат Word (.doc) — сохраните файл как .docx или PDF")
     text = (_table_text(path) if ext in (".xlsx", ".xlsm", ".xls", ".csv") else _eml_text(path) if ext == ".eml" else file_text(path))
     if len(text.strip()) >= 200:
-        return text, 0
+        if ext != ".pdf":
+            return text, 0
+        return _mixed_pdf_text(db, user_id, path, text)
     imgs = page_images(path, OCR_MAX_PAGES)
     if not imgs:
         return text, 0
-    from . import ai_gateway as gw
-    llm = gw.llm_for(db, user_id, "deal_ocr")
-    parts = []
-    for i in range(0, len(imgs), 3):
-        r = llm.vision("Это страницы технического задания или запроса клиента на горную технику. Перепиши текст дословно, "
-                       "сохраняя таблицы построчно (параметр | значение), числа и единицы измерения. Нечитаемое — [неразборчиво]. Только текст.", imgs[i:i + 3])
-        parts.append(r.text or "")
+    parts = [_ocr(db, user_id, imgs[i:i + 3]) for i in range(0, len(imgs), 3)]
     return "\n".join(parts), len(imgs)
+
+
+OCR_PROMPT = ("Это страницы технического задания или запроса клиента на горную технику. Перепиши текст дословно, "
+              "сохраняя таблицы построчно (параметр | значение), числа и единицы измерения. Нечитаемое — [неразборчиво]. Только текст.")
+SCAN_PAGE_CHARS = 40   # страница PDF с меньшим текстовым слоем, но с изображением, считается сканом
+
+
+def _ocr(db, user_id: Optional[str], imgs: list[tuple[str, bytes]]) -> str:
+    from . import ai_gateway as gw
+    return gw.llm_for(db, user_id, "deal_ocr").vision(OCR_PROMPT, imgs).text or ""
+
+
+def scan_pages(path: str) -> list[int]:
+    """Номера страниц PDF (с 0), где почти нет текстового слоя, но есть изображение, — вставленные сканы."""
+    try:
+        import pymupdf
+        with pymupdf.open(path) as pdf:
+            return [i for i, page in enumerate(pdf) if len(page.get_text().strip()) < SCAN_PAGE_CHARS and page.get_images()]
+    except Exception:   # noqa: BLE001 — повреждённый файл читается как есть
+        return []
+
+
+def _mixed_pdf_text(db, user_id: Optional[str], path: str, text: str) -> tuple[str, int]:
+    """PDF, где часть страниц — текст, часть — скан: сканы распознаются и встают на своё место.
+    Раньше при ≥200 символах текста сканы молча пропадали, и требования со скан-страниц не попадали в опросник."""
+    scans = scan_pages(path)
+    if not scans:
+        return text, 0
+    import pymupdf
+    with pymupdf.open(path) as pdf:
+        pages = [page.get_text() for page in pdf]
+        todo = scans[:OCR_MAX_PAGES]
+        for i in todo:
+            img = ("image/jpeg", pdf[i].get_pixmap(dpi=150).tobytes("jpeg"))
+            pages[i] = f"[Страница {i + 1}, распознано со скана]\n" + _ocr(db, user_id, [img])
+        for i in scans[OCR_MAX_PAGES:]:
+            pages[i] = f"[Страница {i + 1}: скан не распознан — превышен предел {OCR_MAX_PAGES} страниц, проверьте вручную]"
+    return "\n".join(pages), len(todo)
 
 
 def _num_tokens(s: Any) -> list[str]:
@@ -189,3 +223,85 @@ def requirements(db, user_id: Optional[str], text: str, rows: list[dict]) -> dic
         extra.append({"name": name, "unit": str(it.get("unit") or "")[:40], "value": val, "quote": quote, "verified": bool(ok),
                       "section": "Дополнительные параметры", "note": "" if ok else "числа требования не найдены в ТЗ — проверьте"})
     return {"proposals": props, "extra": extra[:40], "model": getattr(llm, "model", "")}
+
+
+# ------------------------------------------------------------------ сверка ответа завода (черновик для человека)
+
+STATUSES = {"ok": "соответствует", "deviation": "отклонение", "local": "доустановка в РФ",
+            "conflict": "противоречие в данных завода", "unknown": "не подтверждено"}
+FACTORY_CHECK_RULES = (
+    "Сопоставь каждое требование клиента с ответом изготовителя. Статусы: "
+    "ok — соответствует; deviation — не соответствует; local — подтверждена установка в РФ; "
+    "conflict — равноправные документы завода дают разные значения; unknown — не подтверждено. "
+    "Приведи совместимые единицы к одной системе (л и м³, mm и м, kg и т) и проверь строгие и включительные границы. "
+    "Если значение завода в том же режиме не достигает предела ТЗ — deviation (например, пуск до −35 °C при требовании −40 °C). "
+    "Если стандартное значение не выполняет требование, а лучшее значение предлагается лишь как опция, — deviation. "
+    "unknown — только когда данных нет, они даны для другого режима или состояния (без груза вместо с грузом, по колесу вместо по габариту) "
+    "или исполнение не указано. "
+    "Эквивалентность разных стандартов (например, китайский 国三 / China III и европейский Stage IIIA) без прямого подтверждения — unknown, не ok. "
+    "local — если завод не ставит узел, но подтверждена установка в РФ, а ТЗ допускает это (например, «к сдаче машины»). "
+    "Если ТЗ прямо требует установку на заводе или до отгрузки, а завод предлагает монтаж в РФ, — deviation. "
+    "Если два действующих документа завода дают разные значения и по одному требование выполнено, а по другому нет, — conflict. "
+    "Места и вместимость сверяй с тем, что считает ТЗ: «22 места с водителем» — это 21 пассажир. "
+    "Если величина в ответе измерена иначе, чем в ТЗ (радиус по колесу вместо по габариту, без груза вместо с грузом), — unknown, даже если число меньше предела. "
+    "Ответ на китайском оцени по смыслу. quote — точная копия символов из ответа изготовителя, без перевода, без исправлений и на том же языке. "
+    "Ничего не придумывай."
+)
+
+
+def _strict_quote(quote: str, text_n: str) -> bool:
+    """Цитата из ответа завода — дословно; можно из нескольких кусков через «…», каждый кусок дословный."""
+    parts = [re.sub(r"\s+", " ", x).strip(" .;,。；").lower() for x in re.split(r"…|\.\.\.", str(quote or ""))]
+    parts = [x for x in parts if x]
+    return bool(parts) and sum(len(x) for x in parts) >= 4 and all(x in text_n for x in parts)
+
+
+def factory_check(db, user_id: Optional[str], factory_text: str, rows: list[dict]) -> dict:
+    """Черновик сверки: rows = [{no, name_ru, unit, requirement}] → по каждой строке {status, value, quote, verified, note}.
+    Ничего не сохраняет. Статус «соответствует» всегда требует подтверждения человеком; цитата проверяется по тексту ответа дословно."""
+    from . import ai_gateway as gw
+    todo = [r for r in rows if str(r.get("requirement") or "").strip()]
+    if not todo:
+        return {"proposals": [], "missing": [], "model": ""}
+    llm = gw.llm_for(db, user_id, "deal_factory_check")
+    lst = "\n".join(f"{r['no']}. {r.get('name_ru', '')}" + (f" ({r['unit']})" if r.get("unit") else "") + f": {r['requirement']}" for r in todo)
+    raw = llm.complete_json(
+        "Ты инженер по горной технике и проверяешь ответ завода на требования клиента. " + FACTORY_CHECK_RULES + " Отвечай только JSON.",
+        f"Требования клиента (номер. параметр: требование):\n{lst}\n\nОтвет изготовителя:\n<<<\n{factory_text[:MAX_CHARS]}\n>>>\n\n"
+        "Верни JSON {\"rows\": [{\"no\": номер, \"status\": ok|deviation|local|conflict|unknown, "
+        "\"value\": значение завода кратко, \"quote\": дословная фраза из ответа изготовителя, \"reason\": почему такой статус, одно предложение}]}. "
+        "Строки, которых нет в списке, не добавляй.",
+        max_tokens=6000)
+    if not isinstance(raw, dict):
+        raise ValueError("Модель вернула не JSON — повторите")
+    text_n = re.sub(r"\s+", " ", factory_text).lower()
+    by_no = {int(r["no"]): r for r in todo}
+    props, seen = [], set()
+    for it in raw.get("rows") or []:
+        if not isinstance(it, dict):
+            continue
+        try:
+            no = int(it.get("no"))
+        except (TypeError, ValueError):
+            continue
+        if no not in by_no or no in seen:
+            continue
+        seen.add(no)
+        status = str(it.get("status") or "").strip().lower()
+        status = status if status in STATUSES else "unknown"
+        quote = str(it.get("quote") or "")[:500]
+        verified = _strict_quote(quote, text_n)
+        notes = []
+        if not verified:
+            notes.append("цитата не найдена в ответе завода")
+            if status != "unknown":
+                notes.append(f"ИИ предлагал «{STATUSES[status]}»")
+            status = "unknown"
+        if status == "ok":
+            notes.append("подтвердите соответствие вручную")
+        r = by_no[no]
+        props.append({"no": no, "name": r.get("name_ru", ""), "requirement": r["requirement"], "status": status, "status_ru": STATUSES[status],
+                      "value": str(it.get("value") or "").strip()[:500], "quote": quote, "reason": str(it.get("reason") or "")[:400],
+                      "verified": verified, "note": "; ".join(notes)})
+    missing = [{"no": no, "name": r.get("name_ru", ""), "requirement": r["requirement"]} for no, r in by_no.items() if no not in seen]
+    return {"proposals": sorted(props, key=lambda x: x["no"]), "missing": missing, "model": getattr(llm, "model", "")}

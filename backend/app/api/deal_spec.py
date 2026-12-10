@@ -120,3 +120,50 @@ async def requirements(deal_id: str, attachment_id: str = Form(""), rows: str = 
           after={"file": fname, "pages": pages, "proposals": len(res["proposals"]), "extra": len(res["extra"])})
     db.commit()
     return {**res, "file": fname, "recognized_pages": pages}
+
+
+@router.get("/deals/{deal_id}/factory-files")
+def factory_files(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Файлы сделки, которые ИИ может прочитать как ответ завода (любой категории)."""
+    deal = get_deal_or_404(db, deal_id, user)
+    rows = db.scalars(select(Attachment).where(Attachment.deal_id == deal.id).order_by(Attachment.uploaded_at.desc())).all()
+    return [{"id": a.id, "name": a.file_name, "category": a.category} for a in rows if ds.is_spec(a.file_name)][:100]
+
+
+@router.post("/deals/{deal_id}/factory-check")
+async def factory_check(deal_id: str, attachment_id: str = Form(""), rows: str = Form("[]"), file: Optional[UploadFile] = File(None),
+                        db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Черновик ИИ: сверка ответа завода с требованиями клиента в строках формы rows = [{no, name_ru, unit, requirement}].
+    Ничего не сохраняет — человек отмечает строки, переносит их в форму и сохраняет обычной кнопкой."""
+    import json
+    deal = get_deal_or_404(db, deal_id, user)
+    _can_edit(user, deal)
+    try:
+        lst = json.loads(rows or "[]")
+    except ValueError:
+        raise HTTPException(422, "Строки формы не прочитаны")
+    lst = [{"no": int(r.get("no") or i), "name_ru": str(r.get("name_ru") or "")[:200], "unit": str(r.get("unit") or "")[:40],
+            "requirement": str(r.get("requirement") or "")[:500]} for i, r in enumerate(lst[:400], 1) if isinstance(r, dict)]
+    if not any(r["requirement"].strip() for r in lst):
+        raise HTTPException(422, "В форме нет требований клиента — сначала заполните столбец «Требование клиента»")
+    d = tempfile.mkdtemp()
+    try:
+        if file is not None and file.filename:
+            path, fname = await _save_upload(file, d), file.filename
+        else:
+            att = db.get(Attachment, attachment_id) if attachment_id else None
+            if att is None or att.deal_id != deal.id or not ds.is_spec(att.file_name):
+                raise HTTPException(422, "Выберите ответ завода или загрузите его")
+            path, fname = os.path.join(d, safe_filename(att.file_name, "answer")), att.file_name
+            adapters.storage().download(att.storage_path, path)
+        text, pages = _run(lambda: ds.read_text(db, user.id, path))
+        if len(text.strip()) < 40:
+            raise HTTPException(422, "Текст ответа завода не прочитан")
+        res = _run(lambda: ds.factory_check(db, user.id, text, lst))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    audit(db, user.id, deal.id, "deal_spec", deal.id, "factory_check",
+          after={"file": fname, "pages": pages, "proposals": len(res["proposals"]), "missing": len(res["missing"]),
+                 "statuses": {k: sum(1 for p in res["proposals"] if p["status"] == k) for k in ds.STATUSES}})
+    db.commit()
+    return {**res, "file": fname, "recognized_pages": pages}
