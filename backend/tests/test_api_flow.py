@@ -302,6 +302,18 @@ def test_full_flow(client, tmp_path):
     cl_ = _ok(client.get(f"/api/deals/{did}/calc", headers=H(CD)))                          # и расчёт сделки (платежи, денежный поток) — от новых дат
     pc_ = cl_["result"]["variants"][var["id"]]["base"]["positions"][0]["events"]
     assert str(pc_["readiness"])[:10] >= acc
+    # D-321 (6б): снимок плана на подписании не меняется от уточнённых дат; пересъёмка — ЗГД с причиной, прежний снимок остаётся
+    bl = _ok(client.get(f"/api/deals/{did}/baseline", headers=H(FD)))
+    b0 = bl["baseline"]
+    assert b0["seq"] == 1 and b0["reason"] == "contract" and not b0["backfilled"] and b0["positions"] and b0["totals"]["revenue_rub"]
+    rd_b = next(x for x in b0["stages"] if x["stage_id"] == rd["id"])
+    assert rd_b["on"] < r1 and b0["payments"] and not bl["can_rebase"]
+    assert client.get(f"/api/deals/{did}/baseline", headers=H(MGR)).status_code == 403
+    assert client.post(f"/api/deals/{did}/baseline", headers=H(CD), json={"note": "допсоглашение 1"}).status_code == 403
+    b1 = _ok(client.post(f"/api/deals/{did}/baseline", headers=H(GD), json={"note": "допсоглашение 1"}), 201)["baseline"]
+    assert b1["seq"] == 2 and b1["reason"] == "amendment"
+    h = _ok(client.get(f"/api/deals/{did}/baseline", headers=H(GD)))
+    assert [x["seq"] for x in h["history"]] == [2, 1] and h["baseline"]["id"] == b1["id"]
     from app.db import SessionLocal as _SL
     from sqlalchemy import select
     with _SL() as db_:

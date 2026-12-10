@@ -3640,3 +3640,20 @@ a.wt-row-main { text-decoration: none; }
 .oc-line .oc-qty { width: 72px; }
 .oc-line .oc-price { width: 140px; }
 .oc-lost table { width: 100%; }
+
+/* D-321 (этап 6б): снимок плана на подписании контракта */
+.bl-h { margin-top: 0; }
+.bl-h3 { margin: 10px 0 4px; font-size: 14px; }
+.bl-meta { font-size: 12px; }
+.bl-note { font-size: 12px; margin: 4px 0 8px; }
+.bl-sub { font-size: 11px; }
+.bl-kpi { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 6px 0 10px; }
+.bl-kpi > div { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.bl-kpi .l { font-size: 11px; color: var(--muted); }
+.bl-kpi b { font-size: 15px; overflow-wrap: anywhere; }
+.bl-scroll { overflow-x: auto; }
+.bl-tbl { font-size: 13px; width: 100%; }
+.bl-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.bl-foot { margin-top: 10px; display: grid; gap: 6px; justify-items: start; }
+.bl-rebase { flex-wrap: wrap; width: 100%; }
+.bl-rebase input { flex: 1 1 280px; min-width: 0; }

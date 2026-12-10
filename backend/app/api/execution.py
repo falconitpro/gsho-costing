@@ -336,8 +336,12 @@ def start(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depen
     apply_transition(db, deal, tr, user.id)
     ex.rebuild_stages(db, deal)
     n = ex.create_stage_tasks(db, deal, user.id)
+    db.flush()
+    from ..services import plan_baseline   # D-321: снимок плана на подписании — неизменяемая точка отсчёта план/факта
+    b = plan_baseline.freeze(db, deal, user.id)
+    audit(db, user.id, deal.id, "plan_baseline", b.id, "create", after={"seq": b.seq, "reason": b.reason})
     db.commit()
-    return {"status": deal.status.value, "tasks_created": n}
+    return {"status": deal.status.value, "tasks_created": n, "baseline_id": b.id}
 
 
 class ActualIn(BaseModel):
