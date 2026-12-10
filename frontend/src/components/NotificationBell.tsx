@@ -1,4 +1,5 @@
 import NotificationCenter from "./NotificationCenter";
+import TaskPopups from "./TaskPopups";
 
 // Уведомления «в системе»: значок с числом непрочитанных в шапке, список за 30 дней, отметка «прочитано».
 // D-101: значок считает только то, что требует действия; «Для сведения» — отдельная вкладка без счётчика на значке.
@@ -7,5 +8,5 @@ import NotificationCenter from "./NotificationCenter";
 
 /** D-217: центр уведомлений с уровнями и сводкой на почту (D-234: прежний значок удалён). */
 export default function NotificationBell() {
-  return <NotificationCenter />;
+  return <><NotificationCenter /><TaskPopups /></>;   // всплывающие окна о задачах и поручениях — у каждого вошедшего
 }

@@ -1346,6 +1346,20 @@ a.lv-stat:hover { background: var(--accent-soft); }
 .nc-pill.urgent { background: var(--bad); color: var(--nv-surface); }
 .nc-digest { display: flex; gap: 8px; align-items: flex-start; padding: 10px 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); cursor: pointer; }
 .nc-digest input { margin-top: 2px; }
+.wt-time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.tp-stack { position: fixed; right: 16px; bottom: 16px; z-index: 900; display: flex; flex-direction: column; gap: 8px; width: 340px; max-width: calc(100vw - 32px); }
+.tp-card { background: var(--card, #fff); border: 1px solid var(--line); border-left: 4px solid var(--info); border-radius: 10px; box-shadow: 0 8px 24px rgba(15, 23, 42, .18); padding: 10px 12px; font-size: 13px; animation: tp-in .18s ease-out; }
+.tp-card.lv-urgent { border-left-color: var(--bad); }
+.tp-card.lv-info { border-left-color: var(--line); }
+.tp-head { display: flex; align-items: baseline; gap: 4px; }
+.tp-head b { flex: 1; }
+.tp-x { border: 0; background: transparent; cursor: pointer; font-size: 18px; line-height: 1; color: var(--muted); padding: 0 2px; }
+.tp-text { margin: 4px 0 8px; white-space: pre-line; overflow-wrap: anywhere; }
+.tp-acts, .tp-foot { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.tp-acts .btn, .tp-foot .btn { padding: 2px 10px; font-size: 12px; }
+.tp-foot { justify-content: flex-end; font-size: 12px; }
+@keyframes tp-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@media print { .tp-stack { display: none; } }
 @media (max-width: 760px) {
   .nc-panel { position: fixed; left: 8px; right: 8px; top: 60px; width: auto; max-width: none; }
 }

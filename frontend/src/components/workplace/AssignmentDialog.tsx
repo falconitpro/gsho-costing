@@ -26,6 +26,7 @@ export default function AssignmentDialog({ prefill, onClose, onDone }: { prefill
   const [body, setBody] = useState(p.body || "");
   const [expected, setExpected] = useState(p.expected_result || "");
   const [due, setDue] = useState(plusDays(explain ? 1 : 3));
+  const [time, setTime] = useState("");
   const [prio, setPrio] = useState(p.priority || "normal");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -36,7 +37,7 @@ export default function AssignmentDialog({ prefill, onClose, onDone }: { prefill
     if (!explain && !expected.trim()) { setErr("Укажите ожидаемый результат — по нему вы примете выполнение"); return; }
     if (!target) { setErr(mode === "head" ? "У подразделения не назначен руководитель — выберите «сотруднику» или назначьте руководителя в «Направлениях»" : "Выберите сотрудника"); return; }
     setBusy(true); setErr("");
-    api.post<{ id: string }>("/api/management/assignments", { title, body, expected_result: expected, mode, assignee_id: target, direction_key: dir, due_on: due, priority: prio,
+    api.post<{ id: string }>("/api/management/assignments", { title, body, expected_result: expected, mode, assignee_id: target, direction_key: dir, due_on: due, due_time: time, priority: prio,
       kind: p.kind || "task", source_url: p.source_url || "", source_key: p.source_key || "", source_title: p.source_title || "" })
       .then((r) => onDone(r.id)).catch((e: Error) => { setErr(e.message); setBusy(false); });
   };
@@ -64,6 +65,7 @@ export default function AssignmentDialog({ prefill, onClose, onDone }: { prefill
       <label className="f"><span>Подробности</span><textarea rows={2} value={body} onChange={(e) => setBody(e.target.value)} /></label>
       <div className="asg-row">
         <label className="f"><span>Срок</span><input type="date" value={due} min={plusDays(0)} onChange={(e) => setDue(e.target.value)} /></label>
+        <label className="f wt-time"><span>Время (пусто — 17:00)</span><input type="time" value={time} onChange={(e) => setTime(e.target.value)} /></label>
         <label className="f"><span>Приоритет</span><select value={prio} onChange={(e) => setPrio(e.target.value)}>
           <option value="critical">критично</option><option value="high">высокий</option><option value="normal">обычный</option></select></label>
       </div>
@@ -72,7 +74,7 @@ export default function AssignmentDialog({ prefill, onClose, onDone }: { prefill
         const pr = { critical: "критично", high: "высокий", normal: "обычный" }[prio] || prio;
         return <div className="asg-summary" aria-live="polite"><b>Итог:</b> {u ? `${u.name}${mode === "head" ? " (руководитель)" : ""}` : <span className="muted">исполнитель не выбран</span>}
           {" · "}{title.trim() || <span className="muted">что сделать — не указано</span>}{" · "}результат: {expected.trim() || <span className="muted">не указан</span>}
-          {" · "}до {due.split("-").reverse().join(".")} · {pr}{p.source_title ? ` · по сигналу` : ""}</div>;
+          {" · "}до {due.split("-").reverse().join(".")} {time || "17:00"} · {pr}{p.source_title ? ` · по сигналу` : ""}</div>;
       })()}
       {err && <p className="bad">{err}</p>}
       <div className="asg-actions"><button className="btn ghost" onClick={onClose}>Отмена</button>

@@ -10,7 +10,7 @@ import TasksTabs from "../components/TasksTabs";
 // Полный цикл: новое → принято → в работе → заблокировано / на проверке → на доработке → выполнено; отменено.
 
 type A = { id: string; number: string; kind: string; kind_title: string; title: string; body: string; expected_result: string; priority: string; priority_title: string; mode: string; direction: string;
-  author: string; assignee: string; executor: string; head: string; status: string; status_title: string; overdue: boolean; overdue_days: number; due_on: string; first_due_on: string;
+  author: string; assignee: string; executor: string; head: string; status: string; status_title: string; overdue: boolean; overdue_days: number; due_on: string; due_time?: string; due_time_eff?: string; first_due_on: string;
   rescheduled: boolean; source_url: string; source_title: string; report: string; block_reason: string; actions: string[]; my_role: string[] };
 type H = { at: string; by: string; action: string; action_title: string; from: string; to: string; comment: string; data: Record<string, string> };
 type F = { id: string; name: string; size: number; by: string; at: string; url: string; can_remove: boolean };
@@ -41,6 +41,7 @@ function Card({ id, onChanged, onClose }: { id: string; onChanged: () => void; o
   const [act, setAct] = useState("");
   const [text, setText] = useState("");
   const [due, setDue] = useState("");
+  const [time, setTime] = useState("");
   const [user, setUser] = useState("");
   const [users, setUsers] = useState<U[]>([]);
   useEffect(() => { setA(null); setErr(""); setLoadErr(""); api.get<Full>(`/api/management/assignments/${id}`).then(setA).catch((e: Error) => setLoadErr(e.message)); }, [id]);
@@ -49,9 +50,9 @@ function Card({ id, onChanged, onClose }: { id: string; onChanged: () => void; o
   if (!a) return <aside className="card asg-card"><Loading p /></aside>;
   const run = (action: string) => {
     const need = NEED[action] || "";
-    if (need && act !== action) { setAct(action); setText(""); setDue(a.due_on); setUser(""); setErr(""); return; }
+    if (need && act !== action) { setAct(action); setText(""); setDue(a.due_on); setTime(a.due_time || ""); setUser(""); setErr(""); return; }
     api.post<Full>(`/api/management/assignments/${a.id}/action`, { action, comment: need === "comment" || need === "date" ? text : "", report: need === "report" ? text : "",
-      due_on: need === "date" ? due : null, executor_id: need === "user" ? user : null })
+      due_on: need === "date" ? due : null, due_time: need === "date" ? time : null, executor_id: need === "user" ? user : null })
       .then((r) => { setA(r); setAct(""); setErr(""); onChanged(); }).catch((e: Error) => setErr(e.message));
   };
   const need = NEED[act] || "";
@@ -79,7 +80,7 @@ function Card({ id, onChanged, onClose }: { id: string; onChanged: () => void; o
           <dt>Исполнитель</dt><dd>{a.executor || <span className="muted">{a.mode === "head" ? "руководитель ещё не передал" : "тот же сотрудник"}</span>}</dd>
           {a.head && <><dt>Руководитель видит</dt><dd>{a.head}</dd></>}
           <dt>Автор</dt><dd>{a.author}</dd>
-          <dt>Срок</dt><dd>{ddmm(a.due_on)}{rel(a) && <span className={a.overdue ? "bad" : "muted"}> · {rel(a)}</span>}{a.rescheduled && <div className="muted">перенесён, первоначально {ddmm(a.first_due_on)}</div>}</dd>
+          <dt>Срок</dt><dd>{ddmm(a.due_on)} {a.due_time_eff || "17:00"}{rel(a) && <span className={a.overdue ? "bad" : "muted"}> · {rel(a)}</span>}{a.rescheduled && <div className="muted">перенесён, первоначально {ddmm(a.first_due_on)}</div>}</dd>
           {a.source_url && <><dt>Источник</dt><dd><Link to={a.source_url}>{a.source_title || "открыть"}</Link></dd></>}
         </dl></>}
       {(a.files.length > 0 || a.can_attach) && <div className="asg-files">
@@ -97,6 +98,7 @@ function Card({ id, onChanged, onClose }: { id: string; onChanged: () => void; o
         {(need === "comment" || need === "report" || need === "date") && <label className="f"><span>{need === "report" ? "Результат: что сделано (файлы-подтверждения приложите выше)" : act === "comment" ? "Комментарий" : "Причина"}</span>
           <textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} /></label>}
         {need === "date" && <label className="f"><span>Новый срок</span><input type="date" value={due} onChange={(e) => setDue(e.target.value)} /></label>}
+        {need === "date" && <label className="f wt-time"><span>Время (пусто — 17:00)</span><input type="time" value={time} onChange={(e) => setTime(e.target.value)} /></label>}
         {need === "user" && <label className="f"><span>Кому передать выполнение</span><select value={user} onChange={(e) => setUser(e.target.value)}>
           <option value="">выберите</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></label>}
         <div className="asg-actions"><button className="btn ghost" onClick={() => setAct("")}>Отмена</button><button className="btn add" onClick={() => run(act)}>{BTN[act]}</button></div>
@@ -147,7 +149,7 @@ export default function AssignmentsPage({ me }: { me: Me }) {
                   <td><button className="asg-num" onClick={() => set("open", r.id)}>{r.number}</button></td>
                   <td><span className={`wp-exec-prio ${PR_CLS[r.priority]}`}>{r.priority_title}</span> {r.kind === "explain" ? "Пояснение: " : ""}{r.title}</td>
                   {<td>{r.assignee}{r.executor && r.executor !== r.assignee ? <div className="muted">исполнитель: {r.executor}</div> : null}{r.head ? <div className="muted">рук.: {r.head}</div> : null}</td>}
-                  {<td className="asg-due">{ddmm(r.due_on)}{rel(r) && <div className={r.overdue ? "bad" : "muted"}>{rel(r)}</div>}</td>}
+                  {<td className="asg-due">{ddmm(r.due_on)}{r.due_time ? <span className="wt-time"> {r.due_time}</span> : null}{rel(r) && <div className={r.overdue ? "bad" : "muted"}>{rel(r)}</div>}</td>}
                   <td>{<span className={`badge asg-badge ${r.status}`}>{r.status_title}</span>}</td>
                 </tr>))}</tbody></table>}
         </div>

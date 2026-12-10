@@ -30,11 +30,11 @@ export default function NotificationCenter() {
   const [kind, setKind] = useState<Kind>("action");
   const [err, setErr] = useState("");
   const [wide, setWide] = useState<Record<string, boolean>>({});   // D-248: развёрнутые группы по сделке
-  const [digest, setDigest] = useState<{ digest: boolean; digest_hour: number; digest_time?: string; email: string } | null>(null);
+  const [digest, setDigest] = useState<{ digest: boolean; digest_hour: number; digest_time?: string; email: string; task_email?: boolean } | null>(null);
   const nav = useNavigate();
   const box = useRef<HTMLDivElement>(null);
   const poll = () => api.bg<Counts>("/api/notifications/unread-count").then(setC).catch(() => undefined);
-  useEffect(() => { poll(); const t = setInterval(poll, 60000); return () => clearInterval(t); }, []);
+  useEffect(() => { poll(); const t = setInterval(poll, 20000); return () => clearInterval(t); }, []);
   const load = () => {
     setErr("");
     api.get<{ unread: number; info_unread?: number; urgent_unread?: number; items: Item[] }>(`/api/notifications?kind=${kind}&limit=200`)
@@ -67,6 +67,7 @@ export default function NotificationCenter() {
     if (await confirmLeave()) nav(to);
   };
   const toggleDigest = (on: boolean) => api.put<NonNullable<typeof digest>>("/api/notifications/settings", { digest: on }).then(setDigest).catch(() => undefined);
+  const toggleTaskEmail = (on: boolean) => api.put<NonNullable<typeof digest>>("/api/notifications/settings", { task_email: on }).then(setDigest).catch(() => undefined);
   const when = (iso: string | null) => (iso ? `${fmtDate(iso)} ${iso.slice(11, 16)}` : "");
   const urgent = c.urgent || 0;
   const row = (x: Item) => {
@@ -121,6 +122,12 @@ export default function NotificationCenter() {
             <label className="nc-digest">
               <input type="checkbox" checked={digest.digest} onChange={(e) => toggleDigest(e.target.checked)} />
               <span>Утренняя сводка на почту в {digest.digest_time || `${digest.digest_hour}:00`} МСК — что ждёт действия, срочное первым{digest.email ? ` (${digest.email})` : ""}</span>
+            </label>
+            )}
+          {digest && (
+            <label className="nc-digest">
+              <input type="checkbox" checked={digest.task_email !== false} onChange={(e) => toggleTaskEmail(e.target.checked)} />
+              <span>Дублировать на почту новые задачи и поручения, смену срока и выполнение{digest.email ? ` (${digest.email})` : ""}</span>
             </label>
           )}
         </div>)}

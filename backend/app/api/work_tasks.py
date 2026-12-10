@@ -17,6 +17,7 @@ from ..core.clock import today as msk_today
 from ..db import get_db
 from ..models import User, WorkTask, WorkTaskComment, WorkTaskFile
 from ..services import work_tasks as svc
+from ..services.deadlines import is_overdue
 from ..services.deal_service import audit
 
 router = APIRouter(prefix="/api/work-tasks", tags=["work-tasks"])
@@ -31,6 +32,7 @@ class TaskIn(BaseModel):
     project: str = ""
     priority: str = "medium"
     due_on: Optional[date] = None
+    due_time: str = ""
     estimate_minutes: Optional[int] = None
     deal_id: Optional[str] = None
 
@@ -77,7 +79,7 @@ def count_mine(db: Session = Depends(get_db), user: CurrentUser = Depends(get_cu
     fresh_from = datetime.now(timezone.utc) - timedelta(hours=24)
     mine = [t for t in rows if user.id in (t.assignee_ids or []) or (t.author_id == user.id and not t.assignee_ids)]
     return {"open": len(mine),
-            "overdue": sum(1 for t in mine if t.due_on and t.due_on < today),
+            "overdue": sum(1 for t in mine if is_overdue(t.due_on, t.due_time)),
             "today": sum(1 for t in mine if t.due_on == today
                          or (t.due_on is None and t.status == "new" and t.created_at is not None and t.created_at >= fresh_from))}
 
@@ -94,7 +96,7 @@ def list_tasks(deal_id: Optional[str] = None, db: Session = Depends(get_db), use
 def create_task(body: TaskIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     t = svc.create(db, user, body.model_dump())
     audit(db, user.id, t.deal_id, "work_task", t.id, "create", None, {"seq": t.seq})
-    _notify(db, user, t, t.assignee_ids or [])
+    _notify(db, user, t, t.assignee_ids or [], t.watcher_ids or [])
     db.commit()
     return _detail(db, user, t)
 
@@ -114,9 +116,16 @@ def patch_task(tid: str, body: dict, db: Session = Depends(get_db), user: Curren
         except (TypeError, ValueError):
             raise HTTPException(422, "Неверная дата")
     before = t.status
+    before_watch, before_due = list(t.watcher_ids or []), (t.due_on, t.due_time or "")
     added = svc.update(db, user, t, data)
+    new_watch = [w for w in (t.watcher_ids or []) if w not in before_watch]
     audit(db, user.id, t.deal_id, "work_task", t.id, "update", {"status": before}, {"status": t.status, "fields": sorted(data)})
-    _notify(db, user, t, added)
+    _notify(db, user, t, added, new_watch)
+    if (t.due_on, t.due_time or "") != before_due and t.status in svc.OPEN:
+        _notify_due(db, user, t, added + new_watch)
+    if before != t.status and t.status in ("done", "cancelled"):
+        from ..services.notification_kinds import close_link_notices
+        close_link_notices(db, f"/tasks?t={t.id}")
     if before != t.status and t.status == "done" and t.author_id != user.id:
         _notify_done(db, user, t)
     db.commit()
@@ -256,15 +265,34 @@ def delete_file(tid: str, fid: str, db: Session = Depends(get_db), user: Current
     return _detail(db, user, t)
 
 
-def _notify(db: Session, user, t: WorkTask, user_ids: list[str]) -> None:
-    """Уведомление в CRM новым исполнителям (почта и WeChat — этап 2)."""
-    from ..models import NotificationLog
-    for uid in user_ids:
+def _send(db: Session, uid: str, event: str, t: WorkTask, text: str) -> None:
+    """Окно в CRM и письмо (решение владельца 10.12.2026); WeChat — позже."""
+    from ..services.deal_service import notify
+    notify(db, None, uid, event, None, text[:500], f"/tasks?t={t.id}", popup=True, email=True)
+
+
+def _due(t: WorkTask) -> str:
+    from ..services.deadlines import label
+    return f" — срок {label(t.due_on, t.due_time)}" if t.due_on else ""
+
+
+def _notify(db: Session, user, t: WorkTask, user_ids: list[str], watchers: Optional[list[str]] = None) -> None:
+    """Новым исполнителям и наблюдателям — окно в CRM и письмо (себе не шлём)."""
+    for uid in dict.fromkeys(user_ids):
         if uid and uid != user.id:
-            db.add(NotificationLog(user_id=uid, channel="app", event="work_task_assigned", status="sent", link=f"/tasks?t={t.id}",
-                                   text=f"{user.display_name} поставил(а) задачу №{t.seq}: {t.title[:200]}" + (f" — срок {t.due_on:%d.%m}" if t.due_on else "")))
+            _send(db, uid, "work_task_assigned", t, f"{user.display_name} поставил(а) задачу №{t.seq}: {t.title[:200]}{_due(t)}")
+    for uid in dict.fromkeys(watchers or []):
+        if uid and uid != user.id and uid not in user_ids:
+            _send(db, uid, "work_task_watch", t, f"{user.display_name} добавил(а) вас наблюдателем: задача №{t.seq} {t.title[:200]}{_due(t)}")
+
+
+def _notify_due(db: Session, user, t: WorkTask, skip: list[str]) -> None:
+    """Срок изменён — всем участникам, кроме того, кто изменил, и тех, кто только что получил задачу."""
+    for uid in dict.fromkeys([t.author_id, *(t.assignee_ids or []), *(t.watcher_ids or [])]):
+        if uid and uid != user.id and uid not in skip:
+            _send(db, uid, "work_task_due", t, f"{user.display_name} изменил(а) срок задачи №{t.seq}: {t.title[:200]}"
+                  + (_due(t) if t.due_on else " — срок снят"))
 
 
 def _notify_done(db: Session, user, t: WorkTask) -> None:
-    from ..models import NotificationLog
-    db.add(NotificationLog(user_id=t.author_id, channel="app", event="work_task_done", status="sent", link=f"/tasks?t={t.id}", text=f"{user.display_name} выполнил(а) задачу №{t.seq}: {t.title[:200]}"))
+    _send(db, t.author_id, "work_task_done", t, f"{user.display_name} выполнил(а) задачу №{t.seq}: {t.title[:200]}")
