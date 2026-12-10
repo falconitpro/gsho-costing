@@ -411,6 +411,69 @@ def set_price(deal_id: str, body: PriceIn, db: Session = Depends(get_db), user: 
     return {"variant": serialize(v), "result": res.variants[v.id], "approval_flags": approval_flags(res), "warnings": res.warnings}
 
 
+class TrialPrice(BaseModel):
+    mode: str = "amount"            # amount | markup | margin — как при назначении цены
+    value: float
+    currency: Optional[str] = None
+    vat_included: bool = False
+    per_unit: bool = True
+
+
+class PricePreviewIn(BaseModel):
+    """Примерка цены (D-313): до 4 пробных цен; показатели считаются как при назначении, но ничего не сохраняется."""
+    variant_id: str
+    trials: list[TrialPrice]
+
+
+@router.post("/price/preview")
+def price_preview(deal_id: str, body: PricePreviewIn, db: Session = Depends(get_db), user: CurrentUser = Depends(MGMT)):
+    """Пробная цена клиенту → все показатели сделки (3 сценария, деньги, визы). Не пишет цену, историю цен и журнал:
+    цена попадает в историю только при назначении (POST /price)."""
+    deal = get_deal_or_404(db, deal_id, user)
+    v = db.get(Variant, body.variant_id)
+    if v is None or v.deal_id != deal.id:
+        raise HTTPException(404)
+    if v.model_prices:
+        raise HTTPException(409, "Для этого предложения цены задаются в таблице моделей — там же предпросмотр")
+    if not 1 <= len(body.trials) <= 4:
+        raise HTTPException(422, "Примерка: от 1 до 4 цен")
+    inp = build_calc_input(db, deal)
+    cur = deal_currency(deal, v)
+    rate = 1.0 if cur == "RUB" else (inp.fx.rates or {}).get(cur)
+    if not rate:
+        raise HTTPException(422, f"Нет курса ЦБ для валюты {cur} на дату расчёта")
+    vat_pct = float(settings_service.get(db, "sales_vat_pct") or 22.0)
+    c_ccy = _contract_ccy(db, deal, inp)["code"]
+    units = variant_units(deal, v)
+    out = []
+    for t in body.trials:
+        in_cur = (t.currency or cur).upper()
+        in_rate = 1.0 if in_cur == "RUB" else (inp.fx.rates or {}).get(in_cur)
+        if not in_rate:
+            raise HTTPException(422, f"Нет курса ЦБ для валюты {in_cur} на дату расчёта")
+        trial = inp.model_copy(deep=True)
+        vi = next(i for i in trial.variants if i.id == v.id)
+        if c_ccy == cur and cur != "RUB":     # как в расчёте после назначения: договор в валюте цены (D-123)
+            vi.client_currency, vi.client_fx_rate = cur, rate
+        n = units if t.per_unit else 1
+        if t.mode == "amount":
+            price = (t.value / (1 + vat_pct / 100.0) if t.vat_included else t.value) * in_rate * n
+        elif t.mode in ("markup", "margin"):
+            price = solve_price(trial, v.id, **({"target_markup_pct": t.value} if t.mode == "markup" else {"target_margin_pct": t.value}))
+        else:
+            raise HTTPException(422, "Способ задания цены: сумма, наценка или маржа")
+        vi.price_rub = round(price, 2)
+        res = calc_deal(trial)
+        sc = res.variants[v.id]
+        out.append({"input": t.model_dump(), "price_rub": vi.price_rub, "currency": cur, "rate": rate,
+                    "unit_amount": round(vi.price_rub / rate / units, 2), "units": units, "vat_pct": vat_pct,
+                    "threshold_pct": trial.thresholds.margin_for(vi.price_rub),
+                    "result": {k: r.model_dump(mode="json") for k, r in sc.items()},
+                    "approval": res.approval.model_dump(), "approval_flags": approval_flags(res), "warnings": res.warnings})
+    db.rollback()    # примерка ничего не сохраняет
+    return filter_payload({"variant_id": v.id, "trials": out}, user)
+
+
 def _contract_ccy(db: Session, deal: Deal, inp) -> dict:
     """Валюта контракта с клиентом и её курс на дату расчёта — справочный пересчёт цены предложения."""
     from .competitors import contract_currency

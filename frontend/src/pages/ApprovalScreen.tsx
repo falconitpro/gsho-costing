@@ -1,5 +1,6 @@
 import KpRevisions from "../components/KpRevisions";
 import ModelPrices from "../components/ModelPrices";
+import PriceTrial, { type TrialView } from "../components/PriceTrial";
 import { useEffect, useMemo, useState } from "react";
 import { lbl, FX_SOURCE, IMAGE_KIND, IMAGE_SOURCE, OUTCOME, STATUS } from "../labels";
 import { api, fmtDate, fmtPct, fmtCur, fmtRub, designation } from "../api";
@@ -23,6 +24,7 @@ export default function ApprovalScreen({ deal, me, reload }: { deal: Deal; me: M
   const [cur, setCur] = useState("");   // валюта цены клиенту; пусто — ранее выбранная или валюта предложения завода
   const [withVat, setWithVat] = useState(false);   // сумма вводится с НДС (D-066)
   const [busy, setBusy] = useState(false);
+  const [trialView, setTrialView] = useState<TrialView | null>(null);   // D-313: экран показывает пробную цену (не сохранена)
   const [err, setErr] = useState("");
   const [tab, setTab] = useState<"cost" | "money" | "kp">("cost");   // D-098: три подвкладки вместо семи
   const [rework, setRework] = useState({ block: "logistics", reason: "", reason_code: "", comment: "" });
@@ -49,14 +51,15 @@ export default function ApprovalScreen({ deal, me, reload }: { deal: Deal; me: M
     catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
   async function load() {
-    try { setCalc(await api.get<CalcResponse>(`/api/deals/${deal.id}/calc`)); setErr(""); }
+    try { setCalc(await api.get<CalcResponse>(`/api/deals/${deal.id}/calc`)); setTrialView(null); setErr(""); }
     catch (e) { setErr((e as Error).message); }
   }
   useEffect(() => { load(); }, [deal.id, deal.status]);
 
-  const scen = calc?.result.variants[vid];
+  const savedScen = calc?.result.variants[vid];
+  const scen = trialView?.trial.result ?? savedScen;
   const base = scen?.base;
-  const thr = calc?.threshold_by_variant?.[vid] ?? calc?.threshold_pct ?? 3;   // порог по стоимости сделки (D-067)
+  const thr = trialView?.trial.threshold_pct ?? calc?.threshold_by_variant?.[vid] ?? calc?.threshold_pct ?? 3;   // порог по стоимости сделки (D-067)
 
   const indicator = useMemo(() => {
     if (!base || base.margin_pct == null) return { cls: "", text: "цена не задана" };
@@ -108,6 +111,7 @@ export default function ApprovalScreen({ deal, me, reload }: { deal: Deal; me: M
   const vatPct = calc.sales_vat_pct ?? 22;
   const cc = calc.contract_currency;
   const terms = calc.terms?.[vid] || [];
+  const approvalReasons = trialView ? trialView.trial.approval.reasons : calc.result.approval.reasons;
 
   return (
     <div className="grid approval-grid">
@@ -132,10 +136,11 @@ export default function ApprovalScreen({ deal, me, reload }: { deal: Deal; me: M
         </div>}
         {isCD && deal.manager_id === me.id && !["approved", "kp_sent"].includes(deal.status) && (
           <div className="alert warn">Вы ведёте эту сделку как менеджер и сами её утверждаете. Правило «считал — не утверждает»: об утверждении будет уведомлён ЗГД, пометка останется в ленте и журнале.</div>)}
-        {(calc.warnings.length > 0 || calc.result.approval.reasons.length > 0 || cdChecks.length > 0) && (
+        {(calc.warnings.length > 0 || approvalReasons.length > 0 || cdChecks.length > 0) && (
           <div className="card">
             {cdChecks.map((r, i) => <div key={"c" + i} className="alert error">Перед утверждением: {r}</div>)}
-            {calc.result.approval.reasons.map((r, i) => <div key={i} className="alert warn">{r}</div>)}
+            {trialView && approvalReasons.length > 0 && <div className="muted">Визы при примерке «{trialView.label}»:</div>}
+            {approvalReasons.map((r, i) => <div key={i} className="alert warn">{r}</div>)}
             {calc.warnings.map((w, i) => <div key={i} className="alert warn">{w}</div>)}
           </div>
         )}
@@ -154,14 +159,16 @@ export default function ApprovalScreen({ deal, me, reload }: { deal: Deal; me: M
           const onVisa = (isFD && deal.status === "fd_visa") || (isGD && deal.status === "gd_visa");
           const toActions = () => document.getElementById("approval-actions")?.scrollIntoView({ behavior: "smooth", block: "start" });
           return (
-            <div className="dp">
+            <div className={"dp" + (trialView ? " dp-trial" : "")}>
+              {trialView && <div className="dp-trial-bar"><b>Примерка: {trialView.label}</b> — показатели по пробной цене, не сохранено.
+                <button className="btn ghost" onClick={() => setTrialView(null)}>вернуть текущую цену</button></div>}
               <div className={"dp-m " + indicator.cls}><b>{fmtPct(base?.margin_pct)}</b><span>маржа · {indicator.text}</span></div>
               <div className="dp-k"><span>Цена{units > 1 ? " за 1 шт." : ""} без НДС</span><b>{inC(per(base?.price_rub))}</b>{rubRef(per(base?.price_rub))}</div>
               <div className="dp-k"><span>Себестоимость{units > 1 ? " 1 машины" : ""}</span><b>{inC(per(base?.cost_total_rub))}</b>{rubRef(per(base?.cost_total_rub))}</div>
               <div className="dp-k"><span>Прибыль{units > 1 ? " с 1 машины" : ""}</span><b>{inC(per(base?.profit_rub))}</b><small>{units > 1 ? `за ${units} шт.: ${inC(base?.profit_rub)}` : rubRef(base?.profit_rub)}</small></div>
               <div className="dp-k"><span>Кассовый разрыв{units > 1 ? " на 1 машину" : ""}</span><b>{inC(per(base?.cash_gap.amount_rub))}</b><small>{base?.cash_gap.days ?? 0} дн.{units > 1 ? ` · за ${units} шт.: ${inC(base?.cash_gap.amount_rub)}` : ""}</small></div>
               <div className="dp-act">
-                {canSubmit && <button className="btn" disabled={busy || cdChecks.length > 0 || base?.price_rub == null} title={cdChecks.length ? cdChecks.join("\n") : base?.price_rub == null ? "сначала назначьте цену" : ""}
+                {canSubmit && <button className="btn" disabled={busy || !!trialView || cdChecks.length > 0 || base?.price_rub == null} title={trialView ? "на экране — примерка; зафиксируйте цену или верните текущую" : cdChecks.length ? cdChecks.join("\n") : base?.price_rub == null ? "сначала назначьте цену" : ""}
                   onClick={() => act(`/api/deals/${deal.id}/submit`)}>Утвердить / отправить на визу</button>}
                 {onVisa && <div className="dp-visa">
                   {/* виза — прямо на панели решения: на телефоне не листать до «Действий» в конце экрана */}
@@ -250,6 +257,12 @@ export default function ApprovalScreen({ deal, me, reload }: { deal: Deal; me: M
           {err && <div className="alert error">{err}</div>}
         </div>
 
+        {(isCD || isFD) && !saved && (() => {
+          const dR = dealCur === "RUB" ? 1 : (variant.price_currency || "").toUpperCase() === dealCur && variant.price_fx_rate ? variant.price_fx_rate : calc.input.fx.rates[dealCur] || 0;
+          return <PriceTrial dealId={deal.id} vid={vid} current={savedScen?.base} units={units} dealCur={dealCur} dealRate={dR} vatPct={vatPct}
+            threshold={calc.threshold_by_variant?.[vid] ?? calc.threshold_pct ?? 3} canFix={canPrice} viewing={trialView?.label ?? null} onView={setTrialView}
+            onFixed={() => { load(); reload(); }} />;
+        })()}
         <div className="tabs tabs-compact">
           <button className={tab === "cost" ? "active" : ""} onClick={() => setTab("cost")}>Себестоимость и курсы</button>
           <button className={tab === "money" ? "active" : ""} onClick={() => setTab("money")}>Условия и деньги</button>
