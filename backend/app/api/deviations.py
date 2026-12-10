@@ -15,6 +15,7 @@ from ..core.auth import CurrentUser, get_current_user
 from ..db import get_db
 from ..models import Factory, PositionTechParam
 from ..services import deviations as dv
+from ..services.legal_remarks import kp_warnings as kp_remarks   # D-318: в окне отправки КП — и критичные замечания юриста
 from ..services import tech_params_service as tps
 from ..services.deal_service import audit
 from .common import get_deal_or_404
@@ -36,7 +37,7 @@ def list_deviations(deal_id: str, db: Session = Depends(get_db), user: CurrentUs
     deal = get_deal_or_404(db, deal_id, user)
     items = dv.items(deal)
     return {"items": items, "pending": sum(1 for x in items if x["pending"]), "decisions": dv.DECISIONS,
-            "can_edit": _editable(user, deal), "warnings": dv.kp_warnings(deal)}
+            "can_edit": _editable(user, deal), "warnings": dv.kp_warnings(deal) + kp_remarks(db, deal)}
 
 
 class DecisionIn(BaseModel):

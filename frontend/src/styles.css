@@ -3593,3 +3593,30 @@ a.wt-row-main { text-decoration: none; }
 .dev-tools-row { gap: 8px; }
 .kp-dev-warn { margin-bottom: 8px; }
 .dev-table .badge { white-space: nowrap; }
+
+/* D-318 (этап 5в): замечания юриста и сводка «кто что ждёт» */
+.lrm-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+.lrm-actions { gap: 6px; flex-wrap: wrap; }
+.lrm-form { display: grid; gap: 8px; margin: 8px 0 12px; padding: 10px; border: 1px solid var(--border); border-radius: 6px; }
+.lrm-form textarea { min-height: 54px; width: 100%; }
+.lrm-form-row { gap: 8px; flex-wrap: wrap; }
+.lrm-scroll { overflow-x: auto; max-width: 100%; }
+.lrm-table { width: 100%; font-size: 13px; }
+.lrm-table td { vertical-align: top; }
+.lrm-table tr.lrm-late td { background: var(--warn-bg); }
+.lrm-table tr.lrm-closed td { opacity: .65; }
+.lrm-table .badge { white-space: nowrap; }
+.lrm-sub { font-size: 12px; margin-top: 3px; }
+.lrm-due { white-space: nowrap; }
+.lrm-tools { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.lrm-more { margin-top: 6px; }
+.wwt-groups { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.wwt-group { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
+.wwt-group.wwt-late { border-color: var(--bad); }
+.wwt-who { margin-bottom: 4px; }
+.wwt-list { margin: 0; padding: 0; list-style: none; font-size: 13px; display: grid; gap: 6px; }
+.wwt-list li { display: block; padding-left: 10px; border-left: 2px solid var(--border); }
+.wwt-list .linkbtn { display: inline; text-align: left; }
+.wwt-who b { display: inline-block; }
+.wwt-who b::first-letter { text-transform: uppercase; }
+.wwt-when { font-size: 12px; }

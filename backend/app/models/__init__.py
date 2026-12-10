@@ -916,6 +916,33 @@ class RfqImport(Base):
     imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class LegalRemark(TimestampMixin, Base):
+    """D-318 (этап 5в): замечание юриста по документам клиента (тендерная документация, договор клиента, протокол разногласий).
+    У замечания есть ответственный (роль и при необходимости сотрудник), критичность и срок. Ответственный получает задачу
+    и отвечает; закрывает замечание юрист (или КД / ЗГД) с итогом. Открытые критичные замечания видны в предупреждениях КП."""
+    __tablename__ = "legal_remarks"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    deal_id: Mapped[str] = mapped_column(ForeignKey("deals.id"), index=True)
+    no: Mapped[int] = mapped_column(Integer, default=1)
+    package_id: Mapped[Optional[str]] = mapped_column(String(36))          # клиентский юридический пакет, из протокола которого перенесено
+    rule: Mapped[str] = mapped_column(String(64), default="")              # правило проверки (legal_rules) — для переноса без дублей
+    clause: Mapped[str] = mapped_column(String(255), default="")           # пункт договора / раздел ТЗ
+    text: Mapped[str] = mapped_column(Text, default="")
+    proposal: Mapped[str] = mapped_column(Text, default="")                # наша редакция / что предложить клиенту
+    severity: Mapped[str] = mapped_column(String(16), default="major")     # critical | major | minor
+    owner_role: Mapped[str] = mapped_column(String(32), default="lawyer")
+    owner_id: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    due: Mapped[Optional[date]] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(16), default="open")        # open | answered | closed
+    answer: Mapped[str] = mapped_column(Text, default="")
+    answered_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    answered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    resolution: Mapped[str] = mapped_column(Text, default="")
+    closed_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+
+
 class ClientRequest(TimestampMixin, Base):
     """D-316 (этап 5а): версия запроса клиента — файлы ТЗ, разобранные в проверяемый список машин.
     Черновик правит менеджер; подтверждение (при включённой настройке — визой КД или ЗГД) создаёт или обновляет позиции сделки.

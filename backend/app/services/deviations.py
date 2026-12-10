@@ -139,6 +139,12 @@ def decide(db: Session, deal: Deal, pos: Position, row: PositionTechParam, decis
         db.add(t)
         db.flush()
         task_id = t.id
+    if decision == "cannot" and prev.get("decision") != "cannot":   # D-318: позиция под угрозой — КД узнаёт сразу (план 5б)
+        from ..models import User
+        from .deal_service import notify
+        for u in db.query(User).filter(User.is_active.is_(True)).all():
+            if "cd" in (u.roles or []) and u.id != user_id:
+                notify(db, deal, u.id, "info", ["app"], f"{deal.number}: не можем выполнить требование клиента — {pos.designation}, {row.name_ru}: {(comment or '').strip()}")
     row.deviation = {} if not decision else {
         "decision": decision, "comment": (comment or "").strip(), "value": _value(row), "by": user_id, "by_name": user_name,
         "at": _now().isoformat(), "option_id": opt.id if opt is not None else None, "task_id": task_id if decision == "alternative" else None,

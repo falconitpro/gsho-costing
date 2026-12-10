@@ -3,6 +3,7 @@ import { api, fmtDate } from "../api";
 import type { Deal, Me } from "../types";
 import { askConfirm } from "./Dialogs";
 import { ErrorState, Loading } from "./States";
+import LegalRemarksPanel from "./LegalRemarksPanel";
 
 type Doc = { id: string; category: string; category_title: string; legal: boolean; file_name: string; comment: string; size?: number; url: string;
   uploaded_by: string; uploaded_at: string | null; uploaded_by_id: string };
@@ -86,6 +87,7 @@ export default function DocumentsTab({ deal, me, onChanged }: { deal: Deal; me: 
           </div>)}
         <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>Юрист проверяет тендерную документацию и типовую форму договора клиента, при необходимости готовит протокол разногласий и загружает его сюда.</div>
       </div>
+      <LegalRemarksPanel dealId={deal.id} onChanged={load} />
 
       {Object.keys(cats).length > 0 && (
         <div className="card">

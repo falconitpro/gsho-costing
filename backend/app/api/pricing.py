@@ -78,6 +78,8 @@ def get_calc(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
     warn_lower += kp_brand_check(deal, factories, db)
     from ..services.deviations import kp_warnings as deviation_warnings   # D-317: отклонения от ТЗ без решения — предупреждение, не блокировка
     warn_lower += deviation_warnings(deal)
+    from ..services.legal_remarks import kp_warnings as remark_warnings   # D-318: незакрытые критичные замечания юриста
+    warn_lower += remark_warnings(db, deal)
     comments = []
     for p in deal.positions:
         for k, c in ((p.logistics or {}).get("checks") or {}).items():
