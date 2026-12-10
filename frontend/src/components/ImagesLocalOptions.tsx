@@ -55,7 +55,7 @@ export function ImagesBlock({ dealId, position, me, onChanged }: { dealId: strin
   );
 }
 
-const EMPTY: Omit<LocalOption, "id" | "position_id" | "status"> = { name: "", qty: 1, supplier: "", cost: 0, currency: "RUB", supplier_lead_days: 30, needs_install: true, install_stage: "during_commissioning", installer: "service", install_days: 0, install_cost_rub: 0, comment: "", tech_param_id: null };
+const EMPTY: Omit<LocalOption, "id" | "position_id" | "status"> = { name: "", qty: 1, supplier: "", cost: 0, currency: "RUB", supplier_lead_days: 30, needs_install: true, install_stage: "during_commissioning", installer: "service", install_days: 0, install_cost_rub: 0, comment: "", tech_param_id: null, param_name_ru: "", param_unit: "", param_value_ru: "" };
 
 /** Задача 6: опции, реализуемые в России — не идут заводу, статья «Доукомплектование в РФ», задачи на закупку и установку. */
 export function LocalOptionsBlock({ dealId, position, me, onChanged }: { dealId: string; position: Position; me: Me; onChanged: () => void }) {
@@ -67,9 +67,13 @@ export function LocalOptionsBlock({ dealId, position, me, onChanged }: { dealId:
   const canApprove = me.roles.some((r) => ["cd", "gd", "purchasing"].includes(r.code));
   const options = position.local_options || [];
   const paramRows = (position.tech_param_rows || []).filter((r) => r.local_ru || !options.some((o) => o.tech_param_id === r.id));
+  const NEW = "__new__";
+  const rowOf = (id?: string | null) => (position.tech_param_rows || []).find((r) => r.id === id);
+  const paramOk = (form.tech_param_id === NEW ? !!(form.param_name_ru || "").trim() : !!form.tech_param_id) && !!(form.param_value_ru || "").trim();
   async function save() {
     try {
-      if (edit) await api.patch(`${base}/${edit}`, form); else await api.post(base, form);
+      const body = { ...form, tech_param_id: form.tech_param_id === NEW ? null : form.tech_param_id, param_name_ru: form.tech_param_id === NEW ? form.param_name_ru : null };
+      if (edit) await api.patch(`${base}/${edit}`, body); else await api.post(base, body);
       setForm({ ...EMPTY }); setEdit(null); setErr(""); onChanged();
     } catch (e) { setErr((e as Error).message); }
   }
@@ -77,22 +81,23 @@ export function LocalOptionsBlock({ dealId, position, me, onChanged }: { dealId:
     <div>
       <div className="row" style={{ justifyContent: "space-between" }}>
         <b>Опции, реализуемые в России</b>
-        <span className="muted">не попадают в запрос заводу · статья «Доукомплектование в РФ» · задачи: КП поставщиков (менеджер), установка (сервис), утверждение стоимости (КД); на стадии контракта — «заказать» и «установить»</span>
+        <span className="muted">не попадают в запрос заводу · в КП отдельной строкой не выводятся — клиент видит итоговую характеристику машины · статья «Доукомплектование в РФ» · задачи: КП поставщиков (менеджер), установка (сервис), утверждение стоимости (КД); на стадии контракта — «заказать» и «установить»</span>
       </div>
       {err && <div className="alert error">{err}</div>}
       {options.length > 0 && (
         <table style={{ marginTop: 6 }}>
-          <thead><tr><th>Опция</th><th className="num">Кол-во{(position.qty || 1) > 1 ? " на 1 машину" : ""}</th><th>Поставщик</th><th className="num">Стоимость</th><th className="num">Срок поставщика, дн</th><th>Установка</th><th className="num">Монтаж, дн / RUB</th><th>Статус</th>{canEdit && <th />}</tr></thead>
+          <thead><tr><th>Опция</th><th>Характеристика для КП</th><th className="num">Кол-во{(position.qty || 1) > 1 ? " на 1 машину" : ""}</th><th>Поставщик</th><th className="num">Стоимость</th><th className="num">Срок поставщика, дн</th><th>Установка</th><th className="num">Монтаж, дн / RUB</th><th>Статус</th>{canEdit && <th />}</tr></thead>
           <tbody>{options.map((o) => (
             <tr key={o.id}>
-              <td>{o.name}{o.comment && <div className="muted" style={{ fontSize: 11 }}>{o.comment}</div>}</td><td className="num">{(o as { per_unit?: boolean }).per_unit || (position.qty || 1) === 1 ? o.qty : <span title="добавлена до 19.11.2026 — количество на всю позицию">{o.qty} <span className="muted">(на все {position.qty} шт.)</span></span>}
+              <td>{o.name}{o.comment && <div className="muted" style={{ fontSize: 11 }}>{o.comment}</div>}</td>
+              <td>{(() => { const r = rowOf(o.tech_param_id); return r && (r.value_ru || "").trim() ? <span>{r.name_ru}: {r.value_ru}{r.unit ? ` ${r.unit}` : ""}</span> : <span className="badge warn">{r ? `${r.name_ru}: не заполнена` : "не привязана"}</span>; })()}</td><td className="num">{(o as { per_unit?: boolean }).per_unit || (position.qty || 1) === 1 ? o.qty : <span title="добавлена до 19.11.2026 — количество на всю позицию">{o.qty} <span className="muted">(на все {position.qty} шт.)</span></span>}
                 {(o as { per_unit?: boolean }).per_unit && (position.qty || 1) > 1 && <div className="muted" style={{ fontSize: 11 }}>в расчёт × {position.qty} = {o.qty * (position.qty || 1)}</div>}</td><td>{o.supplier || "—"}</td>
               <td className="num">{o.cost ? `${fmtRub(o.cost)} ${o.currency}` : <span className="badge warn">нет КП</span>}</td><td className="num">{o.supplier_lead_days}</td>
               <td>{o.needs_install ? (o.install_stage === "before_handover" ? "до передачи клиенту (+ к сроку поставки)" : "на месте во время ПНР") + ` · ${o.installer === "service" ? "сервис" : "подрядчик"}` : "не требуется"}</td>
               <td className="num">{o.install_days} / {fmtRub(o.install_cost_rub)}</td>
               <td><span className={"badge " + (o.status === "approved" || o.status === "installed" ? "ok" : o.status === "estimate" ? "warn" : "")}>{{ estimate: "оценка", approved: "утверждена", ordered: "заказана", received: "получена", installed: "установлена" }[o.status] || o.status}</span></td>
               {canEdit && <td className="row">
-                <button className="btn ghost" style={{ padding: "2px 6px" }} onClick={() => { setEdit(o.id); setForm({ ...o }); }}>изменить</button>
+                <button className="btn ghost" style={{ padding: "2px 6px" }} onClick={() => { setEdit(o.id); setForm({ ...o, param_name_ru: "", param_unit: "", param_value_ru: rowOf(o.tech_param_id)?.value_ru || "" }); }}>изменить</button>
                 {canApprove && o.status === "estimate" && o.cost > 0 && <button className="btn ghost" style={{ padding: "2px 6px" }} onClick={() => api.patch(`${base}/${o.id}`, { status: "approved" }).then(onChanged)}>утвердить</button>}
                 <button className="btn ghost" style={{ padding: "2px 6px" }} onClick={() => api.del(`${base}/${o.id}`).then(onChanged)}>×</button></td>}
             </tr>))}</tbody>
@@ -101,9 +106,12 @@ export function LocalOptionsBlock({ dealId, position, me, onChanged }: { dealId:
       {canEdit && (
         <div className="grid cols-3" style={{ marginTop: 8 }}>
           <label className="f">Наименование<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
-          <label className="f">Из таблицы технических характеристик (строка станет «в РФ»)
-            <select value={form.tech_param_id || ""} onChange={(e) => { const r = paramRows.find((x) => x.id === e.target.value); setForm({ ...form, tech_param_id: e.target.value || null, name: form.name || r?.name_ru || "" }); }}>
-              <option value="">—</option>{paramRows.map((r) => <option key={r.id} value={r.id}>{r.no}. {r.name_ru}</option>)}</select></label>
+          <label className="f">Параметр листа технических характеристик (обязательно)
+            <select value={form.tech_param_id || ""} onChange={(e) => { const v = e.target.value || null; const r = rowOf(v); setForm({ ...form, tech_param_id: v, name: form.name || r?.name_ru || "", param_value_ru: r?.value_ru || form.param_value_ru || "" }); }}>
+              <option value="">— выберите —</option>{paramRows.map((r) => <option key={r.id} value={r.id}>{r.no}. {r.name_ru}</option>)}<option value={NEW}>+ новый параметр</option></select></label>
+          {form.tech_param_id === NEW && <label className="f">Новый параметр / ед.<div className="row"><input value={form.param_name_ru || ""} placeholder="например, Камера заднего вида" onChange={(e) => setForm({ ...form, param_name_ru: e.target.value })} />
+            <input value={form.param_unit || ""} size={6} placeholder="ед." onChange={(e) => setForm({ ...form, param_unit: e.target.value })} /></div></label>}
+          <label className="f">Итоговое значение для КП (что получит клиент)<input value={form.param_value_ru || ""} placeholder="например, Ansul A-101, автоматическая" onChange={(e) => setForm({ ...form, param_value_ru: e.target.value })} /></label>
           <label className="f">Количество{(position.qty || 1) > 1 ? ` на 1 машину (× ${position.qty})` : ""}<input type="number" value={form.qty} onChange={(e) => setForm({ ...form, qty: Number(e.target.value) })} /></label>
           <label className="f">Поставщик<input value={form.supplier} onChange={(e) => setForm({ ...form, supplier: e.target.value })} /></label>
           <label className="f">Стоимость за ед. / валюта<div className="row"><input type="number" value={form.cost} onChange={(e) => setForm({ ...form, cost: Number(e.target.value) })} />
@@ -117,7 +125,7 @@ export function LocalOptionsBlock({ dealId, position, me, onChanged }: { dealId:
             <input type="number" value={form.install_days} style={{ width: 70 }} onChange={(e) => setForm({ ...form, install_days: Number(e.target.value) })} />
             <input type="number" value={form.install_cost_rub} style={{ width: 110 }} onChange={(e) => setForm({ ...form, install_cost_rub: Number(e.target.value) })} /></div></label>
           <label className="f">Комментарий<input value={form.comment} onChange={(e) => setForm({ ...form, comment: e.target.value })} /></label>
-          <div className="row" style={{ alignItems: "end" }}><button className={edit ? "btn" : "btn add"} onClick={save} disabled={!form.name}>{edit ? "Сохранить" : "Добавить опцию РФ"}</button>{edit && <button className="btn ghost" onClick={() => { setEdit(null); setForm({ ...EMPTY }); }}>отмена</button>}</div>
+          <div className="row" style={{ alignItems: "end" }}><button className={edit ? "btn" : "btn add"} onClick={save} disabled={!form.name || !paramOk} title={paramOk ? "" : "Выберите параметр листа характеристик и заполните итоговое значение для КП"}>{edit ? "Сохранить" : "Добавить опцию РФ"}</button>{edit && <button className="btn ghost" onClick={() => { setEdit(null); setForm({ ...EMPTY }); }}>отмена</button>}</div>
         </div>
       )}
       {options.length === 0 && !canEdit && <div className="muted">Нет опций, реализуемых в России</div>}

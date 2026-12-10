@@ -212,6 +212,43 @@ class LocalOptionIn(BaseModel):
     comment: str = ""
     tech_param_id: Optional[str] = None
     quote_attachment_id: Optional[str] = None
+    # лист технических характеристик для КП: итоговое значение после доукомплектования (клиент видит его как обычный параметр машины)
+    param_name_ru: Optional[str] = None     # новый параметр, если в листе его нет
+    param_unit: Optional[str] = None
+    param_value_ru: Optional[str] = None
+
+
+PARAM_FIELDS = ("param_name_ru", "param_unit", "param_value_ru")
+
+
+def _bind_param(db: Session, pos: Position, o: LocalOption, data: dict) -> None:
+    """Опция РФ обязательно отражается в листе технических характеристик: существующий параметр или новый,
+    с итоговым значением. Строка помечается «в РФ» — в запрос и договор заводу она не идёт."""
+    from ..models import PositionTechParam
+    name = (data.get("param_name_ru") or "").strip()
+    value = data.get("param_value_ru")
+    if "tech_param_id" in data and data.get("tech_param_id") and not name:
+        r = db.get(PositionTechParam, data["tech_param_id"])
+        if r is None or r.position_id != pos.id:
+            raise HTTPException(422, "Параметр листа технических характеристик не найден в этой позиции")
+    elif name:
+        rows = list(pos.tech_param_rows or [])
+        r = next((x for x in rows if (x.name_ru or "").strip().lower() == name.lower()), None)
+        if r is None:
+            r = PositionTechParam(position_id=pos.id, no=max([x.no or 0 for x in rows] + [0]) + 1, name_ru=name,
+                                  unit=(data.get("param_unit") or "").strip(), source="manual", filled_by=None)
+            db.add(r)
+            db.flush()
+    elif o.tech_param_id:
+        r = db.get(PositionTechParam, o.tech_param_id)
+        if r is None:
+            raise HTTPException(422, "Выберите параметр листа технических характеристик или создайте новый")
+    else:
+        raise HTTPException(422, "Выберите параметр листа технических характеристик или создайте новый: "
+                                 "опция РФ должна быть видна клиенту в характеристиках машины")
+    o.tech_param_id, r.local_ru = r.id, True
+    if value is not None:
+        r.value_ru = value.strip()
 
 
 def _option_tasks(db: Session, deal, pos: Position, o: LocalOption, user_id: str, quoted: bool = False) -> None:
@@ -243,14 +280,11 @@ def add_option(deal_id: str, pos_id: str, body: LocalOptionIn, db: Session = Dep
     pos = _pos(db, deal, pos_id)
     if body.install_stage not in ("before_handover", "during_commissioning"):
         raise HTTPException(422, "Когда устанавливается: до передачи клиенту или во время ПНР")
-    o = LocalOption(deal_id=deal.id, position_id=pos.id, per_unit=True, **body.model_dump())   # D-089: на 1 машину
+    data = body.model_dump()
+    o = LocalOption(deal_id=deal.id, position_id=pos.id, per_unit=True, **{k: v for k, v in data.items() if k not in PARAM_FIELDS})   # D-089: на 1 машину
     db.add(o)
     db.flush()
-    if body.tech_param_id:
-        from ..models import PositionTechParam
-        r = db.get(PositionTechParam, body.tech_param_id)
-        if r and r.position_id == pos.id:
-            r.local_ru = True
+    _bind_param(db, pos, o, data)
     _option_tasks(db, deal, pos, o, user.id, quoted=bool(body.cost) and "supplier_lead_days" in body.model_fields_set)
     audit(db, user.id, deal.id, "local_option", o.id, "create", after=body.model_dump())
     db.commit()
@@ -265,11 +299,20 @@ def patch_option(deal_id: str, pos_id: str, opt_id: str, body: dict, db: Session
     o = db.get(LocalOption, opt_id)
     if o is None or o.position_id != pos_id:
         raise HTTPException(404)
-    allowed = set(LocalOptionIn.model_fields) | {"status"}
+    allowed = (set(LocalOptionIn.model_fields) - set(PARAM_FIELDS)) | {"status"}
     before = serialize(o)
+    old_param = o.tech_param_id
     for k, v in body.items():
-        if k in allowed:
+        if k in allowed and k != "tech_param_id":
             setattr(o, k, v)
+    if any(k in body for k in ("tech_param_id", *PARAM_FIELDS)):
+        _bind_param(db, _pos(db, deal, pos_id), o, body)
+        if old_param and old_param != o.tech_param_id:   # прежний параметр больше не «в РФ», если к нему не привязана другая опция
+            from ..models import PositionTechParam
+            other = db.scalars(select(LocalOption).where(LocalOption.tech_param_id == old_param, LocalOption.id != o.id)).first()
+            r = db.get(PositionTechParam, old_param)
+            if r is not None and other is None:
+                r.local_ru = False
     if any(k in body for k in ("qty", "cost", "install_cost_rub")):
         o.per_unit = True     # D-089: изменённые количество / стоимость — на 1 машину
     if body.get("status") == "approved" or body.get("approve"):

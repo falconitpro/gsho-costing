@@ -18,7 +18,7 @@ from ..services import execution_service as ex
 from ..services.deal_service import apply_transition, audit, complete_tasks, create_version, sla
 from .common import deal_payload, get_deal_or_404
 from ..core.clock import today as msk_today
-from ..services import machine_groups
+from ..services import machine_groups, rf_addons
 
 router = APIRouter(prefix="/api/deals/{deal_id}/execution", tags=["execution"])
 
@@ -34,6 +34,50 @@ def save_machine_groups(deal_id: str, body: machine_groups.PlanIn, db: Session =
     audit(db, user.id, deal.id, "deal", deal.id, "machine_group_plan", before, deal.machine_group_plan, body.reason.strip())
     db.commit()
     return machine_groups.view(deal, user)
+
+
+@router.get("/rf-addons")
+def get_rf_addons(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Этап 3: доукомплектование в РФ по группам машин принятого КП — договор поставщика, НДС, даты на объекте, проверка срока."""
+    deal = get_deal_or_404(db, deal_id, user)
+    return rf_addons.view(db, deal, user)
+
+
+@router.patch("/rf-addons/{opt_id}")
+def patch_rf_addon(deal_id: str, opt_id: str, body: rf_addons.AddonIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    deal = get_deal_or_404(db, deal_id, user)
+    if not rf_addons.editor(user, deal):
+        raise HTTPException(403, "Доукомплектование ведут менеджер, закупки, КД или ЗГД")
+    o = rf_addons.get_option(db, deal, opt_id)
+    diff = rf_addons.update(db, deal, o, body)
+    audit(db, user.id, deal.id, "local_option", o.id, "rf_addon", diff["before"], diff["after"])
+    db.commit()
+    return rf_addons.view(db, deal, user)
+
+
+@router.post("/rf-addons/{opt_id}/exception")
+def except_rf_addon(deal_id: str, opt_id: str, body: rf_addons.ExceptionIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Поставка комплекта позже машин — только по согласованному условию; основание вносит КД или ЗГД."""
+    deal = get_deal_or_404(db, deal_id, user)
+    o = rf_addons.get_option(db, deal, opt_id)
+    before = dict(o.late_exception or {})
+    after = rf_addons.set_exception(o, user, body.basis)
+    audit(db, user.id, deal.id, "local_option", o.id, "rf_addon_exception", before, after, body.basis)
+    db.commit()
+    return rf_addons.view(db, deal, user)
+
+
+@router.delete("/rf-addons/{opt_id}/exception")
+def drop_rf_addon_exception(deal_id: str, opt_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    deal = get_deal_or_404(db, deal_id, user)
+    if not user.has(Role.CD, Role.GD):
+        raise HTTPException(403, "Согласованное условие снимает КД или ЗГД")
+    o = rf_addons.get_option(db, deal, opt_id)
+    before = dict(o.late_exception or {})
+    o.late_exception = {}
+    audit(db, user.id, deal.id, "local_option", o.id, "rf_addon_exception_drop", before, {})
+    db.commit()
+    return rf_addons.view(db, deal, user)
 
 
 class ContractIn(BaseModel):
@@ -80,7 +124,7 @@ def stages(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depe
     from .references import client_requisites_options
     client = db.get(Client, deal.client_id)
     options = client_requisites_options(client) if client else []
-    return {"stages": rows, "machine_groups": machine_groups.view(deal, user), "status": deal.status.value, "contract_number": deal.contract_number, "contract_signed_at": deal.contract_signed_at,
+    return {"stages": rows, "machine_groups": machine_groups.view(deal, user), "rf_addons": rf_addons.view(db, deal, user), "status": deal.status.value, "contract_number": deal.contract_number, "contract_signed_at": deal.contract_signed_at,
             "finance_url": f"/finance?tab=calendar&deal_id={deal.id}" if fin_ok else None,
             "factory_contract_signed_at": deal.factory_contract_signed_at, "factory_contract_number": deal.factory_contract_number, "won_variant_id": deal.won_variant_id, "related": related,
             "contract_steps": ex.contract_steps(db, deal), "status_detail": ex.status_detail(deal),

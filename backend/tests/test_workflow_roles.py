@@ -33,6 +33,13 @@ def test_manager_checks():
     errs = cd_checks({"payment_terms_set": False, "positions": [{"model": "M", "factory_payments": [], "local_options": [{"name": "Кондиционер", "cost": 0, "supplier_lead_days": 0}]}]})
     assert len(errs) == 3
     assert not cd_checks({"payment_terms_set": True, "positions": [{"model": "M", "factory_payments": [{}], "local_options": [{"name": "К", "cost": 1, "supplier_lead_days": 10}]}]})
+    # опция РФ без итоговой характеристики для КП не пропускает на утверждение; с заполненной — пропускает
+    base = {"payment_terms_set": True, "positions": [{"model": "M", "factory_payments": [{}], "local_options": [{"name": "Камера", "cost": 1, "supplier_lead_days": 10, "param": None}]}]}
+    assert any("характеристику для КП" in e for e in cd_checks(base))
+    base["positions"][0]["local_options"][0]["param"] = {"name": "Камера заднего вида", "value": ""}
+    assert any("характеристику для КП" in e for e in cd_checks(base))
+    base["positions"][0]["local_options"][0]["param"]["value"] = "цветной монитор 7\""
+    assert not cd_checks(base)
 
 
 def test_happy_path_with_fd_visa():
