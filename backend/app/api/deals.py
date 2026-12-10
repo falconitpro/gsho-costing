@@ -694,6 +694,10 @@ def delete_position(deal_id: str, pos_id: str, db: Session = Depends(get_db), us
     pos = db.get(Position, pos_id)
     if pos and pos.deal_id == deal.id:
         audit(db, user.id, deal.id, "position", pos.id, "delete", before=serialize(pos))
+        from sqlalchemy import update as _upd
+        from ..models import ClientRequestItem
+        # D-320: строка запроса клиента (этап 5а) остаётся, связь с удалённой позицией снимается — иначе удаление падало
+        db.execute(_upd(ClientRequestItem).where(ClientRequestItem.position_id == pos.id).values(position_id=None))
         db.delete(pos)
         db.flush()
         for v in deal.variants:
@@ -1039,12 +1043,19 @@ def status_check(deal_id: str, body: StatusCheckIn, db: Session = Depends(get_db
 
 class OutcomeIn(BaseModel):
     outcome: str
-    reason: str
+    reason: str = ""                       # D-320: пусто — текст из кодов причин
     won_variant_id: Optional[str] = None   # задача 5: какое предложение выбрал клиент
     offer_id: Optional[str] = None
     offer_hash: Optional[str] = None
     acceptance_basis: str = Field("", max_length=1000)
     full_scope: bool = False
+    # D-320 (этап 6а): коды причин из справочника, частичная победа (проигранные строки), конкурент при проигрыше
+    codes: list[str] = Field(default_factory=list)
+    partial: bool = False
+    lost_lines: list[dict] = Field(default_factory=list)
+    competitor: str = Field("", max_length=255)
+    competitor_price: Optional[float] = None
+    competitor_currency: str = Field("", max_length=3)
 
 
 @router.get("/{deal_id}/handover-options")
@@ -1061,14 +1072,48 @@ def handover_options(deal_id: str, db: Session = Depends(get_db), user: CurrentU
     return {"enabled":ak.enabled(deal.id),"options":options}
 
 
+@router.get("/{deal_id}/outcome-scope")
+def outcome_scope(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """D-320: справочник причин, что из запроса клиента не вошло в КП (кандидаты в проигранные строки), сохранённые строки."""
+    from ..services import outcomes as oc
+    deal = get_deal_or_404(db, deal_id, user)
+    lines = oc.lost_lines(db, deal)
+    if not user.has(Role.CD, Role.GD):
+        for x in lines:
+            x["competitor_price"] = None
+    return {"reasons": oc.REASONS, **oc.scope(db, deal), "lost_lines": lines, "can_price": user.has(Role.CD, Role.GD),
+            "competitor": deal.competitor, "competitor_price": deal.competitor_price if user.has(Role.CD, Role.GD) else None,
+            "competitor_currency": deal.competitor_currency}
+
+
 @router.post("/{deal_id}/outcome")
 def outcome_ep(deal_id: str, body: OutcomeIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     deal = get_deal_or_404(db, deal_id, user)
     # исход сделки отмечают менеджер сделки, КД и ЗГД
     if not (user.has(Role.CD, Role.GD) or (user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id))):
         raise HTTPException(403, "Результат сделки отмечают менеджер сделки, КД или ЗГД")
+    from ..services import outcomes as oc
+    codes = [c for c in dict.fromkeys(body.codes) if c in oc.REASONS.get(body.outcome, {})]
+    if len(codes) != len(set(body.codes)):
+        raise HTTPException(422, "Причина не из справочника")
+    if not body.reason.strip():
+        body.reason = oc.reason_text(body.outcome, codes, "")
     if not body.reason.strip():
         raise HTTPException(422, "Укажите причину")
+    lines: list[dict] = []
+    if body.outcome == "won":
+        if body.partial:
+            try:
+                lines = oc.check_lines(body.lost_lines)
+            except ValueError as e:
+                raise HTTPException(422, str(e))
+            if not lines:
+                raise HTTPException(422, "Частичная победа: укажите, что не выиграно (позиция, количество, причина)")
+        elif gaps := oc.scope(db, deal)["gaps"]:
+            raise HTTPException(422, {"message": "Часть запроса клиента не вошла в КП — отметьте частичную победу и укажите причины",
+                                      "gaps": gaps})
+    if (body.competitor_price or any(x.get("competitor_price") for x in lines)) and not user.has(Role.CD, Role.GD):
+        raise HTTPException(403, "Цену конкурента вводят КД или ЗГД (D-066); укажите только название")
     if body.outcome == "won":
         from ..services import accepted_kp as ak
         if body.offer_id and not ak.enabled(deal.id):
@@ -1095,6 +1140,17 @@ def outcome_ep(deal_id: str, body: OutcomeIn, db: Session = Depends(get_db), use
         raise HTTPException(409, str(e))
     complete_tasks(db, deal, block="waiting")   # ожидание результата закончено
     deal.outcome, deal.outcome_reason = body.outcome, body.reason
+    from datetime import datetime as _dt, timezone as _tz
+    deal.outcome_codes, deal.outcome_partial, deal.outcome_at = codes, bool(lines), _dt.now(_tz.utc)
+    deal.competitor = body.competitor.strip() if body.outcome == "lost" else ""
+    deal.competitor_price = body.competitor_price if body.outcome == "lost" else None
+    deal.competitor_currency = body.competitor_currency.upper() if body.outcome == "lost" and body.competitor_price else ""
+    oc.save_lines(db, deal, lines, user.id)
+    oc.register_competitors(db, [deal.competitor] + [x["competitor"] for x in lines], user.id)
+    if lines:
+        db.add(FeedEntry(deal_id=deal.id, kind="system", subject="Частичная победа",
+                         body="Не выиграно: " + "; ".join(f"{x['name']} × {x['qty']} — {oc.REASONS['lost'][x['reason_code']]}"
+                                                         + (f" ({x['competitor']})" if x["competitor"] else "") for x in lines), user_id=user.id))
     if body.won_variant_id:
         deal.won_variant_id = body.won_variant_id
     elif not deal.has_alternatives:
@@ -1143,6 +1199,9 @@ def reopen(deal_id: str, body: ReopenIn, db: Session = Depends(get_db), user: Cu
         raise HTTPException(422, "Укажите причину")
     before = deal.status.value
     deal.status, deal.outcome, deal.outcome_reason = DealStatus.KP_SENT, None, ""
+    deal.outcome_codes, deal.outcome_partial, deal.outcome_at, deal.competitor, deal.competitor_price, deal.competitor_currency = [], False, None, "", None, ""
+    from ..services import outcomes as oc
+    oc.save_lines(db, deal, [], user.id)
     audit(db, user.id, deal.id, "deal", deal.id, "status", {"status": before}, {"status": "kp_sent"}, f"Возвращена в работу: {body.reason}")
     db.add(FeedEntry(deal_id=deal.id, kind="system", subject="Сделка возвращена в работу", body=body.reason, user_id=user.id))
     from ..services.catalog_service import update_client_price_outcome
