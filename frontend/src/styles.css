@@ -3579,6 +3579,8 @@ a.wt-row-main { text-decoration: none; }
 /* D-317: отклонения от ТЗ и опросник заводу */
 .dev-q { gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
 .dev-q .btn.disabled { opacity: .5; pointer-events: none; }
+.dev-mail { display: grid; gap: 8px; max-width: 640px; margin-bottom: 12px; }
+.dev-mail label { display: grid; gap: 4px; }
 .dev-scroll { overflow-x: auto; max-width: 100%; }
 .dev-table { width: 100%; font-size: 13px; }
 .dev-table td { vertical-align: top; }

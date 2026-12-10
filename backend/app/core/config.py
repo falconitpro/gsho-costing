@@ -47,6 +47,13 @@ class Settings:
     # Почта: console | outlook | yandex_smtp
     mail_provider: str = field(default_factory=lambda: _env("MAIL_PROVIDER", "console"))
     mail_shared_mailbox: str = field(default_factory=lambda: _env("MAIL_SHARED_MAILBOX", "sales@example.com"))
+    # Microsoft 365 (MAIL_PROVIDER=outlook, D-319): приложение Entra ID с правом Mail.Send (приложение, client credentials).
+    # GRAPH_CLIENT_ID/SECRET пусто — берутся OIDC_CLIENT_ID/SECRET. MAIL_FROM — ящик по умолчанию (например, sales@berg-haus.com);
+    # MAIL_SEND_AS_DOMAINS — домены, с которых письмо уходит из ящика самого сотрудника (через запятую, например berg-haus.com).
+    graph_client_id: str = field(default_factory=lambda: _env("GRAPH_CLIENT_ID", ""))
+    graph_client_secret: str = field(default_factory=lambda: _env("GRAPH_CLIENT_SECRET", ""))
+    mail_from: str = field(default_factory=lambda: _env("MAIL_FROM", ""))
+    mail_send_as_domains: str = field(default_factory=lambda: _env("MAIL_SEND_AS_DOMAINS", ""))
     # SMTP (MAIL_PROVIDER=smtp или yandex_smtp): Яндекс 360 — smtp.yandex.ru:465, логин — адрес ящика, пароль приложения
     # Поиск наименования кода ТН ВЭД во внешнем сервисе: шаблон адреса с {code}, ответ JSON с полем name / Name / description
     # (например, API TKS «АПИ-ВЭД» или TWS.BY по договору); пусто — только справочник системы
