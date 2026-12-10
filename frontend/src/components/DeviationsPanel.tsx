@@ -22,6 +22,7 @@ export default function DeviationsPanel({ dealId, factories }: { dealId: string;
   const [edit, setEdit] = useState<{ row: string; decision: string; comment: string; cost: string; supplier: string } | null>(null);
   const [fid, setFid] = useState("");
   const [busy, setBusy] = useState(false);
+  const [mail, setMail] = useState<{ to: string; cc: string; note: string; live: boolean } | null>(null);
   const load = useCallback(() => { api.get<Data>(`/api/deals/${dealId}/deviations`).then(setData).catch(() => setData(null)); }, [dealId]);
   useEffect(load, [load]);
   if (!data) return null;
@@ -42,6 +43,23 @@ export default function DeviationsPanel({ dealId, factories }: { dealId: string;
     catch (e) { toast((e as Error).message); } finally { setBusy(false); }
   }
 
+  async function openMail() {
+    try {
+      const r = await api.get<{ to: string[]; mail_live: boolean }>(`/api/deals/${dealId}/questionnaire/recipients?factory_id=${fid}`);
+      setMail({ to: r.to.join(", "), cc: "", note: "", live: r.mail_live });
+    } catch (e) { toast((e as Error).message); }
+  }
+  async function sendMail() {
+    if (!mail) return;
+    const split = (v: string) => v.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean);
+    setBusy(true);
+    try {
+      const r = await api.post<{ to: string[]; files: number }>(`/api/deals/${dealId}/questionnaire/send`, { factory_id: fid, to: split(mail.to), cc: split(mail.cc), note: mail.note });
+      toast(`Опросник отправлен: ${r.to.join(", ")} (файлов: ${r.files})`);
+      setMail(null);
+    } catch (e) { toast((e as Error).message); } finally { setBusy(false); }
+  }
+
   const facs = Object.entries(factories).sort((a, b) => a[1].localeCompare(b[1]));
   return (
     <div className="card dev-card">
@@ -55,8 +73,21 @@ export default function DeviationsPanel({ dealId, factories }: { dealId: string;
           {facs.map(([id, n]) => <option key={id} value={id}>{n}</option>)}
         </select>
         <a className={`btn ghost${fid ? "" : " disabled"}`} aria-disabled={!fid} href={fid ? `/api/deals/${dealId}/questionnaire?factory_id=${fid}` : undefined}>Скачать опросник</a>
-        <span className="muted">отправка из CRM письмом — следующим шагом</span>
+        {data.can_edit && <button className="btn ghost" disabled={!fid || busy} onClick={openMail}>Отправить письмом</button>}
       </div>
+      {mail && (
+        <div className="card dev-mail">
+          {!mail.live && <p className="badge warn">Почта системы не подключена — письмо не уйдёт, скачайте опросник и отправьте вручную</p>}
+          <label>Кому<input value={mail.to} onChange={(e) => setMail({ ...mail, to: e.target.value })} placeholder="адреса через запятую" /></label>
+          {!mail.to && <p className="muted">В карточке завода нет e-mail — укажите адрес</p>}
+          <label>Копия<input value={mail.cc} onChange={(e) => setMail({ ...mail, cc: e.target.value })} /></label>
+          <label>Текст в начале письма<textarea rows={3} value={mail.note} onChange={(e) => setMail({ ...mail, note: e.target.value })} /></label>
+          <p className="muted">Вложения — опросник Excel RU-CN на каждую позицию. Письмо уходит через почту Microsoft 365 компании, ответ завода придёт на ваш адрес.</p>
+          <div className="row">
+            <button className="btn" disabled={busy || !mail.live || !mail.to.trim()} onClick={sendMail}>Отправить</button>
+            <button className="btn ghost" disabled={busy} onClick={() => setMail(null)}>Отмена</button>
+          </div>
+        </div>)}
       {data.items.length === 0 ? <p className="muted">Отклонений нет: требования заказчика либо выполнены, либо завод ещё не ответил.</p> : (
         <div className="dev-scroll"><table className="no-cards dev-table">
           <thead><tr><th>Позиция</th><th>Параметр</th><th>Требование клиента</th><th>У завода</th><th>Статус</th><th>Решение</th><th /></tr></thead>
