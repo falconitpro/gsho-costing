@@ -36,7 +36,7 @@ URGENT_EVENTS = frozenset({"task_overdue", "office_due", "parts_sla", "security_
 
 def level(ev: str, text: str = "") -> str:
     """urgent — срочно, action — важно (требует действия), info — к сведению. Поручение срочное, когда в тексте просрочка."""
-    if ev in URGENT_EVENTS or (ev == "assignment" and "просроч" in (text or "").lower()):
+    if ev in URGENT_EVENTS or (ev in ("assignment", "task_reminder") and "просроч" in (text or "").lower()):
         return "urgent"
     return "action" if is_action(ev) else "info"
 

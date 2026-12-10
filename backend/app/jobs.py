@@ -196,9 +196,11 @@ _first_done = False
 
 
 def _frequent() -> None:
-    """Задания с точным временем — на каждом тике (раз в 5 минут), под той же блокировкой, что и цикл."""
+    """Задания с точным временем — на каждом тике (worker — раз в минуту, API без worker — раз в 5 минут), под той же блокировкой, что и цикл."""
     from .services.notify_digest import send_all as send_digests
     _run("notification digest", _commit_if(send_digests))   # D-253: утренняя сводка в 9:15 МСК
+    from .services.task_reminders import run as task_reminders
+    _run("task reminders", _commit_if(task_reminders))      # этап B: напоминания о сроках задач и поручений — каждую минуту
 
 
 def run_cycle(runner: str, force: bool = False) -> str:

@@ -427,16 +427,13 @@ def remove_file(db: Session, user, a: Assignment, f: AssignmentFile) -> None:
 # ------------------------------------------------------------------ D-155: напоминания о сроках (фоновое задание, раз в цикл)
 
 def check(db: Session, today: Optional[date] = None) -> int:
-    """Накануне срока и в день срока — исполнителю; просрочка — исполнителю, автору и руководителю (один раз на срок),
-    через 7 дней просрочки — повторно автору; результат на проверке дольше 2 дней — автору. Повторов нет (alerts)."""
-    from datetime import timedelta
-
+    """Через 7 дней просрочки — повторно автору; результат на проверке дольше 2 дней — автору. Повторов нет (alerts).
+    Накануне, в срок и при просрочке — services.task_reminders (этап B)."""
     from .finance.cashview import moscow_today
     today = today or moscow_today()
     sent = 0
     for a in db.scalars(select(Assignment).where(Assignment.status.in_(OPEN))).all():
         al = dict(a.alerts or {})
-        workers = [a.assignee_id, a.executor_id]
 
         def once(key: str, who, text: str) -> None:
             nonlocal sent
@@ -446,15 +443,11 @@ def check(db: Session, today: Optional[date] = None) -> int:
             _notify(db, a, who, text, None)
             sent += 1
         due = a.due_on
+        # накануне, в срок и при просрочке напоминает services.task_reminders (этап B, каждую минуту, с учётом времени);
+        # здесь — только повтор автору через 7 дней просрочки и результат, долго ждущий проверки
         if a.status != "review":
-            if due == today + timedelta(days=1):
-                once(f"pre:{due}", workers, f"срок завтра, {due:%d.%m.%Y}")
-            elif due == today:
-                once(f"today:{due}", workers, "срок сегодня")
-            elif due < today:
-                once(f"over:{due}", workers + [a.author_id, a.head_id], f"просрочено — срок был {due:%d.%m.%Y}")
-                if (today - due).days >= 7:
-                    once(f"over7:{due}", [a.author_id], f"просрочено на {(today - due).days} дн.")
+            if due < today and (today - due).days >= 7:
+                once(f"over7:{due}", [a.author_id], f"просрочено на {(today - due).days} дн.")
         elif a.submitted_at and (today - msk_date(a.submitted_at)).days >= 2:
             once(f"review:{msk_date(a.submitted_at)}", [a.author_id], "результат ждёт вашей проверки больше 2 дней")
         if al != (a.alerts or {}):

@@ -5,6 +5,7 @@ import type { Me } from "../types";
 import AssignmentDialog, { type AsgPrefill } from "../components/workplace/AssignmentDialog";
 import { Loading, Empty } from "../components/States";
 import TasksTabs from "../components/TasksTabs";
+import ReminderBox from "../components/ReminderBox";
 
 // Поручения ЗГД (D-154, ТЗ «Рабочее место ЗГД» v2 §5): реестр «На контроле», «Мне», «Моему подразделению»; карточка с историей.
 // Полный цикл: новое → принято → в работе → заблокировано / на проверке → на доработке → выполнено; отменено.
@@ -103,6 +104,7 @@ function Card({ id, onChanged, onClose }: { id: string; onChanged: () => void; o
           <option value="">выберите</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></label>}
         <div className="asg-actions"><button className="btn ghost" onClick={() => setAct("")}>Отмена</button><button className="btn add" onClick={() => run(act)}>{BTN[act]}</button></div>
       </div>}
+      {!["done", "cancelled"].includes(a.status) && a.status !== "review" && <ReminderBox kind="assignment" id={a.id} dueKey={`${a.due_on} ${a.due_time || ""}`} />}
       <h3>История</h3>
       <ol className="asg-hist nv-hist">{a.history.map((h, i) => (
         <li key={i}><span className="muted">{new Date(h.at).toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span> <b>{h.by}</b>: {h.action_title}

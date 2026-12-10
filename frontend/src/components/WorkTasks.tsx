@@ -6,6 +6,7 @@ import PeoplePick from "./PeoplePick";
 import SecurityModal from "./SecurityModal";
 import { Empty, Loading } from "./States";
 import { useQueryParam } from "./Levels";
+import ReminderBox from "./ReminderBox";
 
 // D-298: раздел «Задачи» — перенос задачника «Задачи и поручения». Видят автор, исполнители и наблюдатели.
 // Автор правит всё; исполнитель — статус и срок (перенос — с причиной); наблюдатель — комментарии.
@@ -232,6 +233,7 @@ export function TaskCard({ id, meta, onClose, onChanged }: { id: string; meta: M
           : t.watchers.length > 0 && <div className="muted">Наблюдатели: {t.watchers.join(", ")}</div>}
         {t.can_edit ? <DealPick value={t.deal} onChange={(d) => patch({ deal_id: d?.id || null })} /> : t.deal && <div>Сделка: <Link to={`/deals/${t.deal.id}`}>{t.deal.number}</Link></div>}
         {err && <div className="alert error">{err}</div>}
+        {t.due_on && ["new", "in_progress", "waiting"].includes(t.status) && <ReminderBox kind="work_task" id={t.id} dueKey={`${t.due_on} ${t.due_time || ""}`} />}
 
         <h3>Файлы {t.file_list?.length ? <span className="muted">{t.file_list.length}</span> : null}</h3>
         <ul className="wt-files">{(t.file_list || []).map((f) => (

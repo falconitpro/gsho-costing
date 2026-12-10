@@ -1,6 +1,6 @@
 """D-143: отдельный процесс фоновых заданий. Запуск: python -m app.worker (docker compose: сервис worker).
 
-Каждые 5 минут: отметка «worker жив»; цикл заданий — если с прошлого прошло 55+ минут (см. app/jobs.py).
+Каждую минуту: отметка «worker жив»; цикл заданий — если с прошлого прошло 55+ минут (см. app/jobs.py).
 Пока worker отмечается, процесс API задания не выполняет.
 """
 from __future__ import annotations
@@ -13,7 +13,7 @@ import time
 from .core.config import get_settings
 
 log = logging.getLogger("gsho.worker")
-TICK_S = 300
+TICK_S = 60   # этап B: напоминания о сроках — с точностью до минуты; цикл заданий по-прежнему раз в час
 _stop = False
 
 
