@@ -65,6 +65,9 @@ class Settings:
     wecom_corp_id: str = field(default_factory=lambda: _env("WECOM_CORP_ID", ""))
     wecom_agent_id: str = field(default_factory=lambda: _env("WECOM_AGENT_ID", ""))
     wecom_secret: str = field(default_factory=lambda: _env("WECOM_SECRET", ""))
+    # адрес приёма сообщений приложения WeCom (/api/wecom/callback): без него WeCom не даёт добавить IP сервера в «企业可信IP»
+    wecom_token: str = field(default_factory=lambda: _env("WECOM_TOKEN", ""))
+    wecom_aes_key: str = field(default_factory=lambda: _env("WECOM_ENCODING_AES_KEY", ""))
 
     # Переводчик RU↔CN (задача 4): console | yandex
     translator_provider: str = field(default_factory=lambda: _env("TRANSLATOR_PROVIDER", "yandex"))

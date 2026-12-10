@@ -13,6 +13,7 @@ from ..core.auth import CurrentUser, get_current_user
 from ..db import get_db
 from ..models import Deal, NotificationLog
 from ..services import task_reminders as rem
+from ..services import wechat
 from ..services.notification_kinds import INFO_EVENTS, is_action, level
 
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
@@ -130,6 +131,7 @@ class SettingsIn(BaseModel):
     digest: Optional[bool] = None
     task_email: Optional[bool] = None   # дублировать задачи и поручения на почту (по умолчанию — да)
     reminders: Optional[dict] = None    # этап B: day/hour/due/overdue, popups, sound, email, quiet_from/quiet_to
+    wechat: Optional[dict] = None       # этап C: on, delay (0/5/15/30/60 мин)
 
 
 @router.get("/settings")
@@ -139,7 +141,7 @@ def get_settings_(db: Session = Depends(get_db), user: CurrentUser = Depends(get
     u = db.get(User, user.id)
     n = ((u.prefs if u else None) or {}).get("notify", {})
     return {"digest": bool(n.get("digest", True)), "digest_hour": DIGEST_HOUR, "digest_time": f"{DIGEST_HOUR}:{DIGEST_MINUTE:02d}",
-            "task_email": bool(n.get("task_email", True)), "email": (u.email if u else ""), "reminders": rem.settings_of(u)}
+            "task_email": bool(n.get("task_email", True)), "email": (u.email if u else ""), "reminders": rem.settings_of(u), "wechat": wechat.status_of(u)}
 
 
 @router.put("/settings")
@@ -156,8 +158,21 @@ def put_settings(body: SettingsIn, db: Session = Depends(get_db), user: CurrentU
     u.prefs = prefs
     if body.reminders is not None:
         rem.save_settings(u, body.reminders)
+    if body.wechat is not None:
+        try:
+            wechat.save_settings(u, body.wechat)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
     db.commit()
     return get_settings_(db, user)
+
+
+@router.post("/wechat/test")
+def wechat_test(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Этап C: «Отправить тестовое сообщение» в WeChat — сразу, без очереди."""
+    from ..models import User
+    u = db.get(User, user.id)
+    return wechat.send_test(u)
 
 
 # ------------------------------------------------------------------ напоминания в карточке задачи и поручения (этап B)

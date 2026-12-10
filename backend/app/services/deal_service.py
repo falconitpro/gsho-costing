@@ -171,8 +171,13 @@ def notify(db: Session, deal: Deal | None, user_id: str | None, event: str, chan
     chs = _channels_of(user)
     if email and user is not None and "email" not in chs and ((user.prefs or {}).get("notify") or {}).get("task_email", True):
         chs.append("email")
+    app_row = None
     for ch in chs:
+        if ch == "wecom":   # этап C: копия в WeChat — после «в системе», через очередь с задержкой (services/wechat.py)
+            continue
         row = NotificationLog(deal_id=deal.id if deal else None, user_id=user_id, event=event, channel=ch, text=text, link=link)
+        if ch == "app":
+            app_row = row
         try:
             if ch == "app":
                 row.status = "sent"
@@ -189,11 +194,6 @@ def notify(db: Session, deal: Deal | None, user_id: str | None, event: str, chan
                 row.status = "sent" if get_settings().mail_provider != "console" else "queued"
                 if row.status == "queued":
                     row.error = "почта не подключена"
-            elif ch == "wecom" and user and user.wecom_user_id:
-                adapters.messenger().notify([user.wecom_user_id], text)
-                row.status = "sent" if get_settings().messenger_provider != "console" else "queued"
-                if row.status == "queued":
-                    row.error = "WeCom не подключён"
             else:
                 address = {"wechat": contacts.get("wechat"), "telegram": contacts.get("telegram"), "whatsapp": contacts.get("whatsapp") or contacts.get("mobile"),
                            "max": contacts.get("max") or contacts.get("mobile"), "sms": contacts.get("mobile"), "wecom": None}.get(ch)
@@ -201,6 +201,10 @@ def notify(db: Session, deal: Deal | None, user_id: str | None, event: str, chan
         except Exception as e:   # интеграция недоступна — остаётся в очереди
             row.status, row.error = "failed", str(e)[:500]
         db.add(row)
+    if user is not None and app_row is not None and "wecom" in chs:
+        from . import wechat
+        if wechat.wanted(event, popup, email):
+            wechat.enqueue(db, user, app_row, event, text, link, did, snooze_until=snooze_until if popup else None)
 
 
 def notify_new_task(db: Session, task: Task) -> None:

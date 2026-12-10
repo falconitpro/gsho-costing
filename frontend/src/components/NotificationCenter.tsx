@@ -11,6 +11,7 @@ type Item = { id: string; at: string | null; event_title: string; text: string; 
 type Kind = "action" | "info";
 type Counts = { unread: number; info?: number; urgent?: number };
 // этап B: личные настройки напоминаний о сроках задач и поручений
+type Wx = { on: boolean; delay: number; linked: boolean; connected: boolean; delays: number[] };
 type Rem = { day: boolean; hour: boolean; due: boolean; overdue: boolean; popups: boolean; sound: boolean; email: boolean; quiet_from: string; quiet_to: string };
 const REM_KINDS: [keyof Rem, string][] = [["day", "за день, в 9:00"], ["hour", "за час"], ["due", "в срок"], ["overdue", "при просрочке"]];
 
@@ -33,8 +34,9 @@ export default function NotificationCenter() {
   const [kind, setKind] = useState<Kind>("action");
   const [err, setErr] = useState("");
   const [wide, setWide] = useState<Record<string, boolean>>({});   // D-248: развёрнутые группы по сделке
-  const [digest, setDigest] = useState<{ digest: boolean; digest_hour: number; digest_time?: string; email: string; task_email?: boolean; reminders?: Rem } | null>(null);
+  const [digest, setDigest] = useState<{ digest: boolean; digest_hour: number; digest_time?: string; email: string; task_email?: boolean; reminders?: Rem; wechat?: Wx } | null>(null);
   const [remOpen, setRemOpen] = useState(false);
+  const [wxNote, setWxNote] = useState("");
   const nav = useNavigate();
   const box = useRef<HTMLDivElement>(null);
   const poll = () => api.bg<Counts>("/api/notifications/unread-count").then(setC).catch(() => undefined);
@@ -73,6 +75,9 @@ export default function NotificationCenter() {
   const toggleDigest = (on: boolean) => api.put<NonNullable<typeof digest>>("/api/notifications/settings", { digest: on }).then(setDigest).catch(() => undefined);
   const setRem = (patch: Partial<Rem>) => api.put<NonNullable<typeof digest>>("/api/notifications/settings", { reminders: patch })
     .then((r) => { setDigest(r); window.dispatchEvent(new CustomEvent("gsho:notify-settings", { detail: r.reminders })); }).catch((x) => setErr((x as Error).message));
+  const setWx = (patch: Partial<Wx>) => api.put<NonNullable<typeof digest>>("/api/notifications/settings", { wechat: patch }).then(setDigest).catch((x) => setErr((x as Error).message));
+  const testWx = () => api.post<{ ok: boolean; error: string }>("/api/notifications/wechat/test", {})
+    .then((r) => setWxNote(r.ok ? "Тестовое сообщение отправлено — проверьте WeChat" : r.error)).catch((x) => setWxNote((x as Error).message));
   const toggleTaskEmail = (on: boolean) => api.put<NonNullable<typeof digest>>("/api/notifications/settings", { task_email: on }).then(setDigest).catch(() => undefined);
   const when = (iso: string | null) => (iso ? `${fmtDate(iso)} ${iso.slice(11, 16)}` : "");
   const urgent = c.urgent || 0;
@@ -149,6 +154,13 @@ export default function NotificationCenter() {
                   до <input type="time" aria-label="Тихие часы до" value={r.quiet_to} onChange={(e) => setRem({ quiet_to: e.target.value })} />
                   {(r.quiet_from || r.quiet_to) && <button type="button" className="linkbtn" onClick={() => setRem({ quiet_from: "", quiet_to: "" })}>убрать</button>}</div>
                 <div className="muted">В тихие часы окна откладываются до их окончания. Наблюдателям приходит только просрочка.</div>
+                {digest.wechat && (() => { const w = digest.wechat!; return <div className="nc-rem-row nc-wx">
+                  <label><input type="checkbox" checked={w.on} onChange={(e) => setWx({ on: e.target.checked })} /> дублировать в WeChat</label>
+                  <label>если не прочитано за <select aria-label="Задержка WeChat" value={w.delay} disabled={!w.on} onChange={(e) => setWx({ delay: Number(e.target.value) })}>
+                    {w.delays.map((d) => <option key={d} value={d}>{d === 0 ? "сразу" : `${d} мин`}</option>)}</select></label>
+                  <button type="button" className="linkbtn" disabled={!w.on} onClick={testWx}>проверить</button>
+                  <span className="muted">{!w.connected ? "WeCom ещё не подключён на сервере" : !w.linked ? "в вашей карточке нет WeCom ID — обратитесь к администратору" : "только вид события и срок, без названий и сумм; просрочка — сразу"}</span>
+                  {wxNote && <span className="muted">{wxNote}</span>}</div>; })()}
               </div>; })()}
             </div>
           )}
