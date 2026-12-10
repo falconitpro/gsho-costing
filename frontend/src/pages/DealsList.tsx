@@ -3,26 +3,20 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { changedSince, readSeen, writeSeen } from "../seen";
 import { useTableLabels } from "../components/useTableLabels";
 import { Loading } from "../components/States";
-import { PRIORITY_COLOR, toneOf } from "../colors";
-import { lbl, PRIORITY } from "../labels";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { api, fmtDate, fmtRub } from "../api";
+import { toneOf } from "../colors";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { api, fmtRub } from "../api";
 import { can, STATUS_TITLES, type Deal, type Me } from "../types";
+import { COLUMNS, ColumnPicker, Timeline, daysTo, onDay, PRIO_ORDER, STAGE_TITLES, useColumns, type Block, type Row, type SortKey, type Stage } from "../components/DealsTable";
 import ColleaguesDeals from "../components/ColleaguesDeals";
 import PartsCreateForm from "../components/PartsRequestCreate";
-import { askAlert } from "../components/Dialogs";
+import { askAlert, askPrompt } from "../components/Dialogs";
 import MachineTypeSelect, { matchType, type MType } from "../components/MachineTypeSelect";
 
-type Exec = { done: number; total: number; overdue: number; next: { title: string; on: string } | null; delay_days: number | null };
-type Row = Deal & { updated_at?: string; group?: string; parent_number?: string; related_count?: number; manager_name?: string; machines?: number; equipment?: string; equipment_lines?: { qty: number; name: string }[]; equipment_more?: number;
-  price_rub?: number | null; price_amount?: number | null; price_currency?: string | null; exec?: Exec; my_tasks?: { title: string; due: string | null; overdue: boolean; block?: string | null }[]; factory_contract_number?: string | null;
-  kind?: "gsho" | "parts"; stage?: Stage; stage_title?: string; block?: Exclude<Block, "archive">; status_text?: string; lines?: number; urgent?: boolean; closed?: string };
 // Заявка на запчасти в списке сделок (единый раздел «Сделки»: ГШО и запчасти)
 type PartsRow = { id: string; number: string; client_id: string; client_name: string; machine: string; urgent: boolean; created_at: string; manager_id: string | null; manager_name: string;
   warranty: boolean; lines: number; status_text: string; closed: string; stage: Stage; stage_title: string; block: Exclude<Block, "archive">; price_rub: number };
 // Общие этапы для ГШО и запчастей: ими считают воронку, доску и рабочее место
-type Stage = "request" | "calc" | "kp" | "execution" | "closed";
-const STAGE_TITLES: Record<Stage, string> = { request: "Запрос", calc: "Расчёт и согласование", kp: "КП у клиента", execution: "Исполнение", closed: "Закрыта" };
 const STAGE_OF_STATUS: Record<string, Stage> = { draft: "request", logistics_calc: "request", service_calc: "request", calc_ready: "calc", cd_approval: "calc", fd_visa: "calc", gd_visa: "calc", rework: "calc",
   approved: "kp", kp_sent: "kp", won: "execution", contract: "execution", execution: "execution", closed: "closed", lost: "closed", cancelled: "closed" };
 const stageOf = (d: Row): Stage => d.stage || STAGE_OF_STATUS[d.status] || "request";
@@ -31,7 +25,6 @@ const toRow = (r: PartsRow): Row => ({ ...(r as unknown as Row), kind: "parts", 
 type DealType = "" | "gsho" | "parts";
 
 // Блоки экрана: в обработке (до результата), выигранные (контракт, исполнение, закрытые), проигранные и отменённые
-type Block = "work" | "won" | "lost" | "archive";
 const BLOCK_STATUSES: Record<Exclude<Block, "archive">, string[]> = {
   work: ["draft", "logistics_calc", "service_calc", "calc_ready", "cd_approval", "fd_visa", "gd_visa", "rework", "approved", "kp_sent"],
   won: ["won", "contract", "execution", "closed"],
@@ -41,15 +34,10 @@ const blockOfStatus = (st: string): Exclude<Block, "archive"> => (BLOCK_STATUSES
 const blockOf = (d: Row): Exclude<Block, "archive"> => d.block || blockOfStatus(d.status);
 // цвет статуса по этапу воронки
 // фирменная палитра: красный акцент, чёрный, серые — без зелёного и синего. Чем дальше по воронке, тем темнее; после выигрыша — красный.
-const PRIO_ORDER: Record<string, number> = { low: 0, normal: 1, medium: 1, high: 2, urgent: 3, critical: 3 };
-const PRIO_COLOR = PRIORITY_COLOR;
 const dealDate = (d: Row) => (d.requested_at || d.created_at || "") as string;
-const today = () => new Date().toISOString().slice(0, 10);
-const daysTo = (iso?: string | null) => (iso ? Math.round((new Date(iso.slice(0, 10)).getTime() - new Date(today()).getTime()) / 86400000) : null);
 const kpOverdue = (d: Row) => d.kind !== "parts" && BLOCK_STATUSES.work.slice(0, 9).includes(d.status) && (daysTo(d.kp_due) ?? 1) < 0;
 
 const taskDue = (d: Row) => (d.my_tasks || []).map((t) => t.due || "9999").sort()[0] || (d.my_tasks?.length ? "9998" : "99999");
-type SortKey = "number" | "date" | "client" | "status" | "kp_due" | "priority" | "manager" | "price" | "next" | "progress" | "machines" | "task" | "prio_task";
 const sortVal = (d: Row, k: SortKey): string | number => {
   switch (k) {
     case "number": return d.number; case "date": return dealDate(d); case "client": return d.client_name || "";
@@ -59,17 +47,12 @@ const sortVal = (d: Row, k: SortKey): string | number => {
     // мои задачи по сделке (D-073): ближайший срок; «приоритет + срок» — сначала важнее, внутри — раньше срок
     case "task": return taskDue(d);
     case "prio_task": return `${9 - (PRIO_ORDER[d.priority] ?? 1)}|${taskDue(d)}`;
+    case "stage_days": return d.stage_days ?? -1; case "decision": return d.decision_expected_on || "9999";
+    case "delivery": return d.delivery?.done_on ? "9999" : d.delivery?.contract_on || d.delivery?.forecast_on || "9998";
+    case "payments": return d.payments ? d.payments.pct : -1; case "margin": return d.margin_pct ?? -999;
+    case "factories": return d.factories ? d.factories.answered / Math.max(d.factories.requested, 1) : 2; case "waiting": return d.waiting?.[0]?.due || "9999";
   }
 };
-
-/** Мои открытые задачи по сделке — прямо в общем списке, с дедлайном (D-073). */
-function MyTasks({ t }: { t?: Row["my_tasks"] }) {
-  if (!t?.length) return <span className="muted">—</span>;
-  return <div style={{ fontSize: 12, minWidth: 170 }}>{t.slice(0, 3).map((x, i) => (
-    <div key={i} style={{ color: x.overdue ? "var(--accent)" : undefined, fontWeight: x.overdue ? 600 : undefined }}>{x.title}
-      <span className="muted" style={x.overdue ? { color: "var(--accent)" } : undefined}> · {x.due ? new Date(x.due).toLocaleDateString("ru-RU") : "без срока"}{x.overdue ? " · просрочено" : ""}</span></div>))}
-    {t.length > 3 && <div className="muted">ещё {t.length - 3}</div>}</div>;
-}
 
 /** Задача 9: связанные заявки (исходная и её дубли) идут подряд — дубли сразу под исходной, с отступом. */
 function grouped(deals: Row[]): Row[] {
@@ -87,45 +70,15 @@ function grouped(deals: Row[]): Row[] {
 }
 
 const PARTS_TONE_STATUS: Record<Stage, string> = { request: "draft", calc: "cd_approval", kp: "kp_sent", execution: "execution", closed: "closed" };
-function StatusBadge({ d }: { d: Row }) {
-  if (d.kind === "parts") {
-    const st = stageOf(d);
-    const [bg, fg] = toneOf(d.closed === "lost" || d.closed === "cancelled" ? "lost" : PARTS_TONE_STATUS[st]);
-    return <div style={{ minWidth: 120 }}><span className="badge" style={{ background: bg, color: fg, fontWeight: 600, whiteSpace: "nowrap" }}>{d.closed ? d.status_text : STAGE_TITLES[st]}</span>
-      {!d.closed && d.status_text && <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>{d.status_text}</div>}</div>;
-  }
-  const [bg, fg] = toneOf(d.status);
-  const detail = (d.status_detail || "").split(" · ").slice(1).join(" · ");
-  return <div style={{ minWidth: 120 }}><span className="badge" style={{ background: bg, color: fg, fontWeight: 600, whiteSpace: "nowrap" }}>{STATUS_TITLES[d.status] || d.status}</span>
-    {detail && <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>{detail}</div>}</div>;
-}
-function TypeMark({ d }: { d: Row }) {
-  return <span className="badge" title={d.kind === "parts" ? "сделка по запасным частям" : "сделка по оборудованию ГШО"} style={{ fontSize: 10, padding: "0 5px", marginLeft: 6, background: d.kind === "parts" ? "#eef2f7" : "#f4f4f4" }}>{d.kind === "parts" ? "ЗЧ" : "ГШО"}</span>;
-}
-function KpDue({ d }: { d: Row }) {
-  if (!d.kp_due) return <span className="muted">—</span>;
-  const n = daysTo(d.kp_due)!;
-  const active = BLOCK_STATUSES.work.slice(0, 9).includes(d.status);
-  // отметка о сроке — под датой, а не рядом: колонка уже, статус справа не обрезается
-  return <div style={{ whiteSpace: "nowrap" }}>{fmtDate(d.kp_due)}{active && (n < 0 ? <div><span className="badge bad">просрочен {-n} дн.</span></div>
-    : n <= 2 ? <div><span className="badge warn">{n === 0 ? "сегодня" : `через ${n} дн.`}</span></div> : null)}</div>;
-}
-function Prio({ p }: { p: string }) {
-  const o = PRIO_ORDER[p] ?? 1;
-  return <span style={{ whiteSpace: "nowrap" }}><span style={{ display: "inline-block", width: 8, height: 8, borderRadius: 4, background: PRIO_COLOR[o], marginRight: 5 }} />{lbl(PRIORITY, p)}</span>;
-}
-function Progress({ e }: { e?: Exec }) {
-  if (!e || !e.total) return <span className="muted">—</span>;
-  const pct = Math.round((e.done / e.total) * 100);
-  return (<div style={{ minWidth: 110 }}>
-    <div style={{ height: 6, background: "#eee", borderRadius: 3, overflow: "hidden" }}><div style={{ width: `${pct}%`, height: "100%", background: e.overdue ? "var(--accent)" : "var(--ink)" }} /></div>
-    <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>{e.done} из {e.total} этапов{e.overdue ? <span style={{ color: "var(--accent)" }}> · просрочено {e.overdue}</span> : ""}</div>
-  </div>);
-}
-const money = (d: Row) => (d.price_rub == null ? <span className="muted">—</span> : d.price_currency && d.price_currency !== "RUB" && d.price_amount != null
-  ? <span style={{ whiteSpace: "nowrap" }}>{fmtRub(d.price_amount)} {d.price_currency}<div className="muted" style={{ fontSize: 11 }}>≈ {fmtRub(d.price_rub)} RUB</div></span>
-  : <span style={{ whiteSpace: "nowrap" }}>{fmtRub(d.price_rub)} RUB</span>);
-
+// сохранённые виды: готовые и свои (localStorage), вид = блок + фильтры + порядок + плитка
+type View = { id: string; title: string; block: Block; f?: Partial<Filters>; sort?: { key: SortKey; dir: 1 | -1 }; tile?: string; own?: boolean };
+const PRESETS: View[] = [
+  { id: "hot", title: "Мои горящие", block: "work", f: { flag: "mine" }, tile: "kp3", sort: { key: "kp_due", dir: 1 } },
+  { id: "kpweek", title: "Приём КП на неделе", block: "work", tile: "kp7", sort: { key: "kp_due", dir: 1 } },
+  { id: "client", title: "Ждут клиента", block: "work", f: { statuses: ["kp_sent"] }, sort: { key: "decision", dir: 1 } },
+  { id: "visa", title: "На визах", block: "work", tile: "visa", sort: { key: "stage_days", dir: -1 } },
+  { id: "late", title: "Исполнение с просрочкой", block: "won", f: { flag: "overdue" }, sort: { key: "next", dir: 1 } },
+];
 type Filters = { q: string; manager: string; client: string; priority: string; statuses: string[]; flag: "" | "overdue" | "mine"; type: DealType };
 const EMPTY_F: Filters = { q: "", manager: "", client: "", priority: "", statuses: [], flag: "", type: "" };
 const load = <T,>(k: string, d: T): T => { try { const v = JSON.parse(localStorage.getItem(k) || ""); return v ?? d; } catch { return d; } };
@@ -144,7 +97,7 @@ export default function DealsList({ me }: { me: Me }) {
   const partsCreator = me.roles.some((r) => ["manager", "cd", "gd", "purchasing"].includes(r.code));
   const [partsMeta, setPartsMeta] = useState<{ channels: Record<string, string>; line_status: Record<string, string>; close_kinds: Record<string, string>; can_create: boolean } | null>(null);
   useEffect(() => { if (partsCreator) api.get<typeof partsMeta>("/api/parts/requests/meta").then(setPartsMeta).catch(() => setPartsMeta(null)); }, [partsCreator]);
-  const [form, setForm] = useState({ client_id: "", contact: "", kp_due: "", priority: "normal", service_flag: false, target_hours: "", site: "", region: "" });
+  const [form, setForm] = useState({ client_id: "", contact: "", kp_due: "", kp_due_time: "", tender_platform: "", tender_number: "", priority: "normal", service_flag: false, target_hours: "", site: "", region: "" });
   // D-071: тип техники при заведении сделки — после создания сразу открывается заявка по шаблону этого типа
   const [mtypes, setMtypes] = useState<MType[]>([]);
   const [eq, setEq] = useState({ type: "", qty: "1" });
@@ -163,15 +116,17 @@ export default function DealsList({ me }: { me: Me }) {
   const urlBlock = sp.get("block") as Block | null;   // с рабочего места: ?block=won|work|archive
   const [storedBlock] = useState<Block>(() => load<Block>("gsho.dealsBlock", "work"));
   const block: Block = urlBlock && ["work", "won", "lost", "archive"].includes(urlBlock) ? urlBlock : storedBlock;
-  // «Новый вид»: в реестре — ключевые колонки; «Все колонки» открывает полный набор (выбор запоминается). «Прежний вид» — всегда полный набор.
-  const [wantAll, setWantAll] = useState<boolean>(() => load<boolean>("gsho.dealsAllCols", false));
-  const allCols = wantAll;
-  const setBlock = (b: Block) => { save("gsho.dealsBlock", b); setF({ ...f, statuses: [] }); const n = new URLSearchParams(sp); n.set("block", b); setSp(n); };
+  const setBlock = (b: Block) => { save("gsho.dealsBlock", b); setF({ ...f, statuses: [] }); setTile(""); setDay(""); const n = new URLSearchParams(sp); n.set("block", b); setSp(n); };
   const urlType = new URLSearchParams(window.location.search).get("type") as DealType | null;
   const urlFlag = new URLSearchParams(window.location.search).get("flag");   // D-150: «Хвосты» ЗГД → ?block=won&flag=overdue
   const [f, setFState] = useState<Filters>(() => ({ ...EMPTY_F, type: "gsho", ...load<Partial<Filters>>("gsho.dealsFilters", {}), ...(urlType === "gsho" || urlType === "parts" ? { type: urlType } : {}),
     ...(urlFlag === "overdue" ? { flag: "overdue", type: "gsho", q: "", manager: "", client: "", statuses: [] } : {}) }));
   const setF = (x: Filters) => { setFState(x); save("gsho.dealsFilters", x); };
+  const [tile, setTile] = useState("");   // плитка-показатель как быстрый отбор
+  const [day, setDay] = useState("");     // день на ленте сроков
+  const [dense, setDense] = useState<boolean>(() => load<boolean>("gsho.dealsDense", true));
+  const [views, setViews] = useState<View[]>(() => load<View[]>("gsho.dealsViews", []));
+  const [viewId, setViewId] = useState("");
   const urlSort = new URLSearchParams(window.location.search).get("sort") as SortKey | null;
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>(() => (urlSort ? { key: urlSort, dir: 1 as 1 | -1 } : load("gsho.dealsSort2", { key: "date" as SortKey, dir: -1 as 1 | -1 })));
   const toggleSort = (key: SortKey) => {
@@ -194,11 +149,20 @@ export default function DealsList({ me }: { me: Me }) {
     && (!f.manager || d.manager_id === f.manager) && (!f.client || d.client_id === f.client) && (!f.priority || String(PRIO_ORDER[d.priority] ?? 1) === f.priority)
     && (!f.statuses.length || f.statuses.includes(d.kind === "parts" ? `stage:${stageOf(d)}` : d.status))
     && (f.flag !== "overdue" || kpOverdue(d) || (d.exec?.overdue || 0) > 0) && (f.flag !== "mine" || d.manager_id === me.id));
+  const visa = (d: Row) => ["calc_ready", "cd_approval", "fd_visa", "gd_visa"].includes(d.status);
+  const kpIn = (d: Row, n: number) => d.kind !== "parts" && BLOCK_STATUSES.work.slice(0, 9).includes(d.status) && (daysTo(d.kp_due) ?? 99) <= n;
+  const TILES: Record<string, (d: Row) => boolean> = {
+    kp_late: kpOverdue, kp3: (d) => kpIn(d, 3) && !kpOverdue(d), kp7: (d) => kpIn(d, 7), visa, rework: (d) => d.status === "rework",
+    kp_sent: (d) => d.status === "kp_sent" || (d.kind === "parts" && stageOf(d) === "kp"), stand: (d) => d.kind === "parts" && !!d.urgent,
+    contract: (d) => ["won", "contract"].includes(d.status), execution: (d) => d.status === "execution", exec_late: (d) => (d.exec?.overdue || 0) > 0,
+    pay_late: (d) => (d.payments?.overdue || 0) > 0, deliv_late: (d) => !!d.delivery?.contract_on && !d.delivery.done_on && (daysTo(d.delivery.contract_on) ?? 1) < 0 };
+  const base = shown;
+  const picked = base.filter((d) => (!tile || !TILES[tile] || TILES[tile](d)) && onDay(d, day));
   // D-248: реестр показывается порциями по 50 строк; смена блока, фильтров или порядка — снова с начала
   const [lim, setLim] = useState(50);
-  const limKey = JSON.stringify([block, f, sort]);
+  const limKey = JSON.stringify([block, f, sort, tile, day]);
   useEffect(() => { setLim(50); }, [limKey]);
-  const sorted = [...shown].sort((a, b) => {
+  const sorted = [...picked].sort((a, b) => {
     const x = sortVal(a, sort.key), y = sortVal(b, sort.key);
     const c = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), "ru", { numeric: true });
     return c * sort.dir || a.number.localeCompare(b.number, "ru", { numeric: true }) * -1;
@@ -213,40 +177,50 @@ export default function DealsList({ me }: { me: Me }) {
   const cls = [...new Map(inBlock.filter((d) => d.client_id).map((d) => [d.client_id, d.client_name || "—"])).entries()].sort((a, b) => a[1].localeCompare(b[1], "ru"));
   const anyFilter = JSON.stringify({ ...f, q: f.q.trim(), type: "" }) !== JSON.stringify(EMPTY_F);
   const fin = can(me, "finance_analytics");   // суммы и портфель — только ФД, КД, ЗГД
-  const kpis = block === "work" ? [
-    ["В обработке", shown.length, ""], ["Срок КП просрочен", shown.filter(kpOverdue).length, "bad"],
-    ["На утверждении и визах", shown.filter((d) => ["calc_ready", "cd_approval", "fd_visa", "gd_visa"].includes(d.status)).length, ""],
-    ["На доработке", shown.filter((d) => d.status === "rework").length, "warn"], ["КП отправлено", shown.filter((d) => d.status === "kp_sent" || (d.kind === "parts" && stageOf(d) === "kp")).length, "ok"],
-    ...(shown.some((d) => d.kind === "parts") ? [["Машина стоит", shown.filter((d) => d.kind === "parts" && d.urgent).length, "bad"]] : [])]
+  const sumOf = (rows: Row[]) => (fin && rows.some((d) => d.price_rub != null) ? `${fmtRub(rows.reduce((s_, d) => s_ + (d.price_rub || 0), 0))} RUB` : "");
+  const tl = (key: string, title: string, tone = "", hint = ""): [string, string, number, string, string, string] => { const rows = base.filter(TILES[key]); return [key, title, rows.length, tone, sumOf(rows), hint]; };
+  const kpis: [string, string, number, string, string, string][] = block === "work" ? [
+    ["", "В обработке", base.length, "", sumOf(base), "все сделки блока"], tl("kp_late", "Приём КП просрочен", "bad"), tl("kp3", "Приём КП ≤ 3 дн.", "warn"),
+    tl("visa", "На утверждении и визах"), tl("rework", "На доработке", "warn"), tl("kp_sent", "КП у клиента", "ok"),
+    ...(base.some((d) => d.kind === "parts") ? [tl("stand", "Машина стоит", "bad")] : [])]
     : block === "won" ? [
-    ["Сделок", shown.length, ""], ["Заключение контракта", shown.filter((d) => ["won", "contract"].includes(d.status)).length, ""],
-    ["Исполнение", shown.filter((d) => d.status === "execution").length, ""], ["С просроченными этапами", shown.filter((d) => (d.exec?.overdue || 0) > 0).length, "bad"],
-    ["Машин / позиций", shown.reduce((s_, d) => s_ + (d.machines || 0), 0), ""],
-    ...(fin && shown.some((d) => d.price_rub != null) ? [["Портфель, RUB без НДС", fmtRub(shown.reduce((s_, d) => s_ + (d.price_rub || 0), 0)), ""]] : [])]
-    : [["Сделок", shown.length, ""]];
+    ["", "Сделок", base.length, "", sumOf(base), `машин / позиций: ${base.reduce((s_, d) => s_ + (d.machines || 0), 0)}`], tl("contract", "Заключение контракта"),
+    tl("execution", "Исполнение"), tl("exec_late", "Этапы с просрочкой", "bad"), tl("deliv_late", "Поставка просрочена", "bad"), ...(fin ? [tl("pay_late", "Оплаты просрочены", "bad")] : [])]
+    : [["", "Сделок", base.length, "", sumOf(base), ""]];
+  const cols = useColumns(block, fin, can(me, "cost"));
+  const applyView = (v: View) => {
+    if (v.id === viewId) { setViewId(""); setTile(""); setDay(""); return; }
+    setViewId(v.id); save("gsho.dealsBlock", v.block);
+    const n = new URLSearchParams(sp); n.set("block", v.block); setSp(n);
+    setF({ ...EMPTY_F, type: f.type, ...(v.f || {}) }); setTile(v.tile || ""); setDay("");
+    if (v.sort) { setSort(v.sort); save("gsho.dealsSort2", v.sort); }
+  };
+  const saveView = async () => {
+    const title = (await askPrompt("Название вида (текущие блок, отборы и порядок):", ""))?.trim();
+    if (!title) return;
+    const v: View = { id: `own-${Date.now()}`, title, block, f: { ...f, type: f.type }, sort, tile, own: true };
+    const next = [...views, v]; setViews(next); save("gsho.dealsViews", next); setViewId(v.id);
+  };
+  const dropView = (id: string) => { const next = views.filter((v) => v.id !== id); setViews(next); save("gsho.dealsViews", next); if (viewId === id) setViewId(""); };
   useTableLabels(tblRef, true);
-  const nFilters = [f.q.trim(), f.manager, f.client, f.priority, f.flag].filter(Boolean).length + f.statuses.length;
+  const nFilters = [f.q.trim(), f.manager, f.client, f.priority, f.flag, tile, day].filter(Boolean).length + f.statuses.length;
   const SORTS: [SortKey, string][] = [["date", "по дате заявки"], ["task", "по сроку моих задач"], ["prio_task", "по приоритету и сроку"], ["kp_due", "по сроку КП"], ["number", "по номеру"],
     ["client", "по клиенту"], ["status", "по статусу"], ["priority", "по приоритету"], ["manager", "по менеджеру"], ["next", "по ближайшему этапу"], ["progress", "по исполнению"],
-    ["machines", "по количеству"], ...(fin ? [["price", "по сумме"] as [SortKey, string]] : [])];
+    ["machines", "по количеству"], ...(fin ? [["price", "по сумме"] as [SortKey, string]] : []),
+    ["stage_days", "по дням на этапе"], ["decision", "по сроку решения клиента"], ["delivery", "по сроку поставки"]];
   const chips: [string, () => void][] = [
     ...(f.q.trim() ? [[`«${f.q.trim()}»`, () => setF({ ...f, q: "" })] as [string, () => void]] : []),
     ...(f.manager ? [[`менеджер: ${mgrs.find(([id]) => id === f.manager)?.[1] || "выбран"}`, () => setF({ ...f, manager: "" })] as [string, () => void]] : []),
     ...(f.client ? [[`клиент: ${cls.find(([id]) => id === f.client)?.[1] || "выбран"}`, () => setF({ ...f, client: "" })] as [string, () => void]] : []),
     ...(f.priority ? [[`приоритет: ${{ "3": "срочный", "2": "высокий", "1": "обычный", "0": "низкий" }[f.priority] || f.priority}`, () => setF({ ...f, priority: "" })] as [string, () => void]] : []),
     ...(f.flag ? [[f.flag === "mine" ? "мои" : "с просрочкой", () => setF({ ...f, flag: "" })] as [string, () => void]] : []),
+    ...(tile ? [[`показатель: ${kpis.find(([k]) => k === tile)?.[1] || ({ kp7: "приём КП на неделе" } as Record<string, string>)[tile] || tile}`, () => setTile("")] as [string, () => void]] : []),
+    ...(day ? [[day === "late" ? "сроки: просрочено" : `сроки: ${day.slice(8, 10)}.${day.slice(5, 7)}`, () => setDay("")] as [string, () => void]] : []),
     ...f.statuses.map((st) => [chipTitle(st), () => setF({ ...f, statuses: f.statuses.filter((x) => x !== st) })] as [string, () => void])];
-  const th = (k: SortKey, t: string, w?: number) => (
-    <th key={k} onClick={() => toggleSort(k)} style={{ cursor: "pointer", userSelect: "none", whiteSpace: "nowrap", width: w, minWidth: w }} title="сортировать по столбцу">
-      {t} <span style={{ opacity: sort.key === k ? 1 : 0.35 }}>{sort.key === k ? (sort.dir === 1 ? "▲" : "▼") : "↕"}</span></th>);
-  const numCell = (d: Row) => (
-    <td style={{ whiteSpace: "nowrap", ...(d.parent_number ? { paddingLeft: 22 } : {}) }}>{d.parent_number && <span className="muted">↳ </span>}<Link to={d.kind === "parts" ? `/deals/parts/${d.id}` : `/deals/${d.id}`} style={{ fontWeight: 600 }}>{d.number}</Link>{!f.type && <TypeMark d={d} />}
-      {!d.parent_number && (d.related_count || 0) > 0 && <span className="badge" title="связанные заявки по одному запросу клиента" style={{ marginLeft: 6 }}>+{d.related_count} связ.</span>}
-      {d.parent_number && <div className="muted" style={{ fontSize: 11 }}>дубль {d.parent_number}</div>}
-      <div className="muted" style={{ fontSize: 11 }}>{fmtDate(dealDate(d))}</div></td>);
-  const clientCell = (d: Row) => (<td style={{ minWidth: 160 }}><b>{d.client_name}</b>{d.site && <div className="muted" style={{ fontSize: 12 }}>{d.site}</div>}</td>);
-  const eqCell = (d: Row) => d.kind === "parts" ? (<td style={{ minWidth: 180, fontSize: 13 }}>{d.equipment || <span className="muted">машина не указана</span>}{d.urgent && <div><span className="badge bad" style={{ fontSize: 10 }}>машина стоит</span></div>}</td>) : (<td style={{ minWidth: 180, fontSize: 13 }}>{d.equipment_lines?.length ? <>{d.equipment_lines.map((l, i) => <div key={i} style={{ whiteSpace: "nowrap" }}>{l.name || <span className="muted">без наименования</span>}</div>)}{d.equipment_more ? <div className="muted" style={{ fontSize: 11 }}>… ещё {d.equipment_more}</div> : null}</> : <span className="muted">позиций нет</span>}</td>);
-  const qtyCell = (d: Row) => d.kind === "parts" ? (<td className="num" style={{ fontSize: 13, whiteSpace: "nowrap" }}>{d.lines}<div className="muted" style={{ fontSize: 11 }}>поз.</div></td>) : (<td className="num" style={{ fontSize: 13, whiteSpace: "nowrap" }}>{d.equipment_lines?.length ? <>{d.equipment_lines.map((l, i) => <div key={i}>{l.qty}</div>)}{(d.equipment_lines.length > 1 || d.equipment_more) ? <div style={{ borderTop: "1px solid var(--line)", fontWeight: 600 }}>{d.machines ?? 0}</div> : null}</> : <span className="muted">—</span>}</td>);
+  const th = (c: (typeof COLUMNS)[number]) => (
+    <th key={c.key} className={c.cls} onClick={c.sort ? () => toggleSort(c.sort!) : undefined} title={c.hint || (c.sort ? "сортировать по столбцу" : undefined)}
+      aria-sort={c.sort && sort.key === c.sort ? (sort.dir === 1 ? "ascending" : "descending") : undefined}>
+      {c.title}{c.sort && <span className={"dl-sort-mark" + (sort.key === c.sort ? " on" : "")}>{sort.key === c.sort ? (sort.dir === 1 ? "▲" : "▼") : "↕"}</span>}</th>);
   useEffect(() => { api.get<typeof clients>("/api/refs/clients").then(setClients); api.get<typeof mtypes>("/api/refs/machine-types").then(setMtypes).catch(() => setMtypes([])); }, []);
 
   const [docs, setDocs] = useState<{ file: File; category: string }[]>([]);   // файлы от клиента — хранятся в сделке
@@ -279,7 +253,7 @@ export default function DealsList({ me }: { me: Me }) {
   const aiMark = (k: string) => (pre.filled.includes(k) ? " office-ai-filled" : "");
   async function create() {
     try {
-      const d = await api.post<Deal & { warning?: string }>("/api/deals", { ...form, manager_id: managerId || undefined, kp_due: form.kp_due || null, target_hours: form.target_hours ? Number(form.target_hours) : null });
+      const d = await api.post<Deal & { warning?: string }>("/api/deals", { ...form, manager_id: managerId || undefined, kp_due: form.kp_due || null, kp_due_time: form.kp_due ? form.kp_due_time : "", target_hours: form.target_hours ? Number(form.target_hours) : null });
       if (d.warning) void askAlert(d.warning);
       for (const x of docs) await api.upload(`/api/deals/${d.id}/documents`, x.file, { category: x.category, comment: "загружено при заведении сделки" });
       const hasSpec = docs.some((x) => x.category === "client_spec" || x.category === "tender") && pre.msg && !pre.msg.startsWith("ИИ:");   // ИИ подключён и ТЗ есть
@@ -354,7 +328,10 @@ export default function DealsList({ me }: { me: Me }) {
             <label className="f">Контактное лицо<input value={form.contact} onChange={(e) => setForm({ ...form, contact: e.target.value })} /></label>
             <label className={"f" + aiMark("объект")}>Объект / месторождение<input value={form.site} onChange={(e) => setForm({ ...form, site: e.target.value })} /></label>
             <label className={"f" + aiMark("регион")}>Регион<input value={form.region} onChange={(e) => setForm({ ...form, region: e.target.value })} /></label>
-            <label className={"f" + aiMark("срок КП")}>Срок КП<input type="date" value={form.kp_due} onChange={(e) => setForm({ ...form, kp_due: e.target.value })} /></label>
+            <label className={"f" + aiMark("срок КП")}>Приём КП до (дата)<input type="date" value={form.kp_due} onChange={(e) => setForm({ ...form, kp_due: e.target.value })} /></label>
+            <label className="f">Время окончания приёма, МСК<input type="time" value={form.kp_due_time} disabled={!form.kp_due} onChange={(e) => setForm({ ...form, kp_due_time: e.target.value })} /></label>
+            <label className="f">Площадка закупки<input value={form.tender_platform} placeholder="например, B2B-Center" onChange={(e) => setForm({ ...form, tender_platform: e.target.value })} /></label>
+            <label className="f">№ закупки<input value={form.tender_number} onChange={(e) => setForm({ ...form, tender_number: e.target.value })} /></label>
             <label className={"f" + aiMark("тип техники")}>Тип техники
               <MachineTypeSelect types={mtypes} value={eq.type} onChange={(n) => setEq({ ...eq, type: n })} placeholder="— выберите (откроется заявка по шаблону вида) —" />
             </label>
@@ -389,12 +366,12 @@ export default function DealsList({ me }: { me: Me }) {
             <button className={f.flag === "" ? "active" : ""} onClick={() => setF({ ...f, flag: "" })}>все</button>
             <button className={f.flag === "mine" ? "active" : ""} onClick={() => setF({ ...f, flag: "mine" })}>мои</button>
             <button className={f.flag === "overdue" ? "active" : ""} onClick={() => setF({ ...f, flag: "overdue" })}>с просрочкой</button></div>
-          {anyFilter && <button className="btn ghost" onClick={() => setF({ ...EMPTY_F, type: f.type })}>сбросить фильтры</button>}
+          {(anyFilter || tile || day) && <button className="btn ghost" onClick={() => { setF({ ...EMPTY_F, type: f.type }); setTile(""); setDay(""); setViewId(""); }}>сбросить фильтры</button>}
         </div>
         {(chips.length > 0 || loaded) && <div className="dl-active" aria-live="polite">
           <span>Найдено: <b>{loaded ? sorted.length : "…"}</b></span>
           {chips.map(([t, off]) => <button key={t} type="button" className="dl-chip" onClick={off} aria-label={`Убрать отбор ${t}`}>{t} <span aria-hidden>×</span></button>)}
-          {chips.length > 1 && <button type="button" className="dl-chip-all" onClick={() => setF({ ...EMPTY_F, type: f.type })}>сбросить все</button>}
+          {chips.length > 1 && <button type="button" className="dl-chip-all" onClick={() => { setF({ ...EMPTY_F, type: f.type }); setTile(""); setDay(""); setViewId(""); }}>сбросить все</button>}
         </div>}
         {statusChips.length > 1 && <div className={"row" + (" dl-stages" + (fOpen ? " open" : ""))} style={{ flexWrap: "wrap", gap: 6, marginTop: 8 }}>
           <span className="muted" style={{ fontSize: 12 }}>Этап:</span>
@@ -403,66 +380,47 @@ export default function DealsList({ me }: { me: Me }) {
               style={{ border: `1px solid ${on ? fg : "transparent"}`, background: bg, color: fg, borderRadius: 14, padding: "3px 10px", cursor: "pointer", fontSize: 12, fontWeight: on ? 700 : 500 }}>
               {chipTitle(st)} · {n}</button>; })}
         </div>}
-        <div className="row" style={{ flexWrap: "wrap", gap: 10, marginTop: 10 }}>
-          {kpis.map(([t, v, c]) => (
-            <div key={String(t)} style={{ flex: "1 1 130px", border: "1px solid var(--line)", borderRadius: 8, padding: "6px 10px", background: "#fff" }}>
-              <div style={{ fontSize: 20, fontWeight: 700, color: Number(v) > 0 && c === "bad" ? "var(--bad)" : Number(v) > 0 && c === "warn" ? "var(--warn)" : undefined }}>{v}</div>
-              <div className="muted" style={{ fontSize: 12 }}>{t}</div></div>))}
+        <div className="dl-kpis">
+          {kpis.map(([k, t, n, c, sum, hint]) => (
+            <button key={t} type="button" className={"dl-kpi" + (c && n > 0 ? " " + c : "") + (tile === k && k ? " on" : "")} aria-pressed={!!k && tile === k} disabled={!k && !tile}
+              title={hint || (k ? "показать только эти сделки" : undefined)} onClick={() => setTile(k && tile !== k ? k : "")}>
+              <span className="dl-kpi-n">{n}</span><span className="dl-kpi-t">{t}</span>{sum && <span className="dl-kpi-s">{sum}</span>}</button>))}
         </div>
+        {block !== "lost" && block !== "archive" && <Timeline rows={base} day={day} setDay={setDay} />}
       </div>
-      <div className="row dl-order" style={{ gap: "6px 18px", margin: "0 0 8px", alignItems: "center", flexWrap: "wrap" }}>
-      {block === "work" && <div className="row" style={{ gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-        <span className="muted">Порядок:</span>
-        <div className="seg" role="group" aria-label="Порядок">
-        {([["task", "по сроку моих задач"], ["prio_task", "по приоритету и сроку"], ["kp_due", "по сроку КП"], ["date", "по дате заявки"]] as const).map(([k, t]) => (
-          <button key={k} type="button" className={sort.key === k ? "on" : ""} aria-pressed={sort.key === k}
-            onClick={() => { const n = { key: k as SortKey, dir: (k === "date" ? -1 : 1) as 1 | -1 }; setSort(n); save("gsho.dealsSort2", n); }}>{t}</button>))}
+      <div className="dl-order">
+        <div className="dl-views" role="group" aria-label="Виды">
+          {[...PRESETS.filter((v) => v.block === block || (block === "work" && v.block === "work")), ...views].map((v) => (
+            <span key={v.id} className={"dl-view" + (viewId === v.id ? " on" : "")}>
+              <button type="button" aria-pressed={viewId === v.id} onClick={() => applyView(v)}>{v.title}</button>
+              {v.own && <button type="button" className="dl-view-x" aria-label={`Удалить вид ${v.title}`} onClick={() => dropView(v.id)}>×</button>}</span>))}
+          <button type="button" className="btn ghost dl-view-add" onClick={saveView}>+ сохранить вид</button>
         </div>
-      </div>}
-      {<div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-        <span className="muted">Колонки:</span>
-        <div className="seg" role="group" aria-label="Набор колонок">
-          <button type="button" className={!allCols ? "on" : ""} aria-pressed={!allCols} onClick={() => { setWantAll(false); save("gsho.dealsAllCols", false); }}>Основные</button>
-          <button type="button" className={allCols ? "on" : ""} aria-pressed={allCols} onClick={() => { setWantAll(true); save("gsho.dealsAllCols", true); }}>Все колонки</button>
+        <div className="dl-tools">
+          <div className="seg" role="group" aria-label="Плотность">
+            <button type="button" className={dense ? "on" : ""} aria-pressed={dense} onClick={() => { setDense(true); save("gsho.dealsDense", true); }}>компактно</button>
+            <button type="button" className={!dense ? "on" : ""} aria-pressed={!dense} onClick={() => { setDense(false); save("gsho.dealsDense", false); }}>просторно</button>
+          </div>
+          <ColumnPicker avail={cols.avail} on={cols.on} set={cols.set} reset={cols.reset} />
         </div>
-        {!allCols && <span className="muted" style={{ fontSize: 12 }}>скрыты: {block === "won" ? `количество, контракт, ${fin ? "сумма, " : ""}менеджер` : `количество, менеджер, ${fin && block !== "work" ? "сумма, " : ""}версия`}</span>}
-      </div>}
       </div>
       {!loaded && block !== "archive" ? <Loading card /> :
-      <div className="card dl-wrap" style={{ padding: 0, overflowX: "auto" }}>
-        <table ref={tblRef} className={"dl-table"} style={{ minWidth: allCols ? 900 : 720 }}>
-          {block === "won" ? (
-            <thead><tr>{th("number", "Сделка", 120)}{th("client", "Клиент / объект")}<th>Оборудование</th>{allCols && th("machines", "Кол-во", 70)}{allCols && <th>Контракт</th>}{allCols && fin && th("price", "Сумма")}
-              {th("progress", "Исполнение", 130)}{th("next", "Ближайший этап")}{th("status", "Статус")}{allCols && th("manager", "Менеджер")}</tr></thead>
-          ) : (
-            <thead><tr>{th("number", "Сделка", 120)}{th("client", "Клиент / объект")}<th>Оборудование</th>{allCols && th("machines", "Кол-во", 70)}{th("kp_due", "Срок КП", 120)}{th("priority", "Приоритет", 100)}
-              {block === "work" && th("task", "Мне сделать / срок", 190)}{th("status", "Статус")}{allCols && th("manager", "Менеджер")}{allCols && fin && block !== "work" && th("price", "Сумма")}{allCols && <th>Версия</th>}</tr></thead>)}
+      <div className="card dl-wrap">
+        <div className="dl-scroll">
+        <table ref={tblRef} className={"dl-table dl-v2" + (dense ? " dense" : "")}>
+          <thead><tr>{cols.shown.map(th)}</tr></thead>
           <tbody>
             {grouped(sorted).slice(0, lim).map((d) => {
               const late = kpOverdue(d) || (d.exec?.overdue || 0) > 0;
-              const fresh = d.kind === "gsho" && changedSince(d.updated_at, since) ? "dl-fresh" : undefined;
-              const rowStyle = { ...(d.parent_number ? { background: "#fafafa" } : {}), ...(late ? { boxShadow: "inset 3px 0 0 var(--accent)" } : {}) };
-              return block === "won" ? (
-                <tr key={d.id} style={rowStyle} className={fresh} title={fresh ? "изменилась с вашего прошлого визита" : undefined}>
-                  {numCell(d)}{clientCell(d)}{eqCell(d)}{allCols && qtyCell(d)}
-                  {allCols && <td style={{ fontSize: 12, whiteSpace: "nowrap" }}>{d.kind === "parts" ? <span className="muted">по заказу клиента</span> : d.contract_number ? <>клиент № {d.contract_number}{d.contract_signed_at && <span className="muted"> от {fmtDate(d.contract_signed_at)}</span>}</> : <span className="muted">не подписан</span>}
-                    {d.kind !== "parts" && <div>{d.factory_contract_number ? <>завод № {d.factory_contract_number}{d.factory_contract_signed_at && <span className="muted"> от {fmtDate(d.factory_contract_signed_at)}</span>}</> : <span className="muted">завод — нет</span>}</div>}</td>}
-                  {allCols && fin && <td>{money(d)}</td>}
-                  <td><Progress e={d.exec} />{d.exec?.delay_days ? <div style={{ fontSize: 11, color: d.exec.delay_days > 0 ? "var(--accent)" : "var(--muted)" }}>{d.exec.delay_days > 0 ? `+${d.exec.delay_days}` : d.exec.delay_days} дн. к плану</div> : null}</td>
-                  <td style={{ fontSize: 13, minWidth: 160 }}>{d.exec?.next ? <>{d.exec.next.title}<div style={{ fontSize: 12, color: (daysTo(d.exec.next.on) ?? 1) < 0 ? "var(--accent)" : "var(--muted)" }}>
-                    {fmtDate(d.exec.next.on)}{(daysTo(d.exec.next.on) ?? 1) < 0 ? ` · просрочен ${-(daysTo(d.exec.next.on) || 0)} дн.` : ""}</div></> : <span className="muted">—</span>}</td>
-                  <td><StatusBadge d={d} /></td>{allCols && <td style={{ whiteSpace: "nowrap" }}>{d.manager_name}</td>}
-                </tr>) : (
-                <tr key={d.id} style={rowStyle} className={fresh} title={fresh ? "изменилась с вашего прошлого визита" : undefined}>
-                  {numCell(d)}{clientCell(d)}{eqCell(d)}{allCols && qtyCell(d)}<td><KpDue d={d} /></td><td><Prio p={d.priority} /></td>
-                  {block === "work" && <td><MyTasks t={d.my_tasks} /></td>}
-                  <td><StatusBadge d={d} /></td>{allCols && <td style={{ whiteSpace: "nowrap" }}>{d.manager_name}</td>}{allCols && fin && block !== "work" && <td>{money(d)}</td>}
-                  {allCols && <td className="muted">{d.kind === "parts" ? "" : d.current_version_no || ""}</td>}
-                </tr>);
+              const fresh = d.kind === "gsho" && changedSince(d.updated_at, since);
+              return <tr key={d.id} className={[fresh && "dl-fresh", late && "dl-row-late", d.parent_number && "dl-row-dup"].filter(Boolean).join(" ") || undefined}
+                title={fresh ? "изменилась с вашего прошлого визита" : undefined}>
+                {cols.shown.map((c) => <td key={c.key} className={c.cls}>{c.cell(d)}</td>)}</tr>;
             })}
-            {sorted.length === 0 && <tr><td colSpan={10} className="muted" style={{ padding: 16 }}>{inBlock.length ? "Нет сделок по выбранным фильтрам" : block === "archive" ? "В архиве сделок нет" : f.type === "parts" ? "Заявок на запчасти нет — нажмите «Новая заявка на запчасти»" : "Сделок нет"}</td></tr>}
+            {sorted.length === 0 && <tr><td colSpan={cols.shown.length} className="muted dl-empty">{inBlock.length ? "Нет сделок по выбранным фильтрам" : block === "archive" ? "В архиве сделок нет" : f.type === "parts" ? "Заявок на запчасти нет — нажмите «Новая заявка на запчасти»" : "Сделок нет"}</td></tr>}
           </tbody>
         </table>
+        </div>
         {sorted.length > lim && <div className="dl-more"><span className="muted">Показано {lim} из {sorted.length}</span>
           <button type="button" className="btn ghost" onClick={() => setLim(lim + 50)}>Показать ещё {Math.min(50, sorted.length - lim)}</button>
           <button type="button" className="btn ghost" onClick={() => setLim(sorted.length)}>Показать все</button></div>}

@@ -86,7 +86,7 @@ export interface Batch { id: string; name: string; route: string; transport_unit
 
 export interface Deal {
   id: string; number: string; client_id: string; client_name?: string; contact: string; site: string; region: string; requested_at: string; created_at?: string;
-  kp_due: string | null; priority: string; status: string; manager_id: string; base_currency: string; service_flag: boolean;
+  kp_due: string | null; kp_due_time?: string; tender_platform?: string; tender_number?: string; priority: string; status: string; manager_id: string; base_currency: string; service_flag: boolean;
   target_hours: number | null; client_payments: PaymentLine[]; client_payment_wishes?: string; bank_guarantee?: Record<string, unknown>;
   positions: Position[]; variants: Variant[]; batches: Batch[]; offer?: Variant | null; payment_terms_set?: boolean;
   now?: import("./components/DealHeader").Now; decision_expected_on?: string | null; status_checked_on?: string | null; status_check_note?: string; checks?: string[]; check_items?: { group: string; tab: string; position_id: string | null; fields: string[]; tech: string[] }[]; report_date?: string | null; current_version_no: number; outcome?: string | null; outcome_reason?: string; status_detail?: string; archived_at?: string | null; archive_reason?: string; legal_review?: { status?: string; comment?: string; by?: string; at?: string } | null; contract_steps?: Record<string, unknown>; logistics_done: boolean; service_done: boolean;

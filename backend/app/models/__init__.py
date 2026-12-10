@@ -454,6 +454,9 @@ class Deal(TimestampMixin, Base):
     region: Mapped[str] = mapped_column(String(255), default="")
     requested_at: Mapped[date] = mapped_column(Date)
     kp_due: Mapped[Optional[date]] = mapped_column(Date)
+    kp_due_time: Mapped[str] = mapped_column(String(5), default="")             # срок приёма КП клиентом: время окончания (ЧЧ:ММ, МСК)
+    tender_platform: Mapped[str] = mapped_column(String(255), default="")       # площадка / способ подачи КП
+    tender_number: Mapped[str] = mapped_column(String(128), default="")         # номер закупки у клиента
     report_date: Mapped[Optional[date]] = mapped_column(Date)                  # дата отчёта (расчёта): курсы и прогноз на эту дату; задают КД / ЗГД
     priority: Mapped[str] = mapped_column(String(16), default="normal")
     status: Mapped[DealStatus] = mapped_column(SAEnum(DealStatus, name="deal_status"), default=DealStatus.DRAFT, index=True)
