@@ -105,7 +105,7 @@ def test_multi_model_kp(client, monkeypatch, tmp_path):
     assert get(root, CD)["status"] == "approved" and history()[-1]["id"] == issued["id"]
 
     # Только тестовая БД: ручная отправка через Outlook, писем не отправляем.
-    from app.db import SessionLocal
+    from app.db import SessionLocal  # noqa: F811
     from app.models import Deal
     from app.services.legal_contracts import deal_client_terms
     from app.services.legal_sale import build_sale_context, SaleChoice, render_sale_documents
@@ -141,6 +141,42 @@ def test_multi_model_kp(client, monkeypatch, tmp_path):
     assert _ok(put(payload))["revision"]==1
     assert put(payload).status_code==409
     assert get(root+"/execution/stages")["machine_groups"]["groups"]==allocations
+    # Этап 3: доукомплектование в РФ — группа машин, договор поставщика, НДС, срок не позже поставки группы.
+    rf_path=root+"/execution/rf-addons"
+    o_acy=post(root+"/positions/"+ids[0]+"/local-options",{"name":"Пожаротушение","qty":1,"supplier":"ООО Тест","cost":100000,"supplier_lead_days":30},CD,201)
+    o_ajk=post(root+"/positions/"+ids[1]+"/local-options",{"name":"Видеорегистратор","qty":1,"supplier":"ООО Тест","cost":20000,"supplier_lead_days":20},CD,201)
+    rf=get(rf_path,CD)
+    by={r["id"]:r for r in rf["rows"]}
+    assert by[o_acy["id"]]["groups"]==["Партия 1","Партия 2"] and "Выберите группу машин" in by[o_acy["id"]]["issues"]
+    assert by[o_ajk["id"]]["group_label"]=="Партия 1" and by[o_ajk["id"]]["deadline"]=="2027-05-15"   # одна группа — привязка сама
+    assert get(root+"/execution/stages")["rf_addons"]["summary"]["total"]==2
+    def patch_rf(oid,body,who=CD):
+        return client.patch(rf_path+"/"+oid,headers=H(who),json=body)
+    assert patch_rf(o_acy["id"],{"group_label":"Партия 9"}).status_code==422
+    assert patch_rf(o_acy["id"],{"group_label":"Партия 1"},LOG).status_code==403
+    with SessionLocal() as db:
+        from app.models import Contract
+        alien=Contract(direction="expense",kind="supplier",number="П-ЧУЖОЙ",cp_name="ООО Другое",vat_mode="included",vat_rate=22)
+        own=Contract(direction="expense",kind="supplier",number="П-РФ-1",cp_name="ООО Тест",deal_id=deal["id"],vat_mode="included",vat_rate=22)
+        db.add_all([alien,own]);db.commit();alien_id,own_id=alien.id,own.id
+    assert patch_rf(o_acy["id"],{"contract_id":alien_id}).status_code==422
+    assert patch_rf(o_acy["id"],{"vat_rate":18}).status_code==422
+    rf=_ok(patch_rf(o_acy["id"],{"group_label":"Партия 1","contract_id":own_id,"site_planned_on":"2027-04-20"}))
+    r=next(x for x in rf["rows"] if x["id"]==o_acy["id"])
+    assert r["state"]=="late" and r["late_days"]==5 and r["vat_rate"]==22 and r["vat_from_contract"] and r["contract"]["number"]=="П-РФ-1"
+    exc=rf_path+"/"+o_acy["id"]+"/exception"
+    assert client.post(exc,headers=H(MGR),json={"basis":"Протокол разногласий п. 3"}).status_code==403
+    rf=post(exc,{"basis":"Протокол разногласий п. 3: комплект — до 30.04.2027"})
+    r=next(x for x in rf["rows"] if x["id"]==o_acy["id"])
+    assert r["state"]=="exception" and r["exception"]["basis"].startswith("Протокол") and rf["summary"]["late"]==0
+    rf=_ok(patch_rf(o_ajk["id"],{"contract_id":own_id,"vat_rate":20,"site_planned_on":"2027-05-10"}))
+    r=next(x for x in rf["rows"] if x["id"]==o_ajk["id"])
+    assert r["state"]=="ok" and r["vat_rate"]==20 and not r["vat_from_contract"] and r["issues"]==[]
+    rf=_ok(patch_rf(o_ajk["id"],{"clear":["contract_id"]}))
+    assert "Нет договора с поставщиком" in next(x for x in rf["rows"] if x["id"]==o_ajk["id"])["issues"]
+    assert patch_rf(o_ajk["id"],{"clear":["name"]}).status_code==422
+    rf=_ok(client.delete(exc,headers=H(CD)))
+    assert next(x for x in rf["rows"] if x["id"]==o_acy["id"])["state"]=="late"
     source_after = get(source_root,CD)
     assert source_after["offer"]["price_rub"] is None
     assert source_after["status"]=="lost"  # штатное закрытие альтернатив: дубликат не песочница

@@ -627,6 +627,13 @@ class LocalOption(TimestampMixin, Base):
     ordered_at: Mapped[Optional[date]] = mapped_column(Date)
     installed_at: Mapped[Optional[date]] = mapped_column(Date)
     comment: Mapped[str] = mapped_column(Text, default="")
+    # этап 3: группа машин принятого КП, договор поставщика, НДС, поставка и приёмка на объекте, согласованное исключение по сроку
+    group_label: Mapped[str] = mapped_column(String(100), default="", server_default="")
+    contract_id: Mapped[Optional[str]] = mapped_column(String(36))
+    vat_rate: Mapped[Optional[float]] = mapped_column(Float)
+    site_planned_on: Mapped[Optional[date]] = mapped_column(Date)
+    site_accepted_on: Mapped[Optional[date]] = mapped_column(Date)
+    late_exception: Mapped[dict] = mapped_column(JSONType, default=dict, server_default="{}")   # {basis, by, by_name, at}
 
 
 class PositionImage(Base):

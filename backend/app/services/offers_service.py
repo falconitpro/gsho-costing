@@ -85,7 +85,10 @@ def duplicate_deal(db: Session, deal: Deal, user_id: str, offer_id: Optional[str
             db.add(PositionTechParam(position_id=np_.id, **{k: v for k, v in r.items() if k in PositionTechParam.__table__.columns.keys() and k not in ("id", "position_id", "created_at", "updated_at")}))
         for o in p.local_option_rows or []:
             no = LocalOption(deal_id=new.id, position_id=np_.id)
-            _copy_columns(o, no, {"id", "deal_id", "position_id", "created_at", "updated_at", "ordered_at", "installed_at"})
+            _copy_columns(o, no, {"id", "deal_id", "position_id", "created_at", "updated_at", "ordered_at", "installed_at",
+                                  # этап 3: группа, договор и даты относятся к исполнению исходной сделки
+                                  "group_label", "contract_id", "site_planned_on", "site_accepted_on", "late_exception"})
+            no.late_exception = {}
             no.status = "estimate" if o.status in ("ordered", "received", "installed") else o.status
             db.add(no)
         for img in p.image_rows or []:
