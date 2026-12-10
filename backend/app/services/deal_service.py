@@ -6,7 +6,7 @@ import tempfile
 from datetime import date, datetime, timezone
 from typing import Any
 
-from sqlalchemy import event, select
+from sqlalchemy import event, select, text
 from sqlalchemy.orm import Session
 
 from .. import adapters
@@ -19,7 +19,18 @@ from .deal_calc import excel_meta, run_calc
 from .excel_export import export_excel
 
 
+DEAL_NUMBER_LOCK = 315315
+
+
+def lock_deal_numbers(db: Session) -> None:
+    """D-315: выдача номера сделки последовательна — два менеджера, создающие сделки одновременно, получают разные номера.
+    Транзакционная блокировка держится до фиксации, поэтому второй запрос видит номер первого и берёт следующий."""
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": DEAL_NUMBER_LOCK})
+
+
 def next_number(db: Session, year: int) -> str:
+    lock_deal_numbers(db)
     # следующий номер = максимальный основной номер года + 1; дубли (D-2026-0003-1, задача 9) не учитываются,
     # пропуски в нумерации (например, после старой логики) не приводят к повтору номера
     import re

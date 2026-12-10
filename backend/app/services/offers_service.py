@@ -32,6 +32,8 @@ def duplicate_deal(db: Session, deal: Deal, user_id: str, offer_id: Optional[str
     расчёты логиста и сервиса копируются с пометкой «проверить» и задачами на проверку. Цена КД, условия оплаты и визы — заново."""
     if not deal.request_group_id:
         deal.request_group_id = str(uuid.uuid4())
+    from .deal_service import lock_deal_numbers
+    lock_deal_numbers(db)        # D-315: одновременные копии одной заявки не получают один суффикс
     siblings = len(db.scalars(select(Deal.id).where(Deal.request_group_id == deal.request_group_id)).all()) or 1
     base_no = deal.number.split("-")[0:3]
     root = "-".join(base_no) if len(base_no) >= 3 else deal.number
