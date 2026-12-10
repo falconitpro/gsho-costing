@@ -63,7 +63,8 @@ def _entity_names(db: Session) -> dict[str, str]:
 
 
 def _ru_entity(db: Session) -> Optional[LegalEntity]:
-    return db.scalars(select(LegalEntity).where(LegalEntity.sells_to_clients.is_(True), LegalEntity.is_active.is_(True))).first() \
+    from ..services.group_seller import default_seller
+    return default_seller(db) \
         or db.scalars(select(LegalEntity).where(LegalEntity.code == "ru")).first()
 
 

@@ -96,6 +96,10 @@ def default_entity(db: Session) -> Optional[LegalEntity]:
     """D-244: компания по умолчанию для новых договоров — ООО «Берг-Хаус» (решение владельца 03.12.2026);
     не найдена по названию — компания-продавец клиентам, затем российская компания группы, затем первая."""
     from sqlalchemy import select as _sel
+    from .group_seller import default_seller
+    ds = default_seller(db)
+    if ds is not None and ds.is_default_seller:   # задан ЗГД явно
+        return ds
     ents = db.scalars(_sel(LegalEntity).order_by(LegalEntity.name)).all()
     named = [e for e in ents if re.search(r"берг[\s\-]*ха[уy]с|berg[\s\-]*haus", e.name or "", re.I)]
     if named:   # несколько — сначала продавец клиентам, затем самое короткое название
@@ -445,7 +449,8 @@ def import_from_deals(db: Session, only: Optional[Deal] = None) -> int:
     known = {(x.deal_id, x.direction) for x in db.scalars(q).all()}
     deals = [only] if only is not None else db.scalars(select(Deal).where(Deal.deleted_at.is_(None))).all()
     for deal in deals:
-        ent = _default_entity(db, True)
+        from .group_seller import deal_seller
+        ent = deal_seller(db, deal) or _default_entity(db, True)
         if (deal.contract_number or deal.contract_signed_at) and (deal.id, "income") not in known:
             lines, amount, cur = deal_client_terms(deal, db)
             pens, cap = default_penalties(db, "income")

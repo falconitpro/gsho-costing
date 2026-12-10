@@ -47,7 +47,8 @@ class SaleChoice:
 def build_sale_context(db: Session, deal: Deal, ch: SaleChoice) -> dict:
     src: dict[str, str] = {}
     # продавец — компания РФ
-    ent = next((e for e in db.scalars(select(LegalEntity).where(LegalEntity.is_active.is_(True))).all() if e.sells_to_clients), None)
+    from .group_seller import deal_seller
+    ent = deal_seller(db, deal)   # продавец сделки (основная компания или второе юрлицо РФ)
     if ent is None:
         raise ValueError("Не задана компания группы, продающая клиентам (legal_entities.sells_to_clients)")
     profs = lp.ensure_profiles(db, "own", ent.id)

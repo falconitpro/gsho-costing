@@ -58,7 +58,7 @@ const d = (s?: string | null) => (s ? new Date(s).toLocaleDateString("ru-RU") : 
 const money = (v: number | null | undefined, cur = "") => (v == null ? "—" : `${v.toLocaleString("ru-RU", { maximumFractionDigits: 2 })}${cur ? " " + cur : ""}`);
 const ACTION: Record<string, string> = { created: "создан", edited: "изменён", package: "обновлён из пакета", pull_terms: "условия из расчёта", status: "статус", file: "файл", file_removed: "файл удалён", imported: "импорт из сделки", correction: "исправление ЗГД", submitted: "на согласование", visa: "виза", recalled: "возвращён в проект", route_reset: "согласование заново", amendment: "доп. соглашение", renewed: "продлён", fact: "исполнение", claim: "претензия" };
 
-export default function ContractsBlock({ dealId, compact }: { dealId?: string; compact?: boolean }) {
+export default function ContractsBlock({ dealId, entityId, compact }: { dealId?: string; entityId?: string; compact?: boolean }) {
   const [reg, setReg] = useState<Registry | null>(null);
   const [cat, setCat] = useState<Catalog | null>(null);
   const tblRef = useRef<HTMLTableElement>(null);
@@ -72,10 +72,10 @@ export default function ContractsBlock({ dealId, compact }: { dealId?: string; c
   // реестр договоров: в «Новом виде» — ключевые колонки, полный набор по кнопке «Все колонки»
   const [allC, colsEl] = useAllColumns("gsho.contractsAllCols", [...(compact ? [] : ["компания группы"]), "сумма"]);
   const load = () => {
-    const p = new URLSearchParams({ ...f, ...(dealId ? { deal_id: dealId } : {}) });
+    const p = new URLSearchParams({ ...f, ...(dealId ? { deal_id: dealId } : {}), ...(entityId ? { entity_id: entityId } : {}) });
     api.get<Registry>(`/api/legal/contracts?${p}`).then(setReg).catch((e) => setMsg((e as Error).message));
   };
-  useEffect(() => { load(); }, [f.q, f.status, f.direction, f.kind, f.flag, dealId]);
+  useEffect(() => { load(); }, [f.q, f.status, f.direction, f.kind, f.flag, dealId, entityId]);
   const loadCat = () => api.get<Catalog>("/api/legal/contracts/catalog").then(setCat).catch((e) => setMsg((e as Error).message));   // D-220: не молча
   useEffect(() => { loadCat(); }, []);
   if (!reg || !cat) return msg ? <ErrorState title="Не удалось загрузить договоры" hint={msg} onRetry={() => { setMsg(""); load(); loadCat(); }} /> : <Loading card />;

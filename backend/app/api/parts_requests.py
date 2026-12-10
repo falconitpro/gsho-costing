@@ -528,7 +528,8 @@ def _kp_or_404(db: Session, kid: str, user: CurrentUser) -> tuple[PartKp, PartRe
 def kp_docx(kid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     kp, req = _kp_or_404(db, kid, user)
     client = db.get(Client, req.client_id)
-    seller = db.scalar(select(LegalEntity).where(LegalEntity.sells_to_clients.is_(True)))
+    from ..services.group_seller import default_seller
+    seller = default_seller(db)
     fd, path = tempfile.mkstemp(suffix=".docx")
     os.close(fd)
     render_docx({"number": kp.number, "date": (kp.created_at or datetime.now(timezone.utc)).strftime("%d.%m.%Y"), "valid_until": kp.valid_until.strftime("%d.%m.%Y"),

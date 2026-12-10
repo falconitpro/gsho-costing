@@ -229,7 +229,8 @@ def create_deal(body: DealCreate, db: Session = Depends(get_db), user: CurrentUs
         if m is None or not m.is_active or not ({"manager", "cd"} & set(m.roles or [])):
             raise HTTPException(422, "Менеджер не найден")
         manager_id = m.id
-    deal = Deal(number=next_number(db, body.requested_at.year), manager_id=manager_id, **body.model_dump(exclude={"manager_id"}))
+    from ..services.group_seller import default_seller_id
+    deal = Deal(number=next_number(db, body.requested_at.year), manager_id=manager_id, seller_entity_id=default_seller_id(db), **body.model_dump(exclude={"manager_id"}))
     db.add(deal)
     db.flush()
     audit(db, user.id, deal.id, "deal", deal.id, "create", after=body.model_dump(mode="json"))
@@ -274,8 +275,65 @@ def colleagues_deals(db: Session = Depends(get_db), user: CurrentUser = Depends(
 def get_deal(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     deal = get_deal_or_404(db, deal_id, user)
     dd = _deal_dict(deal)
-    extra: dict[str, Any] = {"checks": manager_checks(dd), "check_items": manager_check_items(dd), "now": _now_block(db, deal, user)}
+    extra: dict[str, Any] = {"checks": manager_checks(dd), "check_items": manager_check_items(dd), "now": _now_block(db, deal, user), "seller": _seller_block(db, deal, user)}
     return deal_payload(deal, user, extra)
+
+
+# Продавец клиенту (компания группы): по умолчанию — основная компания; вручную меняют ФД, ЗГД, КД до подписания договора с клиентом
+SELLER_LOCKED = (DealStatus.EXECUTION, DealStatus.CLOSED, DealStatus.LOST, DealStatus.CANCELLED)
+
+
+def _seller_locked(db: Session, deal: Deal) -> str:
+    from ..models import Contract
+    if deal.status in SELLER_LOCKED:
+        return "сделка в исполнении или завершена"
+    if deal.contract_signed_at:
+        return "договор с клиентом подписан"
+    c = db.scalar(select(Contract).where(Contract.deal_id == deal.id, Contract.cp_kind == "client", Contract.doc_type == "contract").limit(1))
+    if c is not None:
+        return f"договор с клиентом уже оформлен в юридическом блоке ({c.number or 'без номера'})"
+    return ""
+
+
+def _seller_block(db: Session, deal: Deal, user: CurrentUser) -> dict:
+    from ..services.group_seller import deal_seller, sellers
+    cur = deal_seller(db, deal)
+    lock = _seller_locked(db, deal)
+    opts = sellers(db)
+    return {"id": cur.id if cur else None, "name": cur.name if cur else "", "is_default": bool(cur and cur.is_default_seller),
+            "can_change": user.has(Role.FD, Role.GD, Role.CD) and not lock and len(opts) > 1, "locked": lock,
+            "options": [{"id": e.id, "name": e.name, "is_default": e.is_default_seller} for e in opts]}
+
+
+class SellerIn(BaseModel):
+    entity_id: str
+
+
+@router.patch("/{deal_id}/seller")
+def set_deal_seller(deal_id: str, body: SellerIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Продавец сделки — другая компания группы, продающая клиентам (например, второе юрлицо в РФ). Только ФД, ЗГД, КД."""
+    from ..models import LegalEntity
+    if not user.has(Role.FD, Role.GD, Role.CD):
+        raise HTTPException(403, "Продавца в сделке меняют ФД, ЗГД или КД")
+    deal = get_deal_or_404(db, deal_id, user)
+    lock = _seller_locked(db, deal)
+    if lock:
+        raise HTTPException(409, f"Продавца изменить нельзя: {lock}")
+    e = db.get(LegalEntity, body.entity_id)
+    if e is None or not e.is_active or not e.sells_to_clients:
+        raise HTTPException(422, "Продавцом может быть только действующая компания группы с отметкой «продаёт клиентам»")
+    before = deal.seller_entity_id
+    if before == e.id:
+        return {"seller": _seller_block(db, deal, user), "warning": None}
+    deal.seller_entity_id = e.id
+    audit(db, user.id, deal.id, "deal", deal.id, "seller", before={"seller_entity_id": before}, after={"seller_entity_id": e.id, "name": e.name})
+    warning = None
+    if deal.status in (DealStatus.APPROVED, DealStatus.KP_SENT, DealStatus.WON):
+        warning = f"КП уже выпущено от имени прежнего продавца — перевыпустите КП от «{e.name}»"
+    db.add(FeedEntry(deal_id=deal.id, kind="system", direction="in", counterparty="", subject="Изменён продавец по сделке",
+                     body=f"Продавец: {e.name}" + (f". {warning}" if warning else ""), user_id=user.id))
+    db.commit()
+    return {"seller": _seller_block(db, deal, user), "warning": warning}
 
 
 def _now_block(db: Session, deal: Deal, user: CurrentUser) -> dict:

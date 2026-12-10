@@ -55,6 +55,12 @@ def seed_parts_setup(db) -> None:
             db.add(e)
             db.flush()
         by_code[code] = e.id
+    # продавец по умолчанию для новых сделок — первая компания, продающая клиентам (если ЗГД ещё не выбрал)
+    if not db.scalar(select(LegalEntity).where(LegalEntity.is_default_seller.is_(True))):
+        first = db.scalar(select(LegalEntity).where(LegalEntity.sells_to_clients.is_(True), LegalEntity.is_active.is_(True)).order_by(LegalEntity.code).limit(1))
+        if first is not None:
+            first.is_default_seller = True
+            db.flush()
     for name, country, steps in ROUTES:
         if db.scalar(select(SupplyRoute).where(SupplyRoute.name == name)):
             continue

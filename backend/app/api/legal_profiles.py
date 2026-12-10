@@ -1,7 +1,7 @@
 """Юридический блок, этап 1: API юридических профилей контрагентов и компаний группы, банковские профили."""
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 import os
@@ -16,13 +16,13 @@ from starlette.background import BackgroundTask
 from ..core.files import safe_filename
 from ..core.config import get_settings
 from ..core.files import file_response
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..core.auth import CurrentUser, get_current_user
 from ..core.roles import Role
 from ..db import get_db
-from ..models import BankProfile, Client, Factory, LegalEntity, LegalProfile
+from ..models import BankProfile, Client, Contract, Deal, Factory, LegalEntity, LegalProfile
 from ..services import legal_profiles as svc
 from ..services.deal_service import audit
 from ..core.clock import today as msk_today
@@ -378,10 +378,40 @@ def own_companies(db: Session = Depends(get_db), user: CurrentUser = Depends(_re
     out = []
     for e in db.scalars(select(LegalEntity).order_by(LegalEntity.sells_to_clients.desc(), LegalEntity.name)).all():
         rows = svc.ensure_profiles(db, "own", e.id)
+        docs = [d for p in rows if p.is_active for d in (p.documents or [])]
+        soon = (msk_today() + timedelta(days=30)).isoformat()
+        now = msk_today().isoformat()
+        stats = {"docs": len(docs), "no_scan": sum(1 for d in docs if not d.get("file")),
+                 "expired": sum(1 for d in docs if d.get("valid_until") and str(d["valid_until"])[:10] < now),
+                 "expiring": sum(1 for d in docs if d.get("valid_until") and now <= str(d["valid_until"])[:10] <= soon),
+                 "contracts": db.scalar(select(func.count()).select_from(Contract).where(Contract.own_entity_id == e.id, Contract.parent_id.is_(None))) or 0,
+                 "deals": db.scalar(select(func.count()).select_from(Deal).where(Deal.seller_entity_id == e.id, Deal.deleted_at.is_(None), Deal.archived_at.is_(None))) or 0}
         out.append({"id": e.id, "code": e.code, "name": e.name, "country": e.country, "currency": e.currency, "sells_to_clients": e.sells_to_clients, "is_active": e.is_active,
-                    "profiles": [svc.profile_payload(p, names) for p in rows]})
+                    "is_default_seller": e.is_default_seller, "warehouse": e.warehouse, "is_employer": e.is_employer, "doc_prefix": e.doc_prefix, "notes": e.notes,
+                    "channels": e.channels or {}, "stats": stats, "profiles": [svc.profile_payload(p, names) for p in rows]})
     db.commit()
-    return {"items": out, "can_edit": user.has(Role.CD, Role.GD, Role.FD, Role.LAWYER, Role.ADMIN)}
+    return {"items": out, "can_edit": user.has(Role.CD, Role.GD, Role.FD, Role.LAWYER, Role.ADMIN),
+            "can_manage": user.has(Role.CD, Role.GD, Role.ADMIN), "can_set_default": user.has(Role.GD)}
+
+
+@router.post("/own/{entity_id}/default-seller")
+def set_default_seller(entity_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(_reader)):
+    """Продавец по умолчанию для новых сделок — задаёт ЗГД. Уже заведённые сделки не меняются."""
+    if not user.has(Role.GD):
+        raise HTTPException(403, "Продавца по умолчанию задаёт ЗГД")
+    e = db.get(LegalEntity, entity_id)
+    if e is None:
+        raise HTTPException(404, "Компания не найдена")
+    if not e.is_active or not e.sells_to_clients:
+        raise HTTPException(422, "Продавцом по умолчанию может быть только действующая компания с отметкой «продаёт клиентам»")
+    before = [x.id for x in db.scalars(select(LegalEntity).where(LegalEntity.is_default_seller.is_(True))).all()]
+    for x in db.scalars(select(LegalEntity).where(LegalEntity.is_default_seller.is_(True))).all():
+        x.is_default_seller = False
+    db.flush()
+    e.is_default_seller = True
+    audit(db, user.id, None, "legal_entity", e.id, "default_seller", before={"default": before}, after={"default": e.id, "name": e.name})
+    db.commit()
+    return {"ok": True, "id": e.id}
 
 
 # ------------------------------------------------------------------ автозаполнение по ИНН, сканы документов, карточка компании
