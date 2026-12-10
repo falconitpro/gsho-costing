@@ -255,5 +255,17 @@ def on_status(db: Session, wo: WorkOrder, kind: str, user_id: Optional[str]) -> 
             c.update(basis="snapshot", rub_total=str(total) if complete else None, rates={k: str(v) if v is not None else None for k, v in rates.items()})
             wo.cost_snapshot = {"items": items, "cost": c}
         sync_revenue(db, wo, user_id)
+        _sync_deal_labour(db, wo, user_id)
     elif kind == "reopen":
         sync_revenue(db, wo, user_id)
+        _sync_deal_labour(db, wo, user_id)
+
+
+def _sync_deal_labour(db: Session, wo: WorkOrder, user_id: Optional[str]) -> None:
+    """D-314: закрытый наряд по машине сделки заменяет прогноз работ инженеров за месяц ТО (режим «за закрытые часы»)."""
+    from ..models import ClientMachine, Deal
+    m = db.get(ClientMachine, wo.machine_id) if wo.machine_id else None
+    deal = db.get(Deal, m.deal_id) if m is not None and m.deal_id else None
+    if deal is not None and deal.approved_version_id:
+        from .finance.sources import sync_calculation
+        sync_calculation(db, deal, user_id)

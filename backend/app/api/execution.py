@@ -51,6 +51,9 @@ def patch_rf_addon(deal_id: str, opt_id: str, body: rf_addons.AddonIn, db: Sessi
     o = rf_addons.get_option(db, deal, opt_id)
     diff = rf_addons.update(db, deal, o, body)
     audit(db, user.id, deal.id, "local_option", o.id, "rf_addon", diff["before"], diff["after"])
+    if deal.approved_version_id and diff["before"].get("contract_id") != diff["after"].get("contract_id"):   # D-314: договор опции замещает её прогноз в календаре
+        from ..services.finance.sources import sync_calculation
+        sync_calculation(db, deal, user.id)
     db.commit()
     return rf_addons.view(db, deal, user)
 
