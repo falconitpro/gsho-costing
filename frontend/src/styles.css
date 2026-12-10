@@ -3575,3 +3575,21 @@ a.wt-row-main { text-decoration: none; }
 .creq-removed td.cr-tools { text-decoration: none; opacity: 1; }
 .creq-reqs > td { background: var(--bg); }
 .creq-dec { gap: 4px; flex-wrap: wrap; }
+
+/* D-317: отклонения от ТЗ и опросник заводу */
+.dev-q { gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+.dev-q .btn.disabled { opacity: .5; pointer-events: none; }
+.dev-scroll { overflow-x: auto; max-width: 100%; }
+.dev-table { width: 100%; font-size: 13px; }
+.dev-table td { vertical-align: top; }
+.dev-table tr.dev-open td { background: var(--warn-bg); }
+.dev-table tr.dev-sel td { box-shadow: inset 0 2px 0 var(--accent), inset 0 -2px 0 var(--accent); }
+.dev-src { font-size: 12px; }
+.dev-tools { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.dev-edit { margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 6px; display: grid; gap: 8px; }
+.dev-opts { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.dev-opts input[type="radio"] { width: auto; min-height: 0; }
+.dev-local { gap: 8px; flex-wrap: wrap; align-items: center; }
+.dev-tools-row { gap: 8px; }
+.kp-dev-warn { margin-bottom: 8px; }
+.dev-table .badge { white-space: nowrap; }

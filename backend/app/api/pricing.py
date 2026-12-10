@@ -76,6 +76,8 @@ def get_calc(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
     warn_lower += [x["message"] for x in batch_problems(deal)]
     factories = {f.id: f.name for f in db.scalars(select(Factory)).all()}
     warn_lower += kp_brand_check(deal, factories, db)
+    from ..services.deviations import kp_warnings as deviation_warnings   # D-317: отклонения от ТЗ без решения — предупреждение, не блокировка
+    warn_lower += deviation_warnings(deal)
     comments = []
     for p in deal.positions:
         for k, c in ((p.logistics or {}).get("checks") or {}).items():

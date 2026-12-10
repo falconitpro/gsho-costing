@@ -41,6 +41,7 @@ import { payText } from "../components/PaymentTermsEditor";
 import { askConfirm, askPrompt } from "../components/Dialogs";
 import { Loading } from "../components/States";
 import ClientRequestTab from "../components/ClientRequestTab";
+import DeviationsPanel from "../components/DeviationsPanel";
 
 type Tab = "overview" | "acceptance" | "main" | "request" | "positions" | "offers" | "logistics" | "service" | "pricing" | "execution" | "planfact" | "documents" | "legal" | "catalog" | "feed" | "versions";
 const POST_WIN = ["contract", "execution", "closed"];
@@ -441,6 +442,7 @@ export default function DealCard({ me }: { me: Me }) {
 
       {tab === "offers" && (
         <>
+          {(deal.positions || []).length > 0 && <DeviationsPanel key={me.id} dealId={deal.id} factories={factories} />}
           {(deal.positions || []).map((p) => <div className="card" key={"o" + p.id}><h2 style={{ marginTop: 0 }}>{designation(p)} × {p.qty}</h2><OffersBlock dealId={deal.id} position={p} me={me} onChanged={load} /></div>)}
           {(deal.positions || []).length === 0 && <div className="card muted">Сначала добавьте позицию</div>}
         </>
