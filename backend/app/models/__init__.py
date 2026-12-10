@@ -604,6 +604,8 @@ class PositionTechParam(TimestampMixin, Base):
     translation_status: Mapped[str] = mapped_column(String(16), default="none")   # none | glossary | machine | verified
     section: Mapped[str] = mapped_column(String(255), default="")              # раздел опросника («1. Общие данные»), как в файле
     filled_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    # D-316: откуда требование — {file, page, sheet, quote, request_id, item_id, key}; пусто — введено вручную
+    source_ref: Mapped[dict] = mapped_column(JSONType, default=dict, server_default="{}")
 
 
 class LocalOption(TimestampMixin, Base):
@@ -910,6 +912,55 @@ class RfqImport(Base):
     errors: Mapped[list[dict]] = mapped_column(JSONType, default=list)
     imported_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
     imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ClientRequest(TimestampMixin, Base):
+    """D-316 (этап 5а): версия запроса клиента — файлы ТЗ, разобранные в проверяемый список машин.
+    Черновик правит менеджер; подтверждение (при включённой настройке — визой КД или ЗГД) создаёт или обновляет позиции сделки.
+    Новая версия начинается с подтверждённых значений прежней; отличия — в changes, каждое применяется или отклоняется построчно."""
+    __tablename__ = "client_requests"
+    __table_args__ = (UniqueConstraint("deal_id", "version", name="uq_client_request_version"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    deal_id: Mapped[str] = mapped_column(ForeignKey("deals.id"), index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(16), default="draft")      # draft | approval | confirmed | superseded
+    files: Mapped[list[dict]] = mapped_column(JSONType, default=list)       # [{attachment_id, name, pages, sheets}]
+    unread: Mapped[list[dict]] = mapped_column(JSONType, default=list)      # непрочитанное: [{file, page, sheet, reason}] → «проверка неполная»
+    conflicts: Mapped[list[dict]] = mapped_column(JSONType, default=list)   # противоречия ТЗ: [{id, text, quotes, resolved, by}]
+    changes: Mapped[list[dict]] = mapped_column(JSONType, default=list)     # отличия от прежней версии: [{id, kind, item_id, key, field, old, new, quote, decision, by, at}]
+    total_qty: Mapped[Optional[int]] = mapped_column(Integer)                # общее количество, если оно названо в ТЗ
+    total_quote: Mapped[str] = mapped_column(Text, default="")
+    summary: Mapped[str] = mapped_column(Text, default="")
+    model: Mapped[str] = mapped_column(String(64), default="")
+    incomplete_ack_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))   # неполную проверку подтвердил вручную
+    needs_approval: Mapped[bool] = mapped_column(Boolean, default=True)
+    submitted_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    confirmed_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    confirmed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    return_comment: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+
+    items = relationship("ClientRequestItem", cascade="all, delete-orphan", order_by="ClientRequestItem.no")
+
+
+class ClientRequestItem(TimestampMixin, Base):
+    """Строка запроса клиента: как написал клиент / вид техники по каталогу / предложенная модель, количество, источник, требования."""
+    __tablename__ = "client_request_items"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    request_id: Mapped[str] = mapped_column(ForeignKey("client_requests.id"), index=True)
+    no: Mapped[int] = mapped_column(Integer, default=1)
+    client_text: Mapped[str] = mapped_column(Text, default="")
+    machine_type: Mapped[str] = mapped_column(String(255), default="")      # название вида из каталога; пусто — не распознан
+    proposed_model: Mapped[str] = mapped_column(String(255), default="")
+    qty: Mapped[Optional[int]] = mapped_column(Integer)
+    site: Mapped[str] = mapped_column(String(255), default="")
+    source: Mapped[dict] = mapped_column(JSONType, default=dict)            # {file, page, sheet, quote, verified}
+    flags: Mapped[list[str]] = mapped_column(JSONType, default=list)        # что проверить: вид не распознан, количество не подтверждено…
+    requirements: Mapped[list[dict]] = mapped_column(JSONType, default=list)   # [{key, name, unit, value, quote, file, page, sheet, required, disputed, verified, note}]
+    removed: Mapped[bool] = mapped_column(Boolean, default=False)           # исключена (клиент убрал машину в новой версии или менеджер)
+    position_id: Mapped[Optional[str]] = mapped_column(ForeignKey("positions.id"))
+    origin_item_id: Mapped[Optional[str]] = mapped_column(String(36))       # строка прежней версии
 
 
 class Task(TimestampMixin, Base):
