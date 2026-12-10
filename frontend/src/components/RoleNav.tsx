@@ -41,7 +41,7 @@ const PRIMARY: Record<string, string[]> = {
   lawyer: ["work", "legal", "clients", "deals", "tasks"],
   admin: ["work", "settings", "quality", "deals"],
   observer: ["work", "deals", "board"],
-  clerk: ["work", "office", "tasks"],
+  clerk: ["work", "office", "legal", "tasks"],   // 10.12.2026: офис-менеджер ведёт реквизиты и сканы компаний группы
   engineer: ["work", "service", "fleet", "tasks", "catalog"],   // D-181: сделок и юр. блока инженер не видит
   payroll: ["work", "hr", "finance", "office", "tasks"],   // D-205: бухгалтер по зарплате — «Персонал»; D-263: и выписки в «Финансах»
   accountant: ["work", "finance", "legal", "tasks"],   // D-263: бухгалтер — выписки, операции, договоры из выписок

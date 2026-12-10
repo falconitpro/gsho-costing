@@ -42,10 +42,71 @@ def _editor(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
     return user
 
 
+# 10.12.2026: в карточках компаний группы заполненное защищено от правки. Менять и удалять заполненное могут ЗГД, ФД, юрист и КД
+# (кнопка «Изменить»); офис-менеджер и администратор — заполнять пустые поля, добавлять документы, сканы и счета.
+OWN_CHANGERS = (Role.GD, Role.FD, Role.LAWYER, Role.CD)
+OWN_FILLERS = OWN_CHANGERS + (Role.ADMIN, Role.CLERK)
+
+
+def _editor_or_clerk(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+    if not (user.can("legal_profiles", 2) or user.has(Role.CLERK)):
+        raise HTTPException(403, "Юридические профили ведут менеджер, КД, ЗГД, ФД, юрист и администратор")
+    return user
+
+
 def _own_editor(user: CurrentUser) -> None:
-    """Карточку БЕРГ-ХАУС (компаний группы) правят только КД, ЗГД, ФД, юрист и администратор."""
-    if not user.has(Role.CD, Role.GD, Role.FD, Role.LAWYER, Role.ADMIN):
-        raise HTTPException(403, "Карточку компании группы правят КД, ЗГД, ФД, юрист и администратор")
+    """Карточку компании группы ведут ЗГД, ФД, юрист, КД, администратор и офис-менеджер."""
+    if not user.has(*OWN_FILLERS):
+        raise HTTPException(403, "Карточку компании группы ведут ЗГД, ФД, юрист, КД, администратор и офис-менеджер")
+
+
+def _guard(user: CurrentUser, owner_kind: str) -> None:
+    if owner_kind == "own":
+        _own_editor(user)
+    elif not user.can("legal_profiles", 2):
+        raise HTTPException(403, "Юридические профили контрагентов ведут менеджер, КД, ЗГД, ФД, юрист и администратор")
+
+
+def can_change_filled(user: CurrentUser) -> bool:
+    return user.has(*OWN_CHANGERS)
+
+
+def _empty(v) -> bool:
+    if v is None or v == "" or v is False:
+        return True
+    if isinstance(v, dict):
+        return all(_empty(x) for k, x in v.items() if k not in ("id", "status"))
+    if isinstance(v, (list, tuple)):
+        return all(_empty(x) for x in v)
+    return False
+
+
+def _keeps(old, new) -> bool:
+    """Новое значение только дополняет старое: заполненное не изменено и не удалено."""
+    if _empty(old):
+        return True
+    if isinstance(old, dict):
+        new = new if isinstance(new, dict) else {}
+        return all(_keeps(v, new.get(k)) for k, v in old.items() if k not in ("status",))
+    if isinstance(old, (list, tuple)):
+        new = list(new or [])
+        for i, o in enumerate(old):
+            if _empty(o):
+                continue
+            oid = o.get("id") if isinstance(o, dict) else None
+            n = next((x for x in new if isinstance(x, dict) and x.get("id") == oid), None) if oid else (new[i] if i < len(new) else None)
+            if n is None or not _keeps(o, n):
+                return False
+        return True
+    return str(old) == str(new if new is not None else "")
+
+
+def _check_filled(user: CurrentUser, owner_kind: str, changed: dict) -> None:
+    if owner_kind != "own" or can_change_filled(user):
+        return
+    bad = [k for k, (old, new) in changed.items() if k not in ("lawyer_comment",) and not _keeps(old, new)]
+    if bad:
+        raise HTTPException(403, "Заполненные поля компании группы меняют только ЗГД, ФД, юрист и КД (кнопка «Изменить»): " + ", ".join(bad))
 
 
 def _profile(db: Session, pid: str) -> LegalProfile:
@@ -132,16 +193,17 @@ def list_profiles(owner_kind: str, owner_id: str, db: Session = Depends(get_db),
     rows = svc.ensure_profiles(db, owner_kind, owner_id)
     db.commit()
     names = svc.user_names(db)
-    can_edit = user.can("legal_profiles", 2) and (owner_kind != "own" or user.has(Role.CD, Role.GD, Role.FD, Role.LAWYER, Role.ADMIN))
+    can_edit = user.has(*OWN_FILLERS) if owner_kind == "own" else user.can("legal_profiles", 2)
     return {"owner_kind": owner_kind, "owner_id": owner_id, "owner_name": owner_name, "items": [svc.profile_payload(p, names) for p in rows],
-            "can_edit": can_edit, "can_check": user.has(Role.LAWYER, Role.CD, Role.GD), "can_verify_bank": user.has(Role.FD, Role.LAWYER, Role.CD, Role.GD), "can_delete": user.has(Role.GD)}
+            "can_edit": can_edit, "can_check": user.has(Role.LAWYER, Role.CD, Role.GD), "can_verify_bank": user.has(Role.FD, Role.LAWYER, Role.CD, Role.GD), "can_delete": user.has(Role.GD),
+            # компании группы: заполненные поля заблокированы; «Изменить» — ЗГД, ФД, юрист, КД
+            "lock_filled": owner_kind == "own", "can_change_filled": owner_kind != "own" or can_change_filled(user)}
 
 
 @router.post("/profiles", status_code=201)
-def create_profile(body: ProfileCreate, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+def create_profile(body: ProfileCreate, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor_or_clerk)):
     _owner_exists(db, body.owner_kind, body.owner_id)
-    if body.owner_kind == "own":
-        _own_editor(user)
+    _guard(user, body.owner_kind)
     existing = svc.ensure_profiles(db, body.owner_kind, body.owner_id)
     data = body.model_dump(exclude_none=True, exclude={"owner_kind", "owner_id"})
     if data.get("kind") and data["kind"] not in svc.PROFILE_KINDS:
@@ -162,10 +224,9 @@ def create_profile(body: ProfileCreate, db: Session = Depends(get_db), user: Cur
 
 
 @router.put("/profiles/{pid}")
-def update_profile(pid: str, body: ProfileIn, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+def update_profile(pid: str, body: ProfileIn, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor_or_clerk)):
     p = _profile(db, pid)
-    if p.owner_kind == "own":
-        _own_editor(user)
+    _guard(user, p.owner_kind)
     data = body.model_dump(exclude_none=True)
     if data.get("kind") and data["kind"] not in svc.PROFILE_KINDS:
         raise HTTPException(422, "Неизвестный тип контрагента")
@@ -194,6 +255,7 @@ def update_profile(pid: str, body: ProfileIn, db: Session = Depends(get_db), use
             if d["id"] in old_files and not d.get("file"):
                 d["file"] = old_files[d["id"]]          # файл сохраняется при правке строки из формы
     changed = svc.apply_changes(p, data, svc.PROFILE_FIELDS, user.id)
+    _check_filled(user, p.owner_kind, changed)
     if changed:
         # правка реквизитов снимает отметку «проверен» — юрист проверит заново
         if p.check_status == "checked" and any(k not in ("title", "is_default", "lawyer_comment", "contacts") for k in changed):
@@ -216,14 +278,13 @@ class FillByInnIn(BaseModel):
 
 
 @router.post("/profiles/{pid}/fill-by-inn")
-def fill_by_inn(pid: str, body: FillByInnIn, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+def fill_by_inn(pid: str, body: FillByInnIn, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor_or_clerk)):
     """Заполнить российский профиль из ЕГРЮЛ/ЕГРИП по ИНН (как в карточке клиента): наименования, ОГРН, КПП, адрес, руководитель.
     Возвращает заполненный профиль и список филиалов, если они есть — можно вызвать повторно с нужным КПП."""
     from ..adapters.company_registry import inn_valid
     from .references import _registry_lookup
     p = _profile(db, pid)
-    if p.owner_kind == "own":
-        _own_editor(user)
+    _guard(user, p.owner_kind)
     inn = body.inn.strip()
     if not inn_valid(inn):
         raise HTTPException(422, "ИНН неверный: проверьте контрольные цифры")
@@ -246,6 +307,7 @@ def fill_by_inn(pid: str, body: FillByInnIn, db: Session = Depends(get_db), user
     if p.kind not in ("ru_customer", "own", "intermediary", "other"):
         data["kind"] = "ru_customer"
     changed = svc.apply_changes(p, data, svc.PROFILE_FIELDS, user.id, action="registry")
+    _check_filled(user, p.owner_kind, changed)
     if changed:
         p.check_status, p.checked_at, p.checked_by = "not_checked", None, None
     p.extra = {**(p.extra or {}), "registry_status": main.get("status") or "", "registry_checked_on": msk_today().isoformat(), "okved": main.get("okved") or (p.extra or {}).get("okved", "")}
@@ -302,10 +364,9 @@ def check_profile(pid: str, body: CheckIn, db: Session = Depends(get_db), user: 
 
 
 @router.post("/profiles/{pid}/banks", status_code=201)
-def add_bank(pid: str, body: BankIn, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+def add_bank(pid: str, body: BankIn, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor_or_clerk)):
     p = _profile(db, pid)
-    if p.owner_kind == "own":
-        _own_editor(user)
+    _guard(user, p.owner_kind)
     data = body.model_dump(exclude_none=True)
     if data.get("status") and data["status"] not in svc.BANK_STATUS:
         raise HTTPException(422, "status: active | archived")
@@ -329,16 +390,16 @@ def _bank(db: Session, bid: str) -> tuple[BankProfile, LegalProfile]:
 
 
 @router.put("/banks/{bid}")
-def update_bank(bid: str, body: BankIn, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+def update_bank(bid: str, body: BankIn, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor_or_clerk)):
     b, p = _bank(db, bid)
-    if p.owner_kind == "own":
-        _own_editor(user)
+    _guard(user, p.owner_kind)
     data = body.model_dump(exclude_none=True)
     if data.get("status") and data["status"] not in svc.BANK_STATUS:
         raise HTTPException(422, "status: active | archived")
     if "currency" in data:
         data["currency"] = data["currency"].upper()[:3]
     changed = svc.apply_changes(b, data, svc.BANK_FIELDS, user.id)
+    _check_filled(user, p.owner_kind, changed)
     if changed and any(k in ("account", "bank_name", "bik", "swift", "corr_account", "beneficiary") for k in changed):
         b.verified, b.verified_at, b.verified_by = False, None, None       # изменились реквизиты — проверка заново
     if changed:
@@ -348,10 +409,11 @@ def update_bank(bid: str, body: BankIn, db: Session = Depends(get_db), user: Cur
 
 
 @router.post("/banks/{bid}/archive")
-def archive_bank(bid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+def archive_bank(bid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor_or_clerk)):
     b, p = _bank(db, bid)
-    if p.owner_kind == "own":
-        _own_editor(user)
+    _guard(user, p.owner_kind)
+    if p.owner_kind == "own" and not can_change_filled(user):
+        raise HTTPException(403, "Удалять и архивировать данные компании группы могут ЗГД, ФД, юрист или КД")
     svc.apply_changes(b, {"status": "archived", "valid_to": b.valid_to or msk_today()}, svc.BANK_FIELDS, user.id, action="archived")
     audit(db, user.id, None, "bank_profile", b.id, "archive")
     db.commit()
@@ -390,7 +452,8 @@ def own_companies(db: Session = Depends(get_db), user: CurrentUser = Depends(_re
                     "is_default_seller": e.is_default_seller, "warehouse": e.warehouse, "is_employer": e.is_employer, "doc_prefix": e.doc_prefix, "notes": e.notes,
                     "channels": e.channels or {}, "stats": stats, "profiles": [svc.profile_payload(p, names) for p in rows]})
     db.commit()
-    return {"items": out, "can_edit": user.has(Role.CD, Role.GD, Role.FD, Role.LAWYER, Role.ADMIN),
+    return {"items": out, "can_edit": user.has(*OWN_FILLERS), "can_change_filled": can_change_filled(user),
+            "can_poa": user.can("legal_docs") or user.has(Role.FD), "can_contracts": user.can("legal_docs") or user.has(Role.FD),
             "can_manage": user.has(Role.CD, Role.GD, Role.ADMIN), "can_set_default": user.has(Role.GD)}
 
 
@@ -427,12 +490,11 @@ DOC_EXT = {".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".docx", ".doc", ".
 
 @router.post("/profiles/{pid}/documents", status_code=201)
 async def upload_profile_document(pid: str, file: UploadFile = File(...), title: str = Form(""), number: str = Form(""), issued_on: str = Form(""), valid_until: str = Form(""),
-                                  doc_id: str = Form(""), db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+                                  doc_id: str = Form(""), db: Session = Depends(get_db), user: CurrentUser = Depends(_editor_or_clerk)):
     """Скан документа компании (устав, свидетельство, лицензия, доверенность, карточка предприятия…): файл хранится при профиле.
     doc_id — приложить файл к уже существующей строке документов; иначе создаётся новая строка."""
     p = _profile(db, pid)
-    if p.owner_kind == "own":
-        _own_editor(user)
+    _guard(user, p.owner_kind)
     name = safe_filename(file.filename, "scan")
     ext = os.path.splitext(name)[1].lower()
     if ext not in DOC_EXT:
@@ -441,8 +503,10 @@ async def upload_profile_document(pid: str, file: UploadFile = File(...), title:
     path = os.path.join(_docs_dir(p.id), f"{fid}{ext}")
     with open(path, "wb") as f:
         shutil.copyfileobj(file.file, f)
-    docs = list(p.documents or [])
+    docs = [dict(d) for d in (p.documents or [])]   # копии строк: иначе правка вложенного словаря не попадает в UPDATE
     row = next((d for d in docs if d.get("id") == doc_id), None) if doc_id else None
+    if row is not None and row.get("file") and p.owner_kind == "own" and not can_change_filled(user):
+        raise HTTPException(403, "Заменить приложенный скан компании группы могут ЗГД, ФД, юрист или КД")
     if row is None:
         row = {"id": uuid.uuid4().hex, "title": title.strip() or os.path.splitext(name)[0], "number": number.strip(), "issued_on": issued_on, "valid_until": valid_until}
         docs.append(row)
@@ -468,12 +532,13 @@ def download_profile_document(pid: str, fid: str, db: Session = Depends(get_db),
 
 
 @router.delete("/profiles/{pid}/documents/{fid}")
-def delete_profile_document(pid: str, fid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+def delete_profile_document(pid: str, fid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor_or_clerk)):
     """Убрать файл из строки документа (сама строка остаётся); файл на диске удаляется только КД/ЗГД/админом, иначе отвязывается."""
     p = _profile(db, pid)
-    if p.owner_kind == "own":
-        _own_editor(user)
-    docs = list(p.documents or [])
+    _guard(user, p.owner_kind)
+    if p.owner_kind == "own" and not can_change_filled(user):
+        raise HTTPException(403, "Удалять и архивировать данные компании группы могут ЗГД, ФД, юрист или КД")
+    docs = [dict(d) for d in (p.documents or [])]   # копии строк: иначе правка вложенного словаря не попадает в UPDATE
     row = next((d for d in docs if (d.get("file") or {}).get("id") == fid), None)
     if row is None:
         raise HTTPException(404, "Файл не найден")

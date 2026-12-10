@@ -123,6 +123,14 @@ def update_entity(entity_id: str, body: EntityIn, db: Session = Depends(get_db),
     if e.is_default_seller and (not body.sells_to_clients or not body.is_active):
         raise HTTPException(409, f"«{e.name}» — продавец по умолчанию: сначала ЗГД назначает продавцом по умолчанию другую компанию")
     before = serialize(e)
+    from .legal_profiles import OWN_CHANGERS
+    if not user.has(*OWN_CHANGERS):   # 10.12.2026: заполненное в карточке компании группы меняют только ЗГД, ФД, юрист и КД
+        new = {**body.model_dump(exclude={"channels"}), "code": body.code.strip().lower()}
+        changed = [k for k, v in new.items() if before.get(k) not in (None, "") and before.get(k) != v and not isinstance(v, bool)]
+        if body.channels is not None:
+            changed += [f"channels.{k}" for k, v in (e.channels or {}).items() if v and body.channels.get(k) != v]
+        if changed:
+            raise HTTPException(403, "Заполненные поля компании группы меняют только ЗГД, ФД, юрист и КД: " + ", ".join(changed))
     for k, v in {**body.model_dump(exclude={"channels"}), "code": body.code.strip().lower()}.items():
         setattr(e, k, v)
     if body.channels is not None:
