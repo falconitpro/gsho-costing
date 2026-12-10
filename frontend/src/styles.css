@@ -3525,3 +3525,7 @@ a.wt-row-main { text-decoration: none; }
 .gc-acts { gap: 8px; }
 .dsel select { font-size: 12px; padding: 0 4px; max-width: 260px; }
 @media (max-width: 760px) { .gc-layout { grid-template-columns: minmax(0, 1fr); } }
+/* этап C: WeChat в настройках уведомлений и на странице сотрудников */
+.nc-wx { border-top: 1px dashed var(--line); padding-top: 6px; }
+.nc-wx select { width: auto; }
+.tp-wx-msg { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

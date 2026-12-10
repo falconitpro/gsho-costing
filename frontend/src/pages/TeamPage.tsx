@@ -28,6 +28,7 @@ export default function TeamPage({ me, embedded = false }: { me: Me; embedded?: 
   const [users, setUsers] = useState<Card[]>([]);
   const [channels, setChannels] = useState<Record<string, string>>({});
   const [cur, setCur] = useState<Card | null>(null);
+  const [wxMsg, setWxMsg] = useState("");   // этап C: результат поиска WeCom ID по мобильным
   const [log, setLog] = useState<Log[]>([]);
   const [q, setQ] = useState("");
   const [msg, setMsg] = useState("");
@@ -200,8 +201,13 @@ export default function TeamPage({ me, embedded = false }: { me: Me; embedded?: 
         <div className="push">
           <input placeholder="поиск: имя, должность, телефон" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 260, maxWidth: "100%" }} />
           {canManage && <button className="btn add" onClick={() => { setShowNew(!showNew); setErr(""); }}>Добавить сотрудника</button>}
+          {canManage && <button className="btn" title="Заполнить WeCom ID по мобильному из карточки — для сообщений в WeChat"
+            onClick={() => api.post<{ found: number; missing: string[]; error: string }>("/api/wecom/match-users", {})
+              .then((r) => { setWxMsg(r.error || `WeCom ID найден у ${r.found}` + (r.missing.length ? `; не найден: ${r.missing.join(", ")}` : "")); load(); })
+              .catch((x) => setWxMsg((x as Error).message))}>Найти WeCom ID</button>}
         </div>
       </div>
+      {wxMsg && <div className="card muted tp-wx-msg">{wxMsg} <button type="button" className="linkbtn" onClick={() => setWxMsg("")}>скрыть</button></div>}
       {showNew && canManage && (
         <div className="card">
           <h2 style={{ marginTop: 0 }}>Новый сотрудник</h2>

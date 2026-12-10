@@ -1068,6 +1068,10 @@ class NotificationLog(Base):
     popup_closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # окно закрыто (уведомление может остаться непрочитанным)
     popup_snooze_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # «отложить»: показать снова после
     link: Mapped[Optional[str]] = mapped_column(String(300))   # куда ведёт уведомление (поддержка: /support/<id>); без содержимого
+    # этап C (миграция 108): копия в WeChat — очередь с задержкой; parent_id — уведомление «в системе», которое проверяется перед отправкой
+    send_after: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    parent_id: Mapped[Optional[str]] = mapped_column(String(36))
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
 class TaskReminder(Base):

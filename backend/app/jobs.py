@@ -201,6 +201,8 @@ def _frequent() -> None:
     _run("notification digest", _commit_if(send_digests))   # D-253: утренняя сводка в 9:15 МСК
     from .services.task_reminders import run as task_reminders
     _run("task reminders", _commit_if(task_reminders))      # этап B: напоминания о сроках задач и поручений — каждую минуту
+    from .services.wechat import run as wechat_queue
+    _run("wechat queue", _commit_if(wechat_queue))          # этап C: копии в WeChat — после задержки, если в CRM не прочитано
 
 
 def run_cycle(runner: str, force: bool = False) -> str:

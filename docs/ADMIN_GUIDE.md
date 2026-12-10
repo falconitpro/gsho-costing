@@ -20,7 +20,7 @@ docker compose exec db psql -U gsho -d gsho -f /dev/stdin < backend/migrations/0
 | `AUTH_PROVIDER` | `entra` (M365), `yandex`, `keycloak`, `dev` | Регистрация приложения, `OIDC_CLIENT_ID/SECRET`, redirect URI `/api/auth/callback`, `OIDC_GROUP_ROLE_MAP` = `<group-id>:manager,<group-id>:cd,…` |
 | `STORAGE_PROVIDER` | `sharepoint`, `yandex_disk`, `s3`, `local` | Graph: `GRAPH_TENANT_ID`, `GRAPH_DRIVE_ID` (SharePoint-сайт организации), права Files.ReadWrite.All; S3: endpoint/bucket/ключи |
 | `MAIL_PROVIDER` | `outlook`, `yandex_smtp`, `console` | Graph: Mail.Send, Mail.Read для `MAIL_SHARED_MAILBOX` |
-| `MESSENGER_PROVIDER` | `wecom`, `console` | `WECOM_CORP_ID`, `WECOM_AGENT_ID`, `WECOM_SECRET` |
+| `MESSENGER_PROVIDER` | `wecom`, `console` | `WECOM_CORP_ID`, `WECOM_AGENT_ID`, `WECOM_SECRET`, `WECOM_TOKEN`, `WECOM_ENCODING_AES_KEY` — скрипт `deploy/production/wecom-setup.sh`, порядок — `docs/WECOM_SETUP.md` |
 
 Смена хранилища сопровождается утилитой миграции папок сделок (копирование с проверкой sha256 и перезапись ссылок в `attachments`) — пишется в очереди 2.
 
