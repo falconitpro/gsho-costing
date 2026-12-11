@@ -28,7 +28,7 @@ DENIED_BURST = 10         # 10 и больше отказов в файлах/в
 LARGE_EXPORT = 1000       # выгрузка от 1000 строк
 LARGE_EXPORT_HIGH = 10000
 
-ACCESS_ACTIONS = {"rule_changed", "override_set", "override_deleted", "roles_changed"}
+ACCESS_ACTIONS = {"rule_changed", "override_set", "override_deleted", "roles_changed", "shared_mail_granted"}   # D-324
 SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
 SEVERITY_TITLES = {"low": "низкая", "medium": "средняя", "high": "высокая", "critical": "критическая"}
 
@@ -104,7 +104,8 @@ def match(db: Session, ev: SecurityEvent) -> list[tuple[str, str, dict, str]]:
         if t == "access" and a in ACCESS_ACTIONS:
             hits.append(("access_change", "high", {"action": a, **{k: v for k, v in (ev.meta or {}).items() if k in ("group", "role", "level", "before", "after", "roles_added", "roles_removed")}},
                          {"rule_changed": "Изменён стартовый уровень доступа роли", "override_set": "Сотруднику задано исключение прав",
-                          "override_deleted": "Удалено исключение прав сотрудника", "roles_changed": "Изменены роли сотрудника"}[a]))
+                          "override_deleted": "Удалено исключение прав сотрудника", "roles_changed": "Изменены роли сотрудника",
+                          "shared_mail_granted": "Сотруднику разрешены письма из sales@/supply@"}[a]))
         elif t == "mfa" and a == "admin_reset":
             hits.append(("mfa_reset", "critical", {}, "Администратор сбросил вход с кодом из приложения"))
         elif t == "offboard" and a in ("offboard", "reactivate"):

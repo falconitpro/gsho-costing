@@ -121,6 +121,7 @@ class UserIn(BaseModel):
     notify_channels: list[str] = ["outlook", "wecom", "app"]
     contacts: dict = {}
     is_active: bool = True
+    shared_mail_send: bool = False         # D-324: письма из sales@/supply@
     send_link: bool = True                 # D-132: сразу отправить ссылку «Задать пароль»
     link_email: Optional[str] = None       # куда отправить; пусто — на e-mail (логин) из профиля
 
@@ -190,6 +191,9 @@ def update_user(user_id: str, body: dict, request: Request, db: Session = Depend
         if {"gd", "admin"} & (set(body["roles"]) - set(u.roles or [])):
             from ..core.auth import require_step_up
             require_step_up(user)   # повышение до ЗГД/администратора — с подтверждением (09 §1)
+    if body.get("shared_mail_send") and not u.shared_mail_send:
+        from ..core.auth import require_step_up
+        require_step_up(user)   # D-324: разрешение писать из sales@/supply@ — с подтверждением
     if body.get("is_active") is False and u.id == user.id:
         raise HTTPException(409, "Нельзя отключить свою учётную запись")
     # включение/отключение доступа — только единой операцией безопасности (04 §5.1, OFF-02): сессии, замещения, исключения прав, задачи
@@ -222,6 +226,10 @@ def update_user(user_id: str, body: dict, request: Request, db: Session = Depend
         sev.record(db, "access", "roles_changed", actor_id=user.id, subject_id=u.id, request=request, session_id=user.sid, entity_type="user", entity_id=u.id,
                    meta={"roles_added": sorted(set(u.roles or []) - set(before.get("roles") or [])),
                          "roles_removed": sorted(set(before.get("roles") or []) - set(u.roles or []))})
+    if "shared_mail_send" in body and bool(before.get("shared_mail_send")) != bool(u.shared_mail_send):
+        from ..services import security_events as sev
+        sev.record(db, "access", "shared_mail_" + ("granted" if u.shared_mail_send else "revoked"), actor_id=user.id, subject_id=u.id,
+                   request=request, session_id=user.sid, entity_type="user", entity_id=u.id)
     db.commit()
     return _user(u)
 

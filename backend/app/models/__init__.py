@@ -58,6 +58,7 @@ class User(TimestampMixin, Base):
     # карточка контактов исполнителя: {position, department, mobile, work_phone, wechat, telegram, whatsapp, max, extra_email, note}
     contacts: Mapped[dict] = mapped_column(JSONType, default=dict)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    shared_mail_send: Mapped[bool] = mapped_column(Boolean, default=False)   # D-324: может отправлять письма из sales@/supply@
     last_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     # изменения карточки, ожидающие подтверждения администратора / ЗГД: {fields: {name: [old, new]}, requested_at, requested_by}
     pending_changes: Mapped[dict] = mapped_column(JSONType, default=dict)

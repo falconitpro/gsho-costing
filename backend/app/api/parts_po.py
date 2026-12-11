@@ -364,7 +364,7 @@ def send(pid: str, body: SendIn, db: Session = Depends(get_db), user: CurrentUse
     subj = f"Заказ {po.number}"
     try:
         results = send_supplier_file(sup, subj, path, f"{subj}: строк {len(po.lines)}, сумма {po.total:,.2f} {po.currency}. Файл отправлен на почту.",
-                                     po.number, body.via_mail, body.via_wecom, roles=("rfq", "sales"))
+                                     po.number, body.via_mail, body.via_wecom, roles=("rfq", "sales"), actor=user.id)
     finally:
         os.unlink(path)
     now = datetime.now(timezone.utc)

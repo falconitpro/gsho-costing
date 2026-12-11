@@ -255,7 +255,7 @@ class SendIn(BaseModel):
 
 
 def send_supplier_file(sup: Factory, subject: str, path: str, wecom_text: str, ref: str, via_mail: bool = True, via_wecom: bool = True,
-                       roles: tuple[str, ...] = ("rfq",), entity=None) -> list[dict]:
+                       roles: tuple[str, ...] = ("rfq",), entity=None, actor: str = "") -> list[dict]:
     """Файл поставщику: почта с вложением и сообщение WeCom контактам нужного направления (иначе — основному контакту).
     entity — компания группы, от имени которой идёт запрос: её почта и WeCom (LegalEntity.channels), каналы Берг-Хауса не подставляются."""
     from ..adapters.mail import OutgoingMail
@@ -276,7 +276,7 @@ def send_supplier_file(sup: Factory, subject: str, path: str, wecom_text: str, r
         else:
             try:
                 mailer.send(OutgoingMail(to=emails, subject=subject, body_html=f"<p>{subject}. Файл во вложении.</p>", attachments=[path],
-                                         sender=(ch or {}).get("mail_from", ""), box="supply"))
+                                         sender=(ch or {}).get("mail_from", ""), box="supply", actor=actor))
                 ok = s.mail_provider != "console"
                 results.append({"via": "mail", "to": emails, "ok": ok, "error": "" if ok else "почта не подключена — файл не ушёл"})
             except Exception as e:
@@ -319,7 +319,7 @@ def rfq_send(rfq_id: str, body: SendIn, db: Session = Depends(get_db), user: Cur
         if entity is not None:
             subj = f"{entity.name} — {subj}"
         results = send_supplier_file(sup, subj, path, f"{subj}: строк {len(rfq.lines)}. Файл отправлен на почту.", rfq.number, body.via_mail, body.via_wecom,
-                                     entity=entity)
+                                     entity=entity, actor=user.id)
     finally:
         os.unlink(path)
     sent = any(r["ok"] for r in results) or not results

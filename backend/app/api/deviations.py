@@ -127,7 +127,7 @@ def questionnaire_send(deal_id: str, body: SendIn, db: Session = Depends(get_db)
     по каждой позиции — ответ-кандидат завода «ждём ответа». Почта не подключена или у завода нет адреса — ничего не отмечается."""
     import html
     from .. import adapters
-    from ..adapters.mail import OutgoingMail
+    from ..adapters.mail import MailNotAllowed, OutgoingMail
     from ..models import Attachment, FeedEntry
     from ..services.deal_service import ensure_folders
     deal = get_deal_or_404(db, deal_id, user)
@@ -146,7 +146,9 @@ def questionnaire_send(deal_id: str, body: SendIn, db: Session = Depends(get_db)
                  f"<p>{html.escape(user.display_name or '')}<br>ООО «БЕРГ-ХАУС»</p>")
     try:
         msg_id = adapters.mail().send(OutgoingMail(to=to, cc=[a for a in body.cc if a], subject=subject, body_html=html_body,
-                                                   attachments=[p for p, _ in paths], sender=user.email or "", box="supply"))
+                                                   attachments=[p for p, _ in paths], sender=user.email or "", box="supply", actor=user.id))
+    except MailNotAllowed as e:
+        raise HTTPException(403, f"Письмо не отправлено: {e}")
     except Exception as e:
         raise HTTPException(502, f"Письмо не отправлено: {e}")
     now = datetime.now(timezone.utc)
