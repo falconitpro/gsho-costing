@@ -63,10 +63,10 @@ export default function TechProfilePilot({ base, dirty }: { base: string; dirty:
         {review.answered === 0 && <p role="alert">В файле нет ответов. Ответы вносятся в столбец H «Ответ завода / 供应商答复», источник — в столбец I.</p>}
         {review.missing_required.length > 0 && <p className="alert error">Не заполнены обязательные: {review.missing_required.join("; ")}</p>}
         <label><input type="checkbox" checked={onlyFilled} onChange={e => setOnlyFilled(e.target.checked)} /> Только заполненные</label>
-        <div style={{ overflowX: "auto" }}><table className="table"><thead><tr><th>Раздел</th><th>Параметр</th><th>Требование</th><th>Ответ завода</th><th>Источник</th></tr></thead>
-          <tbody>{review.rows.filter(r => !onlyFilled || r.value).map(r => <tr key={r.key} style={!r.value && r.required ? { background: "rgba(220,38,38,.08)" } : undefined}>
+        <div className="pilot-review-scroll"><table className="table"><thead><tr><th>Раздел</th><th>Параметр</th><th>Требование</th><th>Ответ завода</th><th>Источник</th></tr></thead>
+          <tbody>{review.rows.filter(r => !onlyFilled || r.value).map(r => <tr key={r.key} className={!r.value && r.required ? "pilot-review-missing" : undefined}>
             <td>{r.section}</td><td>{r.name}{r.unit && " (" + r.unit + ")"}{r.required && " · обяз."}</td><td>{r.requirement || "—"}</td>
-            <td>{r.value ? <b>{r.value}</b> : <span style={{ opacity: .6 }}>не заполнено</span>}</td><td>{r.evidence || "—"}</td></tr>)}</tbody></table></div>
+            <td>{r.value ? <b>{r.value}</b> : <span className="muted">не заполнено</span>}</td><td>{r.evidence || "—"}</td></tr>)}</tbody></table></div>
         <button className="btn ghost" onClick={() => setReview(null)}>Очистить результат</button>
       </div>}
     </div>}
