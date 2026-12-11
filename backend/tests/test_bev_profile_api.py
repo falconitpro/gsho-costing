@@ -24,5 +24,7 @@ def test_pilot_read_only_on_copy(client):  # noqa: F811
     # При явном конфликте до выбора сотрудника обязательно требовать проверки.
     before.append(dict(name_ru="Дизельный двигатель", required=True, customer_requirement_ru="указать модель"))
     _ok(client.put(table, headers=H(CD), json=before))
-    assert client.get(url + "lhd-bev?xlsx=true", headers=H(MGR)).status_code == 409
-    assert len(_ok(client.get(url + "lhd-bev", headers=H(MGR)))["excluded"]) >= 1
+    r = client.get(url + "lhd-bev?xlsx=true", headers=H(MGR))
+    assert r.status_code == 409 and "Дизельный двигатель: «указать модель»" in r.json()["detail"]
+    view = _ok(client.get(url + "lhd-bev", headers=H(MGR)))
+    assert len(view["blocking"]) == 1 and any(f["blocking"] for f in view["excluded"])
