@@ -16,6 +16,7 @@ class OutgoingMail:
     attachments: list[str] = field(default_factory=list)   # локальные пути
     sender: str = ""                                        # от имени менеджера (Graph: Mail.Send as user)
     cc: list[str] = field(default_factory=list)             # D-188: копия отдельно от «Кому»
+    box: str = ""                                           # D-323: "" — системное (MAIL_FROM), sales — клиентам, supply — заводам и перевозчикам
 
 
 @dataclass
@@ -79,27 +80,36 @@ class OutlookGraphMail(MailAdapter):
     def _token(self) -> str:
         import time
         cid = self.s.graph_client_id or getattr(self.s, "oidc_client_id", "")
-        sec = self.s.graph_client_secret or getattr(self.s, "oidc_client_secret", "")
-        if not (self.s.graph_tenant_id and cid and sec):
-            raise RuntimeError("Почта Microsoft 365 не настроена: задайте GRAPH_TENANT_ID, GRAPH_CLIENT_ID и GRAPH_CLIENT_SECRET на сервере")
+        cert = bool(getattr(self.s, "graph_cert_key", ""))
+        sec = "" if cert else (self.s.graph_client_secret or getattr(self.s, "oidc_client_secret", ""))
+        if not (self.s.graph_tenant_id and cid and (cert or sec)):
+            raise RuntimeError("Почта Microsoft 365 не настроена: задайте GRAPH_TENANT_ID, GRAPH_CLIENT_ID и сертификат (GRAPH_CERT_KEY, GRAPH_CERT_FILE) на сервере")
         key = f"{self.s.graph_tenant_id}:{cid}"
         tok = self._cache.get(key)
         if tok and tok[1] > time.time() + 60:
             return tok[0]
-        r = self._client().post(f"https://login.microsoftonline.com/{self.s.graph_tenant_id}/oauth2/v2.0/token", data={
-            "grant_type": "client_credentials", "client_id": cid, "client_secret": sec, "scope": "https://graph.microsoft.com/.default"})
+        url = f"https://login.microsoftonline.com/{self.s.graph_tenant_id}/oauth2/v2.0/token"
+        data = {"grant_type": "client_credentials", "client_id": cid, "scope": "https://graph.microsoft.com/.default"}
+        if cert:   # D-323: подписанное утверждение вместо секрета (client assertion, RFC 7523)
+            data.update(client_assertion_type="urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+                        client_assertion=client_assertion(self.s.graph_cert_key, self.s.graph_cert_file, cid, url))
+        else:
+            data["client_secret"] = sec
+        r = self._client().post(url, data=data)
         if r.status_code >= 400:
             raise RuntimeError(f"Microsoft 365 не выдал доступ (код {r.status_code}): проверьте приложение и секрет")
         j = r.json()
         self._cache[key] = (j["access_token"], time.time() + int(j.get("expires_in") or 3600))
         return j["access_token"]
 
-    def mailbox(self, sender: str) -> str:
-        """Ящик, из которого уходит письмо."""
+    def mailbox(self, sender: str, purpose: str = "") -> str:
+        """Ящик, из которого уходит письмо: ящик сотрудника (домен в MAIL_SEND_AS_DOMAINS), иначе ящик назначения
+        (sales — MAIL_SALES_FROM, supply — MAIL_SUPPLY_FROM), иначе системный MAIL_FROM."""
         doms = [d.strip().lower() for d in (self.s.mail_send_as_domains or "").split(",") if d.strip()]
         if sender and "@" in sender and sender.rsplit("@", 1)[1].lower() in doms:
             return sender
-        box = self.s.mail_from or self.s.mail_shared_mailbox
+        by_purpose = {"sales": getattr(self.s, "mail_sales_from", ""), "supply": getattr(self.s, "mail_supply_from", "")}.get(purpose, "")
+        box = by_purpose or self.s.mail_from or self.s.mail_shared_mailbox
         if not box or box.endswith("@example.com"):
             raise RuntimeError("Почта Microsoft 365 не настроена: задайте MAIL_FROM (ящик отправителя) на сервере")
         return box
@@ -129,7 +139,7 @@ class OutlookGraphMail(MailAdapter):
         import base64
         import mimetypes
         import os
-        box = self.mailbox(msg.sender)
+        box = self.mailbox(msg.sender, msg.box)
         h = {"Authorization": f"Bearer {self._token()}"}
         c = self._client()
         r = self._check(c.post(f"{self.BASE}/users/{box}/messages", headers=h, json=self._message(msg, box)), "создать письмо")
@@ -222,3 +232,69 @@ class YandexSmtpMail(MailAdapter):
 
     def fetch_inbox(self, mailbox: str, since_iso: str) -> list[IncomingMail]:   # pragma: no cover
         return []
+
+
+# ------------------------------------------------------------------ D-323: сертификат приложения и запасной канал
+
+def _b64url(b: bytes) -> str:
+    import base64
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def load_cert(cert_path: str):
+    from cryptography import x509
+    with open(cert_path, "rb") as f:
+        return x509.load_pem_x509_certificate(f.read())
+
+
+def cert_info(s) -> dict | None:
+    """Сертификат приложения Microsoft 365: срок и отпечаток (для проверки окружения и напоминаний). Не задан — None."""
+    path = getattr(s, "graph_cert_file", "")
+    if not path:
+        return None
+    import hashlib
+    from cryptography.hazmat.primitives.serialization import Encoding
+    try:
+        c = load_cert(path)
+    except Exception as e:   # noqa: BLE001
+        return {"error": f"не удалось прочитать сертификат {path}: {type(e).__name__}"}
+    der = c.public_bytes(Encoding.DER)
+    return {"not_after": c.not_valid_after_utc, "thumbprint": hashlib.sha1(der).hexdigest().upper(), "subject": c.subject.rfc4514_string()}
+
+
+def client_assertion(key_path: str, cert_path: str, client_id: str, audience: str) -> str:
+    """Подписанное утверждение клиента для Entra ID (private_key_jwt): PS256, в заголовке x5t#S256 — SHA-256 отпечаток сертификата."""
+    import hashlib
+    import time
+    import uuid
+    import jwt
+    from cryptography.hazmat.primitives.serialization import Encoding
+    der = load_cert(cert_path).public_bytes(Encoding.DER)
+    with open(key_path, "rb") as f:
+        key = f.read()
+    now = int(time.time())
+    claims = {"aud": audience, "iss": client_id, "sub": client_id, "jti": str(uuid.uuid4()), "nbf": now - 60, "iat": now, "exp": now + 600}
+    return jwt.encode(claims, key, algorithm="PS256", headers={"typ": "JWT", "x5t#S256": _b64url(hashlib.sha256(der).digest())})
+
+
+class FailoverMail(MailAdapter):
+    """Основной канал Microsoft 365; системные письма (без ящика назначения: ссылки «Задать пароль», уведомления)
+    при отказе уходят через SMTP. Письма клиентам и заводам через SMTP не дублируются — ошибка видна сотруднику."""
+
+    def __init__(self, primary: MailAdapter, backup: MailAdapter):
+        self.primary, self.backup = primary, backup
+
+    def send(self, msg: OutgoingMail) -> str:
+        try:
+            return self.primary.send(msg)
+        except Exception as e:
+            if msg.box:
+                raise
+            log.warning("Microsoft 365 не отправил системное письмо (%s) — отправка через SMTP", type(e).__name__)
+            return self.backup.send(msg)
+
+    def create_draft(self, msg: OutgoingMail) -> str:
+        return self.primary.create_draft(msg)
+
+    def fetch_inbox(self, mailbox: str, since_iso: str) -> list[IncomingMail]:
+        return self.primary.fetch_inbox(mailbox, since_iso)

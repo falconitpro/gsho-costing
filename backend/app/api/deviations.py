@@ -146,7 +146,7 @@ def questionnaire_send(deal_id: str, body: SendIn, db: Session = Depends(get_db)
                  f"<p>{html.escape(user.display_name or '')}<br>ООО «БЕРГ-ХАУС»</p>")
     try:
         msg_id = adapters.mail().send(OutgoingMail(to=to, cc=[a for a in body.cc if a], subject=subject, body_html=html_body,
-                                                   attachments=[p for p, _ in paths], sender=user.email or ""))
+                                                   attachments=[p for p, _ in paths], sender=user.email or "", box="supply"))
     except Exception as e:
         raise HTTPException(502, f"Письмо не отправлено: {e}")
     now = datetime.now(timezone.utc)

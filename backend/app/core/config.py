@@ -54,6 +54,14 @@ class Settings:
     graph_client_secret: str = field(default_factory=lambda: _env("GRAPH_CLIENT_SECRET", ""))
     mail_from: str = field(default_factory=lambda: _env("MAIL_FROM", ""))
     mail_send_as_domains: str = field(default_factory=lambda: _env("MAIL_SEND_AS_DOMAINS", ""))
+    # D-323: вход приложения по сертификату (вместо секрета): закрытый ключ и сертификат в PEM, путь внутри контейнера
+    # (deploy/production/graph-mail-setup.sh кладёт их в secrets/ → /app/secrets). Задан ключ — секрет не используется.
+    graph_cert_key: str = field(default_factory=lambda: _env("GRAPH_CERT_KEY", ""))
+    graph_cert_file: str = field(default_factory=lambda: _env("GRAPH_CERT_FILE", ""))
+    # D-323: ящики по назначению письма. MAIL_FROM — системные письма (crm@), MAIL_SALES_FROM — клиентам (КП),
+    # MAIL_SUPPLY_FROM — заводам, поставщикам и перевозчикам. Пусто — письмо уходит из MAIL_FROM.
+    mail_sales_from: str = field(default_factory=lambda: _env("MAIL_SALES_FROM", ""))
+    mail_supply_from: str = field(default_factory=lambda: _env("MAIL_SUPPLY_FROM", ""))
     # SMTP (MAIL_PROVIDER=smtp или yandex_smtp): Яндекс 360 — smtp.yandex.ru:465, логин — адрес ящика, пароль приложения
     # Поиск наименования кода ТН ВЭД во внешнем сервисе: шаблон адреса с {code}, ответ JSON с полем name / Name / description
     # (например, API TKS «АПИ-ВЭД» или TWS.BY по договору); пусто — только справочник системы

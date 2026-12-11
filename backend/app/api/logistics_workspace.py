@@ -199,7 +199,7 @@ def _mail(emails: list[str], data: dict, text: str, files: list[str], link: str 
                         body_html=f"<p>{html.escape(text)}</p><p>Просим рассчитать: {html.escape('; '.join(data['services']))}.</p>"
                                   f"<p>Ответ просим до {data['answer_by']}.</p>"
                                   + (f'<p>Ответить можно по ссылке, без регистрации: <a href="{html.escape(link)}">{html.escape(link)}</a></p>' if link else ""),
-                        attachments=files)
+                        attachments=files, box="supply")
 
 
 @router.post("/quotes", status_code=201)

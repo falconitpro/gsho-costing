@@ -162,6 +162,7 @@ def _jobs(first: bool) -> list[tuple[str, Callable[[], None]]]:
     from .services.parts_sla import check as check_parts_sla
     from .services.visa_watch import escalate_fd
     from .services.plan_vs_fact import check_all as plan_fact_watch
+    from .services.mail_cert import check as mail_cert_watch
     jobs: list[tuple[str, Callable[[], None]]] = [
         ("fx rates", _fx),                                           # курсы ЦБ
         ("parts SLA check", _commit_if(check_parts_sla)),            # запчасти: нормативные сроки
@@ -180,6 +181,7 @@ def _jobs(first: bool) -> list[tuple[str, Callable[[], None]]]:
         ("bank statements sync", _commit_if(bank_sync)),             # D-266: выписки из банков → предпросмотр
         ("service SLA watch", _commit_if(service_sla)),              # D-271: просрочка реакции и выезда по договору
         ("deal plan-fact watch", _commit_if(plan_fact_watch)),       # D-322: отклонения от снимка плана — задача указать причину
+        ("mail cert watch", _commit_if(mail_cert_watch)),            # D-323: срок сертификата почты Microsoft 365
         ("plan deviations watch", _commit_if(plan_explain)),         # D-286: объяснения отклонений от плана за прошлый месяц
         ("entity documents expiry", _commit_if(entity_docs_expiry)),  # D-293: истекающие документы компаний группы
         ("claims ladder", _commit_if(ladder)),                       # претензии

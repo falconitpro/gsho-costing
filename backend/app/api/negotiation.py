@@ -257,7 +257,7 @@ def step_send(deal_id: str, step_id: str, body: SendIn, db: Session = Depends(ge
         subject = body.subject or f"Коммерческое предложение {deal.number} (ред. {rev.no})"
         html_body = "".join(f"<p>{html.escape(par).replace(chr(10), '<br>')}</p>" for par in (body.body or "").split("\n\n"))
         try:
-            msg_id = adapters.mail().send(OutgoingMail(to=to, cc=cc, subject=subject, body_html=html_body, attachments=files, sender=user.email or ""))
+            msg_id = adapters.mail().send(OutgoingMail(to=to, cc=cc, subject=subject, body_html=html_body, attachments=files, sender=user.email or "", box="sales"))
         except Exception as e:
             raise HTTPException(502, f"Письмо не отправлено: {e}")
         via = "система"

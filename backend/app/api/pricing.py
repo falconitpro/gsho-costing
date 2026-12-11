@@ -1161,7 +1161,7 @@ def kp_send(deal_id: str, body: KpSendIn, db: Session = Depends(get_db), user: C
     subject = body.subject or f"Коммерческое предложение {deal.number}"
     html_body = "".join(f"<p>{html.escape(par).replace(chr(10), '<br>')}</p>" for par in (body.body or "").split("\n\n"))
     try:
-        msg_id = adapters.mail().send(OutgoingMail(to=to, cc=cc, subject=subject, body_html=html_body, attachments=files, sender=user.email or ""))
+        msg_id = adapters.mail().send(OutgoingMail(to=to, cc=cc, subject=subject, body_html=html_body, attachments=files, sender=user.email or "", box="sales"))
     except Exception as e:
         audit(db, user.id, deal.id, "kp", ver.id, "kp_send_failed", comment=str(e)[:500])
         db.commit()

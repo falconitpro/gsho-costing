@@ -58,10 +58,11 @@ def config_problems(s: Settings) -> list[str]:
             p.append(f"STORAGE_PROVIDER={s.storage_provider}: адаптер не завершён — используйте local или s3")
         if s.mail_provider == "outlook":   # D-319: отправка через Microsoft Graph реализована; нужны приложение Entra ID и ящик отправителя
             miss = [n for n, v in (("GRAPH_TENANT_ID", s.graph_tenant_id), ("GRAPH_CLIENT_ID", s.graph_client_id or s.oidc_client_id),
-                                   ("GRAPH_CLIENT_SECRET", s.graph_client_secret or s.oidc_client_secret),
+                                   ("GRAPH_CERT_KEY или GRAPH_CLIENT_SECRET", s.graph_cert_key or s.graph_client_secret or s.oidc_client_secret),
+                                   ("GRAPH_CERT_FILE", s.graph_cert_file or not s.graph_cert_key),
                                    ("MAIL_FROM", "" if s.mail_from.endswith("@example.com") else s.mail_from)) if not v]
             if miss:
-                p.append(f"MAIL_PROVIDER=outlook: задайте {', '.join(miss)} (приложение Entra ID с правом Mail.Send, MAIL_FROM — ящик отправителя)")
+                p.append(f"MAIL_PROVIDER=outlook: задайте {', '.join(miss)} (приложение Entra ID с правом Mail.Send, MAIL_FROM — ящик отправителя; настройка — deploy/production/graph-mail-setup.sh)")
         if s.auth_provider in ("entra", "yandex", "keycloak"):   # D-151, аудит 22.11.2026 п. 4.4; решение владельца — вариант А
             p.append(f"AUTH_PROVIDER={s.auth_provider}: вход через внешнюю учётную запись в рабочем режиме выключен до доработки "
                      "(вход только для заведённых сотрудников, привязка аккаунта, снятие ролей, PKCE/nonce/issuer) — задайте AUTH_PROVIDER=password")

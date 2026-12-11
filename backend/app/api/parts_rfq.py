@@ -276,7 +276,7 @@ def send_supplier_file(sup: Factory, subject: str, path: str, wecom_text: str, r
         else:
             try:
                 mailer.send(OutgoingMail(to=emails, subject=subject, body_html=f"<p>{subject}. Файл во вложении.</p>", attachments=[path],
-                                         sender=(ch or {}).get("mail_from", "")))
+                                         sender=(ch or {}).get("mail_from", ""), box="supply"))
                 ok = s.mail_provider != "console"
                 results.append({"via": "mail", "to": emails, "ok": ok, "error": "" if ok else "почта не подключена — файл не ушёл"})
             except Exception as e:
