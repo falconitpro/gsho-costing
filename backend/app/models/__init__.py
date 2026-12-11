@@ -3804,3 +3804,53 @@ class WorkTaskInbound(Base):
     reason: Mapped[str] = mapped_column(String(500), default="")
     task_id: Mapped[Optional[str]] = mapped_column(String(36))
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class MailMailbox(TimestampMixin, Base):
+    """D-325 (этап 2 плана почты): подключённый для входящих общий ящик — подписка Graph и deltaLink «Входящих».
+    since — письма, полученные раньше подключения, не забираются."""
+    __tablename__ = "mail_mailboxes"
+    __table_args__ = (UniqueConstraint("address", name="uq_mail_mailboxes_address"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    address: Mapped[str] = mapped_column(String(320))
+    box: Mapped[str] = mapped_column(String(16), default="supply")          # supply | sales | tasks
+    section: Mapped[str] = mapped_column(String(16), default="pricing")     # раздел ленты сделки по умолчанию
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    since: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    delta_link: Mapped[Optional[str]] = mapped_column(Text)
+    last_sync_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_ok_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str] = mapped_column(String(500), default="")
+    pending: Mapped[bool] = mapped_column(Boolean, default=False)            # пришло уведомление Graph — забрать на ближайшем тике
+    subscription_id: Mapped[Optional[str]] = mapped_column(String(100))
+    subscription_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    client_state: Mapped[str] = mapped_column(String(64), default="")
+    enabled_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+
+
+class MailMessage(TimestampMixin, Base):
+    """D-325: письмо общего ящика. out — отправлено из CRM (для распознавания ответов), in — входящее.
+    status: sent | linked | unmatched | hidden; rule — по какому правилу привязано (reply | thread | number)."""
+    __tablename__ = "mail_messages"
+    __table_args__ = (UniqueConstraint("mailbox", "internet_message_id", name="uq_mail_messages_box_imid"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    mailbox: Mapped[str] = mapped_column(String(320))
+    direction: Mapped[str] = mapped_column(String(4), default="in")
+    internet_message_id: Mapped[str] = mapped_column(String(500), index=True)
+    conversation_id: Mapped[str] = mapped_column(String(500), default="", index=True)
+    graph_id: Mapped[str] = mapped_column(String(500), default="")
+    from_addr: Mapped[str] = mapped_column(String(320), default="")
+    to_addrs: Mapped[list[str]] = mapped_column(JSONType, default=list)
+    subject: Mapped[str] = mapped_column(String(500), default="")
+    preview: Mapped[str] = mapped_column(String(500), default="")
+    at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    web_link: Mapped[str] = mapped_column(Text, default="")
+    deal_id: Mapped[Optional[str]] = mapped_column(ForeignKey("deals.id"), index=True)
+    ref: Mapped[str] = mapped_column(String(120), default="")               # questionnaire:<завод> | kp | logistics:<запрос> | tech_params:<позиция>
+    section: Mapped[str] = mapped_column(String(16), default="")
+    actor_id: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    status: Mapped[str] = mapped_column(String(16), default="sent")
+    rule: Mapped[str] = mapped_column(String(16), default="")
+    feed_entry_id: Mapped[Optional[str]] = mapped_column(String(36))
+    attachments: Mapped[int] = mapped_column(Integer, default=0)
+    blocked: Mapped[list[str]] = mapped_column(JSONType, default=list)        # вложения, не прошедшие антивирус

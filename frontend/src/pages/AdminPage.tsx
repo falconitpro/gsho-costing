@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import OffboardDialog from "../components/OffboardDialog";
+import { askConfirm } from "../components/Dialogs";
 import { InviteFields, LinkResultBox, type LinkResult } from "../components/PasswordLink";
 import { api, fmtDate, fmtRub } from "../api";
 import { COST_ITEMS, type Me } from "../types";
@@ -26,7 +27,7 @@ export default function AdminPage({ me, embedded = false }: { me: Me; embedded?:
   const isAdmin = has("admin", "gd");
   const tabs: [string, string, boolean][] = [
     ["users", "Сотрудники и роли", isAdmin], ["fx", "Курсы валют", has("admin", "gd", "fd")],
-    ["templates", "Шаблоны", isAdmin], ["audit", "Журнал действий", isAdmin], ["integrations", "Журнал интеграций", isAdmin],
+    ["templates", "Шаблоны", isAdmin], ["audit", "Журнал действий", isAdmin], ["integrations", "Журнал интеграций", isAdmin], ["mail", "Входящая почта", isAdmin],
     ["accuracy", "Точность оценок", has("fd", "gd")], ["overdue", "Просрочки сотрудников", has("gd")],
   ];
   const visible = tabs.filter((t) => t[2]);
@@ -41,6 +42,7 @@ export default function AdminPage({ me, embedded = false }: { me: Me; embedded?:
       {tab === "templates" && <Templates />}
       {tab === "audit" && <AuditLog />}
       {tab === "integrations" && <Integrations />}
+      {tab === "mail" && <MailInbound />}
       {tab === "accuracy" && <Accuracy />}
       {tab === "overdue" && <Overdue />}
     </>
@@ -100,6 +102,54 @@ function Users({ me }: { me: Me }) {
       <InviteFields login={nu.email} on={inv.on} email={inv.email} onChange={(on, email) => setInv({ on, email })} />
       {linkRes && <LinkResultBox r={linkRes} onClose={() => setLinkRes(null)} />}
       <p className="muted" style={{ fontSize: 12 }}>Контакты и каналы уведомлений сотрудника — в разделе «Сотрудники».</p>
+    </div>
+  );
+}
+
+type MBox = { id: string; address: string; enabled: boolean; since: string | null; last_ok_at: string | null; last_sync_at: string | null; last_error: string;
+  subscription_until: string | null; webhook: boolean; received: number; linked: number; unmatched: number; received_24h: number; linked_pct: number | null };
+type MRow = { id: string; mailbox: string; from: string; subject: string; at: string | null; status: string; rule: string; deal_id: string | null;
+  deal_number: string | null; web_link: string; attachments: number; blocked: string[] };
+const RULE: Record<string, string> = { reply: "ответ на письмо CRM", thread: "та же цепочка", number: "номер сделки в теме" };
+const dt = (v: string | null) => (v ? new Date(v).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" }) : "—");
+
+/** D-325: входящие письма общего ящика supply@ (пилот) — подключение, состояние, последние письма. */
+function MailInbound() {
+  const [d, setD] = useState<{ mailboxes: MBox[]; recent: MRow[]; provider: string; boxes: Record<string, string> } | null>(null);
+  const [msg, setMsg] = useState("");
+  const load = () => api.get<NonNullable<typeof d>>("/api/admin/mail/inbound").then(setD).catch((e) => setMsg(e.message));
+  useEffect(() => { load(); }, []);
+  const run = (p: Promise<unknown>, ok: string) => p.then(() => { setMsg(ok); load(); }).catch((e) => setMsg(e.message));
+  if (!d) return <div className="card">{msg || "Загрузка…"}</div>;
+  const supply = d.mailboxes.find((m) => m.address === (d.boxes.supply || "").toLowerCase());
+  return (
+    <div className="card">
+      <p className="muted">Пилот: CRM читает «Входящие» ящика {d.boxes.supply || "supply@"} и кладёт письмо в обсуждение сделки, если это ответ на письмо из CRM,
+        письмо той же цепочки или в теме есть номер сделки (D-2026-0013). Вложения проверяются антивирусом и сохраняются в папку сделки «06_mail».
+        Остальные письма остаются в Outlook; здесь видны только адрес, тема и начало текста, через 90 дней удаляется и оно. Письма, полученные до подключения, не забираются.</p>
+      {msg && <div className="alert info">{msg}</div>}
+      {d.provider !== "outlook" && <div className="alert warn">Почта Microsoft 365 не подключена — сначала deploy/production/graph-mail-setup.sh.</div>}
+      {!supply?.enabled
+        ? <button className="btn" disabled={d.provider !== "outlook"} onClick={() => run(api.post("/api/admin/mail/inbound", { box: "supply" }), "Ящик подключён: первая проверка — в течение минуты")}>Включить {d.boxes.supply}</button>
+        : <div className="row">
+          <button className="btn" onClick={() => run(api.post(`/api/admin/mail/inbound/${supply.id}/sync`, {}), "Проверка поставлена — до минуты")}>Проверить сейчас</button>
+          <button className="btn secondary" onClick={async () => { if (await askConfirm(`Отключить чтение ${supply.address}?`)) run(api.post(`/api/admin/mail/inbound/${supply.id}/disable`, {}), "Отключено"); }}>Отключить</button>
+        </div>}
+      {supply && <table className="mail-in-stat"><tbody>
+        <tr><th>Состояние</th><td>{supply.enabled ? "включено" : "выключено"}{supply.since ? ` с ${dt(supply.since)}` : ""}{supply.last_error ? ` · ошибка: ${supply.last_error}` : ""}</td></tr>
+        <tr><th>Последняя проверка</th><td>{dt(supply.last_sync_at)} (успешная — {dt(supply.last_ok_at)})</td></tr>
+        <tr><th>Мгновенные уведомления</th><td>{supply.webhook ? `да, подписка до ${dt(supply.subscription_until)}` : "нет (PUBLIC_URL не https) — проверка раз в 5 минут"}</td></tr>
+        <tr><th>Писем</th><td>всего {supply.received} · за сутки {supply.received_24h} · привязано {supply.linked}{supply.linked_pct != null ? ` (${supply.linked_pct}%)` : ""} · без сделки {supply.unmatched}</td></tr>
+      </tbody></table>}
+      <h3>Последние письма</h3>
+      {!d.recent.length ? <div className="muted">Писем пока нет.</div> : <table className="mail-in-recent"><thead><tr><th>Получено</th><th>От</th><th>Тема</th><th>Сделка</th><th>Вложения</th><th></th></tr></thead><tbody>
+        {d.recent.map((r) => <tr key={r.id}>
+          <td>{dt(r.at)}</td><td>{r.from}</td><td>{r.subject || "(без темы)"}</td>
+          <td>{r.deal_id ? <a href={`/deals/${r.deal_id}`} title={RULE[r.rule] || ""}>{r.deal_number || "сделка"}</a> : <span className="muted">не привязано</span>}</td>
+          <td>{r.attachments || ""}{r.blocked.length ? <span className="mail-in-blocked" title={r.blocked.join("; ")}> · не сохранено: {r.blocked.length}</span> : ""}</td>
+          <td>{r.web_link && <a href={r.web_link} target="_blank" rel="noreferrer">Outlook</a>}</td>
+        </tr>)}
+      </tbody></table>}
     </div>
   );
 }
