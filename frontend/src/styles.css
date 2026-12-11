@@ -3657,3 +3657,14 @@ a.wt-row-main { text-decoration: none; }
 .bl-foot { margin-top: 10px; display: grid; gap: 6px; justify-items: start; }
 .bl-rebase { flex-wrap: wrap; width: 100%; }
 .bl-rebase input { flex: 1 1 280px; min-width: 0; }
+
+/* D-322 (этап 6в): план/факт по плану на подписании */
+.pvf-group { margin-top: 8px; }
+.pvf-sum { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; }
+.pvf-list { margin: 4px 0; padding-left: 18px; font-size: 13px; }
+.pvf-notes { display: grid; gap: 6px; }
+.pvf-note { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 13px; display: grid; gap: 4px; min-width: 0; }
+.pvf-note.open { border-color: var(--bad); }
+.pvf-reason { overflow-wrap: anywhere; }
+.pvf-form { flex-wrap: wrap; }
+.pvf-form input { flex: 1 1 260px; min-width: 0; }

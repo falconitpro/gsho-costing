@@ -314,6 +314,30 @@ def test_full_flow(client, tmp_path):
     assert b1["seq"] == 2 and b1["reason"] == "amendment"
     h = _ok(client.get(f"/api/deals/{did}/baseline", headers=H(GD)))
     assert [x["seq"] for x in h["history"]] == [2, 1] and h["baseline"]["id"] == b1["id"]
+    # D-322 (6в): план/факт по снимку — готовность позже плана на 20 дней (> 5) → отклонение и задача ответственному; причина закрывает задачу
+    from app.db import SessionLocal as _SL
+    pv = _ok(client.get(f"/api/deals/{did}/plan-vs-fact", headers=H(FD)))
+    assert pv["full"] and pv["report"]["thresholds"] == {"date_days": 5, "margin_pp": 2.0} and pv["report"]["money"]["positions"]
+    rdx = next(x for g in pv["report"]["groups"] for x in g["dates"] if x["stage_id"] == rd["id"])
+    assert rdx["deviation_days"] >= 20 and rdx["breach"]
+    nts = [n for n in pv["notes"] if n["kind"] == "date"]
+    assert len(nts) <= 3                                                                      # одна запись на группу поставки и направление платежей
+    nt = next(n for n in nts if n["key"].startswith("date:group:"))
+    assert nt["status"] == "open" and nt["deviation_now"] >= 20 and nt["title"].startswith("Сроки — ") and "Готовность" in nt["title"]
+    from app.models import Task as _T
+    with _SL() as _db:
+        tk = _db.query(_T).filter(_T.block == f"pfdev:{nt['id']}").one()
+        assert tk.done_at is None and "причину" in tk.title
+    _ok(client.get(f"/api/deals/{did}/plan-vs-fact", headers=H(FD)))                         # повторная проверка — без дублей
+    with _SL() as _db:
+        assert _db.query(_T).filter(_T.block == f"pfdev:{nt['id']}").count() == 1
+    lim = _ok(client.get(f"/api/deals/{did}/plan-vs-fact", headers=H(LOG)))
+    assert not lim["full"] and "report" not in lim and any(n["id"] == nt["id"] and n["can_explain"] for n in lim["notes"])
+    assert client.post(f"/api/deals/{did}/plan-vs-fact/notes/{nt['id']}", headers=H(SVC), json={"reason": "не моё"}).status_code == 403
+    ex_ = _ok(client.post(f"/api/deals/{did}/plan-vs-fact/notes/{nt['id']}", headers=H(LOG), json={"reason": "завод перенёс готовность — письмо 2"}))
+    assert ex_["status"] == "explained" and ex_["reason"].startswith("завод")
+    with _SL() as _db:
+        assert _db.query(_T).filter(_T.block == f"pfdev:{nt['id']}").one().done_at is not None
     from app.db import SessionLocal as _SL
     from sqlalchemy import select
     with _SL() as db_:

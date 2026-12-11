@@ -15,6 +15,7 @@ export const BLOCK: Dict = { finance_question: "уточнение «Финан�
 export const blockTitle = (b: string | null | undefined) => {
   const s = String(b || "");
   if (s.startsWith("stage:")) return "этап исполнения";
+  if (s.startsWith("pfdev:")) return "отклонение от плана";
   if (s.startsWith("local_option")) return "опции РФ";
   if (s.startsWith("catalog")) return "каталог";
   return t(BLOCK, s.split(":")[0]);

@@ -490,6 +490,7 @@ class Deal(TimestampMixin, Base):
     competitor_price: Mapped[Optional[float]] = mapped_column(Money)
     competitor_currency: Mapped[str] = mapped_column(String(3), default="")
     outcome_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    closing_summary: Mapped[Optional[dict]] = mapped_column(JSONType)          # D-322: итоговая сводка план/факта при закрытии
     # ожидание результата после отправки КП: когда менеджер последний раз уточнял статус, что сказал клиент, когда ждём решение
     decision_expected_on: Mapped[Optional[date]] = mapped_column(Date)
     status_checked_on: Mapped[Optional[date]] = mapped_column(Date)
@@ -938,6 +939,31 @@ class DealPlanBaseline(TimestampMixin, Base):
     backfilled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")   # снят задним числом (сделка уже была в исполнении)
     data: Mapped[dict] = mapped_column(JSONType, default=dict)
     created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+
+
+class PlanDeviationNote(TimestampMixin, Base):
+    """D-322 (этап 6в): отклонение от снимка плана сверх порога — причину указывает ответственный (задача).
+    key: date:<этап> | margin:<позиция> | margin:deal. deviation — при обнаружении, deviation_now — сейчас."""
+    __tablename__ = "plan_deviation_notes"
+    __table_args__ = (UniqueConstraint("deal_id", "key", name="uq_plan_deviation_notes_key"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    deal_id: Mapped[str] = mapped_column(ForeignKey("deals.id"), index=True)
+    baseline_id: Mapped[Optional[str]] = mapped_column(String(36))
+    key: Mapped[str] = mapped_column(String(80))
+    kind: Mapped[str] = mapped_column(String(16), default="date")      # date | margin
+    title: Mapped[str] = mapped_column(String(255), default="")
+    position_id: Mapped[Optional[str]] = mapped_column(String(36))
+    batch_id: Mapped[Optional[str]] = mapped_column(String(36))
+    role: Mapped[str] = mapped_column(String(32), default="")
+    plan_value: Mapped[str] = mapped_column(String(32), default="")
+    fact_value: Mapped[str] = mapped_column(String(32), default="")
+    deviation: Mapped[Optional[float]] = mapped_column(Money)            # дней или п.п.
+    deviation_now: Mapped[Optional[float]] = mapped_column(Money)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(16), default="open")    # open | explained
+    task_id: Mapped[Optional[str]] = mapped_column(String(36))
+    explained_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    explained_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
 
 class DealLostLine(TimestampMixin, Base):
