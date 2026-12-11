@@ -483,6 +483,13 @@ class Deal(TimestampMixin, Base):
     storage_folder: Mapped[str] = mapped_column(String(512), default="")
     outcome: Mapped[Optional[str]] = mapped_column(String(16))
     outcome_reason: Mapped[str] = mapped_column(Text, default="")
+    # D-320 (этап 6а): частичная победа, причины по справочнику, конкурент (при проигрыше)
+    outcome_partial: Mapped[bool] = mapped_column(Boolean, default=False)
+    outcome_codes: Mapped[list[str]] = mapped_column(JSONType, default=list)
+    competitor: Mapped[str] = mapped_column(String(255), default="")
+    competitor_price: Mapped[Optional[float]] = mapped_column(Money)
+    competitor_currency: Mapped[str] = mapped_column(String(3), default="")
+    outcome_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     # ожидание результата после отправки КП: когда менеджер последний раз уточнял статус, что сказал клиент, когда ждём решение
     decision_expected_on: Mapped[Optional[date]] = mapped_column(Date)
     status_checked_on: Mapped[Optional[date]] = mapped_column(Date)
@@ -914,6 +921,24 @@ class RfqImport(Base):
     errors: Mapped[list[dict]] = mapped_column(JSONType, default=list)
     imported_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
     imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class DealLostLine(TimestampMixin, Base):
+    """D-320 (этап 6а): при частичной победе — что из запроса клиента не выиграно (вид/модель, количество, причина, конкурент).
+    Остаётся внутри сделки; договор и исполнение идут по выигранным позициям."""
+    __tablename__ = "deal_lost_lines"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    deal_id: Mapped[str] = mapped_column(ForeignKey("deals.id"), index=True)
+    request_item_id: Mapped[Optional[str]] = mapped_column(String(36))
+    position_id: Mapped[Optional[str]] = mapped_column(String(36))
+    name: Mapped[str] = mapped_column(String(512), default="")
+    qty: Mapped[int] = mapped_column(Integer, default=1)
+    reason_code: Mapped[str] = mapped_column(String(32), default="other")
+    reason: Mapped[str] = mapped_column(Text, default="")
+    competitor: Mapped[str] = mapped_column(String(255), default="")
+    competitor_price: Mapped[Optional[float]] = mapped_column(Money)
+    currency: Mapped[str] = mapped_column(String(3), default="")
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
 
 
 class LegalRemark(TimestampMixin, Base):
