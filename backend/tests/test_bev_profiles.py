@@ -45,3 +45,17 @@ def test_pilot_cycle(profile, family, other):
         out = BytesIO(); fresh.save(out)
         with pytest.raises(ValueError):
             review(out.getvalue(), data, "pos1")
+
+
+def test_conflict_names_rows_and_ignores_empty_template_rows():
+    rows = [dict(id="e1", section="Двигатель (дизель)", name_ru="Модель двигателя", required=True),
+            dict(id="b1", section="Общие", name_ru="Высота с поднятым кузовом / ковшом", required=True, customer_requirement_ru="не более 5500 мм"),
+            dict(id="x1", section="Двигатель (дизель)", name_ru="Экологический класс", customer_requirement_ru="Stage V"),
+            dict(id="k1", section="Кузов", name_ru="Объём кузова", required=True, customer_requirement_ru="не менее 20 м3")]
+    lhd = preview("lhd-bev", rows)
+    assert lhd["blocking"] == ["Кузов → Объём кузова: «не менее 20 м3»"]          # только обязательное требование клиента
+    assert "position.b1" in [f["key"] for f in lhd["fields"]]                       # «кузов / ковш» — общее поле
+    reasons = {f["key"]: f["reason"] for f in lhd["excluded"]}
+    assert reasons["position.e1"].startswith("Не относится") and "position.x1" in reasons
+    truck = preview("truck-bev", rows)
+    assert truck["blocking"] == [] and "position.k1" in [f["key"] for f in truck["fields"]]

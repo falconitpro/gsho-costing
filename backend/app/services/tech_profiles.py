@@ -43,14 +43,26 @@ def preview(profile: str, rows: list[dict]) -> dict:
         item = dict(key=f"position.{r['id']}", section="Требования позиции", name=r.get("name_ru") or "Без названия",
                     zh=r.get("name_zh") or "", unit=r.get("unit") or "", requirement=req, required=bool(r.get("required")))
         identity = (str(r.get("section") or "") + " " + item["name"]).casefold()
-        conflict = any(word in identity for word in ("дизель", "выхлоп", "diesel", "柴油", "尾气"))
-        conflict |= ("кузов" in identity if family == "lhd" else "ковш" in identity)
+        own, alien = ("ковш", "кузов") if family == "lhd" else ("кузов", "ковш")
+        conflict = any(word in identity for word in ("дизель", "двс", "выхлоп", "diesel", "柴油", "尾气"))
+        conflict |= alien in identity and own not in identity  # «кузов / ковш» относится к обеим машинам
         if r.get("local_ru") or conflict:
-            item["reason"] = "Реализуется в РФ" if r.get("local_ru") else "Конфликт с профилем: требуется решение сотрудника"
+            item["origin"] = str(r.get("section") or "")  # раздел в таблице позиции: где искать строку
+        if r.get("local_ru"):
+            item.update(reason="Реализуется в РФ", blocking=False)
+            excluded.append(item)
+        elif conflict:
+            # Пустая строка шаблона не является требованием клиента: её просто не спрашиваем.
+            blocking = bool(req.strip()) and item["required"]
+            item.update(blocking=blocking, reason="Обязательное требование клиента не подходит к профилю: решите, как с ним поступить"
+                        if blocking else "Требование клиента не подходит к профилю, в запрос не входит" if req.strip()
+                        else "Не относится к профилю, в запрос не входит")
             excluded.append(item)
         else:
             fields.append(item)
-    return dict(profile=profile, title=title, version=VERSION, fields=fields, excluded=excluded)
+    return dict(profile=profile, title=title, version=VERSION, fields=fields, excluded=excluded,
+                blocking=[(f"{f['origin']} → " if f["origin"] else "") + f"{f['name']}: «{f['requirement']}»"
+                          for f in excluded if f["blocking"]])
 
 
 def token(data: dict, position_id: str) -> str:

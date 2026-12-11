@@ -412,8 +412,9 @@ def pilot_profile(deal_id: str, pos_id: str, profile: str, xlsx: bool = False, d
     data = tech_profiles.preview(profile, tps.row_dicts(pos))
     if not xlsx:
         return data
-    if any(f["required"] and f["reason"] != "Реализуется в РФ" for f in data["excluded"]):
-        raise HTTPException(409, "В позиции есть обязательное требование, несовместимое с профилем. Сверьте его до выгрузки.")
+    if data["blocking"]:
+        raise HTTPException(409, "Требования клиента не подходят к профилю «" + data["title"] + "»: " + "; ".join(data["blocking"])
+                            + ". Уточните их в таблице характеристик или отметьте «В РФ», затем скачайте файл снова.")
     return Response(content=tech_profiles.workbook(data, pos.id),
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{profile}-pilot-1.xlsx"', "Cache-Control": "no-store"})

@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { api } from "../api";
 
-type Field = { key: string; section: string; name: string; requirement: string; unit: string; required: boolean; reason?: string };
-type Preview = { title: string; profile: string; version: string; fields: Field[]; excluded: Field[] };
+type Field = { key: string; section: string; name: string; requirement: string; unit: string; required: boolean; reason?: string; blocking?: boolean; origin?: string };
+type Preview = { title: string; profile: string; version: string; fields: Field[]; excluded: Field[]; blocking: string[] };
 type Review = { answered: number; missing_required: string[]; rows: { key: string; name: string; value: string; evidence: string }[] };
 
 export default function TechProfilePilot({ base, dirty }: { base: string; dirty: boolean }) {
@@ -17,7 +17,7 @@ export default function TechProfilePilot({ base, dirty }: { base: string; dirty:
     try {
       if (download) await api.download(url + "?xlsx=true", profile + "-pilot-1.xlsx");
       else setView(await api.get<Preview>(url));
-    } catch (e) { setView(null); setError((e as Error).message); }
+    } catch (e) { if (!download) setView(null); setError((e as Error).message); }
     finally { setBusy(false); }
   }
   async function check(file?: File) {
@@ -34,15 +34,18 @@ export default function TechProfilePilot({ base, dirty }: { base: string; dirty:
       <option value="">Выберите исполнение</option><option value="lhd-bev">ПДМ на АКБ</option><option value="truck-bev">Шахтный самосвал на АКБ</option>
     </select></label>
     <button className="btn ghost" disabled={busy || !profile || dirty} onClick={() => run()}>Показать состав</button>
-    {view && <button className="btn ghost" disabled={dirty || busy} onClick={() => run(true)}>Скачать пилотный XLSX</button>}</div>
+    {view && <button className="btn ghost" disabled={dirty || busy || view.blocking.length > 0} onClick={() => run(true)}>Скачать пилотный XLSX</button>}</div>
     {dirty && <p>Дождитесь сохранения изменений в таблице.</p>}
     {error && <p role="alert">{error}</p>}
     {view && !dirty && <div><p>{view.title} · версия {view.version} · строк в файле: {view.fields.length}. Ответы заводов и внутренние комментарии не включены.</p>
       {Array.from(new Set(view.fields.map(f => f.section))).map(s => <details key={s}><summary>{s}</summary><ul>
         {view.fields.filter(f => f.section === s).map(f => <li key={f.key}>{f.name}{f.unit && " (" + f.unit + ")"}{f.required && " · обязательное"}{f.requirement && ": " + f.requirement}</li>)}
       </ul></details>)}
-      <p>Не войдут в запрос заводу: {view.excluded.length}. При конфликте обязательного требования выгрузка заблокирована.</p>
-      {view.excluded.length > 0 && <ul>{view.excluded.map(f => <li key={f.key}>{f.name}: {f.requirement || "обязательная строка"} · {f.reason}</li>)}</ul>}
+      {view.blocking.length > 0 && <div className="alert error" role="alert"><b>Скачать нельзя: обязательные требования клиента не подходят к профилю «{view.title}».</b>
+        <ul>{view.excluded.filter(f => f.blocking).map(f => <li key={f.key}>{f.origin && f.origin + " → "}{f.name}: «{f.requirement}»</li>)}</ul>
+        Исправьте или удалите требование в таблице характеристик ниже, либо отметьте «В РФ», и нажмите «Показать состав» снова.</div>}
+      <p>Не войдут в запрос заводу: {view.excluded.length}.</p>
+      {view.excluded.filter(f => !f.blocking).length > 0 && <details><summary>Показать исключённые строки</summary><ul>{view.excluded.filter(f => !f.blocking).map(f => <li key={f.key}>{f.name}{f.requirement && ": " + f.requirement} · {f.reason}</li>)}</ul></details>}
       <label>Проверить заполненный пилотный XLSX без записи в сделку <input type="file" accept=".xlsx" disabled={busy} onChange={e => { check(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }} /></label>
       {review && <div><p>Получено ответов: {review.answered} из {review.rows.length}. Обязательных без ответа: {review.missing_required.length}. Наличие ответа не означает соответствия.</p>
         {review.missing_required.length > 0 && <p>Не заполнены: {review.missing_required.join("; ")}</p>}
