@@ -3,15 +3,23 @@ import { api } from "../api";
 
 type Field = { key: string; section: string; name: string; requirement: string; unit: string; required: boolean; reason?: string; blocking?: boolean; origin?: string };
 type Preview = { title: string; profile: string; version: string; fields: Field[]; excluded: Field[]; blocking: string[] };
-type Review = { answered: number; missing_required: string[]; rows: { key: string; name: string; value: string; evidence: string }[] };
+type Answer = { key: string; section: string; name: string; unit: string; requirement: string; required: boolean; value: string; evidence: string };
+type Review = { answered: number; missing_required: string[]; rows: Answer[]; file?: string };
 
 export default function TechProfilePilot({ base, dirty }: { base: string; dirty: boolean }) {
   const [profile, select] = useState("");
   const [view, setView] = useState<Preview | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [review, setReview] = useState<Review | null>(null);
   const url = base + "/tech-profile/pilot-1/" + profile;
+  const [review, setReviewState] = useState<Review | null>(null);
+  const [onlyFilled, setOnlyFilled] = useState(false);
+  // Результат проверки не пропадает при сворачивании блока и смене вкладки (до закрытия браузера).
+  const stored = (u: string) => { try { return JSON.parse(sessionStorage.getItem("pilot-review:" + u) || "null") as Review | null; } catch { return null; } };
+  function setReview(r: Review | null, u = url) {
+    setReviewState(r);
+    try { if (r) sessionStorage.setItem("pilot-review:" + u, JSON.stringify(r)); else sessionStorage.removeItem("pilot-review:" + u); } catch { /* приватный режим */ }
+  }
   async function run(download = false) {
     setBusy(true); setError("");
     try {
@@ -23,14 +31,14 @@ export default function TechProfilePilot({ base, dirty }: { base: string; dirty:
   async function check(file?: File) {
     if (!file) return;
     setBusy(true); setError(""); setReview(null);
-    try { setReview(await api.upload<Review>(url + "/review", file)); }
+    try { setReview({ ...(await api.upload<Review>(url + "/review", file)), file: file.name }); }
     catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
   return <details className="card">
     <summary>Пилот: опросники техники на АКБ</summary>
     <p>Пробный технический опросник, не полный RFQ. Используются сохранённые требования позиции. Действующий шаблон и сделка не меняются, файл не отправляется заводу.</p>
-    <div className="row"><label>Исполнение <select disabled={busy} value={profile} onChange={(e) => { select(e.target.value); setView(null); setError(""); setReview(null); }}>
+    <div className="row"><label>Исполнение <select disabled={busy} value={profile} onChange={(e) => { const p = e.target.value; select(p); setView(null); setError(""); setReviewState(p ? stored(base + "/tech-profile/pilot-1/" + p) : null); }}>
       <option value="">Выберите исполнение</option><option value="lhd-bev">ПДМ на АКБ</option><option value="truck-bev">Шахтный самосвал на АКБ</option>
     </select></label>
     <button className="btn ghost" disabled={busy || !profile || dirty} onClick={() => run()}>Показать состав</button>
@@ -46,10 +54,21 @@ export default function TechProfilePilot({ base, dirty }: { base: string; dirty:
         Исправьте или удалите требование в таблице характеристик ниже, либо отметьте «В РФ», и нажмите «Показать состав» снова.</div>}
       <p>Не войдут в запрос заводу: {view.excluded.length}.</p>
       {view.excluded.filter(f => !f.blocking).length > 0 && <details><summary>Показать исключённые строки</summary><ul>{view.excluded.filter(f => !f.blocking).map(f => <li key={f.key}>{f.name}{f.requirement && ": " + f.requirement} · {f.reason}</li>)}</ul></details>}
-      <label>Проверить заполненный пилотный XLSX без записи в сделку <input type="file" accept=".xlsx" disabled={busy} onChange={e => { check(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }} /></label>
-      {review && <div><p>Получено ответов: {review.answered} из {review.rows.length}. Обязательных без ответа: {review.missing_required.length}. Наличие ответа не означает соответствия.</p>
-        {review.missing_required.length > 0 && <p>Не заполнены: {review.missing_required.join("; ")}</p>}
-        <ul>{review.rows.filter(r => r.value).map(r => <li key={r.key}>{r.name}: {r.value}{r.evidence && " · " + r.evidence}</li>)}</ul></div>}
+    </div>}
+    {profile && <div className="pilot-review">
+      <label>Загрузить заполненный пилотный XLSX (проверка, в сделку не записывается) <input type="file" accept=".xlsx" disabled={busy} onChange={e => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ""; check(f); }} /></label>
+      {busy && <p>Проверяю файл…</p>}
+      {review && <div data-testid="pilot-review">
+        <p><b>Файл {review.file ? "«" + review.file + "» " : ""}проверен.</b> Заполнено: {review.answered} из {review.rows.length}. Обязательных без ответа: {review.missing_required.length}. Наличие ответа не означает соответствия.</p>
+        {review.answered === 0 && <p role="alert">В файле нет ответов. Ответы вносятся в столбец H «Ответ завода / 供应商答复», источник — в столбец I.</p>}
+        {review.missing_required.length > 0 && <p className="alert error">Не заполнены обязательные: {review.missing_required.join("; ")}</p>}
+        <label><input type="checkbox" checked={onlyFilled} onChange={e => setOnlyFilled(e.target.checked)} /> Только заполненные</label>
+        <div style={{ overflowX: "auto" }}><table className="table"><thead><tr><th>Раздел</th><th>Параметр</th><th>Требование</th><th>Ответ завода</th><th>Источник</th></tr></thead>
+          <tbody>{review.rows.filter(r => !onlyFilled || r.value).map(r => <tr key={r.key} style={!r.value && r.required ? { background: "rgba(220,38,38,.08)" } : undefined}>
+            <td>{r.section}</td><td>{r.name}{r.unit && " (" + r.unit + ")"}{r.required && " · обяз."}</td><td>{r.requirement || "—"}</td>
+            <td>{r.value ? <b>{r.value}</b> : <span style={{ opacity: .6 }}>не заполнено</span>}</td><td>{r.evidence || "—"}</td></tr>)}</tbody></table></div>
+        <button className="btn ghost" onClick={() => setReview(null)}>Очистить результат</button>
+      </div>}
     </div>}
   </details>;
 }
