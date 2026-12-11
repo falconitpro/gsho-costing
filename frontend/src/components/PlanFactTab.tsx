@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, fmtDate, fmtRub } from "../api";
 import type { Deal } from "../types";
+import BaselineCard from "./BaselineCard";
 
 type Item = { no: number; code: string; title: string };
 type Entry = { id: string; kind: string; cost_item_code: string | null; amount: number; currency: string; fx_rate: number | null; on: string; deviation_reason: string; comment: string; entered_by: string };
@@ -66,6 +67,7 @@ export default function PlanFactTab({ deal }: { deal: Deal }) {
     <>
       {msg && <div className="alert info">{msg}</div>}
       {form.closed && <div className="alert ok">План/факт закрыт ФД{form.can_close ? "" : " — изменения вносит только ФД"}.</div>}
+      {form.can_report && <BaselineCard deal={deal} />}
       {rep && (
         <div className="card">
           <h2 style={{ marginTop: 0 }}>План и факт{rep.variant ? ` · ${rep.variant}` : ""}</h2>

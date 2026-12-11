@@ -923,6 +923,23 @@ class RfqImport(Base):
     imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class DealPlanBaseline(TimestampMixin, Base):
+    """D-321 (этап 6б): снимок плана на подписании контракта — не меняется. Позиции (цена, себестоимость, маржа),
+    даты этапов, график платежей. Пересъёмка после допсоглашения — новая запись (seq+1) с причиной, прежние остаются."""
+    __tablename__ = "deal_plan_baselines"
+    __table_args__ = (UniqueConstraint("deal_id", "seq", name="uq_deal_plan_baselines_seq"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    deal_id: Mapped[str] = mapped_column(ForeignKey("deals.id"), index=True)
+    seq: Mapped[int] = mapped_column(Integer, default=1)
+    deal_version_id: Mapped[Optional[str]] = mapped_column(String(36))
+    variant_id: Mapped[Optional[str]] = mapped_column(String(36))
+    reason: Mapped[str] = mapped_column(String(32), default="contract")    # contract | amendment
+    note: Mapped[str] = mapped_column(Text, default="")
+    backfilled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")   # снят задним числом (сделка уже была в исполнении)
+    data: Mapped[dict] = mapped_column(JSONType, default=dict)
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+
+
 class DealLostLine(TimestampMixin, Base):
     """D-320 (этап 6а): при частичной победе — что из запроса клиента не выиграно (вид/модель, количество, причина, конкурент).
     Остаётся внутри сделки; договор и исполнение идут по выигранным позициям."""
