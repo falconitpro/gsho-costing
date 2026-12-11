@@ -2033,6 +2033,10 @@ a.lv-stat:hover { background: var(--accent-soft); }
 :where(.ui-new) table.adm-roles thead th:first-child { z-index: 2; }
 table.adm-roles th.adm-mailbox { font-size: 11px; }   /* D-324 */
 table.adm-roles td.adm-mailbox { text-align: center; }
+table.mail-in-stat { margin: 10px 0; }                   /* D-325: входящая почта */
+table.mail-in-stat th { text-align: left; font-weight: 500; padding-right: 16px; }
+table.mail-in-recent { width: 100%; font-size: 13px; }
+.mail-in-blocked { color: var(--bad); }
 .st-hubgroup { margin-bottom: 18px; }
 .st-hubtitle { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 8px; font-weight: 600; }
 .st-layout { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 20px; align-items: start; }

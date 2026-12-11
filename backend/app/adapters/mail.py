@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from typing import Optional
 
 log = logging.getLogger("mail")
 
@@ -18,6 +19,8 @@ class OutgoingMail:
     cc: list[str] = field(default_factory=list)             # D-188: копия отдельно от «Кому»
     box: str = ""                                           # D-323: "" — системное (MAIL_FROM), sales — клиентам, supply — заводам и перевозчикам
     actor: str = ""                                         # D-324: id сотрудника, по чьему действию письмо уходит из sales@/supply@
+    deal_id: str = ""                                       # D-325: сделка письма — ответ на него ляжет в её ленту
+    ref: str = ""                                           # D-325: questionnaire:<завод> | kp | logistics:<запрос> | tech_params:<позиция>
 
 
 @dataclass
@@ -173,6 +176,8 @@ class OutlookGraphMail(MailAdapter):
         box, d = self._draft(msg)
         h = {"Authorization": f"Bearer {self._token()}"}
         self._check(self._client().post(f"{self.BASE}/users/{box}/messages/{d['id']}/send", headers=h), "отправить письмо")
+        self.last = {"box": box, "internet_message_id": d.get("internetMessageId") or "", "conversation_id": d.get("conversationId") or "",
+                     "web_link": d.get("webLink") or ""}   # D-325: по ним распознаются ответы на письмо
         return d.get("internetMessageId") or d["id"]
 
     def create_draft(self, msg: OutgoingMail) -> str:
@@ -180,8 +185,58 @@ class OutlookGraphMail(MailAdapter):
         return d.get("webLink") or d["id"]
 
     def fetch_inbox(self, mailbox: str, since_iso: str) -> list[IncomingMail]:   # pragma: no cover
-        # входящие — отдельным этапом (план почты): подписка Graph на ящик, разбор писем и привязка к сделкам
-        return []
+        return []   # D-325: входящие — через delta()/message() (services/mail_inbound.py)
+
+    # ---------------- D-325: входящие (Mail.ReadWrite на область CRM-Mailboxes)
+    MSG_FIELDS = ("id,internetMessageId,conversationId,subject,from,toRecipients,ccRecipients,receivedDateTime,bodyPreview,body,"
+                  "hasAttachments,webLink,internetMessageHeaders")
+
+    def _get(self, url: str, what: str, headers: Optional[dict] = None):
+        h = {"Authorization": f"Bearer {self._token()}", **(headers or {})}
+        return self._check(self._client().get(url, headers=h), what)
+
+    def delta(self, box: str, link: Optional[str], since_iso: str) -> tuple[list[dict], str]:
+        """Новые письма «Входящих» с прошлого раза: (письма [{id, receivedDateTime}], новый deltaLink). Первый вызов — с since_iso."""
+        url = link or (f"{self.BASE}/users/{box}/mailFolders/inbox/messages/delta?changeType=created"
+                       f"&$select=id,receivedDateTime&$filter=receivedDateTime+ge+{since_iso}")
+        items: list[dict] = []
+        for _ in range(50):   # до 50 страниц за раз; остальное — на следующем тике
+            j = self._get(url, "прочитать новые письма", {"Prefer": "odata.maxpagesize=50"}).json()
+            items += [m for m in j.get("value", []) if "@removed" not in m]
+            if j.get("@odata.deltaLink"):
+                return items, j["@odata.deltaLink"]
+            url = j.get("@odata.nextLink") or ""
+            if not url:
+                break
+        return items, url or (link or "")
+
+    def message(self, box: str, mid: str) -> dict:
+        return self._get(f"{self.BASE}/users/{box}/messages/{mid}?$select={self.MSG_FIELDS}", "прочитать письмо",
+                         {"Prefer": 'outlook.body-content-type="text"'}).json()
+
+    def attachments(self, box: str, mid: str) -> list[dict]:
+        j = self._get(f"{self.BASE}/users/{box}/messages/{mid}/attachments?$select=id,name,size,isInline,contentType", "прочитать вложения").json()
+        return [a for a in j.get("value", []) if a.get("@odata.type", "#microsoft.graph.fileAttachment") == "#microsoft.graph.fileAttachment"]
+
+    def attachment_bytes(self, box: str, mid: str, aid: str) -> bytes:
+        return self._get(f"{self.BASE}/users/{box}/messages/{mid}/attachments/{aid}/$value", "скачать вложение").content
+
+    def subscribe(self, box: str, notify_url: str, client_state: str, until_iso: str) -> dict:
+        h = {"Authorization": f"Bearer {self._token()}"}
+        body = {"changeType": "created", "notificationUrl": notify_url, "lifecycleNotificationUrl": notify_url,
+                "resource": f"users/{box}/mailFolders('Inbox')/messages", "expirationDateTime": until_iso, "clientState": client_state}
+        return self._check(self._client().post(f"{self.BASE}/subscriptions", headers=h, json=body), "подписаться на письма").json()
+
+    def renew(self, sub_id: str, until_iso: str) -> dict:
+        h = {"Authorization": f"Bearer {self._token()}"}
+        return self._check(self._client().patch(f"{self.BASE}/subscriptions/{sub_id}", headers=h, json={"expirationDateTime": until_iso}),
+                           "продлить подписку").json()
+
+    def unsubscribe(self, sub_id: str) -> None:
+        h = {"Authorization": f"Bearer {self._token()}"}
+        r = self._client().delete(f"{self.BASE}/subscriptions/{sub_id}", headers=h)
+        if r.status_code not in (204, 404):
+            self._check(r, "отменить подписку")
 
 
 class YandexSmtpMail(MailAdapter):
@@ -285,6 +340,10 @@ class FailoverMail(MailAdapter):
     def __init__(self, primary: MailAdapter, backup: MailAdapter):
         self.primary, self.backup = primary, backup
 
+    @property
+    def last(self):
+        return getattr(self.primary, "last", None)
+
     def send(self, msg: OutgoingMail) -> str:
         try:
             return self.primary.send(msg)
@@ -313,8 +372,8 @@ class SharedBoxGuard(MailAdapter):
     (флажок «Письма из sales@/supply@» в карточке). Без разрешения письмо не уходит ни через Microsoft 365, ни через SMTP.
     allowed(actor_id) -> bool; системные письма (без ящика) не проверяются."""
 
-    def __init__(self, inner: MailAdapter, allowed, addr=None):
-        self.inner, self.allowed, self.addr = inner, allowed, addr or (lambda box: f"{box}@")
+    def __init__(self, inner: MailAdapter, allowed, addr=None, record=None):
+        self.inner, self.allowed, self.addr, self.record = inner, allowed, addr or (lambda box: f"{box}@"), record
 
     def _check(self, msg: OutgoingMail):
         if msg.box in SHARED_BOXES and not (msg.actor and self.allowed(msg.actor)):
@@ -323,7 +382,14 @@ class SharedBoxGuard(MailAdapter):
 
     def send(self, msg: OutgoingMail) -> str:
         self._check(msg)
-        return self.inner.send(msg)
+        out = self.inner.send(msg)
+        meta = getattr(self.inner, "last", None)
+        if self.record and msg.box and meta and meta.get("internet_message_id"):
+            try:   # D-325: исходящее из sales@/supply@ — для распознавания ответов; сбой записи не отменяет отправку
+                self.record(msg, meta)
+            except Exception as e:   # noqa: BLE001
+                log.warning("не записано исходящее письмо: %s", type(e).__name__)
+        return out
 
     def create_draft(self, msg: OutgoingMail) -> str:
         self._check(msg)

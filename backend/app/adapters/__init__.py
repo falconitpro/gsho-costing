@@ -38,12 +38,24 @@ def shared_box_allowed(actor_id: str) -> bool:
         return bool(u and u.is_active and u.shared_mail_send)
 
 
+def record_outgoing(msg, meta: dict) -> None:
+    """D-325: письмо из sales@/supply@ ушло — запоминаем internetMessageId и цепочку, чтобы ответ лёг в ту же сделку."""
+    from ..services.mail_inbound import record_outgoing as rec
+    rec(msg, meta)
+
+
+def graph(s: Settings | None = None) -> OutlookGraphMail | None:
+    """D-325: Microsoft Graph для входящих — только при MAIL_PROVIDER=outlook."""
+    s = s or get_settings()
+    return OutlookGraphMail(s) if s.mail_provider == "outlook" else None
+
+
 def mail(s: Settings | None = None) -> MailAdapter:
     s = s or get_settings()
     if s.mail_provider == "outlook":   # D-324: письма из sales@/supply@ — только с разрешения администратора
         inner = FailoverMail(OutlookGraphMail(s), YandexSmtpMail(s)) if s.smtp_user and s.smtp_password else OutlookGraphMail(s)   # D-323
         return SharedBoxGuard(inner, shared_box_allowed,
-                              lambda box: {"sales": s.mail_sales_from, "supply": s.mail_supply_from}.get(box) or f"{box}@")
+                              lambda box: {"sales": s.mail_sales_from, "supply": s.mail_supply_from}.get(box) or f"{box}@", record_outgoing)
     return {"console": ConsoleMail, "outlook": lambda: OutlookGraphMail(s), "yandex_smtp": lambda: YandexSmtpMail(s), "smtp": lambda: YandexSmtpMail(s)}[s.mail_provider]()
 
 
