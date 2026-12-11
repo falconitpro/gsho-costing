@@ -2031,6 +2031,8 @@ a.lv-stat:hover { background: var(--accent-soft); }
 :where(.ui-new) table.adm-roles { display: block; overflow-x: auto; max-width: 100%; }
 :where(.ui-new) table.adm-roles th:first-child, :where(.ui-new) table.adm-roles td:first-child { position: sticky; left: 0; z-index: 1; background: #fff; box-shadow: 1px 0 0 var(--line); min-width: 170px; }
 :where(.ui-new) table.adm-roles thead th:first-child { z-index: 2; }
+table.adm-roles th.adm-mailbox { font-size: 11px; }   /* D-324 */
+table.adm-roles td.adm-mailbox { text-align: center; }
 .st-hubgroup { margin-bottom: 18px; }
 .st-hubtitle { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 8px; font-weight: 600; }
 .st-layout { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 20px; align-items: start; }

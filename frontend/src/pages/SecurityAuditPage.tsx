@@ -23,7 +23,7 @@ const ACTIONS: Record<string, string> = { bypass_on: "проверка файл�
   setup: "настройка кода", setup_started: "начата настройка кода", enabled: "код включён", disabled: "код выключен", recovery_regenerated: "новые коды восстановления",
   totp_failed: "неверный код", recovery_failed: "неверный код восстановления", admin_reset: "сброс администратором", change: "смена пароля", admin_temporary: "временный пароль",
   offboard: "доступ отключён", reactivate: "доступ включён", rule_changed: "уровень роли изменён", override_set: "исключение прав задано", override_deleted: "исключение прав удалено",
-  roles_changed: "роли изменены", acknowledged: "предупреждение взято в работу", resolved: "предупреждение закрыто",
+  roles_changed: "роли изменены", shared_mail_granted: "разрешены письма из sales@/supply@", shared_mail_revoked: "запрещены письма из sales@/supply@", acknowledged: "предупреждение взято в работу", resolved: "предупреждение закрыто",
   infected: "найдена угроза — файл не принят", scan_error: "проверка не удалась — файл не принят", down: "антивирус не отвечает", stale: "базы устарели",
   review_overdue: "пересмотр просрочен",
   review_created: "создан пересмотр прав", review_keep: "пересмотр: оставить", review_change: "пересмотр: изменено", review_disable: "пересмотр: отключить",

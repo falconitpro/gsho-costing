@@ -694,7 +694,7 @@ def send_request(db: Session, deal, pos: Position, factory: Factory, file_path: 
         try:
             from ..adapters.mail import OutgoingMail
             result["mail"] = adapters.mail().send(OutgoingMail(to=emails, subject=f"Запрос технических характеристик / 技术参数询价 — {deal.number}",
-                                                               body_html=f"<p>{text}</p>", attachments=[file_path] + image_paths, box="supply"))
+                                                               body_html=f"<p>{text}</p>", attachments=[file_path] + image_paths, box="supply", actor=user_id or ""))
         except Exception as e:
             result["mail"] = f"ошибка: {e}"
     try:

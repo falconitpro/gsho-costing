@@ -129,9 +129,9 @@ def test_adapter_choice(monkeypatch):
     from app.adapters.mail import FailoverMail, OutlookGraphMail
     from app.core.config import get_settings
     s = dataclasses.replace(get_settings(), mail_provider="outlook", smtp_user="", smtp_password="")
-    assert isinstance(adapters.mail(s), OutlookGraphMail)
+    assert isinstance(adapters.mail(s).inner, OutlookGraphMail)   # D-324: под охраной общих ящиков
     s = dataclasses.replace(s, smtp_user="u@icloud.com", smtp_password="p")
-    assert isinstance(adapters.mail(s), FailoverMail)
+    assert isinstance(adapters.mail(s).inner, FailoverMail)
 
 
 def test_config_problems_accept_certificate():

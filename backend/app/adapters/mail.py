@@ -17,6 +17,7 @@ class OutgoingMail:
     sender: str = ""                                        # от имени менеджера (Graph: Mail.Send as user)
     cc: list[str] = field(default_factory=list)             # D-188: копия отдельно от «Кому»
     box: str = ""                                           # D-323: "" — системное (MAIL_FROM), sales — клиентам, supply — заводам и перевозчикам
+    actor: str = ""                                         # D-324: id сотрудника, по чьему действию письмо уходит из sales@/supply@
 
 
 @dataclass
@@ -298,3 +299,35 @@ class FailoverMail(MailAdapter):
 
     def fetch_inbox(self, mailbox: str, since_iso: str) -> list[IncomingMail]:
         return self.primary.fetch_inbox(mailbox, since_iso)
+
+
+SHARED_BOXES = ("sales", "supply")
+
+
+class MailNotAllowed(PermissionError):
+    """D-324: у сотрудника нет разрешения отправлять письма из общего ящика sales@/supply@."""
+
+
+class SharedBoxGuard(MailAdapter):
+    """D-324: письма из общих ящиков sales@ и supply@ — только сотрудникам с разрешением администратора
+    (флажок «Письма из sales@/supply@» в карточке). Без разрешения письмо не уходит ни через Microsoft 365, ни через SMTP.
+    allowed(actor_id) -> bool; системные письма (без ящика) не проверяются."""
+
+    def __init__(self, inner: MailAdapter, allowed, addr=None):
+        self.inner, self.allowed, self.addr = inner, allowed, addr or (lambda box: f"{box}@")
+
+    def _check(self, msg: OutgoingMail):
+        if msg.box in SHARED_BOXES and not (msg.actor and self.allowed(msg.actor)):
+            raise MailNotAllowed(f"отправка из {self.addr(msg.box)} пока разрешена только сотрудникам с разрешением администратора — "
+                                 "выгрузите файл и отправьте из своей почты")
+
+    def send(self, msg: OutgoingMail) -> str:
+        self._check(msg)
+        return self.inner.send(msg)
+
+    def create_draft(self, msg: OutgoingMail) -> str:
+        self._check(msg)
+        return self.inner.create_draft(msg)
+
+    def fetch_inbox(self, mailbox: str, since_iso: str) -> list[IncomingMail]:
+        return self.inner.fetch_inbox(mailbox, since_iso)

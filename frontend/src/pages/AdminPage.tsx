@@ -5,7 +5,7 @@ import { api, fmtDate, fmtRub } from "../api";
 import { COST_ITEMS, type Me } from "../types";
 import { AUDIT_ACTION, AUDIT_ENTITY, INTEGRATION, OPERATION, STATUS, lbl } from "../labels";
 
-type U = { id: string; email: string; display_name: string; roles: string[]; is_active: boolean; visa_limit_rub: number | null; last_seen_at: string | null };
+type U = { id: string; email: string; display_name: string; roles: string[]; is_active: boolean; shared_mail_send?: boolean; visa_limit_rub: number | null; last_seen_at: string | null };
 type Role = { code: string; title: string };
 type Hs = { id: string; code: string; description: string; duty_pct: number; vat_pct: number; util_fee: boolean; licence_required: boolean; certification: string[]; valid_from: string; version_file: string };
 type Fx = { id: string; on: string; currency: string; rate: number; source: string; comment: string };
@@ -74,7 +74,7 @@ function Users({ me }: { me: Me }) {
       {msg && <div className="alert info">{msg}</div>}
       <input placeholder="поиск: имя, e-mail" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 260, marginBottom: 8 }} />
       <table className="adm-roles">
-        <thead><tr><th>Сотрудник</th>{roles.map((r) => <th key={r.code} style={{ fontSize: 11 }}>{r.title}</th>)}<th>Лимит визы, ₽</th><th>Активен</th><th>Был в системе</th></tr></thead>
+        <thead><tr><th>Сотрудник</th>{roles.map((r) => <th key={r.code} style={{ fontSize: 11 }}>{r.title}</th>)}<th>Лимит визы, ₽</th><th title="Отправка писем клиентам из sales@ и заводам, поставщикам, перевозчикам из supply@" className="adm-mailbox">Письма из sales@/supply@</th><th>Активен</th><th>Был в системе</th></tr></thead>
         <tbody>{shown.map((u) => (
           <tr key={u.id} style={{ opacity: u.is_active ? 1 : 0.5 }}>
             <td><b>{u.display_name}</b><div className="muted" style={{ fontSize: 12 }}>{u.email}</div></td>
@@ -82,6 +82,8 @@ function Users({ me }: { me: Me }) {
               disabled={u.id === me.id && ["admin", "gd"].includes(r.code)} onChange={() => patch(u, { roles: toggle(u.roles, r.code) })} /></td>)}
             <td><input inputMode="decimal" defaultValue={u.visa_limit_rub ?? ""} style={{ width: 110 }} placeholder="—"
               onBlur={(e) => { const v = e.target.value.trim(); const n = v ? Number(v.replace(/\s/g, "").replace(",", ".")) : null; if (n !== u.visa_limit_rub) patch(u, { visa_limit_rub: n }); }} /></td>
+            <td className="adm-mailbox"><input type="checkbox" checked={!!u.shared_mail_send} aria-label={`${u.display_name}: письма из sales@/supply@`}
+              onChange={() => patch(u, { shared_mail_send: !u.shared_mail_send })} /></td>
             <td style={{ textAlign: "center" }}><input type="checkbox" checked={u.is_active} disabled={u.id === me.id} onChange={() => setAccess({ u, mode: u.is_active ? "offboard" : "reactivate" })}
               aria-label={u.is_active ? `Отключить доступ: ${u.display_name}` : `Включить доступ: ${u.display_name}`} /></td>
             <td className="muted" style={{ fontSize: 12 }}>{u.last_seen_at ? fmtDate(u.last_seen_at) : "—"}</td>

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from ..core.config import Settings, get_settings
 from .fx_source import CbrFxSource
-from .mail import ConsoleMail, FailoverMail, MailAdapter, OutlookGraphMail, YandexSmtpMail
+from .mail import ConsoleMail, FailoverMail, MailAdapter, OutlookGraphMail, SharedBoxGuard, YandexSmtpMail
 from .messenger import ConsoleMessenger, MessengerAdapter, WeComMessenger
 from .storage import LocalStorage, S3Storage, SharePointStorage, StorageAdapter, YandexDiskStorage
 from .company_registry import CompanyRegistry, make_registry
@@ -29,10 +29,21 @@ def storage(s: Settings | None = None) -> StorageAdapter:
     }[s.storage_provider]()
 
 
+def shared_box_allowed(actor_id: str) -> bool:
+    """D-324: разрешение сотрудника отправлять письма из sales@/supply@ (флажок в карточке, ставит администратор)."""
+    from ..db import SessionLocal
+    from ..models import User
+    with SessionLocal() as db:
+        u = db.get(User, actor_id)
+        return bool(u and u.is_active and u.shared_mail_send)
+
+
 def mail(s: Settings | None = None) -> MailAdapter:
     s = s or get_settings()
-    if s.mail_provider == "outlook" and s.smtp_user and s.smtp_password:   # D-323: SMTP — запасной канал системных писем
-        return FailoverMail(OutlookGraphMail(s), YandexSmtpMail(s))
+    if s.mail_provider == "outlook":   # D-324: письма из sales@/supply@ — только с разрешения администратора
+        inner = FailoverMail(OutlookGraphMail(s), YandexSmtpMail(s)) if s.smtp_user and s.smtp_password else OutlookGraphMail(s)   # D-323
+        return SharedBoxGuard(inner, shared_box_allowed,
+                              lambda box: {"sales": s.mail_sales_from, "supply": s.mail_supply_from}.get(box) or f"{box}@")
     return {"console": ConsoleMail, "outlook": lambda: OutlookGraphMail(s), "yandex_smtp": lambda: YandexSmtpMail(s), "smtp": lambda: YandexSmtpMail(s)}[s.mail_provider]()
 
 

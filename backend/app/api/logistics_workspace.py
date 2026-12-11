@@ -174,9 +174,11 @@ def send_request(deal_id: str, body: SendIn, db: Session = Depends(get_db), user
             req_id = uuid.uuid4().hex[:12]
             links = ql.create(db, deal, {"id": req_id, "no": data["no"], "answer_by": data["answer_by"]}, emails, user.id)
             for ln in links:        # D-107: каждому получателю — своё письмо со своей ссылкой для ответа
-                adapters.mail().send(_mail([ln["email"]], data, text, files, ln["url"]))
+                adapters.mail().send(_mail([ln["email"]], data, text, files, ln["url"], actor=user.id))
         except HTTPException:
             raise
+        except PermissionError as e:   # D-324: нет разрешения писать из supply@
+            raise HTTPException(403, f"Почта не отправила письмо: {e}")
         except Exception as e:
             raise HTTPException(502, f"Почта не отправила письмо: {e}")
         finally:
@@ -192,14 +194,14 @@ def send_request(deal_id: str, body: SendIn, db: Session = Depends(get_db), user
     return {**req, "links": links}       # D-107: ссылки для ответа видит только отправивший — в своём письме, если отправлял вручную
 
 
-def _mail(emails: list[str], data: dict, text: str, files: list[str], link: str = ""):
+def _mail(emails: list[str], data: dict, text: str, files: list[str], link: str = "", actor: str = ""):
     import html
     from ..adapters.mail import OutgoingMail
     return OutgoingMail(to=emails, subject=f"Запрос на расчёт доставки № {data['no']} — ООО «БЕРГ-ХАУС»",
                         body_html=f"<p>{html.escape(text)}</p><p>Просим рассчитать: {html.escape('; '.join(data['services']))}.</p>"
                                   f"<p>Ответ просим до {data['answer_by']}.</p>"
                                   + (f'<p>Ответить можно по ссылке, без регистрации: <a href="{html.escape(link)}">{html.escape(link)}</a></p>' if link else ""),
-                        attachments=files, box="supply")
+                        attachments=files, box="supply", actor=actor)
 
 
 @router.post("/quotes", status_code=201)
