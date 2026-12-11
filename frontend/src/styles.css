@@ -3627,3 +3627,16 @@ a.wt-row-main { text-decoration: none; }
 .wwt-who b { display: inline-block; }
 .wwt-who b::first-letter { text-transform: uppercase; }
 .wwt-when { font-size: 12px; }
+
+/* D-320: итог сделки — частичная победа, проигранные строки, конкурент */
+.oc-partial { margin-top: 8px; display: grid; gap: 6px; }
+.oc-lines { display: grid; gap: 6px; justify-items: start; }
+.oc-lines .oc-line { width: 100%; margin-top: 0; }
+.oc-line { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+.oc-line input, .oc-line select { min-width: 0; }
+.oc-line .oc-name { flex: 1 1 220px; }
+.oc-line select { flex: 0 1 220px; }
+.oc-line .oc-price + select { flex: 0 0 auto; }
+.oc-line .oc-qty { width: 72px; }
+.oc-line .oc-price { width: 140px; }
+.oc-lost table { width: 100%; }

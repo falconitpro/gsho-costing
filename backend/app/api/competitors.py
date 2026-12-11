@@ -265,3 +265,15 @@ def competitor_offers(cid: str, db: Session = Depends(get_db), user: CurrentUser
                  our_variant=v.name if v else "", diff_pct=round((v.price_rub - d["rub_net"]) / d["rub_net"] * 100, 1) if v and v.price_rub and d["rub_net"] else None)
         out.append(d)
     return {"competitor": {"id": c.id, "name": c.name}, "offers": out}
+
+
+@router.get("/api/reports/outcomes")
+def outcomes_report(date_from: Optional[date] = None, date_to: Optional[date] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(CD_GD)):
+    """D-320 (этап 6а): причины проигрышей и отмен за период — сделки целиком и проигранные позиции частичных побед; конкуренты."""
+    from ..services import outcomes as oc
+    f = datetime(date_from.year, date_from.month, date_from.day, tzinfo=timezone.utc) if date_from else None
+    t = datetime(date_to.year, date_to.month, date_to.day, tzinfo=timezone.utc) if date_to else None
+    if t:
+        from datetime import timedelta
+        t += timedelta(days=1)
+    return oc.report(db, f, t)

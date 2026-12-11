@@ -2,11 +2,9 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { Deal, Me } from "../types";
 
-const REASONS: Record<string, string[]> = {
-  won: ["лучшая цена", "лучшие сроки поставки", "технические характеристики", "условия оплаты", "сервис и гарантия", "отношения с клиентом"],
-  lost: ["цена выше конкурентов", "сроки поставки", "технические характеристики", "условия оплаты", "клиент выбрал другого поставщика", "нет ответа клиента"],
-  cancelled: ["клиент отказался от закупки", "перенос закупки", "изменились требования", "ошибочная заявка", "дубль заявки"],
-};
+type Line = { name: string; qty: number; reason_code: string; competitor: string; competitor_price: string; currency: string; request_item_id?: string | null; position_id?: string | null };
+type Scope = { reasons: Record<string, Record<string, string>>; gaps: { request_item_id: string; position_id: string | null; name: string; qty: number; requested: number; in_kp: number }[];
+  lost_lines: (Omit<Line, "competitor_price"> & { id: string; reason_title: string; reason: string; competitor_price: number | null })[]; can_price: boolean };
 const TITLES: Record<string, string> = { won: "Выиграна", lost: "Проиграна", cancelled: "Отменена" };
 type Choice = { id:string; hash:string; no:number; variant:string; name:string; total:number; currency:string };
 
@@ -18,7 +16,7 @@ export default function OutcomePanel({ deal, me, onDone }: { deal: Deal; me: Me;
   const canSet = isMgr || has("cd", "gd");
   const [open, setOpen] = useState<"" | "won" | "lost" | "cancelled" | "reopen">("");
   const [reason, setReason] = useState("");
-  const [picked, setPicked] = useState<string[]>([]);   // несколько причин (особенно при выигрыше)
+  const [picked, setPicked] = useState<string[]>([]);   // коды причин из справочника (D-320), можно несколько
   const fullReason = [...picked, reason.trim()].filter(Boolean).join("; ");
   const [variant, setVariant] = useState("");
   const [busy, setBusy] = useState(false);
@@ -27,6 +25,25 @@ export default function OutcomePanel({ deal, me, onDone }: { deal: Deal; me: Me;
   const [choice,setChoice] = useState("");
   const [basis,setBasis] = useState("");
   const [full,setFull] = useState(false);
+  const [scope, setScope] = useState<Scope | null>(null);
+  const [partial, setPartial] = useState(false);
+  const [lines, setLines] = useState<Line[]>([]);
+  const [comp, setComp] = useState({ name: "", price: "", currency: "CNY" });
+  useEffect(() => {
+    let live = true;
+    if (open && open !== "reopen" || deal.outcome_partial) api.get<Scope>(`/api/deals/${deal.id}/outcome-scope`).then((r) => {
+      if (!live) return;
+      setScope(r);
+      if (open === "won") {
+        setPartial(r.gaps.length > 0);
+        setLines(r.gaps.map((g) => ({ name: g.name, qty: g.qty, reason_code: "", competitor: "", competitor_price: "", currency: "CNY", request_item_id: g.request_item_id, position_id: g.position_id })));
+      }
+    }).catch(() => { if (live) setScope(null); });
+    return () => { live = false; };
+  }, [deal.id, open, deal.outcome_partial]);
+  const num = (v: string) => (v.trim() ? Number(v.replace(",", ".").replace(/\s/g, "")) : null);
+  const linesOk = !partial || (lines.length > 0 && lines.every((l) => l.name.trim() && l.qty > 0 && l.reason_code));
+  const setLine = (i: number, patch: Partial<Line>) => setLines(lines.map((l, j) => (j === i ? { ...l, ...patch } : l)));
   useEffect(() => {
     let live=true;
     if(open==="won"){
@@ -38,6 +55,14 @@ export default function OutcomePanel({ deal, me, onDone }: { deal: Deal; me: Me;
   const chosen=handover?.options.find(x=>x.id+":"+x.variant===choice);
   const ready = deal.status === "kp_sent";   // D-098: решение клиента — после отправки КП
   const closed = ["lost", "cancelled"].includes(deal.status);
+  if (deal.outcome === "won" && deal.outcome_partial && !ready && !closed) return scope && scope.lost_lines.length > 0 ? (
+    <div className="card oc-lost">
+      <h2>Не выиграно по запросу клиента</h2>
+      <p className="muted">Частичная победа: договор и исполнение — по выигранным позициям. Строки ниже остаются в сделке для аналитики.</p>
+      <table className="no-cards"><thead><tr><th>Что</th><th className="num">Кол-во</th><th>Причина</th><th>Конкурент</th></tr></thead>
+        <tbody>{scope.lost_lines.map((l) => <tr key={l.id}><td>{l.name}</td><td className="num">{l.qty}</td><td>{l.reason_title}{l.reason ? ` — ${l.reason}` : ""}</td>
+          <td>{l.competitor || "—"}{l.competitor_price != null && <span className="muted"> · {l.competitor_price.toLocaleString("ru-RU")} {l.currency}</span>}</td></tr>)}</tbody></table>
+    </div>) : null;
   if (!canSet || !(ready || (closed && has("cd", "gd")))) return null;
 
   async function submit() {
@@ -47,13 +72,15 @@ export default function OutcomePanel({ deal, me, onDone }: { deal: Deal; me: Me;
         await api.post(`/api/deals/${deal.id}/reopen`, { reason: reason.trim() });
         onDone("Сделка возвращена в работу (статус «КП отправлено»)");
       } else {
-        const r = await api.post<{ status: string; closed_related: string[] }>(`/api/deals/${deal.id}/outcome`, { outcome: open, reason: fullReason, won_variant_id: open==="won" ? chosen?.variant || variant || undefined : undefined,
+        const extra = open === "won" ? { partial, lost_lines: partial ? lines.map((l) => ({ ...l, competitor_price: num(l.competitor_price) })) : [] }
+          : open === "lost" ? { competitor: comp.name, competitor_price: num(comp.price), competitor_currency: comp.price.trim() ? comp.currency : "" } : {};
+        const r = await api.post<{ status: string; closed_related: string[] }>(`/api/deals/${deal.id}/outcome`, { outcome: open, codes: picked, reason: reason.trim(), ...extra, won_variant_id: open==="won" ? chosen?.variant || variant || undefined : undefined,
           ...(open==="won" && chosen ? {offer_id:chosen.id,offer_hash:chosen.hash,acceptance_basis:basis,full_scope:full}:{}) });
         onDone(open === "won"
           ? `Сделка выиграна — стадия «Заключение контракта». Следующий шаг: подготовка проекта контракта (вкладка «Контракт и исполнение»).${r.closed_related?.length ? ` Связанные заявки закрыты: ${r.closed_related.join(", ")}.` : ""}`
           : `Результат: ${TITLES[open].toLowerCase()}.`);
       }
-      setOpen(""); setReason(""); setPicked([]); setVariant(""); setErr("");
+      setOpen(""); setReason(""); setPicked([]); setVariant(""); setErr(""); setPartial(false); setLines([]); setComp({ name: "", price: "", currency: "CNY" });
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
 
@@ -85,7 +112,7 @@ export default function OutcomePanel({ deal, me, onDone }: { deal: Deal; me: Me;
               {handover.options.map(x=><option key={x.id+":"+x.variant} value={x.id+":"+x.variant}>{x.no ? "Редакция "+x.no : "Исходное КП"} · {x.name} · {x.total.toLocaleString("ru-RU")} {x.currency} с НДС</option>)}</select></label>
             {!handover.options.length && <p>Нет зафиксированного КП. Сформируйте и согласуйте новую редакцию.</p>}
             <label className="f">Основание принятия<input maxLength={1000} placeholder="Письмо или протокол: номер и дата" value={basis} onChange={e=>setBasis(e.target.value)}/></label>
-            <label><input type="checkbox" checked={full} onChange={e=>setFull(e.target.checked)}/> Клиент принял весь состав. При частичной победе нужно отдельное пересчитанное КП.</label>
+            <label><input type="checkbox" checked={full} onChange={e=>setFull(e.target.checked)}/> Клиент принял весь состав этого КП. При частичной победе КП пересчитывается под выигранные позиции, невыигранное отмечается ниже.</label>
           </div>}
           {open === "won" && !handover?.enabled && deal.has_alternatives && (
             <label className="f" style={{ marginTop: 6 }}>Какое предложение выбрал клиент
@@ -93,12 +120,34 @@ export default function OutcomePanel({ deal, me, onDone }: { deal: Deal; me: Me;
                 {deal.variants.filter((v) => !v.is_default).map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>)}
           {open !== "reopen" && <>
             <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>Причины — можно отметить несколько:</div>
-            <div className="row" style={{ flexWrap: "wrap", marginTop: 4 }}>{REASONS[open].map((r) => (
+            <div className="row" style={{ flexWrap: "wrap", marginTop: 4 }}>{Object.entries(scope?.reasons[open] || {}).map(([r, title]) => (
               <label key={r} className="row" style={{ border: "1px solid " + (picked.includes(r) ? "var(--accent)" : "var(--line)"), borderRadius: 6, padding: "4px 8px", cursor: "pointer" }}>
-                <input type="checkbox" checked={picked.includes(r)} onChange={() => setPicked(picked.includes(r) ? picked.filter((x) => x !== r) : [...picked, r])} /> {r}</label>))}</div></>}
+                <input type="checkbox" checked={picked.includes(r)} onChange={() => setPicked(picked.includes(r) ? picked.filter((x) => x !== r) : [...picked, r])} /> {title}</label>))}</div></>}
+          {open === "won" && scope && <div className="oc-partial">
+            <label><input type="checkbox" checked={partial} onChange={(e) => { setPartial(e.target.checked); if (e.target.checked && !lines.length) setLines([{ name: "", qty: 1, reason_code: "", competitor: "", competitor_price: "", currency: "CNY" }]); }} /> Выиграна частично — часть запроса клиента не выиграна</label>
+            {scope.gaps.length > 0 && <div className="alert warn">В КП вошло не всё из запроса клиента: {scope.gaps.map((g) => `${g.name} — ${g.in_kp} из ${g.requested}`).join("; ")}. Укажите причины по невыигранному.</div>}
+            {partial && <div className="oc-lines">
+              {lines.map((l, i) => <div key={i} className="oc-line">
+                <input className="oc-name" placeholder="что не выиграно (вид, модель)" value={l.name} onChange={(e) => setLine(i, { name: e.target.value })} />
+                <input className="oc-qty" type="number" min={1} value={l.qty} onChange={(e) => setLine(i, { qty: Number(e.target.value) || 0 })} aria-label="количество" />
+                <select value={l.reason_code} onChange={(e) => setLine(i, { reason_code: e.target.value })}><option value="">— причина —</option>
+                  {Object.entries(scope.reasons.lost).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select>
+                <input placeholder="конкурент" value={l.competitor} onChange={(e) => setLine(i, { competitor: e.target.value })} />
+                {scope.can_price && <><input className="oc-price" placeholder="цена конкурента" value={l.competitor_price} onChange={(e) => setLine(i, { competitor_price: e.target.value })} />
+                  <select value={l.currency} onChange={(e) => setLine(i, { currency: e.target.value })}>{["CNY", "RUB", "USD", "EUR"].map((c) => <option key={c}>{c}</option>)}</select></>}
+                <button className="linkbtn" onClick={() => setLines(lines.filter((_, j) => j !== i))}>убрать</button>
+              </div>)}
+              <button className="linkbtn" onClick={() => setLines([...lines, { name: "", qty: 1, reason_code: "", competitor: "", competitor_price: "", currency: "CNY" }])}>+ строка</button>
+            </div>}
+          </div>}
+          {open === "lost" && <div className="oc-line">
+            <input placeholder="кому проиграли (конкурент), если известно" value={comp.name} onChange={(e) => setComp({ ...comp, name: e.target.value })} />
+            {scope?.can_price && <><input className="oc-price" placeholder="цена конкурента" value={comp.price} onChange={(e) => setComp({ ...comp, price: e.target.value })} />
+              <select value={comp.currency} onChange={(e) => setComp({ ...comp, currency: e.target.value })}>{["CNY", "RUB", "USD", "EUR"].map((c) => <option key={c}>{c}</option>)}</select></>}
+          </div>}
           <div className="row" style={{ marginTop: 6 }}>
             <input placeholder={open === "reopen" ? "почему возвращаем (обязательно)" : "другая причина / комментарий"} value={reason} onChange={(e) => setReason(e.target.value)} style={{ width: 420 }} />
-            <button className="btn" disabled={busy || !(open === "reopen" ? reason.trim() : fullReason) || (open === "won" && (!handover || (handover.enabled ? !chosen || !full || !basis.trim() : deal.has_alternatives && !variant)))} onClick={submit}>Подтвердить</button>
+            <button className="btn" disabled={busy || !(open === "reopen" ? reason.trim() : fullReason) || !linesOk || (open === "won" && (!handover || (handover.enabled ? !chosen || !full || !basis.trim() : deal.has_alternatives && !variant)))} onClick={submit}>Подтвердить</button>
             <button className="btn ghost" onClick={() => setOpen("")}>Отмена</button>
           </div>
           {err && <div className="alert error">{err}</div>}
