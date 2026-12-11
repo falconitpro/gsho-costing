@@ -3674,3 +3674,7 @@ a.wt-row-main { text-decoration: none; }
 .pvf-reason { overflow-wrap: anywhere; }
 .pvf-form { flex-wrap: wrap; }
 .pvf-form input { flex: 1 1 260px; min-width: 0; }
+
+/* Пилот АКБ: результат проверки ответа завода */
+.pilot-review-scroll { overflow-x: auto; }
+.pilot-review-missing td { background: var(--bad-bg); }

@@ -93,6 +93,19 @@ def workbook(data: dict, position_id: str) -> bytes:
     return buf.getvalue()
 
 
+def _text(value) -> str:
+    """Подпись шаблона после пересохранения в Excel, WPS или Numbers: без лишних пробелов, 2500.0 → 2500."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return " ".join(str(value if value is not None else "").split())
+
+
+def _answer(value) -> str:
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return "" if value is None else str(value).strip()
+
+
 def review(content: bytes, data: dict, position_id: str) -> dict:
     """Проверка копии ответа по ключам. Не сохраняет значения и не подтверждает соответствие."""
     with ZipFile(BytesIO(content)) as archive:
@@ -101,33 +114,43 @@ def review(content: bytes, data: dict, position_id: str) -> dict:
             raise ValueError("Слишком большой файл")
     wb = load_workbook(BytesIO(content), read_only=True, data_only=False, keep_links=False)
     try:
-        ws = wb["Опросник"]
-        rows = ws.iter_rows(max_col=9)
-        first = next(rows)
-        if first[4].value != token(data, position_id):
-            raise ValueError("Другая позиция, профиль или версия требований. Скачайте актуальный опросник.")
+        expected_token = token(data, position_id)
+        # Лист могли переименовать при пересохранении: ищем по метке опросника в E1.
+        sheets = [wb["Опросник"]] if "Опросник" in wb.sheetnames else []
+        sheets += [s for s in wb.worksheets if s.title != "Опросник"][:10]
+        ws = None
+        for sheet in sheets:
+            head = next(sheet.iter_rows(max_col=9, max_row=1), None)
+            if head and len(head) > 4 and _text(head[4].value) == expected_token:
+                ws = sheet
+                break
+        if ws is None:
+            raise ValueError("Файл не от этого опросника: другая позиция, профиль или требования менялись после скачивания. "
+                             "Скачайте актуальный опросник.")
+        rows = ws.iter_rows(min_row=3, max_col=9)
         expected = {f["key"]: f for f in data["fields"]}
-        seen, result = set(), []
-        next(rows)
+        seen, by_key = set(), {}
         for i, row in enumerate(rows):
             if i > len(expected) + 32:
                 raise ValueError("В ответе лишние строки")
             if all(c.value is None for c in row):
                 continue
-            key = row[0].value
+            key = _text(row[0].value)
             if key not in expected or key in seen:
-                raise ValueError("Неизвестный или повторный ключ характеристики")
+                raise ValueError(f"Строка {i + 3}: неизвестный или повторный ключ характеристики")
             seen.add(key)
             f = expected[key]
             labels = [f["section"], f["name"], f["zh"], f["unit"], f["requirement"], "Да / 是" if f["required"] else ""]
-            if any((c.value or "") != v for c, v in zip(row[1:7], labels)):
-                raise ValueError("Изменены поля шаблона или исходное требование")
-            if any(c.data_type in ("f", "e") for c in row[7:]):
-                raise ValueError("Вместо формулы или ошибки укажите исходное значение текстом или числом")
-            val, evidence = ["" if c.value is None else str(c.value).strip() for c in row[7:]]
-            result.append(dict(key=key, name=f["name"], value=val, evidence=evidence, required=f["required"]))
+            if any(_text(c.value) != _text(v) for c, v in zip(row[1:7], labels)):
+                raise ValueError(f"Строка {i + 3} «{f['name']}»: изменены поля шаблона или исходное требование")
+            if any(c.data_type in ("f", "e") for c in row[7:9]):
+                raise ValueError(f"Строка {i + 3} «{f['name']}»: вместо формулы или ошибки укажите значение текстом или числом")
+            by_key[key] = [_answer(c.value) for c in row[7:9]]
         if seen != set(expected):
-            raise ValueError("В ответе отсутствуют строки опросника")
+            lost = [expected[k]["name"] for k in expected if k not in seen]
+            raise ValueError("В ответе отсутствуют строки опросника: " + "; ".join(lost[:5]) + ("…" if len(lost) > 5 else ""))
+        result = [dict(key=f["key"], section=f["section"], name=f["name"], unit=f["unit"], requirement=f["requirement"],
+                       required=f["required"], value=by_key[f["key"]][0], evidence=by_key[f["key"]][1]) for f in data["fields"]]
         return dict(rows=result, answered=sum(bool(r["value"]) for r in result),
                     missing_required=[r["name"] for r in result if r["required"] and not r["value"]])
     finally:

@@ -59,3 +59,24 @@ def test_conflict_names_rows_and_ignores_empty_template_rows():
     assert reasons["position.e1"].startswith("Не относится") and "position.x1" in reasons
     truck = preview("truck-bev", rows)
     assert truck["blocking"] == [] and "position.k1" in [f["key"] for f in truck["fields"]]
+
+
+def test_review_survives_resave_and_shows_all_rows():
+    rows = [dict(id="w1", section="Габариты", name_ru="Ширина", unit="мм", customer_requirement_ru="2500", required=True)]
+    data = preview("lhd-bev", rows)
+    wb = load_workbook(BytesIO(workbook(data, "pos1")))
+    ws = wb.active
+    ws.title = "Sheet1"                                   # переименовали при пересохранении
+    keys = [f["key"] for f in data["fields"]]
+    row_no = keys.index("position.w1") + 3
+    ws.cell(row_no, 6).value = 2500.0                      # текст «2500» стал числом
+    ws.cell(row_no, 3).value = "  Ширина "                 # лишние пробелы
+    ws.cell(row_no, 8).value = 2480.0
+    ws.cell(row_no, 9).value = "Паспорт, с. 3"
+    ws.cell(3, 8).value = "WJL-14"
+    buf = BytesIO(); wb.save(buf)
+    result = review(buf.getvalue(), data, "pos1")
+    assert result["answered"] == 2 and len(result["rows"]) == len(keys)
+    row = next(r for r in result["rows"] if r["key"] == "position.w1")
+    assert row["value"] == "2480" and row["requirement"] == "2500" and row["evidence"] == "Паспорт, с. 3" and row["section"]
+    assert result["missing_required"] == []
