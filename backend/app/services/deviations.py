@@ -45,7 +45,8 @@ def row_state(r: PositionTechParam, answered: bool) -> Optional[str]:
     val = _value(r)
     if not val:
         return "no_answer" if (answered and r.required) else None
-    return "mismatch" if req_status(val, req) == "mismatch" else None
+    status = req_status(val, req, r.unit)
+    return None if status == "match" else status
 
 
 def _decided(r: PositionTechParam) -> bool:
