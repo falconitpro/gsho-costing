@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import OffboardDialog from "../components/OffboardDialog";
+import { askConfirm } from "../components/Dialogs";
 import { InviteFields, LinkResultBox, type LinkResult } from "../components/PasswordLink";
 import { api, fmtDate, fmtRub } from "../api";
 import { COST_ITEMS, type Me } from "../types";
@@ -132,7 +133,7 @@ function MailInbound() {
         ? <button className="btn" disabled={d.provider !== "outlook"} onClick={() => run(api.post("/api/admin/mail/inbound", { box: "supply" }), "Ящик подключён: первая проверка — в течение минуты")}>Включить {d.boxes.supply}</button>
         : <div className="row">
           <button className="btn" onClick={() => run(api.post(`/api/admin/mail/inbound/${supply.id}/sync`, {}), "Проверка поставлена — до минуты")}>Проверить сейчас</button>
-          <button className="btn secondary" onClick={() => { if (confirm(`Отключить чтение ${supply.address}?`)) run(api.post(`/api/admin/mail/inbound/${supply.id}/disable`, {}), "Отключено"); }}>Отключить</button>
+          <button className="btn secondary" onClick={async () => { if (await askConfirm(`Отключить чтение ${supply.address}?`)) run(api.post(`/api/admin/mail/inbound/${supply.id}/disable`, {}), "Отключено"); }}>Отключить</button>
         </div>}
       {supply && <table className="mail-in-stat"><tbody>
         <tr><th>Состояние</th><td>{supply.enabled ? "включено" : "выключено"}{supply.since ? ` с ${dt(supply.since)}` : ""}{supply.last_error ? ` · ошибка: ${supply.last_error}` : ""}</td></tr>
