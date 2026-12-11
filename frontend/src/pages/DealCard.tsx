@@ -232,7 +232,7 @@ export default function DealCard({ me }: { me: Me }) {
     if (t === "execution" && deal.factory_contract_number) stats.push({ value: deal.factory_contract_number, label: "контракт с заводом" });
     // D-116: обзор показывает состояние, а не только описание раздела — где сейчас работа по сделке и чей ход
     const nt = deal.now?.task, nb = nt?.block || "";
-    const nowTab: Tab | null = !nt ? null : nb.startsWith("stage:") || nb === "contract" ? "execution" : nb === "logistics" ? "logistics" : nb === "service" ? "service" : ["pricing", "visa", "gd", "kp"].includes(nb) ? "pricing" : "main";
+    const nowTab: Tab | null = !nt ? null : nb.startsWith("pfdev:") ? "planfact" : nb.startsWith("stage:") || nb === "contract" ? "execution" : nb === "logistics" ? "logistics" : nb === "service" ? "service" : ["pricing", "visa", "gd", "kp"].includes(nb) ? "pricing" : "main";
     const here = nowTab === t && nt ? { label: <b>Сейчас: {nt.title}</b>, sub: `${nt.who} · срок ${fmtDate(nt.due)}${nt.overdue_days > 0 ? ` · просрочено ${nt.overdue_days} дн.` : ""}`, to: `/deals/${deal.id}?tab=${t}`, tone: nt.overdue_days > 0 ? "bad" : "info" } : null;
     return { key: t, title: TAB_TITLES[t], to: `/deals/${deal.id}?tab=${t}`, hint: here ? undefined : TAB_HINTS[t], stats, top: here,
       attention: miss.length ? `не заполнено: ${miss.reduce((a, x) => a + x.fields.length + x.tech.length, 0)}` : undefined };
@@ -279,7 +279,8 @@ export default function DealCard({ me }: { me: Me }) {
       <div className="dh-box">
         <StageStrip deal={deal} now={deal.now} />
         <NowLine now={deal.now} onGo={(block) => {
-          if (block.startsWith("stage:")) setTab("execution");
+          if (block.startsWith("pfdev:")) setTab("planfact");
+          else if (block.startsWith("stage:")) setTab("execution");
           else if (block === "logistics") setTab("logistics"); else if (block === "service") setTab("service");
           else if (["pricing", "visa", "gd"].includes(block)) setTab("pricing"); else if (block === "kp") setTab("pricing");
           else if (block === "contract") setTab("execution"); else setTab("main"); }} />

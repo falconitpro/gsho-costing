@@ -60,3 +60,58 @@ def rebase(deal_id: str, body: RebaseIn, db: Session = Depends(get_db), user: Cu
     audit(db, user.id, deal.id, "plan_baseline", b.id, "create", after={"seq": b.seq, "reason": "amendment", "note": b.note})
     db.commit()
     return {"baseline": pb.serialize(b, _names(db))}
+
+
+# ------------------------------------------------------------------ D-322 (этап 6в): план/факт относительно снимка
+@router.get("/plan-vs-fact")
+def plan_vs_fact(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """КД, ФД, ЗГД — полный отчёт (сроки, платежи, деньги по позициям). Остальные — отклонения по срокам, где нужна их причина."""
+    from ..models import PlanDeviationNote
+    from ..services import plan_vs_fact as pvf
+    deal = get_deal_or_404(db, deal_id, user)
+    full = user.has(*VIEW_ROLES)
+    if full and pb.latest(db, deal.id) is None and deal.execution_started and deal.approved_version_id:
+        get_baseline(deal_id, db, user)   # снимок задним числом
+    if full and pvf.check(db, deal):
+        db.commit()
+    names = _names(db)
+    notes = db.scalars(select(PlanDeviationNote).where(PlanDeviationNote.deal_id == deal.id).order_by(PlanDeviationNote.created_at)).all()
+    mine = {r.value for r in user.roles}
+    out = {"full": full, "closed": bool(deal.plan_fact_closed), "closing_summary": deal.closing_summary if full else None,
+           "notes": [pvf.serialize_note(n, names, money=full) | {"can_explain": _can_explain(db, user, n)} for n in notes
+                     if full or n.kind == "date" or n.role in mine]}
+    if full:
+        out["report"] = pvf.report(db, deal)
+    return out
+
+
+def _can_explain(db: Session, user: CurrentUser, n) -> bool:
+    from ..models import Task
+    if n.status == "explained" and not user.has(Role.GD):
+        return False
+    if user.has(*VIEW_ROLES):
+        return True
+    t = db.get(Task, n.task_id) if n.task_id else None
+    return bool((t and t.assignee_id == user.id) or n.role in {r.value for r in user.roles})
+
+
+class ExplainIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=4000)
+
+
+@router.post("/plan-vs-fact/notes/{note_id}")
+def explain_note(deal_id: str, note_id: str, body: ExplainIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Причина отклонения от плана: ответственный (исполнитель задачи или роль этапа), КД, ФД, ЗГД. Задача закрывается."""
+    from ..models import PlanDeviationNote
+    from ..services import plan_vs_fact as pvf
+    deal = get_deal_or_404(db, deal_id, user)
+    n = db.get(PlanDeviationNote, note_id)
+    if n is None or n.deal_id != deal.id:
+        raise HTTPException(404)
+    if not _can_explain(db, user, n):
+        raise HTTPException(403, "Причину указывает ответственный за этап, КД, ФД или ЗГД")
+    before = n.reason
+    pvf.explain(db, n, user.id, body.reason)
+    audit(db, user.id, deal.id, "plan_deviation", n.id, "update", before={"reason": before}, after={"reason": n.reason})
+    db.commit()
+    return pvf.serialize_note(n, _names(db), money=user.has(*VIEW_ROLES))

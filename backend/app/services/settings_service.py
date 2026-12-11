@@ -73,6 +73,8 @@ DEFAULTS: dict[str, Any] = {
     "logistics_deviation_pct": 15.0,
     "fd_visa_escalation_days": 1,
     "plan_fact_deviation_pct": 10.0,
+    "plan_fact_date_days": 5,           # D-322: отклонение срока от снимка плана, дней — задача указать причину
+    "plan_fact_margin_pp": 2.0,         # D-322: отклонение маржи от снимка плана, п.п.
     "sla_days": {"logistics": 1, "service": 2, "cd": 1, "fd": 1, "gd": 1, "manager_rework": 1},
     "legal_ai": {"provider": "yandexgpt", "model": ""},
     "contract_penalty_defaults": {},   # типовые неустойки для новых договоров (ЗГД); пусто = правила юридического блока
@@ -324,6 +326,8 @@ META: dict[str, dict] = {
     "logistics_deviation_pct": {"group": "Контроль отклонений", "title": "Отклонение логистики от истории", "unit": "%", "type": "number",
                                 "help": "Больше — логист обязан написать комментарий."},
     "plan_fact_deviation_pct": {"group": "Контроль отклонений", "title": "Допустимое отклонение план/факт", "unit": "%", "type": "number"},
+    "plan_fact_date_days": {"group": "Контроль отклонений", "title": "Отклонение срока от плана на подписании — задача указать причину", "unit": "дн.", "type": "number"},
+    "plan_fact_margin_pp": {"group": "Контроль отклонений", "title": "Отклонение маржи от плана на подписании — задача указать причину", "unit": "п.п.", "type": "number"},
     "fd_visa_escalation_days": {"group": "Контроль отклонений", "title": "Виза ФД: передать ЗГД, если нет ответа", "unit": "раб. дн.", "type": "number",
                                 "help": "ФД не завизировал и не отказал за это число рабочих дней — виза переходит ЗГД (D-112). 0 — не передавать."},
     # Сроки

@@ -214,7 +214,14 @@ def test_recognition_and_deal_economy():
         assert pf["totals"]["revenue"]["fact"] == 10_000_000 and pf["economy_url"].endswith(did)
 
         # закрытый план/факт: ввод признания — только ФД
+        with SessionLocal() as db:   # D-322: снимок плана (задним числом) → итоговая сводка при закрытии
+            from app.services import plan_baseline
+            plan_baseline.freeze(db, db.get(Deal, did), None, backfilled=True)
+            db.commit()
         assert c.post(f"/api/deals/{did}/plan-fact/close", headers=H(FD)).json()["closed"] is True
+        cs = c.get(f"/api/deals/{did}/plan-vs-fact", headers=H(FD)).json()["closing_summary"]
+        assert cs and cs["money"]["fact_revenue_rub"] == 10_000_000 and cs["money"]["plan_margin_pct"] is not None and cs["money"]["fact_margin_pct"] is not None
+        assert c.get(f"/api/deals/{did}/plan-vs-fact", headers=H(LOG)).json()["closing_summary"] is None
         assert c.post(url, headers=H(LOG, f"x3-{RUN}"), json={**exp, "cost_item_code": "intl_freight", "currency": "RUB"}).status_code == 403
         assert c.post(url, headers=H(FD, f"x4-{RUN}"), json={**exp, "cost_item_code": "finance", "currency": "RUB"}).status_code == 201
         with SessionLocal() as db:
