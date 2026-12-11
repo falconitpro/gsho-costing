@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from ..core.config import Settings, get_settings
 from .fx_source import CbrFxSource
-from .mail import ConsoleMail, MailAdapter, OutlookGraphMail, YandexSmtpMail
+from .mail import ConsoleMail, FailoverMail, MailAdapter, OutlookGraphMail, YandexSmtpMail
 from .messenger import ConsoleMessenger, MessengerAdapter, WeComMessenger
 from .storage import LocalStorage, S3Storage, SharePointStorage, StorageAdapter, YandexDiskStorage
 from .company_registry import CompanyRegistry, make_registry
@@ -31,6 +31,8 @@ def storage(s: Settings | None = None) -> StorageAdapter:
 
 def mail(s: Settings | None = None) -> MailAdapter:
     s = s or get_settings()
+    if s.mail_provider == "outlook" and s.smtp_user and s.smtp_password:   # D-323: SMTP — запасной канал системных писем
+        return FailoverMail(OutlookGraphMail(s), YandexSmtpMail(s))
     return {"console": ConsoleMail, "outlook": lambda: OutlookGraphMail(s), "yandex_smtp": lambda: YandexSmtpMail(s), "smtp": lambda: YandexSmtpMail(s)}[s.mail_provider]()
 
 
