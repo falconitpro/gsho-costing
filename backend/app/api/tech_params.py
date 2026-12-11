@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, UUID4
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -57,6 +57,7 @@ def _tmp(file: UploadFile) -> str:
 
 class RowIn(BaseModel):
     id: Optional[str] = None
+    draft_id: Optional[UUID4] = None  # постоянный ключ новой строки до первого подтверждённого сохранения
     no: Optional[int] = None
     code: str = ""
     name_ru: str
@@ -80,10 +81,14 @@ def get_rows(deal_id: str, pos_id: str, db: Session = Depends(get_db), user: Cur
     if not pos.tech_param_rows:
         tps.init_position_rows(db, pos, user.id)
         db.commit()
+    return _table(pos)
+
+
+def _table(pos):
     rows = tps.row_dicts(pos)
     for r in rows:   # соответствие значения завода требованию заказчика: match | mismatch | none (нет значения или требования)
         val, req = (r["value_ru"] or r["value_zh"] or "").strip(), (r["customer_requirement_ru"] or "").strip()
-        r["req_status"] = offers_service.req_status(val, req) if val and req else "none"
+        r["req_status"] = offers_service.req_status(val, req, r["unit"]) if val and req else "none"
     missing_required = [r["name_ru"] for r in rows if r["required"] and not r["local_ru"] and not (r["value_ru"] or r["value_zh"])]
     return {"rows": rows, "missing_required": missing_required, "machine_unverified": sum(1 for r in rows if r["translation_status"] == "machine"),
             "mismatched": sum(1 for r in rows if r["req_status"] == "mismatch"),
@@ -99,13 +104,18 @@ def save_rows(deal_id: str, pos_id: str, rows: list[RowIn], db: Session = Depend
     existing = {r.id: r for r in pos.tech_param_rows or []}
     keep: set[str] = set()
     for i, r in enumerate(rows, 1):
-        row = existing.get(r.id) if r.id else None
-        data = r.model_dump(exclude={"id"})
+        key = r.id or (str(r.draft_id) if r.draft_id else None)
+        if key and (key in keep or (r.id and r.draft_id and r.id != str(r.draft_id))):
+            raise HTTPException(422, "Повтор или конфликт идентификаторов строки")
+        row = existing.get(key)
+        if key and row is None and (r.id or db.get(PositionTechParam, key) is not None):
+            raise HTTPException(409, "Строка не принадлежит текущей таблице или уже удалена")
+        data = r.model_dump(exclude={"id", "draft_id"})
         data["no"] = data["no"] or i
         if not data["section"]:
-            data["section"] = row.section if (row := existing.get(r.id) if r.id else None) else tps.section_label(data["code"])
+            data["section"] = row.section if row else tps.section_label(data["code"])
         if row is None:
-            row = PositionTechParam(position_id=pos.id, source="manual", filled_by=user.id, **data)
+            row = PositionTechParam(id=key, position_id=pos.id, source="manual", filled_by=user.id, **data)
             db.add(row)
             db.flush()
         else:
@@ -128,7 +138,7 @@ def save_rows(deal_id: str, pos_id: str, rows: list[RowIn], db: Session = Depend
     audit(db, user.id, deal.id, "tech_params", pos.id, "save", after={"rows": len(rows), **synced})
     db.commit()
     db.refresh(pos)
-    return {"rows": tps.row_dicts(pos), "position": {"machine_type": pos.machine_type, "model": pos.model}, "synced": synced}
+    return {**_table(pos), "position": {"machine_type": pos.machine_type, "model": pos.model}, "synced": synced}
 
 
 @router.post("/positions/{pos_id}/tech-params/verify/{row_id}")

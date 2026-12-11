@@ -221,7 +221,7 @@ export function OffersBlock({ dealId, position, me, onChanged }: { dealId: strin
                     }} /></label>)}</div></th>))}</tr></thead>
           <tbody>{cmp.rows.map((r) => (
             <tr key={r.no + r.name_ru}><td>{r.no}</td><td>{r.name_ru}{r.required && <span style={{ color: "var(--accent)" }}> *</span>} <span className="muted">{r.unit}</span></td><td className="muted">{r.requirement}</td>
-              {r.cells.map((c, j) => <td key={j} style={{ background: color[c.status] }} title={c.comment}>{c.value || "—"}</td>)}</tr>))}</tbody>
+              {r.cells.map((c, j) => <td key={j} style={{ background: color[c.status] }} title={c.comment}>{c.value || "—"}{c.status === "unknown" && r.requirement && <small> · Нужна ручная проверка</small>}</td>)}</tr>))}</tbody>
         </table>
       </div>
     </div>

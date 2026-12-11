@@ -1,6 +1,6 @@
 import NewSupplierInline from "./NewSupplierInline";
 import { MeContext } from "../App";
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { lbl, IMAGE_KIND, IMAGE_SOURCE } from "../labels";
 import { api, ApiError, designation, ru } from "../api";
 import { UndoButton, useUndoHistory } from "../undo";
@@ -12,6 +12,13 @@ import { useUnsaved } from "../unsaved";
 type Preview = { sheets: { name: string; rows: unknown[][]; total_rows: number; mapping: { header_row: number; first_row: number; columns: Record<string, number>; source?: string } }[];
   columns: { key: string; title: string }[] };
 type Factory = { id: string; name: string; trademarks?: string[]; supplier_status?: string; country?: string };
+// getRandomValues доступен и в локальной CRM без HTTPS.
+const newRowKey = () => {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+  const h = Array.from(b, (n) => n.toString(16).padStart(2, "0")).join("");
+  return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join("-");
+};
 const CJK = /[\u3400-\u9fff]/;
 const freeRow = (r: TechParamRow) => !(r.name_ru || "").trim() && !r.value_ru && !r.value_zh && !r.customer_requirement_ru;
 const isCountry = (r: { code?: string; name_ru?: string }) => r.code === "1.3" || /^(страна|country)/i.test((r.name_ru || "").trim());
@@ -61,35 +68,51 @@ export default function TechParamsTable({ dealId, position, canEdit, canDelete =
   const [autoAt, setAutoAt] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const history = useUndoHistory({ rows }, (s) => { setRows(s.rows); setDirty(true); }, position.id);
+  const revision = useRef(0);
+  const inFlight = useRef(false);
+  const edited = () => { revision.current++; setDirty(true); };
+  const [retryTick, setRetryTick] = useState(0);
+  const history = useUndoHistory({ rows }, (s) => { setRows(s.rows); edited(); }, position.id);
   const load = () => api.get<{ rows: TechParamRow[]; missing_required: string[] }>(base).then((r) => { history.accept(); setRows(r.rows); setMissing(r.missing_required); setDirty(false); }).catch((e) => setErr(e.message));
   useEffect(() => { load(); api.get<Factory[]>("/api/refs/factories").then(setFactories); api.get<string[]>("/api/refs/countries").then(setCountries).catch(() => setCountries([])); api.get<typeof offers>(`/api/deals/${dealId}/offers`).then(setOffers).catch(() => setOffers([])); }, [position.id]);
 
-  const upd = (i: number, patch: Partial<TechParamRow>) => { setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r))); setDirty(true); };
-  const addRow = () => { setRows((rs) => [...rs, { no: (rs[rs.length - 1]?.no || 0) + 1, code: "", name_ru: "", name_zh: "", unit: "", customer_requirement_ru: "", value_ru: "", value_zh: "", comment_ru: "", required: false, local_ru: false, section: rs[rs.length - 1]?.section || "Дополнительные параметры" }]); setDirty(true); };
-  const delRow = (i: number) => { setRows((rs) => renumber(rs.filter((_, j) => j !== i))); setDirty(true); };
+  const upd = (i: number, patch: Partial<TechParamRow>) => { setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch, req_status: "none" } : r))); edited(); };
+  const addRow = () => {
+    const section = rows[rows.length - 1]?.section || "Дополнительные параметры";
+    const no = (rows[rows.length - 1]?.no || 0) + 1;
+    setRows((rs) => [...rs, { ...blank(), no, section }]);
+    setClosed((s) => ({ ...s, [section]: false })); setShowFree((s) => ({ ...s, [section]: true }));
+    setFocusNo(no); edited();
+  };
+  const delRow = (i: number) => { setRows((rs) => renumber(rs.filter((_, j) => j !== i))); edited(); };
   // D-070: порядок строк и вставка в любое место; номера — по порядку на экране
-  const blank = (): TechParamRow => ({ no: 0, code: "", name_ru: "", name_zh: "", unit: "", customer_requirement_ru: "", value_ru: "", value_zh: "", comment_ru: "", required: false, local_ru: false, section: "" });
+  const blank = (): TechParamRow => ({ draft_id: newRowKey(), no: 0, code: "", name_ru: "", name_zh: "", unit: "", customer_requirement_ru: "", value_ru: "", value_zh: "", comment_ru: "", required: false, local_ru: false, section: "" });
   const [focusNo, setFocusNo] = useState<number | null>(null);
-  const insRow = (i: number) => { setRows((rs) => renumber(insertAfter(rs, i, blank()))); setShowFree((f) => ({ ...f, [rows[i]?.section || "Дополнительные параметры"]: true })); setFocusNo(i + 2); setDirty(true); };
-  const mvRow = (i: number, d: -1 | 1) => { setRows((rs) => renumber(moveRow(rs, i, d))); setDirty(true); };
+  const insRow = (i: number) => { setRows((rs) => renumber(insertAfter(rs, i, blank()))); setShowFree((f) => ({ ...f, [rows[i]?.section || "Дополнительные параметры"]: true })); setFocusNo(i + 2); edited(); };
+  const mvRow = (i: number, d: -1 | 1) => { setRows((rs) => renumber(moveRow(rs, i, d))); edited(); };
   const newBlock = async () => { const n = (await askPrompt("Название нового блока (например, «Навесное оборудование»):")); if (!n?.trim()) return;
-    setRows((rs) => renumber(addBlock(rs, n.trim(), blank()))); setShowFree((f) => ({ ...f, [n.trim()]: true })); setFocusNo(rows.length + 1); setDirty(true); };
+    setRows((rs) => renumber(addBlock(rs, n.trim(), blank()))); setShowFree((f) => ({ ...f, [n.trim()]: true })); setFocusNo(rows.length + 1); edited(); };
   useEffect(() => { if (focusNo != null) { (document.querySelector(`[data-tp-no="${focusNo}"]`) as HTMLInputElement | null)?.focus(); setFocusNo(null); } }, [focusNo, rows]);
   async function save(auto = false) {
-    if (saving) return;
+    if (inFlight.current) return;
+    inFlight.current = true;
+    const sentRevision = revision.current;
     setSaving(true);
     try {
-      const r = await api.put<{ synced?: { machine_type?: string; model?: string; country?: string } }>(base, rows);
+      const r = await api.put<{ rows: TechParamRow[]; missing_required: string[]; synced?: { machine_type?: string; model?: string; country?: string } }>(base, rows);
       const s = r.synced || {};
       const info = (s.machine_type ? ` · тип машины в позиции: «${s.machine_type}»` : "") + (s.model ? ` · модель в позиции: «${s.model}»` : "") + (s.country ? ` · страна: «${s.country}»` : "");
-      if (auto) { setAutoAt(new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })); if (info) setMsg("Сохранено автоматически" + info); setDirty(false); }
-      else { setMsg("Таблица сохранена" + info); await load(); }
+      if (sentRevision === revision.current) {
+        history.accept(); setRows(r.rows); setMissing(r.missing_required); setDirty(false);
+        setAutoAt(new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }));
+        setMsg((auto ? "Сохранено автоматически" : "Таблица сохранена") + info);
+      }
+      else setRetryTick((n) => n + 1); // ввод во время запроса: сохраняем следующую версию, не заменяя её предыдущей
       setErr(""); onChanged();
-    } catch (e) { setErr((e as Error).message); } finally { setSaving(false); }
+    } catch (e) { setErr((e as Error).message); } finally { inFlight.current = false; setSaving(false); }
   }
   // автосохранение: через 5 секунд после последней правки; кнопка «Сохранить» — сразу
-  useEffect(() => { if (!dirty || !canEdit) return; const t = setTimeout(() => save(true), 5000); return () => clearTimeout(t); }, [rows, dirty]);
+  useEffect(() => { if (!dirty || !canEdit) return; const t = setTimeout(() => save(true), 5000); return () => clearTimeout(t); }, [rows, dirty, retryTick]);
   async function doPreview() {
     if (!file) return;
     try {
@@ -226,20 +249,20 @@ export default function TechParamsTable({ dealId, position, canEdit, canDelete =
                     {inSec.some((x) => x.req_status === "mismatch") && ` · не соответствует требованию: ${inSec.filter((x) => x.req_status === "mismatch").length}`}</span>
                   {canEdit && <span className="te-acts" style={{ float: "right", width: "auto" }} onClick={(e) => e.stopPropagation()}>
                     <button title="добавить строку в конец блока" onClick={() => insRow(rows.lastIndexOf(inSec[inSec.length - 1]))}>+ строка</button></span>}</td></tr>);
-            if (closed[sec]) return <Fragment key={r.id || i}>{header}</Fragment>;
+            if (closed[sec]) return <Fragment key={r.id || r.draft_id || i}>{header}</Fragment>;
             const freeInSec = inSec.filter(freeRow).length;
             const freeToggle = head && freeInSec > 0 && (
               <tr key={"f" + i}><td colSpan={COLS.length + 2 + (canEdit ? 1 : 0)} style={{ padding: "2px 8px", fontSize: 12 }} className="muted">
                 Свободные строки раздела для параметров, которых нет в шаблоне (их заполняет завод в RFQ): пустых {freeInSec} —{" "}
                 <a href="#" onClick={(e) => { e.preventDefault(); setShowFree({ ...showFree, [sec]: !showFree[sec] }); }}>{showFree[sec] ? "скрыть" : "показать"}</a></td></tr>);
-            if (freeRow(r) && !showFree[sec]) return <Fragment key={r.id || i}>{header}{freeToggle}</Fragment>;
+            if (freeRow(r) && !showFree[sec]) return <Fragment key={r.id || r.draft_id || i}>{header}{freeToggle}</Fragment>;
             const empty = !r.value_ru && !r.value_zh;
             const bg = r.local_ru ? "#f0f0f0" : empty && r.required ? "#ffe3e3" : empty ? "#f4f4f4" : r.translation_status === "machine" ? "#f8f8f8" : undefined;
             // значение завода не соответствует требованию заказчика — оранжевая ячейка, соответствует — зелёная рамка
             const vStyle = (cKey: string) => cKey !== "value_ru" ? {} : r.req_status === "mismatch" ? { background: "#ffe3e3", borderColor: "#ff3131", fontWeight: 600 } : r.req_status === "match" ? { borderColor: "#000" } : {};
             const vTitle = r.req_status === "mismatch" ? `Не соответствует требованию заказчика: «${r.customer_requirement_ru}»` : r.req_status === "match" ? "Соответствует требованию заказчика" : undefined;
             return (
-              <Fragment key={r.id || i}>{header}{freeToggle}
+              <Fragment key={r.id || r.draft_id || i}>{header}{freeToggle}
               <tr style={{ background: bg }}>
                 {COLS.map((c) => (
                   <td key={c.key} style={{ padding: 3 }}>
@@ -257,6 +280,7 @@ export default function TechParamsTable({ dealId, position, canEdit, canDelete =
                       onChange={(e) => upd(i, { [c.key]: c.key === "no" ? Number(e.target.value) : e.target.value } as Partial<TechParamRow>)}
                       title={c.key === "name_ru" && r.name_zh ? r.name_zh : c.key === "value_ru" ? [vTitle, r.value_zh ? `CN: ${r.value_zh}` : ""].filter(Boolean).join(" · ") || undefined : undefined} />
                       : <span style={{ padding: "1px 4px", borderRadius: 3, ...vStyle(c.key) }} title={c.key === "value_ru" ? vTitle : undefined}>{String(r[c.key] ?? "")}</span>}
+                    {c.key === "value_ru" && r.req_status === "unknown" && <small className="muted">Нужна ручная проверка</small>}
                     {c.key === "name_ru" && !(r.name_ru || "").trim() && (r.value_ru || r.value_zh) && <div className="muted" style={{ fontSize: 11, color: "#b45309" }}>свободная строка — укажите параметр</div>}
                     {c.key === "value_ru" && r.value_zh && r.value_zh !== r.value_ru && CJK.test(r.value_zh) && <div className="muted" style={{ fontSize: 11 }} title="значение завода на китайском">CN: {r.value_zh}{r.translation_status === "machine" && canEdit && <> · <a href="#" onClick={(e) => { e.preventDefault(); api.post(`${base}/verify/${r.id}`).then(load); }}>перевод верный</a></>}</div>}
                   </td>

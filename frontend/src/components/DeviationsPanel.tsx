@@ -5,12 +5,12 @@ import { toast } from "../toast";
 /** D-317 (этап 5б): опросник заводу по всем позициям и решения по отклонениям ответа завода от ТЗ клиента. */
 type Item = {
   position_id: string; position: string; row_id: string; no: number; name: string; unit: string; requirement: string; value: string;
-  comment: string; required: boolean; state: "mismatch" | "no_answer" | "resolved" | "local_ru"; source_ref: { file?: string; page?: number; sheet?: string; quote?: string };
+  comment: string; required: boolean; state: "unknown" | "mismatch" | "no_answer" | "resolved" | "local_ru"; source_ref: { file?: string; page?: number; sheet?: string; quote?: string };
   decision: string; decision_title: string; decision_comment: string; by_name: string; at: string | null; stale: boolean; stale_value: string | null; pending: boolean;
 };
 type Data = { items: Item[]; pending: number; decisions: Record<string, string>; can_edit: boolean; warnings: string[] };
 
-const STATE: Record<string, string> = { mismatch: "не соответствует", no_answer: "завод не ответил", resolved: "соответствует", local_ru: "в опциях РФ" };
+const STATE: Record<string, string> = { unknown: "нужна ручная проверка", mismatch: "не соответствует", no_answer: "завод не ответил", resolved: "соответствует", local_ru: "в опциях РФ" };
 
 function where(s: Item["source_ref"]): string {
   if (!s || !s.file) return "";

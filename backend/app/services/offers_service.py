@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from decimal import Decimal
 from datetime import date, datetime, timezone
 from typing import Optional
 
@@ -126,37 +127,71 @@ def duplicate_deal(db: Session, deal: Deal, user_id: str, offer_id: Optional[str
 
 # ------------------------------------------------------------------ ответы заводов и сравнение
 
-_NUM = re.compile(r"-?\d+(?:[.,]\d+)?")
+_N = r"[+-]?(?:\d{1,3}(?: \d{3})+|\d+)(?:[.,]\d+)?"
+_U = r"[^\s\d±<>=≤≥]+[23²³]?"
+# Только известные единицы. Не приводим регистр префиксов: мВт и МВт различны.
+_UNITS = {u: (kind, Decimal(factor)) for kind, group in {
+    "длина": {"мм": "1", "см": "10", "м": "1000"},
+    "масса": {"кг": "1", "т": "1000"},
+    "мощность": {"Вт": "1", "кВт": "1000", "МВт": "1000000", "мВт": ".001"},
+    "ток": {"А": "1", "A": "1", "мА": ".001"},
+    "объём": {"м3": "1", "м³": "1", "л": ".001"},
+}.items() for u, factor in group.items()}
+_OP = {"не менее": ">=", "минимум": ">=", "от": ">=", "≥": ">=", "не более": "<=",
+       "максимум": "<=", "до": "<=", "≤": "<="}
 
 
-def req_status(val: str, req: str) -> str:
-    """Соответствие значения требованию: текстовое совпадение или числовое («не менее 3200», «≤ 5», «3000–3500», «5 т»)."""
-    nv, nr = _norm(val), _norm(req)
-    if nv == nr or nr in nv:
-        return "match"
-    if nv and any(nv == _norm(alt) for alt in re.split(r"/|,|;| или | or ", req)):   # «L4 / L5» → «L5»
-        return "match"
-    glue = lambda t: re.sub(r"(?<=\d)[ \u00a0](?=\d{3}(?!\d))", "", t)   # «3 050» → «3050» (пробел между разрядами)
-    val_g, req = glue(val), glue(req)
-    nums_v = [float(x.replace(",", ".")) for x in _NUM.findall(re.sub(r"\([^)]*\)", "", val_g))]
-    nums_r = [float(x.replace(",", ".")) for x in _NUM.findall(re.sub(r"\([^)]*\)", "", req))]
-    if not nums_v or not nums_r:
-        return "mismatch"
-    v = nums_v[0]
-    tol = re.search(r"±\s*([\d.,]+)", val_g)
-    if tol and len(nums_r) == 1 and not any(k in _norm(req) for k in ("не менее", "не более", "минимум", "максимум")):
-        return "match" if abs(v - nums_r[0]) <= float(tol.group(1).replace(",", ".")) else "mismatch"
-    if re.search(r"\d-\d", val_g) or re.search(r"\d-\d", req):     # «8.25-20», «L4-L5» — обозначение, не диапазон: только текстом
-        return "mismatch"
-    if len(nums_r) >= 2 and re.search(r"\d\s*[–…]\s*\d|\d\s+-\s+\d|от\s*[\d.,]+.*до\s*\d", req):   # диапазон «3000–3500», «от 3000 до 3500»
-        lo, hi = min(nums_r[0], nums_r[1]), max(nums_r[0], nums_r[1])
-        return "match" if lo <= v <= hi else "mismatch"
-    r = nums_r[0]
-    if any(k in nr for k in ("не менее", "минимум", "от ", ">=", "≥", "min")):
-        return "match" if v >= r else "mismatch"
-    if any(k in nr for k in ("не более", "максимум", "до ", "<=", "≤", "max")):
-        return "match" if v <= r else "mismatch"
-    return "match" if abs(v - r) < 1e-9 else "mismatch"
+def req_status(val: str, req: str, unit: str = "", answer_unit: Optional[str] = None) -> str:
+    """Сравниваем целые выражения; непонятный текст или размерность требует проверки."""
+    val, req, unit = (" ".join((s or "").split()) for s in (val, req, unit))
+    if not val or not req or max(len(val), len(req)) > 512 or max(sum(c.isdigit() for c in s) for s in (val, req)) > 24:
+        return "unknown"
+    if not any(ch.isdigit() for ch in val + req):
+        a, b = val.casefold(), req.casefold()
+        if a == b:
+            return "match"
+        if {a, b} in ({"да", "нет"}, {"соответствует", "не соответствует"}):
+            return "mismatch"
+        return "unknown"
+
+    value = re.fullmatch(fr"({_N})\s*({_U})?", val)
+    bound = re.fullmatch(fr"(не менее|не более|минимум|максимум|от|до|>=|<=|≥|≤|>|<|=)?\s*({_N})\s*({_U})?", req, re.I)
+    interval = re.fullmatch(fr"(?:от\s+)?({_N})(?:\s*[–…]\s*|\s+-\s+|\s+до\s+)({_N})\s*({_U})?", req, re.I)
+    tolerance = re.fullmatch(fr"({_N})\s*±\s*({_N})\s*({_U})?", req)
+    if bound and bound[1] and req == val and (bound[3] or answer_unit is None or answer_unit == unit):
+        return "match"  # завод буквально подтвердил тот же предел, включая единицу
+    if not value or not (bound or interval or tolerance):
+        # Обозначение модели, а не произвольное первое число из строки.
+        if re.fullmatch(r"[A-Za-zА-Яа-я][\w.-]*", val) and val in re.split(r"\s+/\s+|\s+или\s+", req):
+            return "match"
+        return "unknown"
+
+    def quantity(raw, u):
+        kind, factor = _UNITS.get(u, (u, Decimal(1)))
+        return kind, Decimal(raw.replace(" ", "").replace(",", ".")) * factor
+
+    av, au = value.groups()
+    form = bound or interval or tolerance
+    x, y, ru = form.groups()
+    ak, a = quantity(av, au or (unit if answer_unit is None else answer_unit))
+    rk, b = quantity(y, ru or unit)
+    if ak != rk:
+        return "unknown"
+    if bound:
+        op = (x or "=").lower()
+        op = _OP.get(op, op)
+        ok = {"=": a == b, "<=": a <= b, ">=": a >= b, "<": a < b, ">": a > b}[op]
+    else:
+        _, lo = quantity(x, ru or unit)
+        if tolerance:
+            if b < 0:
+                return "unknown"
+            ok = lo - b <= a <= lo + b
+        else:
+            if lo > b:
+                return "unknown"
+            ok = lo <= a <= b
+    return "match" if ok else "mismatch"
 
 
 def compare(db: Session, deal: Deal, source_position: Optional[Position], can_chain: bool = False) -> dict:
@@ -186,7 +221,7 @@ def compare(db: Session, deal: Deal, source_position: Optional[Position], can_ch
         for o in offers:
             v = by_offer[o.id].get(key) or {}
             val = (v.get("value_ru") or v.get("value_zh") or "").strip()
-            status = "empty" if not val else ("unknown" if not req else req_status(val, req))
+            status = "empty" if not val else ("unknown" if not req else req_status(val, req, r.get("unit") or "", v.get("unit")))
             cells.append({"value": val, "value_zh": v.get("value_zh") or "", "comment": v.get("comment_ru") or "", "status": status})
         rows.append({"no": r.get("no"), "name_ru": r.get("name_ru"), "unit": r.get("unit"), "requirement": req, "required": r.get("required"), "cells": cells})
     return {"offers": cols, "rows": rows}

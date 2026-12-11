@@ -654,7 +654,44 @@ async def s10_claims_penalties(browser):
     check_true(scn, "входящая: неустойка к нам — выплата в «Финансах»", out == [5000.0], str(out))
 
 
-SCENARIOS = [s1_single, s2_two_models, s3_usd_rub_input, s4_rework_qty, s5_bargain_contract, s6_office, s7_execution, s8_execution_branches, s9_warranty_finance, s10_claims_penalties]
+async def tech_row_inflight(browser):
+    """Менеджер: допечатать новую строку после записи в БД, пока ответ автосохранения задержан."""
+    did, _, positions = new_deal("Автосохранение ТХ", [{"model": "TEST", "qty": 1, "unit_price": 100}])
+    path = f"/api/deals/{did}/positions/{positions[0]['id']}/tech-params"
+    saved, release = asyncio.Event(), asyncio.Event()
+    ctx = await browser.new_context(extra_http_headers={"X-Dev-User": MGR})
+    page = await ctx.new_page()
+
+    async def delayed(route):
+        if route.request.method != "PUT" or saved.is_set():
+            return await route.continue_()
+        response = await route.fetch()
+        assert response.ok, response.status
+        saved.set()
+        await release.wait()
+        await route.fulfill(response=response)
+
+    try:
+        await page.route("**" + path, delayed)
+        await page.goto(f"{FE}/deals/{did}?tab=positions", wait_until="networkidle")
+        await page.locator("button").filter(has_text="Строка в конец").press("Enter")
+        name = page.locator("input[data-tp-no]").last
+        await name.fill("Проверка автосохранения")
+        await asyncio.wait_for(saved.wait(), 20)
+        await name.fill("Проверка автосохранения: окончательный текст")
+        async with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith(path)
+                                        and "окончательный текст" in (r.request.post_data or ""), timeout=20000) as event:
+            release.set()
+        assert (await event.value).ok
+        rows = [r for r in api(MGR, "GET", path)["rows"] if r["name_ru"].startswith("Проверка автосохранения")]
+        check_true("ТХ", "сохранена одна строка с окончательным текстом",
+                   len(rows) == 1 and rows[0]["name_ru"].endswith("окончательный текст"))
+    finally:
+        release.set()
+        await ctx.close()
+
+
+SCENARIOS = [s1_single, s2_two_models, s3_usd_rub_input, s4_rework_qty, s5_bargain_contract, s6_office, s7_execution, s8_execution_branches, s9_warranty_finance, s10_claims_penalties, tech_row_inflight]
 
 
 async def main():

@@ -496,8 +496,8 @@ def test_tech_params_offers_images_local_options(client, tmp_path):
     wb = Workbook(); ws = wb.active
     ws.append(["Требования к погрузчику"]); ws.append([])
     ws.append(["№", "Параметр", "Ед.", "Требование"])
-    first = next(r for r in tp["rows"] if not r["value_ru"])
-    ws.append([first["no"], first["name_ru"], first["unit"], "не менее 5 т"])
+    first = next(r for r in tp["rows"] if r["unit"] == "мм" and not r["value_ru"])
+    ws.append([first["no"], first["name_ru"], first["unit"], "не менее 5 мм"])
     ws.append(["", "Кондиционер кабины", "", "обязательно"])
     f = tmp_path / "client.xlsx"; wb.save(f)
     with open(f, "rb") as fh:
@@ -517,7 +517,7 @@ def test_tech_params_offers_images_local_options(client, tmp_path):
     assert client.get(f"/api/deals/{did}/positions/{pid}/rfq/file", headers=H(MGR)).status_code == 200
     rows = res["rows"]
     ac = next(r for r in rows if r["name_ru"] == "Кондиционер кабины")
-    assert next(r for r in rows if r["no"] == first["no"])["customer_requirement_ru"] == "не менее 5 т"
+    assert next(r for r in rows if r["no"] == first["no"])["customer_requirement_ru"] == "не менее 5 мм"
     # задача 6: кондиционер реализуется в России → опция, задачи менеджеру/сервису/КД, не идёт заводу
     _ok(client.post(f"/api/deals/{did}/positions/{pid}/local-options", headers=H(MGR), json={"name": "Кондиционер кабины", "cost": 250000, "currency": "RUB", "vat_rate": 22,
                                                                                                 "supplier_lead_days": 20, "install_stage": "before_handover", "install_days": 3, "tech_param_id": ac["id"],
@@ -636,7 +636,7 @@ def test_tech_params_offers_images_local_options(client, tmp_path):
     dd = _ok(client.patch(f"/api/deals/{did}", headers=H(MGR), json={"has_alternatives": False, "keep_variant_id": keep}))
     assert [v["id"] for v in dd["variants"]] == [keep] and dd["offer"]["id"] == keep
     cmp2 = _ok(client.get(f"/api/deals/{did}/offers/compare?position_id={pid}", headers=H(MGR)))
-    row0 = next(r for r in cmp2["rows"] if r["no"] == first["no"])                      # «5.5» против «не менее 5 т» — соответствует
+    row0 = next(r for r in cmp2["rows"] if r["no"] == first["no"])  # единица ответа задана в строке: 5,5 мм ≥ 5 мм
     assert [c["status"] for c in row0["cells"]].count("match") == 1
     assert client.patch(f"/api/deals/{did}/kp-settings", headers=H(MGR), json={"kp_images_mode": "both"}).status_code == 403
     assert _ok(client.patch(f"/api/deals/{did}/kp-settings", headers=H(CD), json={"kp_images_mode": "both"}))["kp_images_mode"] == "both"
@@ -761,7 +761,7 @@ def test_catalog_add_clients_by_inn_factories_settings(client, tmp_path, monkeyp
         imp = _ok(client.post(f"/api/deals/{deal['id']}/rfq/import", headers=H(MGR), files={"file": ("rfq.xlsx", fh)}), 201)
     tp = _ok(client.get(f"/api/deals/{deal['id']}/positions/{imp['position']['id']}/tech-params", headers=H(MGR)))
     assert all(r["section"] and r["section"][0].isdigit() for r in tp["rows"])
-    assert {r["req_status"] for r in tp["rows"]} <= {"match", "mismatch", "none"} and "mismatched" in tp
+    assert {r["req_status"] for r in tp["rows"]} <= {"match", "mismatch", "unknown", "none"} and "mismatched" in tp
     # --- тип машины, изменённый в таблице, — в позицию (перечень позиций у всех ролей); страна — только названием
     pid = imp["position"]["id"]
     rows = tp["rows"]
