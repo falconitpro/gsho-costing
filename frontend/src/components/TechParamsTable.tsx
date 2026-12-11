@@ -1,4 +1,5 @@
 import NewSupplierInline from "./NewSupplierInline";
+import TechProfilePilot from "./TechProfilePilot";
 import { MeContext } from "../App";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { lbl, IMAGE_KIND, IMAGE_SOURCE } from "../labels";
@@ -184,6 +185,7 @@ export default function TechParamsTable({ dealId, position, canEdit, canDelete =
       </div>
       {err && <div className="alert error">{err}</div>}
       {msg && <div className="alert info">{msg}</div>}
+      {canEdit && <TechProfilePilot base={`/api/deals/${dealId}/positions/${position.id}`} dirty={dirty || saving} />}
       {/* выбор завода — вверху листа; выбранные заводы выделены карточками с торговой маркой */}
       <div className="card" style={{ marginBottom: 8, padding: 10 }}>
         <div className="row" style={{ flexWrap: "wrap", alignItems: "center" }}>

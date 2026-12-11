@@ -397,6 +397,44 @@ def rfq_with_requirements(deal_id: str, pos_id: str, db: Session = Depends(get_d
     return FileResponse(dst, filename=os.path.basename(dst))
 
 
+@router.get("/positions/{pos_id}/tech-profile/pilot-1/{profile}")
+def pilot_profile(deal_id: str, pos_id: str, profile: str, xlsx: bool = False, db: Session = Depends(get_db),
+                  user: CurrentUser = Depends(get_current_user)):
+    """Опциональный снимок: без создания строк, изменений в сделке и отправки заводу."""
+    from fastapi.responses import Response
+    from ..services import tech_profiles
+    deal = get_deal_or_404(db, deal_id, user)
+    if not user.can("tech_params"):
+        raise HTTPException(403)
+    pos = _pos(db, deal, pos_id)
+    if profile not in tech_profiles.PROFILES:
+        raise HTTPException(404, "Профиль не найден")
+    data = tech_profiles.preview(profile, tps.row_dicts(pos))
+    if not xlsx:
+        return data
+    if any(f["required"] and f["reason"] != "Реализуется в РФ" for f in data["excluded"]):
+        raise HTTPException(409, "В позиции есть обязательное требование, несовместимое с профилем. Сверьте его до выгрузки.")
+    return Response(content=tech_profiles.workbook(data, pos.id),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{profile}-pilot-1.xlsx"', "Cache-Control": "no-store"})
+
+
+@router.post("/positions/{pos_id}/tech-profile/pilot-1/{profile}/review")
+def review_pilot(deal_id: str, pos_id: str, profile: str, file: UploadFile = File(...),
+                 db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..services import tech_profiles
+    data = pilot_profile(deal_id, pos_id, profile, False, db, user)
+    content = file.file.read(2_000_001)
+    if len(content) > 2_000_000:
+        raise HTTPException(413, "Файл пилота не должен превышать 2 МБ")
+    try:
+        return tech_profiles.review(content, data, pos_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(422, "Не удалось прочитать лист пилотного опросника") from exc
+
+
 # ------------------------------------------------------------------ ответы заводов: кандидаты, сравнение, отбор (задача 9)
 
 class OfferIn(BaseModel):
