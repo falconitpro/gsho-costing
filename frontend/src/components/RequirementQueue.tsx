@@ -231,6 +231,7 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
                     <div>
                       <small>
                         № {i + 1} · {methods[x.method || ""] || "Источник"} · {x.file || "Ввод менеджера"}
+                        {x.topic && x.method !== "manual" && " · " + x.topic}
                       </small>
                       <div>{x.quote || x.name || "Новое требование"}</div>
                       {row && (
