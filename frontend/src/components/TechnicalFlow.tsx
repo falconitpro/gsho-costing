@@ -743,7 +743,7 @@ function Panel({ desk, p, id, base, tab, save, run, refresh }: Props & { refresh
                 items: Item[];
                 total: number;
                 unread: { file: string; reason: string }[];
-              }>(url + "/intake", files, { text, revision: String(p.revision) });
+              }>(url + "/intake", files, { text, revision: String(p.revision), requirements: String(tab === 1) });
               draft(result.items);
               reportSet(
                 "Непустых строк: " +

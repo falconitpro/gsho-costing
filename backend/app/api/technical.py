@@ -188,7 +188,7 @@ def suggestions(deal_id: str, pid: str, db: Session = Depends(get_db), user: Cur
 
 
 @router.post("/{pid}/intake")
-async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = Form(""),
+async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = Form(""), requirements: bool = Form(True),
                  files: list[UploadFile] | None = File(None), db: Session = Depends(get_db),
                  user: CurrentUser = Depends(get_current_user)):
     from .deal_spec import _run, _save_upload
@@ -204,6 +204,10 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
         with tempfile.TemporaryDirectory() as tmp:
             path = await _save_upload(upload, tmp)
             name = (upload.filename or "ТЗ")[:200]
+            comparison = tc.comparison_sheet(path, name) if requirements else None
+            if comparison:
+                lines.extend(comparison)
+                continue
             segments, errors, _ = _run(lambda: read_segments(db, user.id, path, name))
             unread.extend(errors)
             for seg in segments:

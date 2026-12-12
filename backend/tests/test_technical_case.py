@@ -4,6 +4,32 @@ from openpyxl import load_workbook
 from tests.test_api_flow import CD, GD, H, MGR, _ok, client  # noqa: F401
 
 
+def test_comparison_sheet_separates_bid(tmp_path):
+    from openpyxl import Workbook
+    from app.services.technical_case import comparison_sheet, classify
+    wb = Workbook()
+    ws = wb.active
+    ws.merge_cells("B2:C3")
+    ws["B2"], ws["D2"] = "Требования заказчика", "Предложение поставщика"
+    ws["A3"] = "№"
+    ws.append([1, "Ширина", "не более 3000 мм", "2500 мм"])
+    ws.append([2, None, "Условие без названия", "Да"])
+    ws.append([3, "Масса", 0, "125"])
+    ws.append(["4 Размеры выработок", None, None, None])
+    ws.append([4.1, "Ширина", "5000 мм", "Ответ"])
+    path = tmp_path / "sample.xlsx"
+    wb.save(path)
+    lines = comparison_sheet(path, path.name)
+    items = classify(lines, {"common.width": dict(name="Ширина")})
+    assert len(items) == 4 and "2500" not in str(items)
+    assert not items[3]["key"] and "выработок" in items[3]["name"]
+    assert items[0]["key"] == "common.width" and items[0]["value"] == "не более 3000 мм"
+    assert items[1]["value"] == "Условие без названия" and items[2]["value"] == "0"
+    wb.create_sheet()
+    wb.save(path)
+    assert comparison_sheet(path, path.name) is None
+
+
 def test_profile_legacy_units_and_identity():
     from app.services.technical_case import merge_profile, classify, status
     def field(name, unit="", requirement="", hint=""):

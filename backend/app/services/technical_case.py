@@ -70,6 +70,7 @@ def card(db, f):
 ALIASES = {"модель машины": "common.model", "модель": "common.model", "габаритная ширина": "common.width",
            "ширина машины": "common.width", "ширина": "common.width", "длина машины": "common.length",
            "высота машины": "common.height", "грузоподъемность": "common.payload", "полезная нагрузка": "common.payload",
+           "грузоподъемность машины": "common.payload",
            "клиренс": "common.clearance", "дорожный просвет": "common.clearance"}
 
 
@@ -77,10 +78,58 @@ def norm(value):
     return " ".join(value.casefold().replace("ё", "е").split()).strip(" :.")
 
 
+def comparison_sheet(path, filename):
+    """Только однозначная пара «требование ТЗ» и отдельный столбец ответа.
+    Иначе оставляем обычный разбор с предпросмотром, без угадывания колонок.
+    """
+    if not filename.lower().endswith((".xlsx", ".xlsm")):
+        return None
+    try:
+        book = load_workbook(path, data_only=True)
+    except Exception:
+        return None
+    if len(book.worksheets) != 1:
+        return None
+    sheet = book.active
+    bounds = []
+    for area in sheet.merged_cells.ranges:
+        c = area.min_col
+        if area.min_row > 15 or area.max_col != c + 1 or sheet.max_column != c + 2:
+            continue
+        title = norm(str(sheet.cell(area.min_row, c).value or ""))
+        other = norm(str(sheet.cell(area.min_row, c + 2).value or ""))
+        if title.startswith(("требование по тз", "требования по тз", "требования заказчика")) and any(
+            word in other for word in ("берг-хаус", "предложение поставщика", "ответ поставщика")
+        ):
+            bounds.append((area.max_row + 1, c))
+    if len(bounds) != 1:
+        return None
+    start, col = bounds[0]
+    check(sheet.max_row <= 300, "Разделите сравнительный лист на части до 300 строк")
+    lines = []
+    section = ""
+    for n in range(start, sheet.max_row + 1):
+        cells = [str(x.value).strip() if x.value is not None else "" for x in sheet[n]]
+        name, value = cells[col - 1:col + 1]
+        if not name and not value:
+            section = " ".join(x for x in cells[:col - 1] if x) or section
+            continue
+        label = f"{filename} · {sheet.title} · {n}"
+        if section:
+            label += " · " + section[:120]
+        if not name or not value:
+            name, value = f"Условие строки {n}", name or value
+        context = re.sub(r"^[\d.]+\s+", "", section).strip(" :")
+        if context and any(term in norm(context) for term in ("клети", "выработок", "гарантийн", "условия поставки")):
+            name = context[:120] + ": " + name
+        lines.append((label, name + " | " + value))
+    return lines or None
+
+
 def office_only(name):
     return norm(name).startswith((
         "условие поставки", "условия поставки", "срок предоставления кп", "приоритет выполнения",
-        "дата запроса", "условия оплаты", "утилизационный сбор", "наличие сервисных центров",
+        "дата запроса", "условия оплаты", "срок поставки", "утилизационный сбор", "наличие сервисных центров",
         "время реагирования сервисного специалиста", "способность поставщика при выходе",
         "полное сервисное обслуживание", "гарантийные обязательства", "график поставки",
     ))
@@ -129,18 +178,19 @@ def classify(lines, rows):
             continue
         check(len(text) <= 4000 and len(output) < 500, "Разделите источник на части: до 500 строк по 4000 знаков")
         line = text.strip()
-        if line in seen:
-            seen[line]["file"] += "; " + label
-            check(len(seen[line]["file"]) <= 500, "Слишком много повторов. Разделите пакет")
+        identity = (line, label if " | " in line else "")
+        if identity in seen:
+            seen[identity]["file"] += "; " + label
+            check(len(seen[identity]["file"]) <= 500, "Слишком много повторов. Разделите пакет")
             continue
-        parts = re.split(r"\s*(?:[:|]|\s[—–]\s)\s*|\s+(?=(?:не более|не менее|≥|≤|от |до )\s*\d)", line, maxsplit=1, flags=re.I)
+        parts = line.split(" | ", 1) if " | " in line else re.split(r"\s*(?:[:|]|\s[—–]\s)\s*|\s+(?=(?:не более|не менее|≥|≤|от |до )\s*\d)", line, maxsplit=1, flags=re.I)
         key = names.get(norm(parts[0]), "") if len(parts) == 2 else ""
         internal = profiles.supplier_only(line) or office_only(parts[0])
         if key not in rows or key.startswith("id.") or internal:
             key = ""
         item = dict(key=key, name=parts[0][:512], value=parts[-1] or line, file=label, quote=line,
                     internal=internal)
-        seen[line] = item
+        seen[identity] = item
         output.append(item)
     return output
 
