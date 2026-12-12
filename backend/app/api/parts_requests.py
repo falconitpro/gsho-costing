@@ -4,11 +4,10 @@ from __future__ import annotations
 import os
 import tempfile
 from datetime import date, datetime, timedelta, timezone
-from typing import Optional
+from typing import Optional, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse
-from starlette.background import BackgroundTask
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -64,6 +63,8 @@ def _payload(db: Session, req: PartRequest, user: CurrentUser) -> dict:
     d = serialize(req)
     client = db.get(Client, req.client_id)
     mgr = db.get(User, req.manager_id) if req.manager_id else None
+    from .pricing import _mail_provider
+    d["can_mail_kp"] = _mail_provider() != "console" and (user.has(Role.CD, Role.GD) or (user.has(Role.MANAGER) and user.id == req.manager_id))
     d["client_name"] = client.name if client else ""
     d["manager_name"] = mgr.display_name if mgr else ""
     from ..services.parts_requests import stock_by_warehouse
@@ -524,20 +525,97 @@ def _kp_or_404(db: Session, kid: str, user: CurrentUser) -> tuple[PartKp, PartRe
     return kp, _req_or_404(db, kp.request_id, user)
 
 
-@router.get("/kp/{kid}/docx")
-def kp_docx(kid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    kp, req = _kp_or_404(db, kid, user)
+def _part_document(db, kp, req, directory):
+    from hashlib import sha256
+    from zipfile import ZipFile
     client = db.get(Client, req.client_id)
     from ..services.group_seller import default_seller
     seller = default_seller(db)
-    fd, path = tempfile.mkstemp(suffix=".docx")
-    os.close(fd)
+    path = os.path.join(directory, safe_filename(kp.number.replace("/", "-") + ".docx", "KP.docx"))
     render_docx({"number": kp.number, "date": (kp.created_at or datetime.now(timezone.utc)).strftime("%d.%m.%Y"), "valid_until": kp.valid_until.strftime("%d.%m.%Y"),
                  "currency": kp.currency, "fx_rate": kp.fx_rate, "lines": kp.lines, "handling_fee": kp.handling_fee, "total": kp.total, "machine": req.machine},
-                client.name if client else "", path, seller.name if seller else "")
-    name = kp.number.replace("/", "-") + ".docx"
-    return FileResponse(path, filename=name, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        background=BackgroundTask(os.unlink, path))
+                client.name if client else "", path, seller.name if seller and seller.code != "ru" else "")
+    # Сравниваем содержимое, а не дату упаковки ZIP.
+    digest = sha256()
+    with ZipFile(path) as archive:
+        for key in sorted(archive.namelist()):
+            digest.update(archive.read(key))
+    return path, digest.hexdigest(), seller
+
+
+@router.get("/kp/{kid}/docx")
+def kp_docx(kid: str, format: Literal["docx", "pdf"] = "docx", db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from urllib.parse import quote
+    from pathlib import Path
+    from .pricing import _to_pdf
+    kp, req = _kp_or_404(db, kid, user)
+    with tempfile.TemporaryDirectory() as directory:
+        path, _, _ = _part_document(db, kp, req, directory)
+        out = Path(_to_pdf(path, directory) if format == "pdf" else path)
+        mime = "application/pdf" if format == "pdf" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        return Response(out.read_bytes(), media_type=mime,
+                        headers={"Content-Disposition": "attachment; filename*=utf-8''" + quote(out.name)})
+
+
+def _mail_target(db, kid, user):
+    from .pricing import _mail_provider
+    kp, req = _kp_or_404(db, kid, user)
+    _editable(user, req)
+    if not (user.has(Role.CD, Role.GD) or (user.has(Role.MANAGER) and user.id == req.manager_id)):
+        raise HTTPException(403, "Отправляет менеджер заявки, КД или ЗГД")
+    if _mail_provider() == "console" or kp.sent_at or kp.valid_until < msk_today():
+        raise HTTPException(409, "Проверьте подключение почты, срок действия и отметку об отправке КП")
+    return kp, req
+
+
+@router.get("/kp/{kid}/mail")
+def kp_mail(kid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..services.kp_dispatch import candidates
+    kp, req = _mail_target(db, kid, user)
+    with tempfile.TemporaryDirectory() as directory:
+        _, digest, _ = _part_document(db, kp, req, directory)
+    return {"hash": digest, "contacts": [{"name": c["name"], "email": email} for c in candidates(db, req) for email in c["emails"]]}
+
+
+class PartSend(BaseModel):
+    email: str
+    digest: str
+    format: Literal["pdf", "docx", "both"]
+    message: str = Field(min_length=1, max_length=5000)
+
+
+@router.post("/kp/{kid}/send")
+def kp_send(kid: str, body: PartSend, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    import html
+    from .. import adapters
+    from ..adapters.mail import MailNotAllowed, OutgoingMail
+    from ..services.kp_dispatch import resolve
+    from ..services.letterhead import branded
+    from .pricing import _to_pdf
+    db.scalar(select(PartKp).where(PartKp.id == kid).with_for_update())
+    kp, req = _mail_target(db, kid, user)
+    address = resolve(db, req, [body.email])[0]["email"]
+    with tempfile.TemporaryDirectory() as directory:
+        path, digest, seller = _part_document(db, kp, req, directory)
+        if body.digest != digest:
+            raise HTTPException(409, "КП изменилось. Откройте отправку заново и проверьте вложение.")
+        files = [] if body.format == "pdf" else [path]
+        if body.format != "docx":
+            files.append(_to_pdf(path, directory))
+        content = "<p>" + html.escape(body.message).replace("\n", "<br>") + "</p>"
+        try:
+            mid = adapters.mail().send(OutgoingMail(to=[address], subject=f"Коммерческое предложение {kp.number}",
+                body_html=branded(db, content, seller.id if seller else None), attachments=files, sender=user.email or "",
+                box="sales", actor=user.id, ref=f"parts_kp:{kid}"))
+        except MailNotAllowed as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(502, "Нет подтверждения отправки. Проверьте исходящую почту перед повтором.") from exc
+    kp.sent_at, kp.sent_by = datetime.now(timezone.utc), user.id
+    audit(db, user.id, None, "part_kp", kp.id, "sent", None, {"number": kp.number, "email": address,
+          "format": body.format, "digest": digest, "message_id": mid})
+    db.commit()
+    return _payload(db, req, user)
 
 
 @router.post("/kp/{kid}/sent")

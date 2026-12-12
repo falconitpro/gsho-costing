@@ -114,9 +114,17 @@ def test_system_send_keeps_cc_separate(client, monkeypatch):  # noqa: F811
     sent: list[OutgoingMail] = []
     monkeypatch.setattr(ConsoleMail, "send", lambda self, msg: (sent.append(msg), "msg-1")[1])
     key = uuid.uuid4().hex
-    r = client.post(f"/api/deals/{did}/kp/send", headers=H(MGR), json={"to": [a["work_email"]], "cc": [b["work_email"]], "format": "docx", "dispatch_key": key})
+    from pathlib import Path
+    url = f"/api/deals/{did}/kp"
+    original = client.get(url + "/file", headers=H(MGR)).content
+    digest = _ok(client.get(url + "/recipients", headers=H(MGR)))["candidate_file"]["hash"]
+    payload = {"to": [a["work_email"]], "cc": [b["work_email"]], "format": "docx", "dispatch_key": key}
+    assert client.post(url + "/send", headers=H(MGR), json={**payload, "sent_file_hash": "stale"}).status_code == 409
+    assert not sent
+    r = client.post(url + "/send", headers=H(MGR), json={**payload, "sent_file_hash": digest})
     assert r.status_code == 200, r.text
     kp = [m for m in sent if m.subject.startswith("Коммерческое предложение")]
+    assert Path(kp[0].attachments[0]).read_bytes() == original
     assert len(kp) == 1 and kp[0].to == [a["work_email"]] and kp[0].cc == [b["work_email"]]   # копия — копией, а не «Кому»
     assert _ok(client.post(f"/api/deals/{did}/kp/send", headers=H(MGR), json={"to": [a["work_email"]], "format": "docx", "dispatch_key": key}))["repeated"] is True
     assert len([m for m in sent if m.subject.startswith("Коммерческое предложение")]) == 1

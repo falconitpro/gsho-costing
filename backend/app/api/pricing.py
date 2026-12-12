@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -927,13 +927,17 @@ def _build_kp_file(db: Session, deal: Deal, ver: DealVersion, changes: Optional[
     # D-119: в КП — имя менеджера и его телефон / почта (раньше печатался внутренний идентификатор)
     _mgr = db.get(User, deal.manager_id) if deal.manager_id else None
     _mgr_contact = ", ".join(x for x in ((_mgr.contacts or {}).get("mobile") if _mgr else None, _mgr.email if _mgr else None) if x)
+    from ..services.group_seller import deal_seller
+    seller = deal_seller(db, deal)
+    other = seller.name if seller and seller.code != "ru" else ""
     data = KpData(
+        seller=other,
         kp_no=f"КП-{deal.number[2:]}" + (f"/{revision_no}" if revision_no else ""), kp_date=today.strftime("%d.%m.%Y"), valid_until=(today + timedelta(days=s["kp_validity_days"])).strftime("%d.%m.%Y"),
         client=deal.client.name, site=deal.site, manager=_mgr.display_name if _mgr else "", manager_contact=_mgr_contact, intro_text=s.get("kp_intro_text") or
         "Уважаемые коллеги! Благодарим за запрос и направляем коммерческое предложение на поставку горношахтного оборудования.",
         variants=variants, tech_specs=tech, service_block=service_block, delivery_terms=delivery_terms,
         payment_and_warranty="Условия оплаты и гарантии — согласно таблице предложения.", fx_clause_pct=s["kp_fx_clause_pct"],
-        signatures="Коммерческий директор ________________", requisites=s.get("company_requisites", ""),
+        signatures="Коммерческий директор ________________", requisites="" if other else s.get("company_requisites", ""),
         single_offer=single, images=images, brand_company=company, forbidden_words=[w for w in forbidden if w], currency=kp_currency or "RUB",
     )
     if capture is not None:
@@ -1023,11 +1027,11 @@ def _kp_local(db: Session, deal: Deal, ver: DealVersion, rebuild: bool = False) 
     return path
 
 
-def _to_pdf(docx_path: str) -> str:
+def _to_pdf(docx_path: str, directory: Optional[str] = None) -> str:
     """Word → PDF через LibreOffice (установлен в образе бэкенда)."""
     import shutil
     import subprocess
-    out = tempfile.mkdtemp()
+    out = directory or tempfile.mkdtemp()
     exe = shutil.which("soffice") or shutil.which("libreoffice")
     if not exe:
         raise HTTPException(503, "Конвертер в PDF недоступен на сервере (LibreOffice)")
@@ -1125,7 +1129,8 @@ class KpSendIn(BaseModel):
     cc: list[str] = []
     subject: str = ""
     body: str = ""
-    format: str = "pdf"            # pdf | docx | both
+    sent_file_hash: Optional[str] = None
+    format: str = Field(default="pdf", pattern="^(pdf|docx|both)$")
     dispatch_key: str = ""         # D-188: повтор с тем же ключом не отправляет письмо второй раз
 
 
@@ -1155,10 +1160,22 @@ def kp_send(deal_id: str, body: KpSendIn, db: Session = Depends(get_db), user: C
     to = [i["email"] for i in items if i["kind"] == "to"]
     cc = [i["email"] for i in items if i["kind"] == "cc"]
     last = _last_revision(db, deal, ver)
-    docx = (adapters.storage().download(last.kp_path, os.path.join(tempfile.mkdtemp(), os.path.basename(last.kp_path))) if last
-            else _kp_local(db, deal, ver))
-    pdf = (lambda: _to_pdf(docx)) if last else (lambda: _kp_pdf(db, deal, ver, docx))
-    files = [docx] if body.format == "docx" else [pdf()] if body.format == "pdf" else [docx, pdf()]
+    from hashlib import sha256
+    from pathlib import Path
+    from docx import Document
+    target = last or ver
+    digest = (target.client_offer or {}).get("sha256")
+    if not target.kp_path or not digest or (body.sent_file_hash is not None and body.sent_file_hash != digest):
+        raise HTTPException(409, "КП отсутствует или изменилось. Проверьте актуальный файл и откройте отправку заново.")
+    docx = adapters.storage().download(target.kp_path, os.path.join(tempfile.mkdtemp(), os.path.basename(target.kp_path)))
+    if sha256(Path(docx).read_bytes()).hexdigest() != digest:
+        raise HTTPException(409, "Файл КП не совпадает с сохранённой версией. Отправка отменена.")
+    if Document(docx).core_properties.identifier != "bh-kp-v1":
+        action = "Создайте новую редакцию КП" if last else "Нажмите «Сформировать КП»"
+        raise HTTPException(409, f"КП на прежнем бланке. {action} и проверьте документ перед отправкой.")
+    files = [] if body.format == "pdf" else [docx]
+    if body.format != "docx":
+        files.append(_to_pdf(docx))
     subject = body.subject or f"Коммерческое предложение {deal.number}"
     html_body = "".join(f"<p>{html.escape(par).replace(chr(10), '<br>')}</p>" for par in (body.body or "").split("\n\n"))
     try:

@@ -24,7 +24,7 @@ export default function KpActions({ dealId, status, canAct, canMark = canAct, on
 
   async function build() {
     setBusy(true);
-    try { const r = await api.post<{ version_no: number }>(`/api/deals/${dealId}/kp/build`); setMsg(`КП сформировано заново по версии ${r.version_no}`); onDone(); }
+    try { const r = await api.post<{ version_no: number }>(`/api/deals/${dealId}/kp/build`); setOpen(false); setMsg(`Исходное КП сформировано заново по версии ${r.version_no}. Если есть редакции, для отправки используется последняя.`); onDone(); }
     catch (e) { setMsg((e as Error).message); } finally { setBusy(false); }
   }
   async function openSend() {
@@ -37,7 +37,7 @@ export default function KpActions({ dealId, status, canAct, canMark = canAct, on
   async function send() {
     setBusy(true);
     try {
-      const r = await api.post<{ sent_to: string[]; provider: string }>(`/api/deals/${dealId}/kp/send`, { to: picked.p.to, cc: picked.p.cc, subject, body, format, dispatch_key: key });
+      const r = await api.post<{ sent_to: string[]; provider: string }>(`/api/deals/${dealId}/kp/send`, { to: picked.p.to, cc: picked.p.cc, subject, body, format, dispatch_key: key, sent_file_hash: file?.hash ?? "" });
       setMsg(`КП отправлено: ${r.sent_to.join(", ")}`);
       setOpen(false); onDone();
     } catch (e) { const d = (e as ApiError).detail as { message?: string } | string; setMsg(typeof d === "string" ? d : d?.message || (e as Error).message); }
@@ -71,12 +71,13 @@ export default function KpActions({ dealId, status, canAct, canMark = canAct, on
           <KpRecipients dealId={dealId} candidates={cand} clientId={clientId} onChange={(p, ok) => setPicked({ p, ok })} />
           {!mailOn && file && <p>Подтверждаю отправку файла: {file.no ? "редакция "+file.no : "исходное КП"} (SHA-256: {file.hash.slice(0,12)}…). Если отправили другой файл, не ставьте отметку.</p>}
           {mailOn && <>
+            <p>{file ? <a href={`/api/deals/${dealId}/kp/file?format=${format === "docx" ? "docx" : "pdf"}`}>Проверить вложение: {file.no ? "редакция " + file.no : "исходное КП"}</a> : "Сначала сформируйте КП или новую редакцию."}</p>
             <label className="f">Тема<input value={subject} onChange={(e) => setSubject(e.target.value)} /></label>
             <label className="f">Текст письма<textarea rows={6} style={{ width: "100%" }} value={body} onChange={(e) => setBody(e.target.value)} /></label>
             <label className="row">Вложение
               <select value={format} onChange={(e) => setFormat(e.target.value)}><option value="pdf">КП в PDF</option><option value="docx">КП в Word</option><option value="both">Word и PDF</option></select></label></>}
           <div className="row" style={{ marginTop: 8 }}>
-            <button className="btn" disabled={busy || !picked.ok} title={picked.ok ? "" : "сначала проверьте получателей"} onClick={mailOn ? send : markSent}>{mailOn ? "Отправить и отметить «КП отправлено»" : "Отметить «КП отправлено»"}</button>
+            <button className="btn" disabled={busy || !picked.ok || (mailOn && !file)} title={picked.ok ? "" : "сначала проверьте получателей"} onClick={mailOn ? send : markSent}>{mailOn ? "Отправить и отметить «КП отправлено»" : "Отметить «КП отправлено»"}</button>
             <button className="btn ghost" onClick={() => setOpen(false)}>Отмена</button>
           </div>
         </div>)}

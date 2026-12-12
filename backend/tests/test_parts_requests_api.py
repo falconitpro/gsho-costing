@@ -122,7 +122,7 @@ def test_request_flow(client):
     assert r["id"] in {x["id"] for x in _ok(client.get("/api/parts/requests?open_only=false", headers=H(CD)))}
 
 
-def test_kp_partial_revisions_reserve(client):
+def test_kp_partial_revisions_reserve(client, monkeypatch):
     import io
     from openpyxl import Workbook
     t = uuid.uuid4().hex[:5].upper()
@@ -168,6 +168,24 @@ def test_kp_partial_revisions_reserve(client):
     assert d.status_code == 200 and d.headers["content-type"].startswith("application/vnd.openxmlformats") and len(d.content) > 1000
     r = _ok(client.post(f"/api/parts/requests/kp/{kp2['id']}/sent", headers=H(MGR)))
     assert next(k for k in r["kps"] if k["id"] == kp2["id"])["sent_at"]
+    from app.api import pricing
+    from app.adapters.mail import ConsoleMail
+    from pathlib import Path
+    from tests.test_contacts_unified import _contact
+    address = _contact(client, cl["id"])["work_email"]
+    root = "/api/parts/requests/kp/" + r["kps"][0]["id"]
+    monkeypatch.setattr(pricing, "_mail_provider", lambda: "smtp")
+    mailed = []
+    monkeypatch.setattr(ConsoleMail, "send", lambda _, msg: (mailed.append(Path(msg.attachments[0]).read_bytes()), "stub")[1])
+    preview = _ok(client.get(root + "/mail", headers=H(MGR)))
+    body = {"email": address, "digest": preview["hash"], "format": "docx", "message": "КП во вложении"}
+    send = lambda data: client.post(root + "/send", json=data, headers=H(MGR))
+    assert send({**body, "email": "outside@example.org"}).status_code == 422
+    assert send({**body, "digest": "stale"}).status_code == 409
+    assert not mailed
+    _ok(send(body))
+    assert send(body).status_code == 409
+    assert len(mailed) == 1 and mailed[0].startswith(b"PK")
 
 
 def test_line_currency_by_supplier_and_delete(client):

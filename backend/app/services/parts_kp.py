@@ -62,48 +62,32 @@ def money(v: float, cur: str) -> str:
 
 def render_docx(kp: Mapping[str, Any], client_name: str, path: str, company: str = "") -> str:
     """Документ КП по бренд-буку (общие элементы с КП ГШО)."""
-    from docx import Document
-    from docx.shared import Mm
-    from docx.oxml.ns import qn
-    from .kp_generator import BLACK, DEFAULT_LOGO, FONT, _heading, _run, _table, assert_no_cost_leak
-    import os
-    doc = Document()
-    st = doc.styles["Normal"]
-    st.font.name = FONT
-    st.element.rPr.rFonts.set(qn("w:eastAsia"), FONT)
-    st.font.color.rgb = BLACK
-    if os.path.exists(DEFAULT_LOGO):
-        try:
-            doc.add_picture(DEFAULT_LOGO, width=Mm(45))
-        except Exception:   # pragma: no cover
-            pass
-    _heading(doc, f"Коммерческое предложение {kp['number']}", 14)
-    p = doc.add_paragraph()
-    _run(p, f"Дата: {kp['date']}. Действительно до {kp['valid_until']}.")
-    p = doc.add_paragraph()
-    _run(p, f"Клиент: {client_name}")
-    if kp.get("machine"):
-        p = doc.add_paragraph()
-        _run(p, f"Техника: {kp['machine']}")
+    from .kp_layout import Layout
+    from .kp_generator import assert_no_cost_leak
     cur = kp["currency"]
+    layout = Layout(kp["number"], kp["date"], kp["valid_until"], client_name, "Поставка запасных частей",
+                    [("ИТОГО", money(kp["total"], cur), ""),
+                     ("ПОЗИЦИЙ", str(len(kp["lines"])), "Запасные части"),
+                     ("СРОК ПОСТАВКИ", "По позициям", "См. раздел 01"),
+                     ("СРОК ДЕЙСТВИЯ", kp["valid_until"], "")],
+                    "Техника: " + kp["machine"] if kp.get("machine") else "", company)
+    doc = layout.doc
+    layout.section(3)
     rows = [[str(i), l["article"], l["name"] + (f" ({l['manufacturer']})" if l.get("manufacturer") else ""), f"{l['qty']:g} {l['unit']}",
              money(l["price"], cur), money(l["sum"], cur), l["lead"]] for i, l in enumerate(kp["lines"], start=1)]
     if kp.get("handling_fee"):
         rows.append([str(len(rows) + 1), "", "Обработка заказа", "1", money(kp["handling_fee"], cur), money(kp["handling_fee"], cur), ""])
     rows.append(["", "", "Итого", "", "", money(kp["total"], cur), ""])
-    _table(doc, ["№", "Артикул", "Наименование", "Кол-во", "Цена", "Сумма", "Срок поставки"], rows, accent_last_row=True)
-    doc.add_paragraph()
+    layout.grid(["№", "Артикул", "Наименование", "Кол-во", "Цена", "Сумма", "Срок поставки"],
+                rows, [8, 24, 40, 16, 28, 28, 26], totals=1)
+    layout.section(8)
     notes = ["Цены указаны с учётом условий договора поставки."]
     if cur != "RUB" and kp.get("fx_rate"):
         rate = f"{kp['fx_rate']:.4f}".replace(".", ",")
         notes.append(f"Цены в {cur}; оплата в рублях по курсу ЦБ РФ на дату оплаты. Курс на дату КП: {rate} ₽.")
     notes.append("Срок «в наличии» — товар на складе, резерв на срок действия предложения. Остальные сроки — с даты оплаты.")
     for n in notes:
-        p = doc.add_paragraph()
-        _run(p, n, size=9)
-    if company:
-        p = doc.add_paragraph()
-        _run(p, company, size=9)
+        layout.note(n)
     doc.save(path)
     assert_no_cost_leak(path)
     return path
