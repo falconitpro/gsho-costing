@@ -38,10 +38,14 @@ def test_download_default_letterhead(client):
 def test_download_populated_outgoing_letter(client):
     m = _meta(client)
     ru = next(e for e in m["entities"] if e["code"] == "ru")
-    signer = _ok(client.post("/api/office/signers", headers=H(GD), json={
+    sm = _ok(client.post("/api/office/signers", headers=H(GD), json={
         "entity_id": ru["id"], "full_name": "Добров Евгений Александрович",
         "position": "Заместитель генерального директора", "methods": ["manual"],
     }), 201)
+    signer = next(
+        x for x in sm["signers"]
+        if x["full_name"] == "Добров Евгений Александрович" and x["entity_id"] == ru["id"]
+    )
 
     doc = _ok(client.post("/api/office/docs", headers=H(CLERK), json={
         "entity_id": ru["id"], "kind": "out",
