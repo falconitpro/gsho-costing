@@ -4,6 +4,24 @@ from openpyxl import load_workbook
 from tests.test_api_flow import CD, GD, H, MGR, _ok, client  # noqa: F401
 
 
+def test_profile_legacy_units_and_identity():
+    from app.services.technical_case import merge_profile, classify, status
+    def field(name, unit="", requirement="", hint=""):
+        return dict(name=name, unit=unit, requirement=requirement, original=requirement,
+                    hint=hint, required=True, source={})
+    rows = {"common.payload": field("Нагрузка", "т"), "id.country": field("Страна производства", hint="CN"),
+            "position.1": field("Грузоподъёмность", "кг", "не более 10000"),
+            "position.2": field("Страна производства", "—", "CN", "XX"),
+            "position.3": field("Инвертор", "", "А"), "position.4": field("Инвертор", "", "Б")}
+    merge_profile(rows, {})
+    assert set(rows) == {"common.payload", "id.country", "position.3", "position.4"}
+    assert rows["id.country"]["hint"] == "CN" and rows["id.country"]["legacy"] == ["position.2"]
+    assert rows["common.payload"]["unit"] == "кг"
+    assert status(dict(rows["common.payload"], answer=dict(value="8 т", confirmed=True))) == "match"
+    assert classify([("A", "Условие поставки: DDP")], rows)[0]["internal"]
+    assert not classify([("A", "Инвертор: В")], rows)[0]["key"]
+
+
 def test_end_to_end(client):  # noqa: F811
     h = H(MGR)
     customer = _ok(client.get("/api/refs/clients", headers=h))[0]

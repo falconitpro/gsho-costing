@@ -133,6 +133,8 @@ def passports(db, user, s, pid):
             a = row.get("answer", {})
             if key.startswith(("position.", "custom.", "id.")) or not a.get("confirmed") or key not in s["rows"]:
                 continue
+            if row["unit"] != s["rows"][key]["unit"]:
+                continue  # Число в паспорте может быть записано без обозначения единицы.
             if row.get("internal") or row.get("decision", {}).get("kind") in ("reject", "alternative"):
                 continue
             values[key] = dict(value=a["value"], file=a["file"], evidence=a["evidence"],

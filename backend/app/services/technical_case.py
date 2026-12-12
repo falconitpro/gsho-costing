@@ -77,8 +77,52 @@ def norm(value):
     return " ".join(value.casefold().replace("ё", "е").split()).strip(" :.")
 
 
+def office_only(name):
+    return norm(name).startswith((
+        "условие поставки", "условия поставки", "срок предоставления кп", "приоритет выполнения",
+        "дата запроса", "условия оплаты", "утилизационный сбор", "наличие сервисных центров",
+        "время реагирования сервисного специалиста", "способность поставщика при выходе",
+        "полное сервисное обслуживание", "гарантийные обязательства", "график поставки",
+    ))
+
+
+def merge_profile(rows, raw):
+    aliases = {**ALIASES, "страна производства": "id.country", "адрес завода": "id.site",
+               "производственная площадка": "id.site", "бренд": "id.brand", "торговая марка": "id.brand",
+               "завод-изготовитель": "id.maker", "завод-изготовитель (полное наименование)": "id.maker"}
+    for key, field in list(rows.items()):
+        if not key.startswith("position.") or field.get("internal") or field.get("blocked"):
+            continue
+        name = norm(field["name"])
+        alias = aliases.get(name)
+        if name == "номинальная мощность" and "дизел" in norm(raw[key].get("section") or ""):
+            alias = "diesel.power"
+        if alias not in rows:
+            continue
+        target = rows[alias]
+        unit = field["unit"]
+        if alias == "common.payload" and unit == "кг" and not target.get("legacy"):
+            target["unit"] = unit
+        if unit not in ("", "—", "-", target["unit"]):
+            continue
+        if target["requirement"] and field["requirement"] and target["requirement"] != field["requirement"]:
+            field.update(blocked=True, reason="Противоречие: " + target["requirement"])
+            continue
+        if field["requirement"] or not target.get("source"):
+            target.update(requirement=field["requirement"] or target["requirement"], source=field["source"],
+                          original=field["original"], hint=target.get("hint") or field["hint"])
+        target["required"] = target["required"] or field["required"]
+        target.setdefault("legacy", []).append(key)
+        del rows[key]
+
+
 def classify(lines, rows):
-    names = {**ALIASES, **{norm(r["name"]): k for k, r in rows.items() if not r.get("internal")}}
+    names = {}
+    for k, r in rows.items():
+        if not r.get("internal"):
+            label = norm(r["name"])
+            names[label] = "" if label in names else k
+    names = {**ALIASES, **names}
     output, seen = [], {}
     for label, text in lines:
         if not text.strip():
@@ -91,10 +135,11 @@ def classify(lines, rows):
             continue
         parts = re.split(r"\s*(?:[:|]|\s[—–]\s)\s*|\s+(?=(?:не более|не менее|≥|≤|от |до )\s*\d)", line, maxsplit=1, flags=re.I)
         key = names.get(norm(parts[0]), "") if len(parts) == 2 else ""
-        if key not in rows or profiles.supplier_only(line):
+        internal = profiles.supplier_only(line) or office_only(parts[0])
+        if key not in rows or key.startswith("id.") or internal:
             key = ""
         item = dict(key=key, name=parts[0][:512], value=parts[-1] or line, file=label, quote=line,
-                    internal=profiles.supplier_only(line))
+                    internal=internal)
         seen[line] = item
         output.append(item)
     return output
@@ -113,33 +158,17 @@ def setup(db, pos, cmd, prior):
         key = field["key"]
         old = raw.get(key, {})
         reason = field.get("reason", "")
-        internal = bool(old.get("local_ru") or reason == "Внутренние сведения о поставщике")
+        internal = bool(old.get("local_ru") or reason == "Внутренние сведения о поставщике" or office_only(field["name"]))
         rows[key] = dict(field, internal=internal, blocked=bool(reason and not internal and field["requirement"]),
                          source=old.get("ref") or {}, hint=old.get("value") or "", original=field["requirement"])
         if reason and not internal and not field["requirement"]:
             del rows[key]
-    for key, field in list(rows.items()):
-        if not key.startswith("position.") or field.get("internal") or field.get("blocked"):
-            continue
-        alias = ALIASES.get(norm(field["name"]))
-        if alias not in rows:
-            continue
-        target = rows[alias]
-        if field["unit"] not in ("", "—", "-", target["unit"]):
-            continue
-        if target["requirement"] and field["requirement"] and target["requirement"] != field["requirement"]:
-            field.update(blocked=True, reason="Противоречие: " + target["requirement"])
-            continue
-        if field["requirement"] or not target.get("source"):
-            target.update(requirement=field["requirement"] or target["requirement"], source=field["source"],
-                          original=field["original"], hint=field["hint"] or target.get("hint", ""))
-        target.setdefault("legacy", []).append(key)
-        del rows[key]
     for k, (ru, zh) in IDENTITY.items():
         value = cmd.details.get(k, "").strip() or defaults[k]
         check(value and len(value) <= 1500, "Заполните поле: " + ru)
         rows["id." + k] = dict(key="id." + k, section="Изготовитель", name=ru, zh=zh, unit="",
                                requirement="", required=True, hint=value, source={}, original="")
+    merge_profile(rows, raw)
     rows["common.model"]["hint"] = pos.model
     return dict(profile=cmd.profile, recipient=f.id, recipient_name=f.name, manufacturer=maker.id,
                 model=pos.model, qty=pos.qty, base=fingerprint(pos), rows=rows, site_base=defaults,
@@ -156,6 +185,8 @@ def status(row):
         return "missing"
     if not a.get("confirmed"):
         return "verify"
+    if row.get("key", "").startswith("id.") and norm(a["value"]) != norm(row.get("hint", "")):
+        return "review"
     if not row["requirement"]:
         if row["key"].startswith("id.") or row["key"] == "common.model":
             return "review" if norm(a["value"]) != norm(row.get("hint", "")) else "match"
@@ -209,7 +240,7 @@ def amend(s, cmd, by):
         row = rows[key]
         if cmd.action == "requirements":
             check(val and not key.startswith("id."), "Измените изготовителя через настройки комплекта")
-            internal = item.internal or profiles.supplier_only(row["name"] + " " + val) or bool(row.get("internal"))
+            internal = item.internal or profiles.supplier_only(row["name"] + " " + val) or office_only(row["name"]) or bool(row.get("internal"))
             if val == row["requirement"] and internal == bool(row.get("internal")):
                 continue
             test = profiles.preview(s["profile"], [dict(id=key, name_ru=row["name"], required=True, customer_requirement_ru=val)])
