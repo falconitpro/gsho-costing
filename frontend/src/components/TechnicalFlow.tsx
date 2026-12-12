@@ -2,11 +2,14 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import SpecAi from "./SpecAi";
 import FactoryAi from "./FactoryAi";
+import RequirementQueue from "./RequirementQueue";
+import { useUnsaved } from "../unsaved";
 import "./technical.css";
 
 type Card = { maker: string; site: string; country: string; brand: string };
 type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string };
 type Row = {
+  parts?: string[];
   key: string;
   name: string;
   unit: string;
@@ -54,8 +57,23 @@ type Overview = {
   documents: Record<string, string>;
 };
 type Version = { revision: number; author: string; action: string; at: string };
-type Item = { key?: string; value: string; name?: string; unit?: string; quote?: string; file?: string; internal?: boolean };
-type Preview = { token: string; changes: { key: string; name: string; previous: string; answer: Answer; state: string }[] };
+export type Item = {
+  key?: string;
+  value: string;
+  name?: string;
+  unit?: string;
+  quote?: string;
+  file?: string;
+  internal?: boolean;
+  method?: string;
+  chosen?: boolean;
+  skip?: boolean;
+};
+type Preview = {
+  token: string;
+  changes: { key: string; name: string; previous: string; answer: Answer; state: string }[];
+};
+type DraftBuffer = { items: Item[]; scans: Item[]; report: string; text: string; files: File[] };
 type Passport = {
   origin: string;
   model: string;
@@ -66,6 +84,7 @@ type Passport = {
 const phases = ["Сверка", "Требования", "Запрос заводу", "Ответ завода", "Паспорта", "История"];
 const actions: Record<string, string> = {
   setup: "Новая карта",
+  split: "Разделение условия",
   requirements: "Редакция ТЗ",
   draft: "Черновик ответа",
   decision: "Решение",
@@ -104,6 +123,9 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const [filter, choose] = useState("");
   const [format, formatSet] = useState("xlsx");
   const [search, find] = useState("");
+  const [buffers] = useState(() => new Map<string, DraftBuffer>());
+  const [hasDraft, markDraft] = useState(false);
+  useUnsaved(hasDraft, "разбор требований и ответов");
   const load = () => api.get<Overview>(base).then(set);
   useEffect(() => {
     let alive = true;
@@ -153,6 +175,8 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const save = (p: Position, body: object) =>
     run(async () => {
       await api.post(base + "/" + p.id, { ...body, revision: p.revision });
+      buffers.delete(p.id + ":" + p.revision + ":" + tab);
+      markDraft(buffers.size > 0);
       await load();
       show(0);
       choose("");
@@ -234,6 +258,8 @@ export default function TechnicalFlow({ id }: { id: string }) {
             </div>
             <Panel
               key={pos.id + ":" + pos.revision + ":" + tab}
+              buffers={buffers}
+              markDraft={markDraft}
               desk={desk}
               p={pos}
               tab={tab}
@@ -349,7 +375,8 @@ export default function TechnicalFlow({ id }: { id: string }) {
           <details className="bhdocs">
             <summary>Документы · {pos ? pos.model : "вся сделка"} · Excel / Word</summary>
             <p>
-              Черновики. Неурегулированные отклонения не включаются в договор. Состав и пропуски указаны на каждом листе.
+              Черновики. Неурегулированные отклонения не включаются в договор. Состав и пропуски указаны на каждом
+              листе.
             </p>
             <div className="bhline">
               <button
@@ -454,7 +481,9 @@ function Decision({
         </>
       )}
       <textarea
-        placeholder={kind === "confirm" ? "Документ и страница" : kind === "alternative" ? "Вопрос заводу" : "Комментарий"}
+        placeholder={
+          kind === "confirm" ? "Документ и страница" : kind === "alternative" ? "Вопрос заводу" : "Комментарий"
+        }
         value={note}
         onChange={(e) => edit(e.target.value)}
       />
@@ -489,6 +518,8 @@ function Decision({
 }
 
 type Props = {
+  buffers: Map<string, DraftBuffer>;
+  markDraft: (dirty: boolean) => void;
   desk: Overview;
   p: Position;
   id: string;
@@ -497,7 +528,18 @@ type Props = {
   save: (b: object) => void;
   run: (task: () => Promise<unknown>, message?: string) => void;
 };
-function Panel({ desk, p, id, base, tab, save, run, refresh }: Props & { refresh: () => Promise<void> }) {
+function Panel({
+  desk,
+  p,
+  id,
+  base,
+  tab,
+  save,
+  run,
+  refresh,
+  buffers,
+  markDraft,
+}: Props & { refresh: () => Promise<void> }) {
   const url = base + "/" + p.id,
     d = p.data;
   const [to, send] = useState(d?.recipient || p.factory || "");
@@ -508,10 +550,19 @@ function Panel({ desk, p, id, base, tab, save, run, refresh }: Props & { refresh
   const [file, setFile] = useState<File>();
   const [follow, mode] = useState(false);
   const [preview, review] = useState<Preview>();
-  const [items, draft] = useState<Item[]>([]);
-  const [text, paste] = useState("");
-  const [files, attach] = useState<File[]>([]);
-  const [report, reportSet] = useState("");
+  const cacheKey = p.id + ":" + p.revision + ":" + tab;
+  const [items, draft] = useState<Item[]>(() => buffers.get(cacheKey)?.items || []);
+  const [scans, setScans] = useState<Item[]>(() => buffers.get(cacheKey)?.scans || []);
+  const [text, paste] = useState(() => buffers.get(cacheKey)?.text || "");
+  const [files, attach] = useState<File[]>(() => buffers.get(cacheKey)?.files || []);
+  const [report, reportSet] = useState(() => buffers.get(cacheKey)?.report || "");
+  useEffect(() => {
+    if (tab !== 1 && tab !== 3) return;
+    if (items.length || scans.length || text || files.length)
+      buffers.set(cacheKey, { items, scans, report, text, files });
+    else buffers.delete(cacheKey);
+    markDraft(buffers.size > 0);
+  }, [buffers, cacheKey, items, scans, text, files, report, markDraft, tab]);
   const [versions, history] = useState<Version[]>([]);
   const [past, read] = useState<Snapshot>();
   const [passports, suggest] = useState<Passport[]>([]);
@@ -723,7 +774,7 @@ function Panel({ desk, p, id, base, tab, save, run, refresh }: Props & { refresh
     );
   return (
     <div className="bhsection">
-      <details>
+      <details open={!items.length && !scans.length}>
         <summary>
           {tab === 1 ? "Вставить письмо или разобрать пакет файлов" : "Сопоставить свободный ответ или переписку"}
         </summary>
@@ -734,17 +785,31 @@ function Panel({ desk, p, id, base, tab, save, run, refresh }: Props & { refresh
           onChange={(e) => paste(e.target.value)}
           placeholder="Ширина: не более 2350 мм"
         />
-        <input type="file" multiple onChange={(e) => attach(Array.from(e.target.files || []))} />
+        <input
+          type="file"
+          multiple
+          onChange={(e) => {
+            attach(Array.from(e.target.files || []));
+            e.target.value = "";
+          }}
+        />
+        {!!files.length && <p>К разбору: {files.map((f) => f.name).join(", ")}</p>}
         <button
-          disabled={(!text.trim() && !files.length) || items.length > 0}
+          disabled={(!text.trim() && !files.length) || items.length > 0 || scans.length > 0}
           onClick={() =>
             run(async () => {
               const result = await api.uploadMany<{
                 items: Item[];
                 total: number;
-                unread: { file: string; reason: string }[];
+                scans: Item[];
+                unread: { file: string; reason: string; page?: number }[];
               }>(url + "/intake", files, { text, revision: String(p.revision), requirements: String(tab === 1) });
               draft(result.items);
+              setScans(result.scans);
+              if (result.items.length || result.scans.length) {
+                paste("");
+                attach([]);
+              }
               reportSet(
                 "Непустых строк: " +
                   result.total +
@@ -753,22 +818,88 @@ function Panel({ desk, p, id, base, tab, save, run, refresh }: Props & { refresh
                   " · непрочитано: " +
                   result.unread.length +
                   " " +
-                  result.unread.map((x) => x.file + ": " + x.reason).join("; "),
+                  result.unread.map((x) => x.file + (x.page ? " · стр. " + x.page : "") + ": " + x.reason).join("; "),
               );
             })
           }
         >
           Разобрать по строкам
         </button>
-        <p>Проверяйте назначение каждой строки. Сканы обрабатываются настроенным в CRM распознаванием.</p>
+        <p>PDF и фото читаются локально. Сверяйте цифры и единицы с оригиналом. До 15 страниц на файл.</p>
       </details>
       {report && <p className="bhmsg">{report}</p>}
+      {scans.length > 0 && (
+        <details open>
+          <summary>Сканы · {scans.length} фрагм. · требуется сверка</summary>
+          <p>
+            Выделите текст в поле, чтобы добавить только нужную часть. Сначала проверьте заказчика и модель. После
+            разбора отметьте фрагмент проверенным.
+          </p>
+          {scans.map((scan, i) => (
+            <details key={scan.file + ":" + i}>
+              <summary>
+                {scan.file} · {scan.name}
+              </summary>
+              <textarea className="bhfull" readOnly rows={10} value={scan.value} />
+              <div className="bhline">
+                <button
+                  onClick={(e) => {
+                    const input = e.currentTarget.parentElement?.previousElementSibling as HTMLTextAreaElement;
+                    const quote = input.value.slice(input.selectionStart, input.selectionEnd).trim();
+                    if (quote) draft([...items, { value: quote, quote, file: scan.file, method: "scan" }]);
+                    else reportSet("Сначала выделите фрагмент текста на странице.");
+                  }}
+                >
+                  Добавить выделенное
+                </button>
+                <button onClick={() => setScans(scans.filter((_, idx) => idx !== i))}>Фрагмент проверен</button>
+              </div>
+            </details>
+          ))}
+        </details>
+      )}
       {tab === 1 ? (
-        <SpecAi
-          dealId={id}
-          rows={filtered.map((r) => ({ ...r, current: r.requirement }))}
-          onApply={(req, extra) => draft([...req, ...extra])}
-        />
+        <>
+          {!items.length && !scans.length && (
+            <details>
+              <summary>Дополнительно: разбор файла через ИИ CRM</summary>
+              <SpecAi
+                dealId={id}
+                rows={filtered.map((r) => ({ ...r, current: r.requirement }))}
+                onApply={(req, extra) => draft([...req, ...extra].map((v) => ({ ...v, method: "ai" })))}
+              />
+            </details>
+          )}
+          {!items.length &&
+            !scans.length &&
+            filtered
+              .filter((r) => !!r.parts?.length)
+              .map((r) => (
+                <details key={r.key}>
+                  <summary>
+                    Составное условие · {r.name} · {r.parts?.length} частей
+                  </summary>
+                  <ol>{r.parts?.map((part, i) => <li key={i}>{part}</li>)}</ol>
+                  <p>
+                    В новой версии каждая строка потребует отдельного ответа. Исходник останется в истории. Проверьте
+                    переносы строк до разделения.
+                  </p>
+                  <button onClick={() => save({ action: "split", keys: [r.key] })}>
+                    Разделить на {r.parts?.length} условий
+                  </button>
+                </details>
+              ))}
+          <RequirementQueue
+            rows={filtered}
+            items={items}
+            draft={draft}
+            run={run}
+            url={url}
+            revision={p.revision}
+            save={save}
+            pending={!!scans.length}
+          />
+        </>
       ) : (
         <>
           <div className="bhline">
@@ -816,53 +947,58 @@ function Panel({ desk, p, id, base, tab, save, run, refresh }: Props & { refresh
               </button>
             </>
           )}
-          <FactoryAi dealId={id} rows={filtered.map((r) => ({ ...r, current: r.answer?.value || "" }))} onApply={draft} />
+          <FactoryAi
+            dealId={id}
+            rows={filtered.map((r) => ({ ...r, current: r.answer?.value || "" }))}
+            onApply={draft}
+          />
         </>
       )}
-      <p>
-        {tab === 1
-          ? "Изменение требования снимает ответ и визу только по этой строке."
-          : "ИИ и ручной ввод создают неподтверждённый черновик. Проверьте оригинал."}
-      </p>
-      {items.map((x, i) => {
-        const update = (patch: Partial<Item>) => draft(items.map((v, j) => (j === i ? { ...v, ...patch } : v)));
-        return (
-          <div key={i} className="bhline">
-            <select aria-label="Характеристика" value={x.key || ""} onChange={(e) => update({ key: e.target.value })}>
-              <option value="">{tab === 1 ? "Особое условие" : "Выберите параметр"}</option>
-              {d.rows
-                .filter((r) => (tab === 1 ? !r.key.startsWith("id.") : !r.internal && !r.blocked))
-                .map((r) => (
-                  <option key={r.key} value={r.key}>
-                    {r.name} · {r.unit}
-                  </option>
-                ))}
-            </select>
-            {!x.key && tab === 1 && (
-              <input value={x.name || ""} placeholder="Название" onChange={(e) => update({ name: e.target.value })} />
+      {tab !== 1 && (
+        <>
+          <p>ИИ и ручной ввод создают неподтверждённый черновик. Проверьте оригинал.</p>
+          {items.map((x, i) => {
+            const update = (patch: Partial<Item>) => draft(items.map((v, j) => (j === i ? { ...v, ...patch } : v)));
+            return (
+              <div key={i} className="bhline">
+                <select
+                  aria-label="Характеристика"
+                  value={x.key || ""}
+                  onChange={(e) => update({ key: e.target.value })}
+                >
+                  <option value="">Выберите параметр</option>
+                  {d.rows
+                    .filter((r) => !r.internal && !r.blocked)
+                    .map((r) => (
+                      <option key={r.key} value={r.key}>
+                        {r.name} · {r.unit}
+                      </option>
+                    ))}
+                </select>
+                {x.quote && <small className="bhfull">{x.quote}</small>}
+                {x.key && items.filter((v) => v.key === x.key).length > 1 && (
+                  <strong>Разные условия · выберите одно</strong>
+                )}
+                <input
+                  placeholder="Значение с единицей"
+                  value={x.value}
+                  onChange={(e) => update({ value: e.target.value })}
+                />
+                <input placeholder="Источник" value={x.file || ""} onChange={(e) => update({ file: e.target.value })} />
+                <button onClick={() => draft(items.filter((_, j) => j !== i))}>Убрать</button>
+              </div>
+            );
+          })}
+          <div className="bhline">
+            <button onClick={() => draft([...items, { value: "" }])}>Добавить строку</button>
+            {items.length > 0 && (
+              <button className="bhmain" disabled={!!scans.length} onClick={() => save({ action: "draft", items })}>
+                Сохранить · {items.length}
+              </button>
             )}
-            {x.quote && <small className="bhfull">{x.quote}</small>}
-            {x.key && items.filter((v) => v.key === x.key).length > 1 && <strong>Разные условия · выберите одно</strong>}
-            <input placeholder="Значение с единицей" value={x.value} onChange={(e) => update({ value: e.target.value })} />
-            <input placeholder="Источник" value={x.file || ""} onChange={(e) => update({ file: e.target.value })} />
-            {tab === 1 && (
-              <label>
-                <input type="checkbox" checked={!!x.internal} onChange={(e) => update({ internal: e.target.checked })} />
-                Внутри БХ
-              </label>
-            )}
-            <button onClick={() => draft(items.filter((_, j) => j !== i))}>Убрать</button>
           </div>
-        );
-      })}
-      <div className="bhline">
-        <button onClick={() => draft([...items, { value: "" }])}>Добавить строку</button>
-        {items.length > 0 && (
-          <button className="bhmain" onClick={() => save({ action: tab === 1 ? "requirements" : "draft", items })}>
-            Сохранить · {items.length}
-          </button>
-        )}
-      </div>
+        </>
+      )}
     </div>
   );
 }

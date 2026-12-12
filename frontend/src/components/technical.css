@@ -1,3 +1,20 @@
+.bhflow .bhrequirement {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 120px;
+  gap: 18px;
+  margin-top: 10px;
+  padding: 16px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.bhflow .bhrequirement > div { display: grid; min-width: 0; gap: 8px; align-content: start; grid-template-columns: minmax(0, 1fr); }
+.bhflow .bhrequirement strong { color: #67450a; }
+.bhflow .bhrequirement small { color: #436888; }
+@media (max-width: 900px) {
+  .bhflow .bhrequirement { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 12px; }
+}
 .card.bhdesk { padding: 20px; }
 .bhdesk .bhheading { margin-right: auto; }
 .bhdesk .bhfull { width: 100%; }
