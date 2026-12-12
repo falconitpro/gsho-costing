@@ -19,6 +19,7 @@ from ..db import get_db
 from ..models import Deal, Factory, Position, ProductionSite, TechnicalRevision as Rev
 from ..services import technical_case as tc
 from ..services import tech_intake as ti
+from ..services import tech_obligations as obligations
 from ..services.deal_service import audit
 from .common import get_deal_or_404, can_see_deal
 
@@ -91,7 +92,9 @@ def persist(db, deal, pos, s, action, revision, user, commit=True):
 
 
 def public(s, approved=None):
-    return {**s, "rows": [dict(tc.view(r, approved), parts=ti.split_parts(r)) for r in s["rows"].values()], "candidate": tc.candidates(s)}
+    return {**s, "rows": [dict(tc.view(r, approved), parts=ti.split_parts(r),
+            obligation=obligations.describe(r) if r["requirement"] else None)
+            for r in s["rows"].values()], "candidate": tc.candidates(s)}
 
 
 def heads():
@@ -160,6 +163,7 @@ def overview(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
                               options=tc.options(pos) if editable and user.can("local_options") else {},
                               data=public(rev.snapshot, tc.options(pos)) if rev else None))
     return dict(editable=editable, director=user.has(Role.CD, Role.GD), gd=user.has(Role.GD), positions=positions,
+                register=dict(categories=obligations.CATEGORIES, teams=obligations.TEAMS, stages=obligations.STATES),
                 profiles={k: v[0] for k, v in tc.profiles.PROFILES.items()}, documents=tc.DOCS,
                 factories=[dict(id=f.id, name=f.name) for f in db.scalars(select(Factory).where(Factory.is_active.is_(True)).order_by(Factory.name))] if editable else [])
 
@@ -240,6 +244,9 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
                 if prev and prev.snapshot["base"] == tc.fingerprint(other):
                     snapshots.append(prev.snapshot)
         ti.proposals(items, s["rows"], ti.memory(snapshots, s["profile"]))
+        for item in items:
+            category, _, review = obligations.classify(item["name"], item["value"], item["key"])
+            item["topic"] = obligations.CATEGORIES[category] + (" · проверить" if review else "")
     tc.check(items or unread or scans, "Нет текста для разбора")
     return dict(items=items, total=sum(bool(line.strip()) for _, line in lines), unread=unread, scans=scans)
 
@@ -268,6 +275,42 @@ class Batch(BaseModel):
     pid: str
     revision: int
     keys: list[str] = Field(min_length=1, max_length=1000)
+
+
+class Tracking(BaseModel):
+    groups: list[Batch] = Field(min_length=1, max_length=50)
+    category: str | None = None
+    team: str | None = None
+    stage: str | None = None
+    assignee: str | None = Field(None, max_length=120)
+    note: str | None = Field(None, max_length=1000)
+    due: str | None = Field(None, max_length=10)
+
+
+@router.post("/batch/tracking")
+def tracking(deal_id: str, body: Tracking, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    deal, _ = scope(db, deal_id, user, True)
+    tc.check(len({g.pid for g in body.groups}) == len(body.groups), "Повтор позиции")
+    count = sum(len(g.keys) for g in body.groups)
+    tc.check(count <= 500, "Выберите не более 500 требований")
+    patch = body.model_dump(exclude={"groups"}, exclude_none=True)
+    for g in body.groups:
+        tc.check(len(set(g.keys)) == len(g.keys), "Повтор требования")
+        pos = position(db, deal, g.pid, True)
+        s = deepcopy(current(db, pos, g.revision).snapshot)
+        for key in g.keys:
+            obligations.update(s["rows"].get(key), patch, user.display_name)
+        persist(db, deal, pos, s, "tracking", g.revision, user, commit=False)
+    db.commit()
+    return dict(updated=count)
+
+
+@router.get("/register/obligations")
+def register(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    deal, _ = scope(db, deal_id, user)
+    tc.check(deal.positions, "Нет позиций")
+    cases = [(p, current(db, p)) for p in deal.positions]
+    return excel(obligations.workbook(cases, deal.number), "BH-Obligations-" + deal.number)
 
 
 @router.post("/batch/accept")

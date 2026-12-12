@@ -4,12 +4,14 @@ import SpecAi from "./SpecAi";
 import FactoryAi from "./FactoryAi";
 import RequirementQueue from "./RequirementQueue";
 import SharedRequirements from "./SharedRequirements";
+import Obligations, { type Register, type Obligation } from "./Obligations";
 import { useUnsaved } from "../unsaved";
 import "./technical.css";
 
 type Card = { maker: string; site: string; country: string; brand: string };
 type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string };
 type Row = {
+  obligation?: Obligation;
   parts?: string[];
   key: string;
   name: string;
@@ -20,7 +22,7 @@ type Row = {
   internal: boolean;
   blocked: boolean;
   original: string;
-  source?: { file?: string; quote?: string; page?: number };
+  source?: { file?: string; quote?: string; page?: number; sheet?: string; position?: string; revision?: number };
   state: string;
   label: string;
   answer?: Answer;
@@ -49,6 +51,7 @@ export type Position = {
   data: Snapshot | null;
 };
 type Overview = {
+  register: Register;
   editable: boolean;
   director: boolean;
   gd: boolean;
@@ -59,6 +62,7 @@ type Overview = {
 };
 type Version = { revision: number; author: string; action: string; at: string };
 export type Item = {
+  topic?: string;
   measurement?: string;
   remember?: boolean;
   key?: string;
@@ -87,6 +91,7 @@ type Passport = {
 const phases = ["Сверка", "Требования", "Запрос заводу", "Ответ завода", "Паспорта", "История"];
 const actions: Record<string, string> = {
   setup: "Новая карта",
+  tracking: "Контроль обязательств",
   split: "Разделение условия",
   requirements: "Редакция ТЗ",
   draft: "Черновик ответа",
@@ -128,6 +133,8 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const [search, find] = useState("");
   const [buffers] = useState(() => new Map<string, DraftBuffer>());
   const [hasDraft, markDraft] = useState(false);
+  const [registry, openRegistry] = useState(false);
+  const [editingRegistry, editing] = useState(false);
   useUnsaved(hasDraft, "разбор требований и ответов");
   const load = () => api.get<Overview>(base).then(set);
   useEffect(() => {
@@ -174,6 +181,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
       [r.name, r.requirement, r.answer?.value, r.section].join(" ").toLowerCase().includes(search.trim().toLowerCase()),
   );
   const select = (p?: Position, t = 0) => {
+    openRegistry(false);
     pick(p?.id || "");
     show(t);
     choose("");
@@ -202,16 +210,23 @@ export default function TechnicalFlow({ id }: { id: string }) {
   return (
     <div className="bhflow" aria-busy={busy}>
       <div className="bhline">
-        <button aria-pressed={!pos} onClick={() => select()}>
+        <button disabled={editingRegistry || busy} aria-pressed={!pos} onClick={() => select()}>
           Вся сделка
         </button>
         {desk.positions.map((p, i) => (
-          <button key={p.id} aria-pressed={focus === p.id} onClick={() => select(p, p.data && !p.stale ? 0 : 2)}>
+          <button
+            disabled={editingRegistry || busy}
+            key={p.id}
+            aria-pressed={focus === p.id}
+            onClick={() => select(p, p.data && !p.stale ? 0 : 2)}
+          >
             {i + 1} · {p.model} × {p.qty}
             {p.data?.candidate.site ? " · ЗГД" : ""}
           </button>
         ))}
-        <button onClick={() => run(load)}>Обновить</button>
+        <button disabled={editingRegistry || busy} onClick={() => run(load)}>
+          Обновить
+        </button>
       </div>
       <div className="bhstats">
         {[
@@ -233,7 +248,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
           <b>{p.model}</b>
           {p.stale ? "Исходные данные изменились. Документы заблокированы." : "Карта ещё не создана."}
           {desk.editable && (
-            <button className="bhmain" onClick={() => select(p, 2)}>
+            <button disabled={editingRegistry || busy} className="bhmain" onClick={() => select(p, 2)}>
               Запрос заводу · собрать карту
             </button>
           )}
@@ -284,7 +299,38 @@ export default function TechnicalFlow({ id }: { id: string }) {
             />
           </>
         )}
-        {tab === 0 && rows.length > 0 && (
+        {!pos && !!rows.length && (
+          <div className="bhline">
+            <button disabled={editingRegistry} aria-pressed={!registry} onClick={() => openRegistry(false)}>
+              Техническая сверка
+            </button>
+            <button aria-pressed={registry} onClick={() => openRegistry(true)}>
+              Реестр обязательств · {rows.filter((x) => x.r.obligation).length}
+            </button>
+          </div>
+        )}
+        {!pos && registry && (
+          <Obligations
+            editing={editing}
+            positions={list}
+            catalog={desk.register}
+            editable={desk.editable}
+            blocked={hasDraft}
+            download={() => run(() => api.download(base + "/register/obligations"))}
+            submit={async (body, n, done) =>
+              run(async () => {
+                await api.post(base + "/batch/tracking", body);
+                done();
+                await load();
+              }, "Обновлено обязательств: " + n)
+            }
+            inspect={(p, key) => {
+              select(p);
+              find(p.data?.rows.find((r) => r.key === key)?.name || "");
+            }}
+          />
+        )}
+        {!registry && tab === 0 && rows.length > 0 && (
           <>
             {!pos && desk.editable && list.length > 1 && (
               <SharedRequirements

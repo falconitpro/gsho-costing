@@ -309,6 +309,7 @@ def amend(s, cmd, by):
             test = profiles.preview(s["profile"], [dict(id=key, name_ru=row["name"], required=True, customer_requirement_ru=val)])
             row.update(requirement=val, internal=internal, source=dict(file=item.file, quote=item.quote or val, author=by),
                        blocked=bool(test["blocking"] or row.get("blocked")) and not internal)
+            row.pop("tracking", None)
             row.pop("answer", None)
             row.pop("decision", None)
         else:
