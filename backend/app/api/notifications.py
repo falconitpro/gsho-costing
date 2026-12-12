@@ -63,6 +63,7 @@ def list_notifications(limit: int = 50, kind: str = "all", db: Session = Depends
     elif kind == "info":
         q = q.where(NotificationLog.event.in_(INFO_EVENTS))
     rows = db.scalars(q.order_by(NotificationLog.at.desc()).limit(min(limit, 200))).all()
+    now = datetime.now(timezone.utc)
     # D-217: непрочитанные срочные — первыми, дальше по времени
     rows = sorted(rows, key=lambda r: (not (r.read_at is None and level(r.event, r.text) == "urgent"),))
     cnt = unread_count(db, user)
@@ -70,7 +71,9 @@ def list_notifications(limit: int = 50, kind: str = "all", db: Session = Depends
     return {"unread": cnt["unread"], "info_unread": cnt["info"], "urgent_unread": cnt["urgent"],
             "items": [{"id": r.id, "at": r.at.isoformat() if r.at else None, "event": r.event, "event_title": EVENT_TITLES.get(r.event, r.event),
                        "text": r.text, "deal_id": r.deal_id, "deal_number": deals.get(r.deal_id, ""), "url": r.link or EVENT_ROUTES.get(r.event), "read": r.read_at is not None, "action": is_action(r.event),
-                       "level": level(r.event, r.text)} for r in rows]}
+                       "level": level(r.event, r.text),
+                       "snoozed_until": r.popup_snooze_until.isoformat() if r.popup_snooze_until and r.popup_snooze_until > now and r.read_at is None else None}
+                      for r in rows]}
 
 
 class ReadIn(BaseModel):
@@ -97,7 +100,7 @@ def popups(db: Session = Depends(get_db), user: CurrentUser = Depends(get_curren
     q = select(NotificationLog).where(
         NotificationLog.user_id == user.id, NotificationLog.channel == "app", NotificationLog.popup.is_(True),
         NotificationLog.read_at.is_(None), NotificationLog.popup_closed_at.is_(None),
-        NotificationLog.at >= now - timedelta(days=POPUP_DAYS),
+        (NotificationLog.at >= now - timedelta(days=POPUP_DAYS)) | NotificationLog.popup_snooze_until.is_not(None),   # отложенное — и старше недели
         (NotificationLog.popup_snooze_until.is_(None)) | (NotificationLog.popup_snooze_until <= now))
     total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
     rows = db.scalars(q.order_by(NotificationLog.at.desc()).limit(5)).all()   # свежие — сверху; остальные ждут в колокольчике
@@ -110,17 +113,29 @@ def popups(db: Session = Depends(get_db), user: CurrentUser = Depends(get_curren
 
 class PopupIn(BaseModel):
     ids: list[str]
-    action: str = "close"          # close — закрыть окно (в колокольчике остаётся); read — прочитано; snooze — отложить
-    minutes: int = 60
+    action: str = "close"          # close — закрыть окно (в колокольчике остаётся); read — прочитано; snooze — отложить;
+    minutes: int = 60              # tomorrow — отложить на завтра: окно и уведомление вернутся завтра в 9:00 МСК
+
+
+def tomorrow_morning(db: Session, user: CurrentUser, now: datetime) -> datetime:
+    """Завтра в 9:00 МСК; если на это время у сотрудника тихие часы — после их окончания."""
+    from ..core.clock import MSK
+    from ..models import User
+    at = datetime.combine(now.astimezone(MSK).date() + timedelta(days=1), rem.MORNING, tzinfo=MSK)
+    return rem.quiet_end(rem.settings_of(db.get(User, user.id)), at) or at.astimezone(timezone.utc)
 
 
 @router.post("/popups")
 def popup_action(body: PopupIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    if body.action not in ("close", "read", "snooze") or not body.ids:
+    if body.action not in ("close", "read", "snooze", "tomorrow") or not body.ids:
         raise HTTPException(422, "Неверное действие")
     now = datetime.now(timezone.utc)
-    vals = {"close": {"popup_closed_at": now}, "read": {"popup_closed_at": now, "read_at": now},
-            "snooze": {"popup_snooze_until": now + timedelta(minutes=max(5, min(body.minutes, 24 * 60)))}}[body.action]
+    if body.action == "tomorrow":
+        # Перенос на следующий день: уведомление снова непрочитанное и завтра всплывёт окном, даже если окна раньше не было.
+        vals = {"popup": True, "popup_closed_at": None, "read_at": None, "popup_snooze_until": tomorrow_morning(db, user, now)}
+    else:
+        vals = {"close": {"popup_closed_at": now}, "read": {"popup_closed_at": now, "read_at": now},
+                "snooze": {"popup_snooze_until": now + timedelta(minutes=max(5, min(body.minutes, 24 * 60)))}}[body.action]
     db.execute(update(NotificationLog).where(NotificationLog.user_id == user.id, NotificationLog.channel == "app",
                                              NotificationLog.id.in_(body.ids[:50])).values(**vals))
     db.commit()
