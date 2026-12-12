@@ -8,11 +8,13 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import tempfile
 import uuid
 from datetime import date, datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
 from sqlalchemy import String, cast, or_, select
 from sqlalchemy.orm import Session
@@ -507,6 +509,36 @@ async def upload(did: str, file: UploadFile = File(...), kind: str = Form("attac
         _assign_task(db, doc, user)
     db.commit()
     return svc.serialize(db, doc, user, full=True)
+
+
+@router.get("/letterhead.docx")
+def download_letterhead(user: CurrentUser = Depends(get_current_user)):
+    """Фирменный бланк письма по умолчанию (Концепция 3)."""
+    from ..services.office_letter import TEMPLATE_PATH
+    if not os.path.isfile(TEMPLATE_PATH):
+        raise HTTPException(404, "Шаблон бланка письма не найден")
+    return file_response(TEMPLATE_PATH, "Бланк_письма_ООО_Берг-Хаус.docx", inline=False)
+
+
+@router.get("/docs/{did}/letter.docx")
+def download_letter_docx(did: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Выгрузка письма Канцелярии на фирменном бланке по умолчанию (Концепция 3)."""
+    from ..services.office_letter import build_letter_docx, letter_filename
+    doc = _get(db, did, user)
+    fd, tmp_path = tempfile.mkstemp(suffix=".docx")
+    os.close(fd)
+    try:
+        build_letter_docx(db, doc, tmp_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+    return file_response(
+        tmp_path,
+        letter_filename(doc),
+        inline=False,
+        background=BackgroundTask(lambda p=tmp_path: os.path.exists(p) and os.unlink(p)),
+    )
 
 
 @router.get("/docs/{did}/files/{fid}")
