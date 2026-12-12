@@ -487,6 +487,17 @@ def excel(content, name):
                     headers={"Content-Disposition": "attachment; filename*=UTF-8''" + encoded, "Cache-Control": "no-store"})
 
 
+@router.get("/{pid}/rfq-preview")
+def rfq_preview(deal_id: str, pid: str, revision: int, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    pos = position(db, scope(db, deal_id, user)[0], pid)
+    s = current(db, pos, revision).snapshot
+    data = tc.questionnaire(s, False)
+    return dict(title=data["title"], model=s["model"], recipient=s["recipient_name"], qty=s["qty"],
+                edition=s["edition"], round=s["round"]+1,
+                internal=sum(bool(r.get("internal")) for r in s["rows"].values()),
+                fields=[dict(f, follow=tc.needs_follow_up(s["rows"][f["key"]])) for f in data["fields"]])
+
+
 @router.get("/{pid}/rfq")
 def rfq(deal_id: str, pid: str, revision: int, follow: bool = False, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     pos = position(db, scope(db, deal_id, user)[0], pid)

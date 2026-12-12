@@ -86,6 +86,12 @@ def test_end_to_end(client):  # noqa: F811
         assert "filename*=UTF-8''" in res.headers["content-disposition"] and "XYZ14" in res.headers["content-disposition"]
         return load_workbook(BytesIO(res.content))
     wb = book(2)
+    overview = _ok(client.get(url + "/rfq-preview?revision=2", headers=h))
+    assert overview["internal"] and "Только БХ" not in str(overview)
+    assert [x["key"] for x in overview["fields"]] == [cell.value for cell in wb.active["A"][2:]]
+    assert wb.active.column_dimensions["A"].hidden and wb.active.freeze_panes == "D3"
+    assert "Инструкция 说明" in wb.sheetnames
+    assert all(not cell.value for row in list(wb.active.rows)[2:] for cell in row[7:10])
     values = {"common.width": "2400 мм", "common.payload": "14000 кг", "common.model": "XYZ14",
               "id.maker": f["name"], "id.country": "CN", "id.site": proposed, "id.brand": "Test"}
     values["lhd.volume"] = "6 м³"
@@ -131,7 +137,12 @@ def test_end_to_end(client):  # noqa: F811
     assert next(x for x in card["rows"] if x["key"] == "common.payload")["contract"]
     assert not next(x for x in card["rows"] if x["key"] == "common.width").get("answer")
     assert len(_ok(client.get(url + "/history", headers=h))) == 7
-    assert client.get(url + "/rfq?revision=7&follow=true", headers=h).status_code == 200
+    follow = client.get(url + "/rfq?revision=7&follow=true", headers=h)
+    assert follow.status_code == 200
+    overview = _ok(client.get(url + "/rfq-preview?revision=7", headers=h))
+    assert [x["key"] for x in overview["fields"] if x["follow"]] == [
+        cell.value for cell in load_workbook(BytesIO(follow.content)).active["A"][2:]]
+    assert client.get(url + "/rfq-preview?revision=2", headers=h).status_code == 409
     pid2 = create()
     url = api + "/" + pid2
     act(setup)

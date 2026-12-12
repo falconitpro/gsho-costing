@@ -346,6 +346,11 @@ def decide(s, cmd, by, manager):
         row["decision"] = dict(kind=kind, by=by, note=cmd.note, terms=cmd.terms, at=datetime.now(timezone.utc).isoformat())
 
 
+def needs_follow_up(row):
+    kind = (row.get("decision") or {}).get("kind")
+    return kind not in ("reject", "local") and (kind == "alternative" or status(row) in ("missing", "verify"))
+
+
 def questionnaire(s, follow):
     fields = []
     for r in s["rows"].values():
@@ -353,8 +358,7 @@ def questionnaire(s, follow):
         if r.get("internal"):
             continue
         decision = r.get("decision", {})
-        if follow and (status(r) not in ("missing", "verify") and decision.get("kind") != "alternative"
-                       or decision.get("kind") in ("reject", "local")):
+        if follow and not needs_follow_up(r):
             continue
         field = {k: r[k] for k in ("key", "name", "section", "zh", "unit", "requirement")}
         field.update(required=True, hint=r.get("hint", ""), question=decision.get("note", "") if decision.get("kind") == "alternative" else "")
@@ -391,7 +395,9 @@ def rfq(s, pid, follow):
         put(ws[f"L{i}"], r["question"])
     ws.auto_filter.ref = f"A2:L{ws.max_row}"
     ws.row_dimensions[1].height = 52
-    ws.row_dimensions[2].height = 36
+    ws.row_dimensions[2].height = 44
+    from .tech_rfq_layout import format_rfq
+    format_rfq(book, s["model"], follow)
     return save(book)
 
 

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import SpecAi from "./SpecAi";
 import FactoryAi from "./FactoryAi";
+import FactoryRequestPreview from "./FactoryRequestPreview";
 import RequirementQueue from "./RequirementQueue";
 import SharedRequirements from "./SharedRequirements";
 import Obligations, { type Register, type Obligation } from "./Obligations";
@@ -753,15 +754,8 @@ function Panel({
     return (
       <div className="bhsection">
         {d && !p.stale && (
-          <div className="bhline">
-            <b>{d.recipient_name}</b>
-            <button className="bhmain" onClick={() => run(() => api.download(url + "/rfq?revision=" + p.revision))}>
-              Скачать запрос RU/CN
-            </button>
-            <button onClick={() => run(() => api.download(url + "/rfq?follow=true&revision=" + p.revision))}>
-              Только открытые вопросы
-            </button>
-          </div>
+          <FactoryRequestPreview key={url + ":" + p.revision} url={url} revision={p.revision} run={run}
+            pending={[1, 3].some(t => buffers.has(p.id + ":" + p.revision + ":" + t))} />
         )}
         <details open={!d || p.stale}>
           <summary>{d ? "Пересобрать карту" : "Настройка запроса"}</summary>
