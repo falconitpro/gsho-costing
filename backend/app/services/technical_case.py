@@ -137,6 +137,11 @@ def office_only(name):
 
 def merge_profile(rows, raw):
     aliases = {**ALIASES, "страна производства": "id.country", "адрес завода": "id.site",
+               "длина (транспортное положение)": "common.length",
+               "дорожный просвет (клиренс)": "common.clearance",
+               "радиус поворота внешний": "common.turn",
+               "объем топливного бака": "diesel.tank",
+               "номинальный объем ковша": "lhd.volume", "номинальный объем кузова": "truck.volume",
                "производственная площадка": "id.site", "бренд": "id.brand", "торговая марка": "id.brand",
                "завод-изготовитель": "id.maker", "завод-изготовитель (полное наименование)": "id.maker"}
     for key, field in list(rows.items()):
@@ -144,11 +149,17 @@ def merge_profile(rows, raw):
             continue
         name = norm(field["name"])
         alias = aliases.get(name)
+        section = norm(raw.get(key, {}).get("section") or "")
+        if any(t in section for t in ("клети", "выработок", "тоннеля", "габариты груза")):
+            continue
         if name == "номинальная мощность" and "дизел" in norm(raw[key].get("section") or ""):
             alias = "diesel.power"
         if alias not in rows:
             continue
         target = rows[alias]
+        if target.get("legacy") and field.get("hint") and target.get("hint") and field["hint"] != target["hint"]:
+            field.update(blocked=True, reason="Разные исходные значения одного параметра")
+            continue
         unit = field["unit"]
         if alias == "common.payload" and unit == "кг" and not target.get("legacy"):
             target["unit"] = unit
@@ -211,6 +222,8 @@ def setup(db, pos, cmd, prior):
         internal = bool(old.get("local_ru") or reason == "Внутренние сведения о поставщике" or office_only(field["name"]))
         rows[key] = dict(field, internal=internal, blocked=bool(reason and not internal and field["requirement"]),
                          source=old.get("ref") or {}, hint=old.get("value") or "", original=field["requirement"])
+        if old.get("section"):
+            rows[key]["section"] = old["section"]
         if reason and not internal and not field["requirement"]:
             del rows[key]
     for k, (ru, zh) in IDENTITY.items():

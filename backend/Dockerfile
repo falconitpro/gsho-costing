@@ -3,7 +3,7 @@ WORKDIR /app
 # DEBIAN_MIRROR/PIP_INDEX_URL — для сетей, где deb.debian.org/pypi недоступны (напр. http://mirror.yandex.ru/debian)
 ARG DEBIAN_MIRROR=
 ARG PIP_INDEX_URL=https://pypi.org/simple
-RUN if [ -n "$DEBIAN_MIRROR" ]; then sed -i "s#http://deb.debian.org/debian#$DEBIAN_MIRROR#g" /etc/apt/sources.list.d/debian.sources; fi && apt-get update && apt-get install -y --no-install-recommends libreoffice-writer-nogui fonts-dejavu && rm -rf /var/lib/apt/lists/*
+RUN if [ -n "$DEBIAN_MIRROR" ]; then sed -i "s#http://deb.debian.org/debian#$DEBIAN_MIRROR#g" /etc/apt/sources.list.d/debian.sources; fi && apt-get update && apt-get install -y --no-install-recommends libreoffice-writer-nogui fonts-dejavu tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt constraints.txt ./
 RUN pip install --no-cache-dir --index-url $PIP_INDEX_URL -r requirements.txt -c constraints.txt
 COPY . .

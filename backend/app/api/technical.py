@@ -18,6 +18,7 @@ from ..core.workflow import DealStatus
 from ..db import get_db
 from ..models import Deal, Factory, Position, ProductionSite, TechnicalRevision as Rev
 from ..services import technical_case as tc
+from ..services import tech_intake as ti
 from ..services.deal_service import audit
 from .common import get_deal_or_404, can_see_deal
 
@@ -38,7 +39,7 @@ class Item(BaseModel):
 
 class Command(BaseModel):
     revision: int
-    action: Literal["setup", "requirements", "draft", "decision", "site", "passport", "confirm"]
+    action: Literal["setup", "requirements", "draft", "decision", "site", "passport", "confirm", "split"]
     profile: str = ""
     recipient: str = ""
     manufacturer: str = ""
@@ -89,7 +90,7 @@ def persist(db, deal, pos, s, action, revision, user, commit=True):
 
 
 def public(s, approved=None):
-    return {**s, "rows": [tc.view(r, approved) for r in s["rows"].values()], "candidate": tc.candidates(s)}
+    return {**s, "rows": [dict(tc.view(r, approved), parts=ti.split_parts(r)) for r in s["rows"].values()], "candidate": tc.candidates(s)}
 
 
 def heads():
@@ -199,11 +200,23 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
     tc.check(len(files or []) <= 10 and len(text) <= 150000, "Слишком большой пакет")
     lines = [(f"Текст · {i}", line) for i, line in enumerate(text.splitlines(), 1)]
     unread = []
+    scans = []
+    from starlette.concurrency import run_in_threadpool
+    from ..services.tech_scan import local_file
     for upload in files or []:
         tc.check(upload.size is not None and upload.size <= 8_000_000, "Файл больше 8 МБ")
         with tempfile.TemporaryDirectory() as tmp:
             path = await _save_upload(upload, tmp)
             name = (upload.filename or "ТЗ")[:200]
+            if name.lower().endswith((".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp")):
+                fragments, errors = await run_in_threadpool(local_file, path, name)
+                unread.extend(errors)
+                for fragment in fragments:
+                    if isinstance(fragment, dict):
+                        scans.append(fragment)
+                    else:
+                        lines.append(fragment)
+                continue
             comparison = tc.comparison_sheet(path, name) if requirements else None
             if comparison:
                 lines.extend(comparison)
@@ -218,8 +231,30 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
                 lines.extend((f"{name} · {where} · {i}", line) for i, line in enumerate(part, 1))
     tc.check(len(lines) <= 3000, "Разделите входящий пакет")
     items = tc.classify(lines, s["rows"])
-    tc.check(items or unread, "Нет текста для разбора")
-    return dict(items=items, total=sum(bool(line.strip()) for _, line in lines), unread=unread)
+    if requirements:
+        ti.proposals(items, s["rows"])
+    tc.check(items or unread or scans, "Нет текста для разбора")
+    return dict(items=items, total=sum(bool(line.strip()) for _, line in lines), unread=unread, scans=scans)
+
+
+class LinkRequest(BaseModel):
+    revision: int
+    items: list[Item] = Field(min_length=1, max_length=100)
+
+
+@router.post("/{pid}/suggest-links")
+def suggest_links(deal_id: str, pid: str, body: LinkRequest, db: Session = Depends(get_db),
+                  user: CurrentUser = Depends(get_current_user)):
+    from .deal_spec import _run
+    from ..services import ai_gateway
+    deal, edit = scope(db, deal_id, user)
+    tc.check(edit, "Недоступно", 403)
+    s = current(db, position(db, deal, pid), body.revision).snapshot
+    links = _run(lambda: ti.ai_links(ai_gateway.llm_for(db, user.id, "deal_spec"), body.items, s["rows"]))
+    audit(db, user.id, deal.id, "technical", pid, "suggest_links",
+          after={"items": len(body.items), "links": len(links)})
+    db.commit()
+    return links
 
 
 class Batch(BaseModel):
@@ -255,6 +290,8 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
     if body.action == "setup":
         tc.check(not s or body.terms, "Подтвердите создание новой редакции", 409)
         s = tc.setup(db, pos, body, s)
+    elif body.action == "split":
+        ti.split(s, body.keys, by)
     elif body.action in ("requirements", "draft"):
         tc.amend(s, body, by)
     elif body.action == "decision":
