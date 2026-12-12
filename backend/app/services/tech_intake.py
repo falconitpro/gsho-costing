@@ -1,5 +1,8 @@
 """Подсказки не являются согласованием или ответом изготовителя."""
 import json
+import re
+from decimal import Decimal
+from .offers_service import _UNITS, _N
 from collections import Counter
 from uuid import uuid4
 
@@ -8,6 +11,29 @@ from . import technical_case as tc
 
 # Только для выбора кандидата. В отличие от merge_profile не склеиваем строки ТЗ.
 LEXICON = {
+    "common.width": ("ширина в транспортном положении", "транспортная ширина машины"),
+    "common.length": ("габаритная длина машины", "транспортная длина", "длина в транспортном положении"),
+    "common.height": ("транспортная высота машины", "высота в транспортном положении"),
+    "common.brakes": ("схема торможения", "тип тормозной системы машины"),
+    "common.ambient": ("диапазон рабочих температур окружающего воздуха", "рабочая температура окружающей среды"),
+    "diesel.power": ("номинальная мощность двигателя", "номинальная мощность дизеля"),
+    "diesel.rpm": ("обороты при номинальной мощности",),
+    "diesel.fuel": ("часовой расход топлива",),
+    "exhaust.class": ("экологический стандарт дизеля", "класс эмиссии двигателя"),
+    "exhaust.filter": ("очистка выхлопных газов", "очистка отработавших газов"),
+    "trans.gears": ("количество передач переднего и заднего хода",),
+    "trans.model": ("тип трансмиссии", "модель трансмиссии"),
+    "truck.method": ("тип разгрузки кузова", "направление разгрузки кузова"),
+    "truck.raised": ("высота при поднятом кузове",),
+    "lhd.raised": ("высота при поднятом ковше",),
+    "traction.peak": ("пиковая мощность тягового двигателя",),
+    "traction.power": ("номинальная мощность тягового электродвигателя",),
+    "battery.capacity": ("емкость акб в ампер-часах", "номинальная емкость акб, а·ч"),
+    "battery.usable": ("доступная энергия акб", "полезная энергия батареи"),
+    "battery.cooling": ("охлаждение тяговой батареи", "тип охлаждения акб"),
+    "charger.power": ("мощность зарядной станции", "мощность зарядного устройства"),
+    "charger.duration": ("продолжительность зарядки акб", "время заряда батареи"),
+    "charger.interface": ("тип зарядного разъема",),
     "common.turn": ("внешний радиус поворота", "наружный радиус поворота", "радиус поворота внешний"),
     "common.clearance": ("дорожный просвет", "клиренс"),
     "common.payload": ("номинальная грузоподъемность", "грузоподъемность машины", "полезная нагрузка"),
@@ -27,6 +53,16 @@ LEXICON = {
     "battery.life": ("ресурс акб", "число циклов акб"),
 }
 PAIRS = (
+    ("синал заднего хода", "звуковая сигнализация заднего хода"),
+    ("аварийные выключатели", "кнопки аварийного останова"),
+    ("закрытая кабина оператора", "тип кабины"),
+    ("сиденье с пневмо", "тип кресла оператора"),
+    ("шестеренчатые насосы", "тип гидронасосов"),
+    ("размерность шин", "типоразмер шин"),
+    ("шарнирно-сочлененная", "тип сочленения"),
+    ("шарнирно-сочлиненная", "тип сочленения"),
+    ("модель двс", "модель двигателя"),
+    ("производитель двс", "производитель двигателя"),
     ("внутренний радиус поворота", "радиус поворота внутренний"),
     ("угол складывания полурам", "угол складывания рамы"),
     ("насос растормаживания", "разблокировки тормозов"),
@@ -51,19 +87,70 @@ def eligible(key, row):
     return not (key.startswith("id.") or row.get("internal") or row.get("blocked"))
 
 
-def proposals(items, rows):
+def learnable(key, row, phrase):
+    label = tc.norm(phrase)
+    return (eligible(key, row) and not key.startswith(("position.", "custom.")) and
+            6 <= len(label) <= 120 and not label.startswith("условие строки") and
+            not tc.office_only(label) and not tc.profiles.supplier_only(label) and
+            not any(t in label for t in ("клети", "выработ", "тоннел", "габариты груза")))
+
+
+def memory(snapshots, profile):
+    links = {}
+    for s in snapshots:
+        if s["profile"] != profile:
+            continue
+        for k, row in s["rows"].items():
+            label = tc.norm((row.get("source") or {}).get("alias", ""))
+            if label and learnable(k, row, label):
+                links.setdefault(label, set()).add(k)
+    return links
+
+
+def measurement(value, unit):
+    """Подсказка для просмотра. Никогда не переписывает условие."""
+    if not unit or len(value) > 250:
+        return ""
+    match = re.fullmatch(fr"(не менее|не более|от|до|>=|<=|≥|≤|>|<|=)?\s*({_N})\s*(?:([–…-]|до)\s*({_N})\s*)?([^\d\s]+[23²³]?)?",
+                         " ".join(value.split()), re.I)
+    if not match:
+        return "Проверьте формат и единицы" if any(c.isdigit() for c in value) else ""
+    op, a, sep, b, src = match.groups()
+    if not src:
+        return "Единица не указана. В карте: " + unit
+    if len(a + (b or "")) > 20:
+        return "Проверьте число"
+    def number(raw):
+        return Decimal(raw.replace(" ", "").replace(",", "."))
+    if b and (number(a) > number(b) or (op and op.lower() != "от")):
+        return "Проверьте границы диапазона"
+    if src == unit:
+        return ""
+    if src not in _UNITS or unit not in _UNITS or _UNITS[src][0] != _UNITS[unit][0]:
+        return f"Сверьте единицы: {src} и {unit}"
+    factor = _UNITS[src][1] / _UNITS[unit][1]
+    values = [format((number(x) * factor).normalize(), "f").replace(".", ",") for x in (a, b) if x]
+    return "В единицах карты: " + ((op + " ") if op else "") + " до ".join(values) + " " + unit
+
+
+def proposals(items, rows, learned=None):
     names = {k: tc.norm(r["name"]) for k, r in rows.items() if eligible(k, r)}
     for item in items:
         name = tc.norm(item["name"])
         if item.get("internal") or item.get("ocr"):
             continue
-        if any(t in name for t in ("клети", "выработок", "габариты груза", "габариты тоннеля")):
+        if any(t in name for t in ("клети", "выработ", "габариты груза", "тоннел")):
             item["key"] = ""
             continue
         if item["key"] in names:
             item["method"] = "exact"
             continue
         item["key"] = ""
+        known = (learned or {}).get(name, set())
+        if known:
+            if len(known) == 1 and next(iter(known)) in names:
+                item.update(key=next(iter(known)), method="learned")
+            continue
         candidates = {k for k, terms in LEXICON.items() if k in names and any(t in name for t in terms)}
         for left, right in PAIRS:
             if left in name:
@@ -74,13 +161,18 @@ def proposals(items, rows):
                               (label.startswith(name + " ") or name.startswith(label + " ")))
         if len(candidates) == 1:
             item.update(key=candidates.pop(), method="dictionary")
-            if tc.norm(item["value"]) in ("да", "нет", "соответствует", "предусмотреть", "наличие"):
+            if tc.norm(item["value"]) in ("да", "нет", "соответствует", "предусмотреть", "наличие") or (
+                    len(name) > 45 and not item["value"].startswith(item["name"])):
                 item["value"] = item["quote"]
     counts = Counter(i["key"] for i in items if i.get("key"))
     for i in items:
         key = i.get("key")
         if key and counts[key] > 1:
             i["conflict"] = True
+        if key in names:
+            hint = measurement(i["value"], rows[key].get("unit", ""))
+            if hint:
+                i["measurement"] = hint
     return items
 
 

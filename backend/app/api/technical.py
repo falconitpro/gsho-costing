@@ -28,6 +28,7 @@ OPEN = {DealStatus.DRAFT, DealStatus.REWORK, DealStatus.LOGISTICS_CALC, DealStat
 
 
 class Item(BaseModel):
+    remember: bool = False
     key: str = Field("", max_length=128)
     value: str = Field(max_length=4000)
     name: str = Field("", max_length=512)
@@ -232,7 +233,13 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
     tc.check(len(lines) <= 3000, "Разделите входящий пакет")
     items = tc.classify(lines, s["rows"])
     if requirements:
-        ti.proposals(items, s["rows"])
+        snapshots = [s]
+        for other in deal.positions:
+            if other.id != pid:
+                prev = tc.latest(db, other.id)
+                if prev and prev.snapshot["base"] == tc.fingerprint(other):
+                    snapshots.append(prev.snapshot)
+        ti.proposals(items, s["rows"], ti.memory(snapshots, s["profile"]))
     tc.check(items or unread or scans, "Нет текста для разбора")
     return dict(items=items, total=sum(bool(line.strip()) for _, line in lines), unread=unread, scans=scans)
 
@@ -280,6 +287,43 @@ def matches(deal_id: str, groups: list[Batch], db: Session = Depends(get_db), us
     return dict(accepted=sum(len(g.keys) for g in groups))
 
 
+class SharedRequirements(BaseModel):
+    source: Batch
+    targets: list[Batch] = Field(min_length=1, max_length=50)
+
+
+@router.post("/batch/requirements")
+def shared(deal_id: str, body: SharedRequirements, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    deal, _ = scope(db, deal_id, user, True)
+    src = body.source
+    tc.check(len({src.pid, *(g.pid for g in body.targets)}) == len(body.targets) + 1, "Повтор позиции")
+    origin = current(db, position(db, deal, src.pid, True), src.revision).snapshot
+    keys = set(src.keys)
+    tc.check(len(keys) == len(src.keys) and keys == {k for g in body.targets for k in g.keys}, "Проверьте выбор полей")
+    for group in body.targets:
+        pos = position(db, deal, group.pid, True)
+        dest = deepcopy(current(db, pos, group.revision).snapshot)
+        tc.check(dest["profile"] == origin["profile"], "Разные исполнения техники", 409)
+        items = []
+        for key in group.keys:
+            a, b = origin["rows"].get(key), dest["rows"].get(key)
+            tc.check(a and b and not key.startswith(("custom.", "position.")) and key != "common.model"
+                     and ti.eligible(key, a) and ti.eligible(key, b) and a["unit"] == b["unit"]
+                     and a["requirement"] and not (b["requirement"] or b.get("answer") or b.get("decision")),
+                     "Перенос разрешён только в пустые поля общего профиля", 409)
+            evidence = a.get("source") or {}
+            items.append(Item(key=key, value=a["requirement"], file=evidence.get("file") or "",
+                              quote=evidence.get("quote") or a["requirement"]))
+        tc.amend(dest, Command(revision=group.revision, action="requirements", items=items), user.display_name)
+        for key in group.keys:
+            row = dest["rows"][key]
+            tc.check(ti.eligible(key, row), "Условие не подходит для завода", 409)
+            row["source"].update(position=src.pid, revision=src.revision)
+        persist(db, deal, pos, dest, "requirements", group.revision, user, commit=False)
+    db.commit()
+    return dict(copied=sum(len(g.keys) for g in body.targets))
+
+
 @router.post("/{pid}")
 def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     deal, _ = scope(db, deal_id, user, True)
@@ -294,6 +338,13 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
         ti.split(s, body.keys, by)
     elif body.action in ("requirements", "draft"):
         tc.amend(s, body, by)
+        for item in body.items:
+            if item.remember:
+                row = s["rows"].get(item.key)
+                tc.check(body.action == "requirements" and row and ti.learnable(item.key, row, item.name)
+                         and tc.norm(item.quote).startswith(tc.norm(item.name)) and row["source"].get("quote") == item.quote,
+                         "Для запоминания выберите поле профиля и название из исходной строки")
+                row["source"]["alias"] = tc.norm(item.name)
     elif body.action == "decision":
         tc.decide(s, body, by, user.has(Role.CD, Role.GD))
         if body.kind == "local" and (body.option or body.final):
