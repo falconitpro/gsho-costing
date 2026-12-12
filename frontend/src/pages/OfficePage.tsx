@@ -111,6 +111,7 @@ export default function OfficePage({ me }: { me: Me }) {
             </MobileFilters>
             {journal && (meta.can_edit || meta.can_hr) && !creating && (
               <span className="push row">
+                {cur.key === "out" && <a className="btn ghost" href="/api/office/letterhead.docx">Бланк письма (.docx)</a>}
                 {cur.kinds.split(",").filter((k) => meta.can_edit || k === "order").map((k) => (
                   <button key={k} className="btn" onClick={() => { setCreating(k); setDocId(""); }}>{k === "in" ? "Зарегистрировать входящее" : `Новый: ${meta.kinds[k].toLowerCase()}`}</button>))}
               </span>
@@ -327,6 +328,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
         {isIn && !d.has_scan && <span className="badge warn">нет скана — без него письмо не уйдёт на рассмотрение и исполнителю</span>}
         {d.kind === "out" && d.status === "signed" && !d.files.some((f) => f.kind === "scan") && <span className="badge warn">приложите скан подписанного письма</span>}
         {d.files.map((f) => <a key={f.id} href={`/api/office/docs/${d.id}/files/${f.id}`} target="_blank" rel="noreferrer">📎 {f.name} <span className="muted">({FILE_KIND[f.kind] || f.kind})</span></a>)}
+        {d.kind === "out" && <a className="btn ghost" href={`/api/office/docs/${d.id}/letter.docx`}>Скачать на бланке (.docx)</a>}
         {(ed || d.is_executor || d.can_edit) && (
           <>
             <label className="btn ghost">+ скан<input type="file" hidden onChange={(e) => { const x = e.target.files?.[0]; if (x) api.upload<Doc>(`/api/office/docs/${d.id}/files`, x, { kind: "scan" }).then(upd); }} /></label>
