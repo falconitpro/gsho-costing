@@ -7,7 +7,7 @@ import Ico from "./Ico";
 /** D-217: уведомления в новом виде. Значок считает то, что требует действия (D-101); если среди них есть срочные — значок красный
  *  и срочные идут первыми с меткой «Срочно». «К сведению» — отдельная вкладка. Внизу — дневная сводка на почту (включает сам сотрудник). */
 type Level = "urgent" | "action" | "info";
-type Item = { id: string; at: string | null; event_title: string; text: string; deal_id: string | null; deal_number: string; url?: string | null; read: boolean; level?: Level };
+type Item = { id: string; at: string | null; event_title: string; text: string; deal_id: string | null; deal_number: string; url?: string | null; read: boolean; level?: Level; snoozed_until?: string | null };
 type Kind = "action" | "info";
 type Counts = { unread: number; info?: number; urgent?: number };
 // этап B: личные настройки напоминаний о сроках задач и поручений
@@ -65,6 +65,9 @@ export default function NotificationCenter() {
     api.post<Counts>("/api/notifications/read", { ids: list }).then((r) => {
       setC(r); setItems((items || []).map((x) => (list.includes(x.id) ? { ...x, read: true } : x))); }).catch(() => undefined);
   };
+  // «на завтра»: уведомление остаётся непрочитанным и завтра в 9:00 МСК всплывёт окном
+  const tomorrow = (x: Item) => api.post<{ total: number }>("/api/notifications/popups", { ids: [x.id], action: "tomorrow" })
+    .then(() => { load(); poll(); }).catch((e) => setErr((e as Error).message));
   const go = async (x: Item) => {
     if (!x.read) read([x.id]);
     const to = x.deal_id ? `/deals/${x.deal_id}` : x.url;
@@ -92,6 +95,9 @@ export default function NotificationCenter() {
           <span>{when(x.at)} · {x.event_title}{x.deal_number && ` · ${x.deal_number}`}</span>
         </div>
         <div className="nc-text">{x.text}</div>
+        {x.snoozed_until
+          ? <div className="muted nc-snooze">отложено до {new Date(x.snoozed_until).toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} МСК</div>
+          : !x.read && <button type="button" className="linkbtn nc-snooze" title="напомнить завтра в 9:00 МСК" onKeyDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); tomorrow(x); }}>отложить на завтра</button>}
       </div>);
   };
   return (

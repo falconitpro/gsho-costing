@@ -56,7 +56,7 @@ export default function TaskPopups() {
     document.addEventListener("visibilitychange", vis);
     return () => { clearInterval(t); document.removeEventListener("visibilitychange", vis); window.removeEventListener("gsho:notify-settings", upd); };
   }, []);   // eslint-disable-line react-hooks/exhaustive-deps
-  const act = (ids: string[], action: "close" | "read" | "snooze", minutes = 60) =>
+  const act = (ids: string[], action: "close" | "read" | "snooze" | "tomorrow", minutes = 60) =>
     api.post<Resp>("/api/notifications/popups", { ids, action, minutes }).then(apply).catch(() => undefined);
   const open = async (x: Pop) => {
     await act([x.id], "read");
@@ -86,13 +86,15 @@ export default function TaskPopups() {
             <button type="button" className="btn ghost" onClick={() => act([x.id], "read")}>Прочитано</button>
             {snoozeFor === x.id
               ? <><button type="button" className="btn ghost" onClick={() => { setSnoozeFor(""); act([x.id], "snooze", 15); }}>15 мин</button>
-                <button type="button" className="btn ghost" onClick={() => { setSnoozeFor(""); act([x.id], "snooze", 60); }}>1 час</button></>
+                <button type="button" className="btn ghost" onClick={() => { setSnoozeFor(""); act([x.id], "snooze", 60); }}>1 час</button>
+                <button type="button" className="btn ghost" title="окно и уведомление вернутся завтра в 9:00 МСК" onClick={() => { setSnoozeFor(""); act([x.id], "tomorrow"); }}>На завтра</button></>
               : <button type="button" className="btn ghost" onClick={() => setSnoozeFor(x.id)}>Отложить</button>}
           </div>
         </div>))}
       {<div className="tp-foot">
         {d.total > Math.min(3, shown.length) && <span className="muted">ещё {d.total - Math.min(3, shown.length)}</span>}
         <button type="button" className="btn ghost" title="окна не будут перекрывать экран; новые — в плашке и колокольчике" onClick={() => collapse(true)}>Свернуть</button>
+        {shown.length > 1 && <button type="button" className="btn ghost" title="все окна вернутся завтра в 9:00 МСК" onClick={() => act(shown.map((x) => x.id), "tomorrow")}>Все на завтра</button>}
         {shown.length > 1 && <button type="button" className="btn ghost" onClick={() => act(shown.map((x) => x.id), "close")}>Закрыть все</button>}
         {ask && <button type="button" className="btn ghost" title="показывать окна, даже когда вкладка CRM свёрнута" onClick={() => Notification.requestPermission().catch(() => undefined)}>Уведомления браузера</button>}
       </div>}
