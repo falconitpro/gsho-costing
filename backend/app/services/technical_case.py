@@ -1,0 +1,390 @@
+"""Независимая техническая карта. Расчёт и старые спецификации не изменяются."""
+from datetime import datetime, timezone
+from hashlib import sha256
+from io import BytesIO
+import json
+import re
+from uuid import uuid4
+
+from fastapi import HTTPException
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+from sqlalchemy import select
+
+from ..models import Factory, LegalProfile, ProductionSite, TechnicalRevision as Rev
+from . import tech_profiles as profiles
+from .offers_service import req_status
+
+IDENTITY = {
+    "maker": ("Завод-изготовитель", "制造商"), "brand": ("Торговая марка", "品牌"),
+    "country": ("Страна производства", "生产国"), "site": ("Производственная площадка", "生产地址"),
+}
+DOCS = {"offer": "Техническое предложение", "contract": "Спецификация к договору",
+        "register": "Реестр отклонений", "factory": "Приложение к заказу / 订货技术附件",
+        "internal": "Ведомость Берг-Хаус"}
+TITLES = {"missing": "Нет ответа", "verify": "Нет подтверждения", "review": "Сверить вручную",
+          "match": "Совпало", "diff": "Отклонение", "internal": "Внутри БХ",
+          "alternative": "Дозапрос", "accept": "Принято", "offer": "Только КП",
+          "agreed": "Урегулировано", "local": "Дооснащение", "reject": "Невыполнимо",
+          "site": "На проверке ЗГД", "blocked": "Конфликт профиля"}
+
+
+def check(ok, detail, status=422):
+    if not ok:
+        raise HTTPException(status, detail)
+
+
+def digest(value):
+    return sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def latest(db, pid):
+    return db.scalar(select(Rev).where(Rev.position_id == pid).order_by(Rev.revision.desc()).limit(1))
+
+
+def source(pos):
+    return [dict(id=r.id, name_ru=r.name_ru, name_zh=r.name_zh, unit=r.unit, section=r.section,
+                 customer_requirement_ru=r.customer_requirement_ru or r.customer_requirement_zh,
+                 required=r.required, local_ru=r.local_ru, value=r.value_ru or r.value_zh,
+                 ref={k: v for k, v in (r.source_ref or {}).items() if k in ("file", "sheet", "page", "quote", "key")})
+            for r in sorted(pos.tech_param_rows, key=lambda x: (x.no, x.id))
+            if r.required or r.customer_requirement_ru or r.customer_requirement_zh or r.local_ru]
+
+
+def fingerprint(pos):
+    # Новая внутренняя опция без требования клиента не является редакцией ТЗ.
+    client = [r for r in source(pos) if r["customer_requirement_ru"] or r["required"]]
+    return digest([pos.model, pos.qty, pos.machine_type, pos.factory_id, pos.trademark, pos.execution_id, client])
+
+
+def card(db, f):
+    site = db.get(ProductionSite, f.id)
+    legal = db.scalar(select(LegalProfile).where(LegalProfile.owner_kind == "factory",
+                      LegalProfile.owner_id == f.id, LegalProfile.is_default.is_(True)).order_by(LegalProfile.id))
+    return dict(id=f.id, maker=f.name, brand=next(iter(f.trademarks or []), ""),
+                country=site.country if site else (legal.country if legal else "") or f.country,
+                site=site.address if site else (legal.actual_address if legal else "") or f.address)
+
+
+ALIASES = {"модель машины": "common.model", "модель": "common.model", "габаритная ширина": "common.width",
+           "ширина машины": "common.width", "ширина": "common.width", "длина машины": "common.length",
+           "высота машины": "common.height", "грузоподъемность": "common.payload", "полезная нагрузка": "common.payload",
+           "клиренс": "common.clearance", "дорожный просвет": "common.clearance"}
+
+
+def norm(value):
+    return " ".join(value.casefold().replace("ё", "е").split()).strip(" :.")
+
+
+def classify(lines, rows):
+    names = {**ALIASES, **{norm(r["name"]): k for k, r in rows.items() if not r.get("internal")}}
+    output, seen = [], {}
+    for label, text in lines:
+        if not text.strip():
+            continue
+        check(len(text) <= 4000 and len(output) < 500, "Разделите источник на части: до 500 строк по 4000 знаков")
+        line = text.strip()
+        if line in seen:
+            seen[line]["file"] += "; " + label
+            check(len(seen[line]["file"]) <= 500, "Слишком много повторов. Разделите пакет")
+            continue
+        parts = re.split(r"\s*(?:[:|]|\s[—–]\s)\s*|\s+(?=(?:не более|не менее|≥|≤|от |до )\s*\d)", line, maxsplit=1, flags=re.I)
+        key = names.get(norm(parts[0]), "") if len(parts) == 2 else ""
+        if key not in rows or profiles.supplier_only(line):
+            key = ""
+        item = dict(key=key, name=parts[0][:512], value=parts[-1] or line, file=label, quote=line,
+                    internal=profiles.supplier_only(line))
+        seen[line] = item
+        output.append(item)
+    return output
+
+
+def setup(db, pos, cmd, prior):
+    check(cmd.profile in profiles.PROFILES, "Выберите исполнение")
+    f = db.get(Factory, cmd.recipient)
+    maker = db.get(Factory, cmd.manufacturer or cmd.recipient)
+    check(f and maker and f.is_active and maker.is_active, "Проверьте адресата и изготовителя")
+    defaults = card(db, maker)
+    data = profiles.preview(cmd.profile, source(pos))
+    raw = {"position." + x["id"]: x for x in source(pos)}
+    rows = {}
+    for field in data["fields"] + data["excluded"]:
+        key = field["key"]
+        old = raw.get(key, {})
+        reason = field.get("reason", "")
+        internal = bool(old.get("local_ru") or reason == "Внутренние сведения о поставщике")
+        rows[key] = dict(field, internal=internal, blocked=bool(reason and not internal and field["requirement"]),
+                         source=old.get("ref") or {}, hint=old.get("value") or "", original=field["requirement"])
+        if reason and not internal and not field["requirement"]:
+            del rows[key]
+    for key, field in list(rows.items()):
+        if not key.startswith("position.") or field.get("internal") or field.get("blocked"):
+            continue
+        alias = ALIASES.get(norm(field["name"]))
+        if alias not in rows:
+            continue
+        target = rows[alias]
+        if field["unit"] not in ("", "—", "-", target["unit"]):
+            continue
+        if target["requirement"] and field["requirement"] and target["requirement"] != field["requirement"]:
+            field.update(blocked=True, reason="Противоречие: " + target["requirement"])
+            continue
+        if field["requirement"] or not target.get("source"):
+            target.update(requirement=field["requirement"] or target["requirement"], source=field["source"],
+                          original=field["original"], hint=field["hint"] or target.get("hint", ""))
+        target.setdefault("legacy", []).append(key)
+        del rows[key]
+    for k, (ru, zh) in IDENTITY.items():
+        value = cmd.details.get(k, "").strip() or defaults[k]
+        check(value and len(value) <= 1500, "Заполните поле: " + ru)
+        rows["id." + k] = dict(key="id." + k, section="Изготовитель", name=ru, zh=zh, unit="",
+                               requirement="", required=True, hint=value, source={}, original="")
+    rows["common.model"]["hint"] = pos.model
+    return dict(profile=cmd.profile, recipient=f.id, recipient_name=f.name, manufacturer=maker.id,
+                model=pos.model, qty=pos.qty, base=fingerprint(pos), rows=rows, site_base=defaults,
+                edition=(prior or {}).get("edition", 0) + 1, series=str(uuid4()), round=0)
+
+
+def status(row):
+    if row.get("internal"):
+        return "internal"
+    if row.get("blocked"):
+        return "blocked"
+    a = row.get("answer") or {}
+    if not a.get("value"):
+        return "missing"
+    if not a.get("confirmed"):
+        return "verify"
+    if not row["requirement"]:
+        if row["key"].startswith("id.") or row["key"] == "common.model":
+            return "review" if norm(a["value"]) != norm(row.get("hint", "")) else "match"
+        return "fact"
+    return {"match": "match", "mismatch": "diff"}.get(req_status(a["value"], row["requirement"], row["unit"]), "review")
+
+
+def options(pos):
+    params = {r.id: r for r in pos.tech_param_rows if r.local_ru}
+    result = {}
+    for o in pos.local_option_rows:
+        r = params.get(o.tech_param_id)
+        if r and o.cost_approved_by and o.status in ("approved", "ordered", "received", "installed"):
+            result[o.id] = dict(name=o.name, parameter=r.name_ru, value=r.value_ru, unit=r.unit,
+                                stamp=digest([o.updated_at.isoformat(), r.updated_at.isoformat(), r.id]))
+    return result
+
+
+def view(row, approved=None):
+    state = status(row)
+    decision = row.get("decision", {}).get("kind")
+    ready = state in ("match", "fact", "review", "diff") and decision in ("accept", "offer", "agreed")
+    if decision == "local":
+        d = row["decision"]
+        ready = bool(d.get("final") and d.get("stamp") and (approved or {}).get(d.get("option"), {}).get("stamp") == d["stamp"])
+    return dict(row, state=state, label=TITLES.get(decision or state), offer=bool(ready),
+                contract=bool(ready and decision != "offer"))
+
+
+def candidates(s):
+    if any(not s["rows"]["id." + k].get("answer", {}).get("confirmed") for k in IDENTITY):
+        return {}
+    values = {k: s["rows"]["id." + k]["answer"]["value"] for k in IDENTITY}
+    if not any(values[k] != s["site_base"][k] for k in ("site", "country")):
+        return {}
+    return {} if s.get("site_review", {}).get("values") == values else values
+
+
+def amend(s, cmd, by):
+    rows = s["rows"]
+    check(cmd.items and len({i.key for i in cmd.items if i.key}) == sum(bool(i.key) for i in cmd.items), "Пустой набор или повтор ключа")
+    changed = False
+    for item in cmd.items:
+        key = item.key or "custom." + str(uuid4())
+        val = item.value.strip()
+        if not item.key:
+            check(item.name.strip() and cmd.action == "requirements", "Нужно название нового требования")
+            rows[key] = dict(key=key, section="Особые требования", name=item.name, zh="", unit=item.unit,
+                             required=True, original=item.quote or val, requirement="", source={}, hint="")
+        check(key in rows, "Нет такой характеристики")
+        row = rows[key]
+        if cmd.action == "requirements":
+            check(val and not key.startswith("id."), "Измените изготовителя через настройки комплекта")
+            internal = item.internal or profiles.supplier_only(row["name"] + " " + val) or bool(row.get("internal"))
+            if val == row["requirement"] and internal == bool(row.get("internal")):
+                continue
+            test = profiles.preview(s["profile"], [dict(id=key, name_ru=row["name"], required=True, customer_requirement_ru=val)])
+            row.update(requirement=val, internal=internal, source=dict(file=item.file, quote=item.quote or val, author=by),
+                       blocked=bool(test["blocking"] or row.get("blocked")) and not internal)
+            row.pop("answer", None)
+            row.pop("decision", None)
+        else:
+            check(not row.get("internal") and not row.get("blocked"), "Строка не для завода")
+            check(val and item.file.strip(), "Для ответа укажите значение и источник")
+            row["answer"] = dict(value=val, confirmed=False, evidence=item.quote, file=item.file, by=by, origin="draft")
+            row.pop("decision", None)
+        changed = True
+    check(changed, "Нет изменений")
+    if cmd.action == "requirements":
+        s["edition"] += 1
+
+
+def decide(s, cmd, by, manager):
+    check(cmd.keys and len(set(cmd.keys)) == len(cmd.keys), "Выберите строки без повторов")
+    for key in cmd.keys:
+        row = s["rows"].get(key)
+        check(row is not None, "Характеристика не найдена")
+        state = status(row)
+        kind = cmd.kind
+        check(kind in ("accept", "alternative", "offer", "agreed", "reject", "local"), "Неизвестное решение")
+        check(state not in ("internal", "blocked"), "Проверьте назначение строки")
+        if kind == "accept":
+            check(state in ("match", "fact") or (manager and state == "review"), "Для неоднозначного ответа нужна виза КД или ЗГД", 403)
+        elif kind in ("offer", "agreed"):
+            check(manager and state in ("review", "diff"), "Нужны подтверждение завода и виза КД или ЗГД", 403)
+            check(cmd.terms, "Подтвердите допустимость отклонения или урегулирование с клиентом")
+        elif kind in ("reject", "local"):
+            check(cmd.note.strip(), "Укажите причину или состав дооснащения")
+        elif kind == "alternative":
+            check(cmd.note.strip() and not profiles.supplier_only(cmd.note), "Укажите вопрос заводу без внутренних данных")
+        if row.get("decision", {}).get("kind") in ("agreed", "offer") and not manager:
+            check(False, "Пересмотр визы доступен КД или ЗГД", 403)
+        row["decision"] = dict(kind=kind, by=by, note=cmd.note, terms=cmd.terms, at=datetime.now(timezone.utc).isoformat())
+
+
+def questionnaire(s, follow):
+    fields = []
+    for r in s["rows"].values():
+        check(not r.get("blocked") or r.get("internal"), "Сначала разберите конфликт профиля", 409)
+        if r.get("internal"):
+            continue
+        decision = r.get("decision", {})
+        if follow and (status(r) not in ("missing", "verify") and decision.get("kind") != "alternative"
+                       or decision.get("kind") in ("reject", "local")):
+            continue
+        field = {k: r[k] for k in ("key", "name", "section", "zh", "unit", "requirement")}
+        field.update(required=True, hint=r.get("hint", ""), question=decision.get("note", "") if decision.get("kind") == "alternative" else "")
+        fields.append(field)
+    check(fields, "Нет открытых вопросов", 409)
+    return dict(title=profiles.PROFILES[s["profile"]][0], profile=s["profile"],
+                version=f'R{s["edition"]}.{s["round"]}', series=s["series"], follow=follow, fields=fields)
+
+
+def put(cell, value):
+    cell.value = str(value or "")
+    cell.data_type = "s"
+    cell.alignment = Alignment(wrap_text=True, vertical="top")
+
+
+def save(book):
+    buf = BytesIO()
+    book.save(buf)
+    return buf.getvalue()
+
+
+def rfq(s, pid, follow):
+    data = questionnaire(s, follow)
+    book = load_workbook(BytesIO(profiles.workbook(data, pid)))
+    ws = book.active
+    put(ws["D1"], "Берг-Хаус · " + s["recipient_name"] + " · " + str(s["qty"]) + " шт.")
+    for col, label in (("K", "Предварительно / 预填，请重新确认"), ("L", "Уточнение / 补充问题")):
+        ws.column_dimensions[col].width = 44
+        put(ws[col + "2"], label)
+        ws[col + "2"].fill = PatternFill("solid", fgColor="173654")
+        ws[col + "2"].font = Font(color="FFFFFF", bold=True)
+    for i, r in enumerate(data["fields"], 3):
+        put(ws[f"K{i}"], r["hint"])
+        put(ws[f"L{i}"], r["question"])
+    ws.auto_filter.ref = f"A2:L{ws.max_row}"
+    ws.row_dimensions[1].height = 52
+    ws.row_dimensions[2].height = 36
+    return save(book)
+
+
+def inspect(s, pid, follow, content):
+    data = questionnaire(s, follow)
+    try:
+        result = profiles.review(content, data, pid)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(422, "Не удалось прочитать ответ Excel") from exc
+    changes = []
+    for r in result["rows"]:
+        if not (r["value"] or r["confirmation"]):
+            continue
+        check(len(r["value"]) <= 4000 and len(r["evidence"]) <= 4000, "Слишком длинное значение")
+        old = s["rows"][r["key"]].get("answer", {})
+        a = {k: r[k] for k in ("value", "evidence", "confirmed", "confirmation")}
+        if all(old.get(k) == v for k, v in a.items()):
+            continue
+        changes.append(dict(key=r["key"], name=r["name"], previous=old.get("value", ""),
+                            answer=a, state=status(dict(s["rows"][r["key"]], answer=a))))
+    check(changes, "Нет новых ответов")
+    return changes
+
+
+def apply_answer(s, changes, file, by):
+    s["round"] += 1
+    for item in changes:
+        row = s["rows"][item["key"]]
+        row["answer"] = dict(item["answer"], file=file, by=by, round=s["round"], origin="xlsx")
+        row.pop("decision", None)
+
+
+def document(cases, kind, number, as_book=False):
+    check(kind in DOCS, "Неизвестная форма")
+    wb = Workbook()
+    wb.remove(wb.active)
+    for pos, rev in cases:
+        s = rev.snapshot
+        approved = options(pos)
+        ws = wb.create_sheet("Позиция " + str(len(wb.worksheets) + 1))
+        ws.append(["БЕРГ-ХАУС", DOCS[kind], s["recipient_name"] if kind == "factory" else number,
+                   pos.model, f"{pos.qty} шт.", f"R{s['edition']} · v{rev.revision}"])
+        ws.append(["№", "Параметр / 参数", "Ед.", "Требование", "Значение", "Примечание"])
+        count = 0
+        missing = 0
+        for row in s["rows"].values():
+            r = view(row, approved)
+            if kind != "internal" and r.get("internal"):
+                continue
+            if kind == "register" and r["state"] != "diff" and r.get("decision", {}).get("kind") not in ("offer", "agreed", "local", "reject"):
+                continue
+            local = r.get("decision", {}).get("kind") == "local"
+            if local and kind == "factory":
+                continue
+            if kind in ("offer", "contract", "factory") and not r["offer" if kind == "offer" else "contract"]:
+                missing += 1
+                continue
+            count += 1
+            note = r["label"] if kind in ("internal", "register") else ""
+            if kind == "internal":
+                note += " · " + r.get("decision", {}).get("note", "") + " · " + r.get("answer", {}).get("evidence", "")
+            elif kind == "offer" and r.get("decision", {}).get("kind") == "offer":
+                note = "Отклонение · предложено без согласия клиента"
+            name = r["name"] + ("\n" + r["zh"] if kind == "factory" else "")
+            value = r.get("answer", {}).get("value", "")
+            if local and kind in ("offer", "contract"):
+                value, note = r["decision"]["final"], "С учётом дооснащения"
+            ws.append([count, name, r["unit"], r["requirement"], value, note])
+            if r["state"] == "diff":
+                ws.cell(ws.max_row, 6).font = Font(color="AF2332", bold=True)
+        ws.insert_rows(2)
+        ws["A2"] = f"ЧЕРНОВИК · Не для отправки · включено {count} · не готово {missing}" + (" · Площадка на проверке ЗГД" if candidates(s) else "")
+        ws.merge_cells("A2:F2")
+        for i, width in enumerate((17, 44, 15, 38, 38, 41), 1):
+            ws.column_dimensions[get_column_letter(i)].width = width
+        for line in ws:
+            for cell in line:
+                if cell.value is not None:
+                    put(cell, cell.value)
+                    if cell.row <= 3:
+                        cell.fill = PatternFill("solid", fgColor="163654")
+                        cell.font = Font(bold=True, color="FFFFFF")
+        ws.freeze_panes = "B4"
+        ws.print_title_rows = "1:3"
+        ws.page_setup.orientation = "landscape"
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+    return wb if as_book else save(wb)

@@ -228,6 +228,14 @@ export default function LegalProfileBlock({ ownerKind, ownerId, title = "Юри�
   const load = () => api.get<Resp>(`/api/legal/profiles?owner_kind=${ownerKind}&owner_id=${ownerId}`).then((r) => { setData(r); if (open === null && r.items.length === 1) setOpen(r.items[0].id); })
     .catch((e) => { if ((e as { status?: number }).status === 403) setDenied(true); else setMsg((e as Error).message); });
   useEffect(() => { setOpen(null); load(); }, [ownerKind, ownerId]);
+  const [site, setSite] = useState<{card:{country:string;site:string};pending:{deal:string;number:string;model:string;values:{site:string;country:string}}[]}>();
+  useEffect(() => {
+    let active = true;
+    setSite(undefined);
+    if (ownerKind === "factory") api.get<NonNullable<typeof site>>("/api/technical-sites/" + ownerId)
+      .then(x => { if (active) setSite(x); }).catch(e => { if (active) setMsg(e.message); });
+    return () => { active = false; };
+  }, [ownerKind, ownerId]);
   const loadDicts = () => api.get<Dicts>("/api/legal/dictionaries").then(setDicts).catch((e) => setMsg((e as Error).message));   // D-220: не молча
   useEffect(() => { loadDicts(); }, []);
   if (denied) return null;
@@ -240,6 +248,9 @@ export default function LegalProfileBlock({ ownerKind, ownerId, title = "Юри�
           .then((p) => { setOpen(p.id); load(); }).catch((e) => setMsg((e as Error).message))}>Профиль</button>}
       </div>
       <p className="muted" style={{ margin: "4px 0 8px", fontSize: 12 }}>Юрлицо, регистрация, адреса, подписант и доверенности, банковские реквизиты со статусом и подтверждением. Профиль «по умолчанию» подставляется в договоры; первый профиль создан из карточки автоматически.</p>
+      {site && <div className="alert info"><b>Производственная площадка</b> · {site.card.country} · {site.card.site || "Уточнить"}
+        {site.pending.map((x,i) => <p key={i}>Не подтверждено · {x.values.country} · {x.values.site} ·
+          <a href={"/deals/" + x.deal + "?tab=technique"}> Проверка ЗГД: {x.number} · {x.model}</a></p>)}</div>}
       {msg && <div className="muted" style={{ fontSize: 12 }}>{msg}</div>}
       {data.items.map((p) => <ProfileCard key={p.id} p={p} dicts={dicts} canEdit={data.can_edit} canCheck={data.can_check} canVerify={data.can_verify_bank} canDelete={!!data.can_delete} onSaved={load} onMsg={setMsg} lockFilled={!!data.lock_filled} canChangeFilled={data.can_change_filled !== false} open={open === p.id} onToggle={() => setOpen(open === p.id ? null : p.id)} />)}
     </div>);

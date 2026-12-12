@@ -591,6 +591,28 @@ class Position(TimestampMixin, Base):
         return designation(self.trademark, self.model)
 
 
+class TechnicalRevision(Base):
+    """Снимки рабочего места. Сохраняются отдельно от действующего расчёта."""
+    __tablename__ = "technical_revisions"
+    position_id: Mapped[str] = mapped_column(ForeignKey("positions.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
+    actor: Mapped[str] = mapped_column(String(36))
+    author: Mapped[str] = mapped_column(Text)
+    action: Mapped[str] = mapped_column(String(32))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    snapshot: Mapped[dict] = mapped_column(JSONType)
+
+
+class ProductionSite(Base):
+    """Согласованные производственные реквизиты не заменяют юридический адрес."""
+    __tablename__ = "technical_sites"
+    factory_id: Mapped[str] = mapped_column(ForeignKey("factories.id", ondelete="CASCADE"), primary_key=True)
+    country: Mapped[str] = mapped_column(Text)
+    address: Mapped[str] = mapped_column(Text)
+    approved_by: Mapped[str] = mapped_column(String(36))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class PositionTechParam(TimestampMixin, Base):
     """Строка таблицы технических характеристик позиции (задача 4): № / параметр / ед. / требования заказчика / значение / комментарий."""
     __tablename__ = "position_tech_params"

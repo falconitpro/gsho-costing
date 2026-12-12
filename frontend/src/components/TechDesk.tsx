@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import TechProfilePilot from "./TechProfilePilot";
+import TechnicalFlow from "./TechnicalFlow";
 
 const labels = { diff: "Отклонения", missing: "Нет значения", review: "Проверить", verify: "Совпало по значению", internal: "Внутри БХ" };
 type Stage = keyof typeof labels;
@@ -32,15 +32,13 @@ export default function TechDesk({ id, go, open }: {
     <div style={bar}><h2 style={{ marginRight: "auto" }}>Техника · {data.length} поз.</h2>
       <button className="btn ghost" onClick={() => go("request")}>Запрос клиента</button>
       <button className="btn ghost" onClick={() => go("offers")}>Заводы и ответы</button></div>
+    <TechnicalFlow id={id} />
+    <details><summary>Сравнить с действующей таблицей характеристик</summary>
     <p>Совпадение значений не заменяет подтверждение завода. Сводка не меняет данные сделки.</p>
     <div style={bar}><select aria-label="Позиция" value={machine} onChange={e => { choose(e.target.value); select("all"); }}>
       <option value="">Все позиции</option>{data.map((p,i) => <option key={p.id} value={p.id}>{i+1}. {p.name} × {p.qty}</option>)}</select>
       <input type="search" placeholder="Параметр или значение" aria-label="Поиск" value={query} onChange={e => search(e.target.value)} />
       {machine && <button className="btn ghost" onClick={() => jump(machine)}>Открыть характеристики</button>}</div>
-    {machine ? <TechProfilePilot key={machine} base={"/api/deals/" + id + "/positions/" + machine} dirty={false} />
-      : data.length > 0 && <div style={bar}><b>Запрос заводу</b>{data.map((p, i) =>
-        <button className="btn ghost" key={p.id} onClick={() => { choose(p.id); select("all"); search(""); }}>
-          {i+1}. {p.name} × {p.qty}</button>)}</div>}
     <div style={bar}>{(["all", ...Object.keys(labels)] as (Stage | "all")[]).map(k =>
       <button key={k} className="btn ghost" aria-pressed={stage === k} style={{background: stage === k ? "#14365b" : "#fff", color: stage === k ? "#fff" : k === "diff" ? "#ac2229" : "#14365b"}}
         onClick={() => select(k)}>{k === "all" ? "Все" : labels[k]} · {k === "all" ? rows.length : rows.filter(x => x.r.state === k).length}</button>)}</div>
@@ -50,5 +48,6 @@ export default function TechDesk({ id, go, open }: {
         <tbody>{shown.map(({ p, r }) => <tr key={r.id}><td><button className="btn ghost" onClick={() => jump(p.id)}>{p.name} × {p.qty}</button></td>
           <td>{r.name} {r.unit}</td><td>{r.requirement || "Не задано"}</td><td>{r.value || "Нет данных"}</td>
           <td style={{color:r.state === "diff" ? "#ac2229" : undefined}}>{labels[r.state]}</td></tr>)}</tbody></table></div>}
+    </details>
   </section>;
 }

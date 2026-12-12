@@ -101,7 +101,9 @@ async def security_headers_and_upload_limit(request: Request, call_next):
 from .core.download_audit import DownloadAuditMiddleware  # noqa: E402
 app.add_middleware(DownloadAuditMiddleware)
 
-for r in (work_tasks.router, changes.router, service_desk.router, client_contacts.router, client_sites.router, auth.router, deals.router, logistics.router, service.router, pricing.router, references.router, admin.router, tasks_files_planfact.router,
+from .api import technical  # noqa: E402
+
+for r in (technical.router, technical.sites, work_tasks.router, changes.router, service_desk.router, client_contacts.router, client_sites.router, auth.router, deals.router, logistics.router, service.router, pricing.router, references.router, admin.router, tasks_files_planfact.router,
           execution.router, tech_params.router, catalog.router, images_options.router, team.router, documents.router, deal_trash.router, parts_setup.router, parts_catalog.router, parts_requests.router, parts_rfq.router, parts_po.router, parts_stock.router, parts_inventory.router, parts_fleet.router, parts_warranty.router, parts_reports.router, model_docs.router, acceptance.router, notifications.router, summary.router, legal_profiles.router, legal_templates.router, legal_packages.router, legal_poa.router, legal_contracts.router, legal_claims.router, workplace.router, fin_plan.router, entity_docs.router, finance.router, finance.deal_router, operations.router, security.router, support.router, briefing.router, assistant.router, competitors.router, logistics_workspace.router, logistics_workspace.refs, negotiation.router, public_quote.router, deal_feed.router, office.router, management.router, hr.router, hr_personal.router, hr_admissions.router, hr_orders.router, contacts_review.router, search.router, ui_mode.router, ai_gateway.router, deal_spec.router, hr_import.router, data_quality.router, china.router, fleet.router, counterparties.router, wecom.router, client_requests.router, deviations.router, legal_remarks.router, plan_baseline.router, mail_inbound.router):
     app.include_router(r)
 
@@ -133,4 +135,3 @@ def health():
     except Exception:   # noqa: BLE001 — таблицы ещё нет (до миграции 044)
         out["jobs"] = {"runner": "unknown"}
     return out
-

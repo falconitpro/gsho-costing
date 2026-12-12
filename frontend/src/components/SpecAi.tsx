@@ -38,8 +38,8 @@ export default function SpecAi({ dealId, rows, auto, onApply }: {
 
   const apply = () => {
     if (!res) return;
-    const reqs = res.proposals.filter((p) => pick[`r${p.no}`]).map((p) => ({ key: rows[p.no - 1]?.key, value: p.value })).filter((x) => x.key);
-    const extra = res.extra.filter((_, i) => pick[`x${i}`]).map((x) => ({ name: x.name, unit: x.unit, value: x.value }));
+    const reqs = res.proposals.filter((p) => pick[`r${p.no}`]).map((p) => ({ key: rows[p.no - 1]?.key, value: p.value, quote: p.quote, file: res.file })).filter((x) => x.key);
+    const extra = res.extra.filter((_, i) => pick[`x${i}`]).map((x) => ({ name: x.name, unit: x.unit, value: x.value, quote: x.quote, file: res.file }));
     onApply(reqs as { key: string; value: string }[], extra);
     setRes(null);
   };

@@ -32,7 +32,7 @@ export default function FactoryAi({ dealId, rows, onApply }: {
   };
   const apply = () => {
     if (!res) return;
-    const items = res.proposals.filter((p) => pick[p.no]).map((p) => ({ key: rows[p.no - 1]?.key, value: p.value,
+    const items = res.proposals.filter((p) => pick[p.no]).map((p) => ({ key: rows[p.no - 1]?.key, value: p.value, quote: p.quote, file: res.file,
       comment: `${p.status_ru[0].toUpperCase()}${p.status_ru.slice(1)}${p.reason ? `: ${p.reason}` : ""}` })).filter((x) => x.key);
     onApply(items as { key: string; value: string; comment: string }[]);
     setRes(null);

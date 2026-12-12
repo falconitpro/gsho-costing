@@ -168,7 +168,7 @@ def review(content: bytes, data: dict, position_id: str) -> dict:
         if ws is None:
             raise ValueError("Файл не от этого опросника: другая позиция, профиль или требования менялись после скачивания. "
                              "Скачайте актуальный опросник.")
-        rows = ws.iter_rows(min_row=3, max_col=10)
+        rows = ws.iter_rows(min_row=3, max_col=12)
         expected = {f["key"]: f for f in data["fields"]}
         seen, by_key = set(), {}
         for i, row in enumerate(rows):
@@ -181,6 +181,8 @@ def review(content: bytes, data: dict, position_id: str) -> dict:
                 raise ValueError(f"Строка {i + 3}: неизвестный или повторный ключ характеристики")
             seen.add(key)
             f = expected[key]
+            if data.get("series") and any(_text(c.value) != _text(f[k]) for c, k in zip(row[10:12], ("hint", "question"))):
+                raise ValueError(f"Строка {i + 3}: изменена подсказка или вопрос")
             labels = [f["section"], f["name"], f["zh"], f["unit"], f["requirement"], "Да / 是" if f["required"] else ""]
             if any(_text(c.value) != _text(v) for c, v in zip(row[1:7], labels)):
                 raise ValueError(f"Строка {i + 3} «{f['name']}»: изменены поля шаблона или исходное требование")
