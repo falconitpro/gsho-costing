@@ -139,7 +139,7 @@ def proposals(items, rows, learned=None):
         name = tc.norm(item["name"])
         if item.get("internal") or item.get("ocr"):
             continue
-        if any(t in name for t in ("клети", "выработ", "габариты груза", "тоннел")):
+        if any(t in name for t in ("клети", "клеть", "выработ", "габариты груза", "тоннел", "стволу")):
             item["key"] = ""
             continue
         if item["key"] in names:

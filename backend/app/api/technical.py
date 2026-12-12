@@ -249,7 +249,15 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
                 prev = tc.latest(db, other.id)
                 if prev and prev.snapshot["base"] == tc.fingerprint(other):
                     snapshots.append(prev.snapshot)
+        from ..services.tech_review import review, scan_lines
         ti.proposals(items, s["rows"], ti.memory(snapshots, s["profile"]))
+        review(items, s["rows"])
+        remaining = 500
+        for fragment in scans:
+            if remaining <= 0:
+                break
+            fragment["lines"] = scan_lines(fragment, s["rows"])[:remaining]
+            remaining -= len(fragment["lines"])
         for item in items:
             category, _, review = obligations.classify(item["name"], item["value"], item["key"])
             item["topic"] = obligations.CATEGORIES[category] + (" · проверить" if review else "")

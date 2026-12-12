@@ -62,6 +62,10 @@ type Overview = {
 };
 type Version = { revision: number; author: string; action: string; at: string };
 export type Item = {
+  lines?: Item[];
+  route?: string;
+  suggestions?: { key: string; reason: string; measurement?: string }[];
+  fromScan?: boolean;
   topic?: string;
   measurement?: string;
   remember?: boolean;
@@ -947,7 +951,7 @@ function Panel({
                   onClick={(e) => {
                     const input = e.currentTarget.parentElement?.previousElementSibling as HTMLTextAreaElement;
                     const quote = input.value.slice(input.selectionStart, input.selectionEnd).trim();
-                    if (quote) draft([...items, { value: quote, quote, file: scan.file, method: "scan" }]);
+                    if (quote && items.length < 500) draft([...items, { value: quote, quote, file: scan.file, method: "scan", fromScan: true }]);
                     else reportSet("Сначала выделите фрагмент текста на странице.");
                   }}
                 >
@@ -955,6 +959,24 @@ function Panel({
                 </button>
                 <button onClick={() => setScans(scans.filter((_, idx) => idx !== i))}>Фрагмент проверен</button>
               </div>
+              {tab === 1 && !!scan.lines?.length && (
+                <div className="bhscanrows">
+                  <strong>Строки с числами · {scan.lines.length}</strong>
+                  <p>Это черновики, не полный перечень. Сверьте с оригиналом также условия без чисел. Ошибочные единицы не исправляются автоматически.</p>
+                  {scan.lines.map((line, n) => {
+                    const added = items.some(x => x.file === line.file && x.quote === line.quote);
+                    return (
+                      <div className="bhline" key={n}>
+                        <span>{line.quote}</span>
+                        <button disabled={added || items.length >= 500}
+                          onClick={() => draft([...items, { ...line, fromScan: true }])}>
+                          {added ? "В очереди" : "На проверку"}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </details>
           ))}
         </details>
