@@ -10,6 +10,7 @@ from typing import Optional
 from docx import Document
 from sqlalchemy.orm import Session
 
+from ..core.clock import today as msk_today
 from ..models import OfficeDoc, OfficeSigner, User
 
 TEMPLATE_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "templates", "letter_template.docx")
@@ -98,7 +99,7 @@ def build_letter_docx(db: Session, doc: OfficeDoc, dst_path: str) -> str:
     # 1. Метаданные слева (дата, исходящий №, ссылка на входящий)
     t_meta = word.tables[0]
     c_left = t_meta.rows[0].cells[0]
-    dt_str = _fmt_date(doc.reg_date or doc.signed_on or date.today())
+    dt_str = _fmt_date(doc.reg_date or doc.signed_on or msk_today())
     _set_para(c_left.paragraphs[0], dt_str)
     num_str = f"Исх. № {doc.number}" if (doc.number or "").strip() else "Исх. № [номер]"
     _set_para(c_left.paragraphs[1], num_str)
