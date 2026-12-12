@@ -22,7 +22,7 @@ def _all_text(raw: bytes) -> str:
                 for r in t.rows:
                     for c in r.cells:
                         chunks.extend(p.text for p in c.paragraphs if p.text)
-    return "\n".join(chunks)
+    return "\n".join(chunks).replace("\xa0", " ")
 
 
 def test_download_default_letterhead(client):
