@@ -3,8 +3,8 @@ import { api } from "../api";
 
 type Field = { key: string; section: string; name: string; requirement: string; unit: string; required: boolean; reason?: string; blocking?: boolean; origin?: string };
 type Preview = { title: string; profile: string; version: string; fields: Field[]; excluded: Field[]; blocking: string[] };
-type Answer = { key: string; section: string; name: string; unit: string; requirement: string; required: boolean; value: string; evidence: string };
-type Review = { answered: number; missing_required: string[]; rows: Answer[]; file?: string };
+type Answer = { key: string; section: string; name: string; unit: string; requirement: string; required: boolean; value: string; confirmed: boolean; confirmation: string; evidence: string };
+type Review = { confirmed: number; answered: number; missing_required: string[]; rows: Answer[]; file?: string };
 
 export default function TechProfilePilot({ base, dirty }: { base: string; dirty: boolean }) {
   const [profile, select] = useState("");
@@ -36,10 +36,10 @@ export default function TechProfilePilot({ base, dirty }: { base: string; dirty:
     finally { setBusy(false); }
   }
   return <details className="card">
-    <summary>Пилот: опросники техники на АКБ</summary>
+    <summary>Запрос заводу · ПДМ и ШАС · АКБ / дизель (пилот)</summary>
     <p>Пробный технический опросник, не полный RFQ. Используются сохранённые требования позиции. Действующий шаблон и сделка не меняются, файл не отправляется заводу.</p>
     <div className="row"><label>Исполнение <select disabled={busy} value={profile} onChange={(e) => { const p = e.target.value; select(p); setView(null); setError(""); setReviewState(p ? stored(base + "/tech-profile/pilot-1/" + p) : null); }}>
-      <option value="">Выберите исполнение</option><option value="lhd-bev">ПДМ на АКБ</option><option value="truck-bev">Шахтный самосвал на АКБ</option>
+      <option value="">Выберите исполнение</option><option value="lhd-bev">ПДМ на АКБ</option><option value="truck-bev">Шахтный самосвал на АКБ</option><option value="lhd-diesel">Дизельная ПДМ</option><option value="truck-diesel">Дизельный ШАС</option>
     </select></label>
     <button className="btn ghost" disabled={busy || !profile || dirty} onClick={() => run()}>Показать состав</button>
     {view && <button className="btn ghost" disabled={dirty || busy || view.blocking.length > 0} onClick={() => run(true)}>Скачать пилотный XLSX</button>}</div>
@@ -59,14 +59,14 @@ export default function TechProfilePilot({ base, dirty }: { base: string; dirty:
       <label>Загрузить заполненный пилотный XLSX (проверка, в сделку не записывается) <input type="file" accept=".xlsx" disabled={busy} onChange={e => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ""; check(f); }} /></label>
       {busy && <p>Проверяю файл…</p>}
       {review && <div data-testid="pilot-review">
-        <p><b>Файл {review.file ? "«" + review.file + "» " : ""}проверен.</b> Заполнено: {review.answered} из {review.rows.length}. Обязательных без ответа: {review.missing_required.length}. Наличие ответа не означает соответствия.</p>
-        {review.answered === 0 && <p role="alert">В файле нет ответов. Ответы вносятся в столбец H «Ответ завода / 供应商答复», источник — в столбец I.</p>}
+        <p><b>Файл {review.file ? "«" + review.file + "» " : ""}проверен.</b> Заполнено: {review.answered} из {review.rows.length}. Подтверждено с источником: {review.confirmed ?? 0}. Обязательных без ответа: {review.missing_required.length}. Наличие ответа не означает соответствия.</p>
+        {review.answered === 0 && <p role="alert">В файле нет ответов. Ответы вносятся в столбец H «Ответ завода / 供应商答复», источник — в столбец I, подтверждение каждой строки — в J.</p>}
         {review.missing_required.length > 0 && <p className="alert error">Не заполнены обязательные: {review.missing_required.join("; ")}</p>}
         <label><input type="checkbox" checked={onlyFilled} onChange={e => setOnlyFilled(e.target.checked)} /> Только заполненные</label>
-        <div className="pilot-review-scroll"><table className="table"><thead><tr><th>Раздел</th><th>Параметр</th><th>Требование</th><th>Ответ завода</th><th>Источник</th></tr></thead>
+        <div className="pilot-review-scroll"><table className="table"><thead><tr><th>Раздел</th><th>Параметр</th><th>Требование</th><th>Ответ завода</th><th>Источник</th><th>Подтверждение</th></tr></thead>
           <tbody>{review.rows.filter(r => !onlyFilled || r.value).map(r => <tr key={r.key} className={!r.value && r.required ? "pilot-review-missing" : undefined}>
             <td>{r.section}</td><td>{r.name}{r.unit && " (" + r.unit + ")"}{r.required && " · обяз."}</td><td>{r.requirement || "—"}</td>
-            <td>{r.value ? <b>{r.value}</b> : <span className="muted">не заполнено</span>}</td><td>{r.evidence || "—"}</td></tr>)}</tbody></table></div>
+            <td>{r.value ? <b>{r.value}</b> : <span className="muted">не заполнено</span>}</td><td>{r.evidence || "—"}</td><td>{r.confirmed ? "С источником" : r.confirmation === "Нет / 否" ? "Завод не подтверждает" : "Требуется проверка"}</td></tr>)}</tbody></table></div>
         <button className="btn ghost" onClick={() => setReview(null)}>Очистить результат</button>
       </div>}
     </div>}

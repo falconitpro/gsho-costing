@@ -7,6 +7,29 @@ from openpyxl import load_workbook
 from app.services.tech_profiles import preview, review, workbook
 
 
+@pytest.mark.parametrize("profile", ["lhd-diesel", "truck-diesel"])
+def test_diesel_isolation_and_reconfirmation(profile):
+    data = preview(profile, [dict(id="x", name_ru="Статус поставщика", customer_requirement_ru="секрет"),
+                             dict(id="y", name_ru="Тяговая АКБ", required=True, customer_requirement_ru="300 кВт·ч")])
+    assert len(data["blocking"]) == 1
+    keys = [f["key"] for f in data["fields"]]
+    assert "diesel.power" in keys and "position.x" not in keys
+    assert not any(k.startswith(("battery.", "traction.", "charger.")) for k in keys)
+    data = preview(profile, [])
+    wb = load_workbook(BytesIO(workbook(data, "pilot")))
+    ws = wb.active
+    ws["H3"] = "Модель"
+    ws["I3"] = "Паспорт"
+    for flag, count in [("Да / 是", 1), ("Нет / 否", 0), (None, 0)]:
+        ws["J3"] = flag
+        if flag is None:
+            ws.delete_cols(10)
+        buf = BytesIO()
+        wb.save(buf)
+        result = review(buf.getvalue(), data, "pilot")
+        assert result["answered"] == 1 and result["confirmed"] == count
+
+
 @pytest.mark.parametrize("profile,family,other", [("lhd-bev", "lhd", "truck"), ("truck-bev", "truck", "lhd")])
 def test_pilot_cycle(profile, family, other):
     rows = [dict(id="abc", name_ru="Условие", customer_requirement_ru="=123", required=True, value_ru="чужой ответ"),
