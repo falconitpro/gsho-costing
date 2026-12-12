@@ -1,0 +1,219 @@
+"""«Персонал», этап 1 расширения (кадровый и расчётный участок): дела, отсутствия, ведомости, расчётный период.
+
+Принципы (docs/hr-payroll-stage1.md):
+- сотрудник, трудовые отношения, приказы, задачи и платёжные обязательства — существующие сущности; здесь только ссылки;
+- история дела и действия по периоду — только добавление (триггер); ошибочное действие отменяется новым действием с причиной;
+- официальный расчёт — в ЗУП: в CRM регистрируется внешний номер, дата, автор и способ подтверждения;
+- version — защита от одновременной правки (lost update): запрос со старой версией получает 409;
+- idem_key — повторный клик или повтор запроса не создаёт дубль.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime
+from typing import Optional
+
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, func
+from sqlalchemy.orm import Mapped, mapped_column
+
+from ..db import Base
+from . import JSONType
+
+
+def _uuid() -> str:
+    return str(uuid.uuid4())
+
+
+class HrAbsence(Base):
+    """Отсутствие сотрудника: отпуск, больничный, командировка, другое. Не удаляется — отменяется (status=cancelled) с причиной.
+    Номер больничного листа — только в зашифрованном ext_no_enc; диагноз не хранится вовсе."""
+    __tablename__ = "hr_absences"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    employer_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("hr_employees.id"), index=True)
+    employment_id: Mapped[str] = mapped_column(ForeignKey("hr_employments.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))                          # vacation | sick | trip | other
+    date_from: Mapped[date] = mapped_column(Date, index=True)
+    date_to: Mapped[Optional[date]] = mapped_column(Date)                  # больничный: пусто, пока лист не закрыт
+    status: Mapped[str] = mapped_column(String(16), default="planned")    # planned | confirmed | cancelled
+    by_schedule: Mapped[bool] = mapped_column(Boolean, default=True)       # по утверждённому графику отпусков
+    ext_no_enc: Mapped[str] = mapped_column(Text, default="")              # номер ЭЛН (зашифрован)
+    kid: Mapped[str] = mapped_column(String(16), default="")
+    zup_posted_on: Mapped[Optional[date]] = mapped_column(Date)            # проведено в ЗУП (дата документа)
+    zup_doc_no: Mapped[str] = mapped_column(String(64), default="")
+    zup_confirm: Mapped[str] = mapped_column(String(16), default="")      # manual | integration
+    case_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    cancel_reason: Mapped[str] = mapped_column(Text, default="")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class HrPayrollSheet(Base):
+    """Ведомость (аванс, зарплата, премия, отпускные, больничные). Рассчитана во внешней системе (ЗУП) — здесь регистрация:
+    внешний номер, число сотрудников, сумма (зашифрована) и три независимых статуса: проверка, передача на выплату, выплата."""
+    __tablename__ = "hr_payroll_sheets"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    employer_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
+    period: Mapped[date] = mapped_column(Date, index=True)                 # первое число расчётного месяца
+    kind: Mapped[str] = mapped_column(String(16))                          # advance | salary | bonus | vacation | sick
+    ext_no: Mapped[str] = mapped_column(String(64), default="")
+    ext_date: Mapped[Optional[date]] = mapped_column(Date)
+    headcount: Mapped[Optional[int]] = mapped_column(Integer)
+    amount_enc: Mapped[str] = mapped_column(Text, default="")
+    kid: Mapped[str] = mapped_column(String(16), default="")
+    pay_due: Mapped[Optional[date]] = mapped_column(Date)
+    review_status: Mapped[str] = mapped_column(String(16), default="pending")    # pending | ok | issues
+    handover_status: Mapped[str] = mapped_column(String(16), default="pending")  # pending | done
+    handover_to: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    handover_on: Mapped[Optional[date]] = mapped_column(Date)
+    paid_status: Mapped[str] = mapped_column(String(16), default="pending")      # pending | confirmed
+    paid_on: Mapped[Optional[date]] = mapped_column(Date)
+    paid_confirm: Mapped[str] = mapped_column(String(16), default="")            # manual | integration
+    finance_obligation_id: Mapped[Optional[str]] = mapped_column(String(36))
+    case_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class HrCase(Base):
+    """Дело расчётного участка: маршрут по версионированному шаблону (services/hr_cases.TEMPLATES).
+    Номер нейтральный (HR-О — любое отсутствие, HR-В — ведомость): по номеру нельзя понять, что это больничный."""
+    __tablename__ = "hr_cases"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    number: Mapped[str] = mapped_column(String(32), unique=True)
+    employer_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(24), index=True)              # vacation | sick | payroll_sheet
+    template_version: Mapped[int] = mapped_column(Integer, default=1)
+    sensitivity: Mapped[str] = mapped_column(String(16), default="normal")  # normal | sick
+    employee_id: Mapped[Optional[str]] = mapped_column(ForeignKey("hr_employees.id"), index=True)
+    employment_id: Mapped[Optional[str]] = mapped_column(ForeignKey("hr_employments.id"))
+    absence_id: Mapped[Optional[str]] = mapped_column(ForeignKey("hr_absences.id"))
+    sheet_id: Mapped[Optional[str]] = mapped_column(ForeignKey("hr_payroll_sheets.id"))
+    period: Mapped[Optional[date]] = mapped_column(Date, index=True)      # расчётный месяц, к которому относится дело
+    step: Mapped[str] = mapped_column(String(32), default="")              # текущий шаг (пусто — маршрут пройден)
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)   # open | done | cancelled
+    due_on: Mapped[Optional[date]] = mapped_column(Date, index=True)
+    first_due_on: Mapped[Optional[date]] = mapped_column(Date)
+    deferred_to: Mapped[Optional[date]] = mapped_column(Date)             # осознанно перенесено на следующий период (с причиной)
+    owner_id: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"), index=True)
+    watcher_ids: Mapped[list[str]] = mapped_column(JSONType, default=list)
+    priority: Mapped[str] = mapped_column(String(16), default="medium")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    idem_key: Mapped[Optional[str]] = mapped_column(String(64), unique=True)
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class HrCaseEntry(Base):
+    """История дела — только добавление (триггер). confirm: crm — по данным CRM, manual — подтверждено вручную
+    (дата, автор, внешний номер или файл), integration — реальной интеграцией."""
+    __tablename__ = "hr_case_entries"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    case_id: Mapped[str] = mapped_column(ForeignKey("hr_cases.id"), index=True)
+    action: Mapped[str] = mapped_column(String(24))      # create | step | skip | due | defer | assign | link | file | cancel | reopen | comment
+    step: Mapped[str] = mapped_column(String(32), default="")
+    confirm: Mapped[str] = mapped_column(String(16), default="")
+    ext_no: Mapped[str] = mapped_column(String(64), default="")
+    ext_date: Mapped[Optional[date]] = mapped_column(Date)
+    data: Mapped[dict] = mapped_column(JSONType, default=dict)     # без защищённых значений: только названия полей и ссылки
+    comment: Mapped[str] = mapped_column(Text, default="")
+    idem_key: Mapped[Optional[str]] = mapped_column(String(64), unique=True)
+    actor_id: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrCaseLink(Base):
+    """Связь дела с существующим объектом CRM: приказ Канцелярии, кадровое событие, задача, платёжное обязательство."""
+    __tablename__ = "hr_case_links"
+    __table_args__ = (UniqueConstraint("case_id", "kind", "target_id", name="uq_hr_case_links"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    case_id: Mapped[str] = mapped_column(ForeignKey("hr_cases.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(24))        # office_doc | hr_event | work_task | finance_obligation
+    target_id: Mapped[str] = mapped_column(String(36), index=True)
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrCaseFile(Base):
+    """Файл дела (заявление, подтверждение выплаты, скан). Зашифрован, как сканы «Персонала»; не удаляется — снимается (archived)."""
+    __tablename__ = "hr_case_files"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    case_id: Mapped[str] = mapped_column(ForeignKey("hr_cases.id"), index=True)
+    step: Mapped[str] = mapped_column(String(32), default="")
+    file_name: Mapped[str] = mapped_column(String(255))
+    mime: Mapped[str] = mapped_column(String(128), default="")
+    size: Mapped[int] = mapped_column(Integer, default=0)
+    sha256: Mapped[str] = mapped_column(String(64), default="")
+    storage_path: Mapped[str] = mapped_column(Text, default="")
+    kid: Mapped[str] = mapped_column(String(16), default="")
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)
+    uploaded_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrPeriod(Base):
+    """Расчётный период работодателя: один на месяц. Закрытие и повторное открытие — действия в hr_period_entries."""
+    __tablename__ = "hr_periods"
+    __table_args__ = (UniqueConstraint("employer_id", "month", name="uq_hr_periods_employer_month"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    employer_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
+    month: Mapped[date] = mapped_column(Date)            # первое число месяца
+    state: Mapped[str] = mapped_column(String(16), default="open")   # open | closed
+    closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    closed_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrPeriodEntry(Base):
+    """Действия по периоду — только добавление: ручное подтверждение проверки (confirm / revoke), закрытие со снимком проверок, повторное открытие."""
+    __tablename__ = "hr_period_entries"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    period_id: Mapped[str] = mapped_column(ForeignKey("hr_periods.id"), index=True)
+    action: Mapped[str] = mapped_column(String(16))      # confirm | revoke | close | reopen
+    check_code: Mapped[str] = mapped_column(String(32), default="")
+    ext_no: Mapped[str] = mapped_column(String(64), default="")
+    ext_date: Mapped[Optional[date]] = mapped_column(Date)
+    snapshot: Mapped[dict] = mapped_column(JSONType, default=dict)
+    comment: Mapped[str] = mapped_column(Text, default="")
+    idem_key: Mapped[Optional[str]] = mapped_column(String(64), unique=True)
+    actor_id: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrSetting(Base):
+    """Настройки сроков расчётного участка — версии по работодателю и дате действия, с источником и датой проверки.
+    Новая версия закрывает прежнюю днём раньше; прошлые периоды считаются по своей версии. Значения не зашиты в код."""
+    __tablename__ = "hr_settings"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    employer_id: Mapped[Optional[str]] = mapped_column(ForeignKey("legal_entities.id"), index=True)   # пусто — для всех работодателей
+    key: Mapped[str] = mapped_column(String(48), index=True)
+    value: Mapped[dict] = mapped_column(JSONType, default=dict)
+    valid_from: Mapped[date] = mapped_column(Date)
+    valid_to: Mapped[Optional[date]] = mapped_column(Date)
+    source: Mapped[str] = mapped_column(Text, default="")
+    checked_on: Mapped[Optional[date]] = mapped_column(Date)
+    comment: Mapped[str] = mapped_column(Text, default="")
+    changed_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrVacationBalance(Base):
+    """Остаток отпуска — из ЗУП, внесён вручную с датой, на которую он посчитан. Только добавление: последняя запись — действующая."""
+    __tablename__ = "hr_vacation_balances"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("hr_employees.id"), index=True)
+    employment_id: Mapped[str] = mapped_column(ForeignKey("hr_employments.id"), index=True)
+    employer_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
+    days: Mapped[float] = mapped_column(Numeric(7, 2, asdecimal=False))
+    as_of: Mapped[date] = mapped_column(Date)
+    source: Mapped[str] = mapped_column(String(16), default="manual")    # manual | integration
+    comment: Mapped[str] = mapped_column(Text, default="")
+    recorded_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -92,6 +92,43 @@ def ensure_hr_events_guard(engine) -> None:
             conn.exec_driver_sql(HR_EVENTS_GUARD_SQL)
 
 
+HR_OPS_GUARD_SQL = """
+CREATE OR REPLACE FUNCTION hr_ops_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION USING MESSAGE = TG_TABLE_NAME || ': только добавление (ошибочное действие отменяется новым действием с причиной)';
+END $$;
+DROP TRIGGER IF EXISTS hr_case_entries_no_update ON hr_case_entries;
+CREATE TRIGGER hr_case_entries_no_update BEFORE UPDATE OR DELETE ON hr_case_entries
+    FOR EACH ROW EXECUTE FUNCTION hr_ops_append_only();
+DROP TRIGGER IF EXISTS hr_case_entries_no_truncate ON hr_case_entries;
+CREATE TRIGGER hr_case_entries_no_truncate BEFORE TRUNCATE ON hr_case_entries
+    FOR EACH STATEMENT EXECUTE FUNCTION hr_ops_append_only();
+DROP TRIGGER IF EXISTS hr_period_entries_no_update ON hr_period_entries;
+CREATE TRIGGER hr_period_entries_no_update BEFORE UPDATE OR DELETE ON hr_period_entries
+    FOR EACH ROW EXECUTE FUNCTION hr_ops_append_only();
+DROP TRIGGER IF EXISTS hr_period_entries_no_truncate ON hr_period_entries;
+CREATE TRIGGER hr_period_entries_no_truncate BEFORE TRUNCATE ON hr_period_entries
+    FOR EACH STATEMENT EXECUTE FUNCTION hr_ops_append_only();
+DROP TRIGGER IF EXISTS hr_vacation_balances_no_update ON hr_vacation_balances;
+CREATE TRIGGER hr_vacation_balances_no_update BEFORE UPDATE OR DELETE ON hr_vacation_balances
+    FOR EACH ROW EXECUTE FUNCTION hr_ops_append_only();
+DROP TRIGGER IF EXISTS hr_vacation_balances_no_truncate ON hr_vacation_balances;
+CREATE TRIGGER hr_vacation_balances_no_truncate BEFORE TRUNCATE ON hr_vacation_balances
+    FOR EACH STATEMENT EXECUTE FUNCTION hr_ops_append_only();
+"""
+
+
+def ensure_hr_ops_guard(engine) -> None:
+    """«Персонал», этап 1: история дел, действия по периоду и остатки отпуска — только добавление."""
+    if engine.dialect.name != "postgresql":
+        return
+    with engine.begin() as conn:
+        conn.exec_driver_sql("SELECT pg_advisory_xact_lock(118118)")
+        done = conn.exec_driver_sql("SELECT count(*) FROM pg_trigger WHERE tgname IN ('hr_case_entries_no_update', 'hr_case_entries_no_truncate', 'hr_period_entries_no_update', 'hr_period_entries_no_truncate', 'hr_vacation_balances_no_update', 'hr_vacation_balances_no_truncate')").scalar()
+        if done != 6:
+            conn.exec_driver_sql(HR_OPS_GUARD_SQL)
+
+
 def record(db: Session, entity: str, entity_id: str, action: str, actor_id: Optional[str] = None,
            deal_id: Optional[str] = None) -> None:
     """Добавить событие в текущую транзакцию: откат транзакции откатывает и событие."""

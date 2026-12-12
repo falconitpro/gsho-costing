@@ -9,6 +9,7 @@ import PeoplePick from "../components/PeoplePick";
 import { can, type Me } from "../types";
 import { useFormGuard, useUnsaved } from "../unsaved";
 import { notifySaved } from "../toast";
+import { Calendar, Cases, Close, EmployeeAbsences, EmployeeOverview, Terms, Workday } from "./HrOps";
 
 /** D-205 (L1): блок «Персонал» — сотрудники, оргструктура, должности, штатное расписание. Только новый вид.
  *  Кадровые изменения — события с датой действия: история не переписывается, ошибочное событие отменяется с причиной.
@@ -41,23 +42,42 @@ export default function HrPage({ me }: { me: Me }) {
   const [tab, setTab] = useQueryParam("tab");
   const [employers, setEmployers] = useState<Employer[] | null>(null);
   const [err, setErr] = useState("");
+  const [refsOpen, setRefsOpen] = useState(false);
   const isAdmin = can(me, "access_admin", 2);
   const loadEmployers = () => api.get<Employer[]>("/api/hr/employers").then(setEmployers).catch((e) => setErr((e as Error).message));
   useEffect(() => { if (can(me, "hr_core")) loadEmployers(); }, [me]);
   if (!can(me, "hr_core")) return <div><h1>Персонал</h1><Empty title="Нет доступа к разделу «Персонал»" hint="Доступ выдаёт ЗГД: группа «Персонал» в «Уровнях доступа» и юрлица во вкладке «Доступ»." /></div>;
   if (!employers) return err ? <ErrorState hint={err} /> : <Loading />;
-  const tabs: [string, string][] = [["people", "Сотрудники"], ["summary", "Сводка"], ["org", "Оргструктура"], ["slots", "Штатное расписание"], ["adm", "Допуски"], ...(can(me, "hr_core", 2) ? [["zup", "Загрузка из 1С ЗУП"] as [string, string]] : []), ...(isAdmin ? [["access", "Доступ"] as [string, string]] : [])];
-  const cur = tabs.some(([k]) => k === tab) ? tab! : "people";
+  // этап 1: основные экраны участка — сверху; прежние вкладки — в «Справочниках» (ключи и ссылки прежние)
+  const ops = can(me, "hr_cases");
+  const main: [string, string][] = [...(ops ? [["day", "Рабочий день"], ["cases", "Дела и процессы"], ["cal", "Календарь"], ["close", "Закрытие месяца"]] as [string, string][] : []),
+    ["people", "Сотрудники"]];
+  const refs: [string, string][] = [["summary", "Сводка"], ["org", "Оргструктура"], ["slots", "Штатное расписание"], ["adm", "Допуски"],
+    ...(ops ? [["terms", "Сроки"] as [string, string]] : []), ...(can(me, "hr_core", 2) ? [["zup", "Загрузка из 1С ЗУП"] as [string, string]] : []), ...(isAdmin ? [["access", "Доступ"] as [string, string]] : [])];
+  const all = [...main, ...refs];
+  const isPayroll = me.roles.some((r) => r.code === "payroll");
+  const dflt = ops && isPayroll ? "day" : "people";   // «Рабочий день» по умолчанию — бухгалтеру по зарплате
+  const cur = all.some(([k]) => k === tab) ? tab! : dflt;
+  const refCur = refs.find(([k]) => k === cur);
+  const go = (k: string) => { setRefsOpen(false); setTab(k === dflt ? null : k, { drop: ["e", "case", "s"] }); };
   return (
     <div className="hr-page">
       <Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "Персонал" }]} />
       <div className="page-head"><h1>Персонал</h1><span className="muted">личные данные и оплата труда хранятся зашифрованными; просмотры записываются в журнал</span></div>
-      <div className="tabs" role="tablist">{tabs.map(([k, l]) => (
-        <button key={k} role="tab" aria-selected={cur === k} className={cur === k ? "active" : ""} onClick={() => setTab(k === "people" ? null : k, { drop: ["e"] })}>{l}</button>))}</div>
+      <div className="tabs hr-tabs" role="tablist">{main.map(([k, l]) => (
+        <button key={k} role="tab" aria-selected={cur === k} className={cur === k ? "active" : ""} onClick={() => go(k)}>{l}</button>))}
+        <span className="hr-refs">
+          <button role="tab" aria-selected={!!refCur} aria-haspopup="menu" aria-expanded={refsOpen} className={refCur ? "active" : ""} onClick={() => setRefsOpen(!refsOpen)}>
+            {refCur ? `Справочники: ${refCur[1]}` : "Справочники"} ▾</button>
+          {refsOpen && <span className="hr-refs-menu" role="menu">{refs.map(([k, l]) => (
+            <button key={k} role="menuitem" className={cur === k ? "active" : ""} onClick={() => go(k)}>{l}</button>))}</span>}
+        </span></div>
       {employers.length === 0 && cur !== "access"
         ? <Empty title="Нет работодателей в вашей области" hint={isAdmin ? "Отметьте компании группы работодателями во вкладке «Доступ»." : "Попросите ЗГД добавить юрлица в вашу область доступа."} />
-        : cur === "people" ? <People me={me} employers={employers} /> : cur === "org" ? <Org me={me} employers={employers} />
-          : cur === "slots" ? <Slots me={me} employers={employers} /> : cur === "summary" ? <Summary /> : cur === "adm" ? <AdmOverview me={me} /> : cur === "zup" ? <ZupImport me={me} employers={employers} /> : <Access onChange={loadEmployers} />}
+        : cur === "day" ? <Workday me={me} /> : cur === "cases" ? <Cases me={me} employers={employers} /> : cur === "cal" ? <Calendar />
+          : cur === "close" ? <Close me={me} employers={employers} /> : cur === "terms" ? <Terms me={me} employers={employers} />
+            : cur === "people" ? <People me={me} employers={employers} /> : cur === "org" ? <Org me={me} employers={employers} />
+              : cur === "slots" ? <Slots me={me} employers={employers} /> : cur === "summary" ? <Summary /> : cur === "adm" ? <AdmOverview me={me} /> : cur === "zup" ? <ZupImport me={me} employers={employers} /> : <Access onChange={loadEmployers} />}
     </div>);
 }
 
@@ -268,6 +288,7 @@ function EmployeeCard({ id, me, employers, onBack }: { id: string; me: Me; emplo
   const [sec, setSec] = useQueryParam("s");
   const [off, setOff] = useState(false);
   const [orders, setOrders] = useState<Record<string, HrOrder>>({});
+  const nav = useNavigate();
   const edit = can(me, "hr_core", 2);
   const load = () => api.get<Employee>(`/api/hr/employees/${id}${on ? `?on=${on}` : ""}`).then(setE).catch((x) => setMsg((x as Error).message));
   const loadOrders = () => api.get<Record<string, HrOrder>>(`/api/hr/employees/${id}/orders`).then(setOrders).catch(() => setOrders({}));
@@ -282,9 +303,9 @@ function EmployeeCard({ id, me, employers, onBack }: { id: string; me: Me; emplo
     try { setE(await api.post<Employee>(`/api/hr/employments/${m.id}/events`, { kind: "cancel", cancels_id: ev.id, comment: why })); } catch (x) { setMsg((x as Error).message); }
   };
   const [st, tone] = STATUS[e.status] || [e.status, ""];
-  const secs: [string, string][] = [["jobs", "Кадры"], ...(can(me, "hr_personal") ? [["personal", "Личные данные"] as [string, string]] : []),
+  const secs: [string, string][] = [["overview", "Обзор"], ["jobs", "Кадры"], ["abs", "Отсутствия"], ...(can(me, "hr_personal") ? [["personal", "Личные данные"] as [string, string]] : []),
     ...(can(me, "hr_payroll") ? [["pay", "Оплата труда"] as [string, string]] : []), ["adm", "Допуски и обучение"], ["docs", "Документы и сканы"]];
-  const curSec = secs.some(([k]) => k === sec) ? sec! : "jobs";
+  const curSec = secs.some(([k]) => k === sec) ? sec! : "overview";
   const head = (
     <>
       <div className="row"><button className="btn ghost" onClick={onBack}>← к списку</button></div>
@@ -295,8 +316,11 @@ function EmployeeCard({ id, me, employers, onBack }: { id: string; me: Me; emplo
           : <span className="muted">Отключает администратор безопасности — ему уже отправлено уведомление.</span>}</div>}
       {off && e.user_id && <OffboardDialog user={{ id: e.user_id, display_name: e.user }} mode="offboard" onClose={() => setOff(false)} onDone={load} />}
       <div className="tabs hr-sec" role="tablist">{secs.map(([k, l]) => (
-        <button key={k} role="tab" aria-selected={curSec === k} className={curSec === k ? "active" : ""} onClick={() => setSec(k === "jobs" ? null : k)}>{l}</button>))}</div>
+        <button key={k} role="tab" aria-selected={curSec === k} className={curSec === k ? "active" : ""} onClick={() => setSec(k === "overview" ? null : k)}>{l}</button>))}</div>
     </>);
+  const openCase = (cid: string) => nav(`/hr?tab=cases&case=${cid}`);
+  if (curSec === "overview") return <div className="hr-card">{head}<EmployeeOverview e={e} me={me} onOpenCase={openCase} /></div>;
+  if (curSec === "abs") return <div className="hr-card">{head}<EmployeeAbsences e={e} me={me} onOpenCase={openCase} /></div>;
   if (curSec === "personal") return <div className="hr-card">{head}<PersonalTab e={e} me={me} /></div>;
   if (curSec === "pay") return <div className="hr-card">{head}<PayTab e={e} me={me} /></div>;
   if (curSec === "docs") return <div className="hr-card">{head}<DocsTab e={e} /></div>;
