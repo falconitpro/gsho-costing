@@ -1,0 +1,20 @@
+.bhrfq { overflow-wrap: anywhere; }
+.bhrfq .bhrfqtitle, .bhrfq .bhrfqrow {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px;
+  padding: 14px; border-bottom: 1px solid var(--line);
+}
+.bhrfq .bhrfqtitle { background: var(--bg); border-radius: 8px; margin-bottom: 14px; }
+.bhrfq small { display: block; margin-bottom: 4px; opacity: .8; }
+.bhrfq h3 { margin: 0; font-size: 16px; }
+.bhrfq .bhrfqrow div { white-space: pre-line; }
+.bhrfq summary { padding: 8px 0; cursor: pointer; font-weight: 600; }
+@media(max-width: 780px) {
+  .bhrfq .bhrfqtitle, .bhrfq .bhrfqrow { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+}
+
+.bhflow .bhrfq input[type="search"]:focus {
+  outline: 2px solid #173654;
+  border-color: #173654;
+  box-shadow: none;
+  outline-offset: 1px;
+}
