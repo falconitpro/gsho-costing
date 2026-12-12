@@ -44,6 +44,7 @@ def test_end_to_end(client):  # noqa: F811
     wb = book(2)
     values = {"common.width": "2400 мм", "common.payload": "14000 кг", "common.model": "XYZ14",
               "id.maker": f["name"], "id.country": "CN", "id.site": proposed, "id.brand": "Test"}
+    values["lhd.volume"] = "6 м³"
     for row in list(wb.active.rows)[2:]:
         assert row[5].value != "Только БХ"
         if row[0].value in values:
@@ -56,12 +57,13 @@ def test_end_to_end(client):  # noqa: F811
         return client.post(url + "/answer", headers=h, data=dict(revision=v, apply=token),
                            files={"file": ("answers.xlsx", buf.getvalue())})
     preview = _ok(send(2))
-    assert len(preview["changes"]) == 7 and get()["positions"][0]["revision"] == 2
+    assert len(preview["changes"]) == 8 and get()["positions"][0]["revision"] == 2
     assert send(2, "bad").status_code == 409
     _ok(send(2, preview["token"]))
     assert send(2).status_code == 409
     assert send(3).status_code == 422
     card = get()["positions"][0]["data"]
+    assert any(x["state"] == "fact" and x["label"] for x in card["rows"])
     assert card["candidate"]["site"] == proposed
     assert any(x["state"] == "diff" and x["key"] == "common.width" for x in card["rows"])
     assert _ok(client.get("/api/technical-sites/" + f["id"], headers=H(GD)))["pending"]

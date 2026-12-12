@@ -28,8 +28,8 @@ export default function TechDesk({ id, go, open }: {
   const shown = rows.filter(({ r }) => stage === "all" || stage === r.state);
   const bar = { display: "flex", gap: 8, flexWrap: "wrap" as const, alignItems: "center", marginBottom: 14 };
   const jump = (pos: string) => { go("positions"); open(pos); };
-  return <section className="card" style={{ padding: 20 }}>
-    <div style={bar}><h2 style={{ marginRight: "auto" }}>Техника · {data.length} поз.</h2>
+  return <section className="card bhdesk">
+    <div style={bar}><h2 className="bhheading">Техника · {data.length} поз.</h2>
       <button className="btn ghost" onClick={() => go("request")}>Запрос клиента</button>
       <button className="btn ghost" onClick={() => go("offers")}>Заводы и ответы</button></div>
     <TechnicalFlow id={id} />
@@ -40,14 +40,14 @@ export default function TechDesk({ id, go, open }: {
       <input type="search" placeholder="Параметр или значение" aria-label="Поиск" value={query} onChange={e => search(e.target.value)} />
       {machine && <button className="btn ghost" onClick={() => jump(machine)}>Открыть характеристики</button>}</div>
     <div style={bar}>{(["all", ...Object.keys(labels)] as (Stage | "all")[]).map(k =>
-      <button key={k} className="btn ghost" aria-pressed={stage === k} style={{background: stage === k ? "#14365b" : "#fff", color: stage === k ? "#fff" : k === "diff" ? "#ac2229" : "#14365b"}}
+      <button key={k} className="btn ghost" aria-pressed={stage === k} data-stage={k}
         onClick={() => select(k)}>{k === "all" ? "Все" : labels[k]} · {k === "all" ? rows.length : rows.filter(x => x.r.state === k).length}</button>)}</div>
     {!data.length ? <p>Начните с запроса клиента и подтвердите состав машин.</p> : !shown.length ? <p>По выбранным условиям строк нет. Проверьте фильтр или откройте характеристики позиции.</p> :
-      <div style={{overflow:"auto", maxHeight:"60vh"}}><table className="table"><thead style={{position:"sticky",top:0,background:"white"}}><tr>
+      <div className="bhscroll"><table className="table"><thead><tr>
         <th>Позиция</th><th>Характеристика</th><th>Требование</th><th>Значение в CRM</th><th>Сверка</th></tr></thead>
         <tbody>{shown.map(({ p, r }) => <tr key={r.id}><td><button className="btn ghost" onClick={() => jump(p.id)}>{p.name} × {p.qty}</button></td>
           <td>{r.name} {r.unit}</td><td>{r.requirement || "Не задано"}</td><td>{r.value || "Нет данных"}</td>
-          <td style={{color:r.state === "diff" ? "#ac2229" : undefined}}>{labels[r.state]}</td></tr>)}</tbody></table></div>}
+          <td data-stage={r.state}>{labels[r.state]}</td></tr>)}</tbody></table></div>}
     </details>
   </section>;
 }

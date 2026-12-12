@@ -728,7 +728,7 @@ function Panel({ desk, p, id, base, tab, save, run, refresh }: Props & { refresh
           {tab === 1 ? "Вставить письмо или разобрать пакет файлов" : "Сопоставить свободный ответ или переписку"}
         </summary>
         <textarea
-          style={{ width: "100%" }}
+          className="bhfull"
           rows={4}
           value={text}
           onChange={(e) => paste(e.target.value)}
@@ -841,7 +841,7 @@ function Panel({ desk, p, id, base, tab, save, run, refresh }: Props & { refresh
             {!x.key && tab === 1 && (
               <input value={x.name || ""} placeholder="Название" onChange={(e) => update({ name: e.target.value })} />
             )}
-            {x.quote && <small style={{ width: "100%" }}>{x.quote}</small>}
+            {x.quote && <small className="bhfull">{x.quote}</small>}
             {x.key && items.filter((v) => v.key === x.key).length > 1 && <strong>Разные условия · выберите одно</strong>}
             <input placeholder="Значение с единицей" value={x.value} onChange={(e) => update({ value: e.target.value })} />
             <input placeholder="Источник" value={x.file || ""} onChange={(e) => update({ file: e.target.value })} />

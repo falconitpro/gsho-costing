@@ -1,3 +1,11 @@
+.card.bhdesk { padding: 20px; }
+.bhdesk .bhheading { margin-right: auto; }
+.bhdesk .bhfull { width: 100%; }
+.bhdesk .bhscroll { overflow: auto; max-height: 60vh; }
+.bhdesk .bhscroll thead { position: sticky; top: 0; background: white; }
+.bhdesk .btn[data-stage] { background: white; color: #17334f; }
+.bhdesk .btn[data-stage="diff"], .bhdesk td[data-stage="diff"] { color: #ae2433; }
+.bhdesk .btn[data-stage][aria-pressed="true"] { background: #17334f; color: white; }
 .bhflow {
   --ink: #17334f;
   --line: #d7e1ec;
