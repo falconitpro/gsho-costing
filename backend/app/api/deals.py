@@ -682,6 +682,8 @@ def update_position(deal_id: str, pos_id: str, body: dict, db: Session = Depends
         db.flush()
         db.refresh(pos)
         offer_from_position(db, deal, pos, user.id)
+    from ..services.tech_tasks import sync as sync_register
+    sync_register(db, deal, existing_only=True)
     audit(db, user.id, deal.id, "position", pos.id, "update", {k: before.get(k) for k in body}, body)
     db.commit()
     return serialize(pos)
@@ -693,6 +695,7 @@ def delete_position(deal_id: str, pos_id: str, db: Session = Depends(get_db), us
     _editable_by_manager(deal, user)
     pos = db.get(Position, pos_id)
     if pos and pos.deal_id == deal.id:
+        db.scalar(select(Deal.id).where(Deal.id == deal.id).with_for_update())
         audit(db, user.id, deal.id, "position", pos.id, "delete", before=serialize(pos))
         from sqlalchemy import update as _upd
         from ..models import ClientRequestItem
@@ -700,6 +703,8 @@ def delete_position(deal_id: str, pos_id: str, db: Session = Depends(get_db), us
         db.execute(_upd(ClientRequestItem).where(ClientRequestItem.position_id == pos.id).values(position_id=None))
         db.delete(pos)
         db.flush()
+        from ..services.tech_tasks import sync
+        sync(db, deal)
         for v in deal.variants:
             v.position_ids = [x for x in (v.position_ids or []) if x != pos_id]
         db.commit()

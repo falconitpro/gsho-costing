@@ -2,12 +2,13 @@ import { useEffect, useState } from "react";
 import type { Position } from "./TechnicalFlow";
 import { useUnsaved } from "../unsaved";
 
-export type Register = { categories: Record<string, string>; teams: string[]; stages: Record<string, string> };
+export type Register = { people: Record<string,string>; me: string; canReport: boolean; leads: Record<string,string | null>; categories: Record<string, string>; teams: string[]; stages: Record<string, string> };
 export type Obligation = {
   assignedTeam: boolean;
   category: string;
   team: string;
   assignee: string;
+  assignee_id: string;
   due: string;
   stage: string;
   note: string;
@@ -30,6 +31,8 @@ type Props = {
 };
 const filters = {
   all: "Все",
+  mine: "Мои открытые",
+  noTask: "Без задачи",
   review: "Проверить категорию",
   late: "Просрочено",
   unassigned: "Без исполнителя",
@@ -54,7 +57,7 @@ export default function Obligations({
   inspect,
   editing,
 }: Props) {
-  const [mode, filter] = useState<keyof typeof filters>("all");
+  const [mode, filter] = useState<keyof typeof filters>(() => new URLSearchParams(window.location.search).get("register") === "mine" ? "mine" : "all");
   const [term, search] = useState("");
   const [topic, category] = useState("");
   const [team, department] = useState("");
@@ -64,7 +67,8 @@ export default function Obligations({
   const [selected, pick] = useState<string[]>([]);
   const [patch, change] = useState<Record<string, string>>({});
   const [preview, review] = useState(false);
-  const dirty = !!Object.keys(patch).length;
+  const [auto, route] = useState(false);
+  const dirty = auto || !!Object.keys(patch).length;
   useUnsaved(dirty, "реестр обязательств");
   useEffect(() => {
     editing(dirty);
@@ -91,6 +95,8 @@ export default function Obligations({
   );
   const sets = {
     all: matched,
+    mine: matched.filter((x) => x.o.assignee_id === catalog.me && x.o.stage !== "done"),
+    noTask: matched.filter((x) => x.o.stage !== "done" && !x.o.assignee_id),
     review: matched.filter((x) => x.o.review),
     late: matched.filter((x) => x.o.late),
     unassigned: matched.filter((x) => !x.o.assignee),
@@ -103,9 +109,15 @@ export default function Obligations({
   const current = Math.min(page, last);
   const visible = results.slice(current * 10, current * 10 + 10);
   const marked = entries.filter((x) => selected.includes(x.id));
-  const canEdit = editable && !blocked;
+  const canEdit = !blocked && (editable || (mode === "mine" && catalog.canReport));
+  const teamNames = new Set(marked.map(({o}) => patch.team || o.team));
+  const lead = teamNames.size === 1 && !patch.category ? catalog.leads[[...teamNames][0]] : null;
+  const routing = Object.fromEntries(Object.entries(catalog.leads).filter(([, uid]) => uid && catalog.people[uid])) as Record<string, string>;
+  const routable = results.filter(({ o }) => !o.assignee && !o.due && !o.review && o.stage !== "done" && routing[o.team]);
+  const missingDate = auto ? !patch.due : marked.some(({o}) => (patch.assignee_id ?? o.assignee_id) && !(patch.due ?? o.due));
   function clear() {
     pick([]);
+    route(false);
     change({});
     review(false);
   }
@@ -115,7 +127,7 @@ export default function Obligations({
   }
   function edit(key: string, value: string) {
     const next = { ...patch };
-    if (!value && ["category", "team", "stage"].includes(key)) delete next[key];
+    if ((!value && ["category", "team", "stage"].includes(key)) || (key === "assignee_id" && value === "same")) delete next[key];
     else next[key] = value;
     change(next);
   }
@@ -127,7 +139,7 @@ export default function Obligations({
         keys: marked.filter((x) => x.p.id === p.id).map((x) => x.r.key),
       }))
       .filter((g) => g.keys.length);
-    submit({ groups, ...patch }, marked.length, clear);
+    submit({ groups, ...patch, ...(auto ? { routing: Object.fromEntries(marked.map(({o}) => [o.team, routing[o.team]])) } : {}) }, marked.length, clear);
   }
   const teams = Object.fromEntries(catalog.teams.map((t) => [t, t]));
   return (
@@ -239,9 +251,14 @@ export default function Obligations({
       </fieldset>
       {canEdit && !!visible.length && !preview && (
         <div className="bhline">
+          {editable && !marked.length && !!routable.length && <button className="bhmain" onClick={() => {
+            pick(routable.slice(0, 500).map((x) => x.id));
+            route(true);
+          }}>Распределить по отделам · {Math.min(500, routable.length)}</button>}
           <button disabled={dirty} onClick={() => pick([...new Set([...selected, ...visible.map((x) => x.id)])])}>
             Выбрать страницу
           </button>
+          {results.length > 10 && results.length <= 500 && <button disabled={dirty} onClick={() => pick(results.map((x) => x.id))}>Выбрать все по фильтру · {results.length}</button>}
           <span>Выбрано: {marked.length}</span>
           {!!marked.length && <button onClick={clear}>Снять выбор и правки</button>}
         </div>
@@ -251,14 +268,23 @@ export default function Obligations({
           <b>
             {preview ? "Проверка изменений" : "Изменить выбранные"} · {marked.length}
           </b>
-          {!preview ? (
+          {auto && <>
+            <p>Только однозначные строки без исполнителя и срока. Остальные останутся без изменений: {results.length - marked.length}.</p>
+            {Object.entries(routing).map(([name, uid]) => {
+              const count = marked.filter(({o}) => o.team === name).length;
+              return count ? <p key={name}>{name} · {catalog.people[uid]} · строк: {count}</p> : null;
+            })}
+          </>}
+          {auto && !preview ? <div className="bhline">
+            <label>Общий срок (МСК)<input type="date" value={patch.due || ""} onChange={(e) => edit("due", e.target.value)} /></label>
+            <button className="bhmain" disabled={missingDate} onClick={() => review(true)}>Проверить изменения</button>
+          </div> : !preview ? (
             <>
               <p>
-                Только изменённые поля будут применены ко всем выбранным строкам. Имя исполнителя не отправляет
-                уведомление.
+                {editable ? "Выберите сотрудника и срок. Все его открытые строки по сделке соберутся в одну задачу в CRM. Письмо не отправляется." : "Можно изменить статус и комментарий своих обязательств. Решения по отклонениям не изменятся."}
               </p>
               <div className="bhgrid">
-                <label>
+                {editable && <><label>
                   Категория
                   <select
                     aria-label="Категория"
@@ -275,7 +301,7 @@ export default function Obligations({
                     <option value="">По категории или назначению</option>
                     {options(teams)}
                   </select>
-                </label>
+                </label></>}
                 <label>
                   Исполнение
                   <select
@@ -287,19 +313,18 @@ export default function Obligations({
                     {options(catalog.stages)}
                   </select>
                 </label>
-                <label>
+                {editable && <><label>
                   Исполнитель
-                  <input
-                    maxLength={120}
-                    placeholder="Не менять"
-                    value={patch.assignee || ""}
-                    onChange={(e) => edit("assignee", e.target.value)}
-                  />
+                  <select aria-label="Исполнитель" value={patch.assignee_id ?? "same"} onChange={(e) => edit("assignee_id", e.target.value)}>
+                    <option value="same">Не менять</option>
+                    {options(catalog.people)}
+                    <option value="">Снять назначение</option>
+                  </select>
                 </label>
                 <label>
                   Срок (МСК)
                   <input type="date" value={patch.due || ""} onChange={(e) => edit("due", e.target.value)} />
-                </label>
+                </label></>}
                 <label>
                   Комментарий
                   <input
@@ -312,15 +337,18 @@ export default function Obligations({
               </div>
               <div className="bhline">
                 {[
-                  ["assignee", "исполнителя"],
+                  ["assignee_id", "исполнителя"],
                   ["due", "срок"],
                   ["note", "комментарий"],
-                ].map(([k, label]) => (
+                ].filter(([k]) => editable || k === "note").map(([k, label]) => (
                   <button key={k} aria-pressed={patch[k] === ""} onClick={() => edit(k, "")}>
                     Очистить {label}
                   </button>
                 ))}
-                <button className="bhmain" disabled={!dirty || marked.length > 500} onClick={() => review(true)}>
+                {editable && lead && catalog.people[lead] && patch.assignee_id !== lead &&
+                  <button onClick={() => edit("assignee_id", lead)}>Назначить по отделу: {catalog.people[lead]}</button>}
+                {missingDate && <span role="status">Укажите срок для всех назначенных строк.</span>}
+                <button className="bhmain" disabled={!dirty || missingDate || marked.length > 500} onClick={() => review(true)}>
                   Проверить изменения
                 </button>
               </div>
@@ -334,20 +362,20 @@ export default function Obligations({
                       category: "Категория",
                       team: "Отдел",
                       stage: "Исполнение",
-                      assignee: "Исполнитель",
+                      assignee_id: "Исполнитель",
                       due: "Срок",
                       note: "Комментарий",
                     }[k]
                   }
                   :{" "}
-                  {(k === "category" ? catalog.categories[v] : k === "stage" ? catalog.stages[v] : v.trim()) ||
+                  {(k === "category" ? catalog.categories[v] : k === "stage" ? catalog.stages[v] : k === "assignee_id" ? catalog.people[v] : v.trim()) ||
                     "Очистить"}
                 </p>
               ))}
               <div className="bhchoices">
                 {marked.map(({ model, r, id, o }) => (
                   <p key={id}>
-                    {model} · {r.name}: {r.requirement} · сейчас: {catalog.categories[o.category]}, {o.team},{" "}
+                    {auto && <b>{catalog.people[routing[o.team]]} · </b>}{model} · {r.name}: {r.requirement} · сейчас: {catalog.categories[o.category]}, {o.team},{" "}
                     {o.assignee || "без исполнителя"}, {o.due || "без срока"}, {catalog.stages[o.stage]} {o.note}
                   </p>
                 ))}
@@ -412,6 +440,8 @@ export default function Obligations({
               <div>
                 {o.assignedTeam ? "Назначено: " : "Предложено: "}
                 {o.team} · {o.assignee || "Без исполнителя"}
+                {o.assignee && !o.assignee_id && <small>Текстовая отметка, без задачи</small>}
+                {o.assignee_id && editable && !catalog.people[o.assignee_id] && <strong>Нужно переназначить</strong>}
               </div>
               <div>
                 {catalog.stages[o.stage]} · {o.due || "Без срока"} {o.late && <strong>Просрочено</strong>}

@@ -119,6 +119,8 @@ def apply_transition(db: Session, deal: Deal, tr: TransitionResult, user_id: str
     deal.status = tr.status
     if tr.status.value != before:
         close_stale_stage_tasks(db, deal, user_id, tr.status)
+        from .tech_tasks import transition
+        transition(db, deal, before)
     audit(db, user_id, deal.id, "deal", deal.id, "status", {"status": before}, {"status": tr.status.value}, tr.audit)
     if deal.approved_version_id:   # «Финансы»: прогноз утверждённого расчёта — по статусу сделки, в той же транзакции (D-126)
         from .finance.sources import sync_calculation
@@ -236,7 +238,8 @@ def _task_notifications(session: Session, flush_context, instances) -> None:
     for obj in list(session.new):
         if isinstance(obj, Task) and not getattr(obj, "_notified", False):
             obj._notified = True
-            notify_new_task(session, obj)
+            if obj.block != "tech_register":  # сводный реестр сам создаёт только внутреннее уведомление
+                notify_new_task(session, obj)
 
 
 def check_overdue_tasks(db: Session, today: date | None = None) -> int:
@@ -251,6 +254,16 @@ def check_overdue_tasks(db: Session, today: date | None = None) -> int:
         deal = db.get(Deal, t.deal_id) if t.deal_id else None
         prefix = f"{deal.number}: " if deal else ""
         text = f"{prefix}просрочена задача «{t.title}» (срок {t.due:%d.%m.%Y})"
+        if t.block == "tech_register":
+            from .tech_tasks import notice
+            from sqlalchemy import update
+            claimed = db.scalar(update(Task).where(Task.id == t.id, Task.done_at.is_(None),
+                Task.due == t.due, Task.overdue_notified.is_(False)).values(overdue_notified=True).returning(Task.id))
+            if not claimed:
+                continue
+            notice(db, t, text, "tech_late")
+            n += 1
+            continue
         if t.assignee_id:
             notify(db, deal, t.assignee_id, "task_overdue", None, text)
         else:
@@ -344,6 +357,8 @@ def repair_task_assignees(db: Session) -> int:
             if u is not None and (not u.is_active or role.value not in (u.roles or [])):
                 setattr(deal, attr, None)
     for t in db.scalars(select(Task).where(Task.done_at.is_(None), Task.role.in_(("logistician", "service_head", "manager")))).all():
+        if t.block == "tech_register":
+            continue
         u = users.get(t.assignee_id)
         if u is not None and u.is_active and t.role in (u.roles or []):
             continue

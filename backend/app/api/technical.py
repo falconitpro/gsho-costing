@@ -14,18 +14,17 @@ from sqlalchemy.orm import Session
 
 from ..core.auth import CurrentUser, get_current_user
 from ..core.roles import Role
-from ..core.workflow import DealStatus
+from ..services.tech_tasks import OPEN
 from ..db import get_db
 from ..models import Deal, Factory, Position, ProductionSite, TechnicalRevision as Rev
 from ..services import technical_case as tc
 from ..services import tech_intake as ti
-from ..services import tech_obligations as obligations
+from ..services import tech_obligations as obligations, tech_tasks
 from ..services.deal_service import audit
 from .common import get_deal_or_404, can_see_deal
 
 router = APIRouter(prefix="/api/deals/{deal_id}/technical", tags=["technical"])
 sites = APIRouter(prefix="/api/technical-sites", tags=["technical"])
-OPEN = {DealStatus.DRAFT, DealStatus.REWORK, DealStatus.LOGISTICS_CALC, DealStatus.SERVICE_CALC, DealStatus.CALC_READY}
 
 
 class Item(BaseModel):
@@ -87,6 +86,8 @@ def persist(db, deal, pos, s, action, revision, user, commit=True):
     db.add(Rev(position_id=pos.id, revision=revision + 1, actor=user.id, author=user.display_name, action=action, snapshot=s))
     audit(db, user.id, deal.id, "tech_case", pos.id, action, after={"revision": revision + 1, "edition": s["edition"]})
     if commit:
+        if action in {"setup", "requirements", "split"}:
+            tech_tasks.sync(db, deal)
         db.commit()
     return {"revision": revision + 1}
 
@@ -152,6 +153,10 @@ def passports(db, user, s, pid):
     return results
 
 
+def leads(deal):
+    return {"Продажи": deal.manager_id, "Логистика": deal.logistician_id, "Сервис": deal.service_head_id}
+
+
 @router.get("")
 def overview(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     deal, editable = scope(db, deal_id, user)
@@ -163,7 +168,8 @@ def overview(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
                               options=tc.options(pos) if editable and user.can("local_options") else {},
                               data=public(rev.snapshot, tc.options(pos)) if rev else None))
     return dict(editable=editable, director=user.has(Role.CD, Role.GD), gd=user.has(Role.GD), positions=positions,
-                register=dict(categories=obligations.CATEGORIES, teams=obligations.TEAMS, stages=obligations.STATES),
+                register=dict(people=tech_tasks.people(db, deal, can_see_deal) if editable else {}, me=user.id,
+                              canReport=deal.status in OPEN, leads=leads(deal) if editable else {}, categories=obligations.CATEGORIES, teams=obligations.TEAMS, stages=obligations.STATES),
                 profiles={k: v[0] for k, v in tc.profiles.PROFILES.items()}, documents=tc.DOCS,
                 factories=[dict(id=f.id, name=f.name) for f in db.scalars(select(Factory).where(Factory.is_active.is_(True)).order_by(Factory.name))] if editable else [])
 
@@ -278,10 +284,12 @@ class Batch(BaseModel):
 
 
 class Tracking(BaseModel):
+    routing: dict[str, str] | None = Field(None, max_length=3)
     groups: list[Batch] = Field(min_length=1, max_length=50)
     category: str | None = None
     team: str | None = None
     stage: str | None = None
+    assignee_id: str | None = Field(None, max_length=36)
     assignee: str | None = Field(None, max_length=120)
     note: str | None = Field(None, max_length=1000)
     due: str | None = Field(None, max_length=10)
@@ -289,18 +297,44 @@ class Tracking(BaseModel):
 
 @router.post("/batch/tracking")
 def tracking(deal_id: str, body: Tracking, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    deal, _ = scope(db, deal_id, user, True)
+    db.scalar(select(Deal.id).where(Deal.id == deal_id).with_for_update())
+    deal, editable = scope(db, deal_id, user)
+    tc.check(deal.status in OPEN, "Стадия не допускает изменения", 403)
     tc.check(len({g.pid for g in body.groups}) == len(body.groups), "Повтор позиции")
     count = sum(len(g.keys) for g in body.groups)
     tc.check(count <= 500, "Выберите не более 500 требований")
-    patch = body.model_dump(exclude={"groups"}, exclude_none=True)
+    patch = body.model_dump(exclude={"groups", "routing"}, exclude_none=True)
+    tc.check(editable or set(patch) <= {"stage", "note"}, "Можно менять только исполнение своих строк", 403)
+    if body.routing is not None:
+        tc.check(editable, "Назначать задачи может только редактор", 403)
+        tc.check(set(patch) == {"due"} and patch["due"] and body.routing, "Укажите общий срок распределения")
+        staff = tech_tasks.people(db, deal, can_see_deal)
+        tc.check(all(leads(deal).get(name) == uid and uid in staff for name, uid in body.routing.items()),
+                 "Состав команды изменился. Обновите реестр", 409)
+    if "assignee_id" in patch:
+        uid = patch["assignee_id"]
+        staff = tech_tasks.people(db, deal, can_see_deal)
+        tc.check(not uid or uid in staff, "Сотрудник недоступен для этой сделки")
+        patch["assignee"] = staff.get(uid, "")
     for g in body.groups:
         tc.check(len(set(g.keys)) == len(g.keys), "Повтор требования")
         pos = position(db, deal, g.pid, True)
         s = deepcopy(current(db, pos, g.revision).snapshot)
         for key in g.keys:
-            obligations.update(s["rows"].get(key), patch, user.display_name)
+            row = s["rows"].get(key)
+            tc.check(editable or (row and (row.get("tracking") or {}).get("assignee_id") == user.id),
+                     "Можно менять только свои строки", 403)
+            changes = patch
+            if body.routing:
+                tc.check(row and row.get("requirement"), "Не найдено требование")
+                info = obligations.describe(row)
+                uid = body.routing.get(info["team"])
+                tc.check(uid and not info["review"] and not info["assignee"] and info["stage"] != "done"
+                         and not info["due"], "Строка требует ручного назначения", 409)
+                changes = dict(patch, assignee_id=uid, assignee=staff[uid])
+            obligations.update(row, changes, user.display_name)
         persist(db, deal, pos, s, "tracking", g.revision, user, commit=False)
+    tech_tasks.sync(db, deal)
     db.commit()
     return dict(updated=count)
 
@@ -363,6 +397,7 @@ def shared(deal_id: str, body: SharedRequirements, db: Session = Depends(get_db)
             tc.check(ti.eligible(key, row), "Условие не подходит для завода", 409)
             row["source"].update(position=src.pid, revision=src.revision)
         persist(db, deal, pos, dest, "requirements", group.revision, user, commit=False)
+    tech_tasks.sync(db, deal)
     db.commit()
     return dict(copied=sum(len(g.keys) for g in body.targets))
 
