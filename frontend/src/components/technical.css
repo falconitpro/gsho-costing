@@ -175,3 +175,7 @@
 .bhflow .bhline select {
   max-width: min(395px, 100%);
 }
+
+.bhflow .bhhints, .bhflow .bhscanrows { display: grid; gap: 6px; padding: 10px; background: #f5f8fb; border-radius: 8px; overflow-wrap: anywhere; }
+.bhflow .bhhints button { height: auto; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.bhflow .bhscanrows span { flex: 1 1 210px; min-width: 0; }
