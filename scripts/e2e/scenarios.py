@@ -130,6 +130,14 @@ def kp_rows(did: str, rev_id: str | None = None) -> tuple[dict[str, str], str]:
     doc = Document(io.BytesIO(api(MGR, "GET", path, raw=True)))
     rows: dict[str, str] = {}
     for t in doc.tables:
+        header = [cell.text.strip() for cell in t.rows[0].cells]
+        if len(header) == 5 and header[2] == "Кол-во" and header[3].startswith("Цена за единицу,"):
+            line = t.rows[1].cells
+            rows["Сумма позиции"] = line[4].text.strip()
+            if line[2].text.strip() != "1 компл.":
+                rows["Количество"] = line[2].text.strip()
+                rows[header[3]] = line[3].text.strip()
+            continue
         for r in t.rows:
             cells = [c.text.strip() for c in r.cells]
             if len(cells) >= 2 and cells[0] and cells[0] not in rows:
@@ -152,6 +160,7 @@ def check_kp(scn: str, did: str, m: dict, rev_id: str | None = None, label: str 
         check_true(scn, f"{label}: количество по моделям", rows.get("Количество", "") == qty_text, rows.get("Количество", ""))
     else:
         check(scn, f"{label}: количество", num(rows.get("Количество", "")), m["units"], tol=0)
+    check(scn, f"{label}: сумма позиции в разделе 01", num(rows.get("Сумма позиции", "")), m["price"])
     check(scn, f"{label}: итого без НДС", num(rows.get(f"Итого, {cur} без НДС", "")), round(m["price"]))
     gross_key = next((k for k in rows if k.startswith(f"Итого, {cur} с НДС")), None)
     check_true(scn, f"{label}: строка «Итого с НДС»", gross_key is not None)
