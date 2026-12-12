@@ -24,7 +24,8 @@ from scripts.seed import run as seed  # noqa: E402
 
 
 def _old_load_fx(db, on):
-    rows = db.scalars(select(FxRate).where(FxRate.on <= on).order_by(FxRate.on.desc(), FxRate.source)).all()   # manual раньше cbr при равной дате
+    # Ручной приоритет при равной дате нельзя задавать алфавитно: cbr идёт раньше manual.
+    rows = db.scalars(select(FxRate).where(FxRate.on <= on).order_by(FxRate.on.desc(), (FxRate.source == "manual").desc())).all()
     rates = {"RUB": 1.0}
     source, latest_on = "cbr", None
     for r in rows:
@@ -73,10 +74,12 @@ def _manual_and_cache(on):
     with SessionLocal() as db:
         fx, _ = load_fx(db, on)
         assert fx.source in ("cbr_stale", "cbr")
+        db.add(FxRate(on=on, currency="CNY", rate=11.11, source="cbr", comment="тест"))
         db.add(FxRate(on=on, currency="CNY", rate=13.37, source="manual", comment="тест"))
         db.commit()
         fx, _ = load_fx(db, on)
         assert fx.rates["CNY"] == 13.37 and fx.source == "manual"
+        assert _old_load_fx(db, on)[0]["CNY"] == 13.37
         # новый курс ЦБ меняет историю — кэш не отдаёт старую
         _, h1 = load_fx(db, date.today())
         n1 = len(h1.get("USD", []))
