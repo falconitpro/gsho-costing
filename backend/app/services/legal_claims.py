@@ -200,12 +200,24 @@ def template_data(db: Session, cl: ContractClaim) -> dict:
 def build_docx(db: Session, cl: ContractClaim, path: str, draft: bool) -> str:
     d = template_data(db, cl)
     k, snd, adr = d["claim"], d["sender"], d["addressee"]
-    doc = Document()
-    _setup(doc)
+    from . import letterhead
+    contract = db.get(Contract, cl.contract_id)
+    brand = cl.direction == "outgoing" and contract and letterhead.is_ru(db, contract.own_entity_id)
+    if brand:
+        doc = Document(letterhead.FILES[letterhead.active(db)])
+        doc._element.body.clear_content()
+        from copy import deepcopy
+        doc.styles.element.append(deepcopy(Document().styles["Table Grid"].element))
+    else:
+        doc = Document()
+        _setup(doc)
     hdr = doc.add_table(rows=1, cols=2)
     l, r = hdr.rows[0].cells
     l.text, r.text = "", ""
-    _run(l.paragraphs[0], f"{snd['name']}\nИНН {snd['inn'] or '—'}{' / КПП ' + snd['kpp'] if snd['kpp'] else ''}\n{snd['address']}\n\nИсх. № {k['number']} от {k['date']}", color=BLACK, size=9)
+    if brand:
+        _run(l.paragraphs[0], f"Исх. № {k['number']} от {k['date']}", color=BLACK, size=9)
+    else:
+        _run(l.paragraphs[0], f"{snd['name']}\nИНН {snd['inn'] or '—'}{' / КПП ' + snd['kpp'] if snd['kpp'] else ''}\n{snd['address']}\n\nИсх. № {k['number']} от {k['date']}", color=BLACK, size=9)
     _run(r.paragraphs[0], f"{adr['director']}\n{adr['name']}\nИНН {adr['inn'] or '—'}\n{adr['address']}", bold=True, color=BLACK, size=10)
     doc.add_paragraph()
     p = doc.add_paragraph()
@@ -237,7 +249,7 @@ def build_docx(db: Session, cl: ContractClaim, path: str, draft: bool) -> str:
     doc.add_paragraph()
     sig = doc.add_paragraph()
     _run(sig, f"{k['signer_position'] or 'Коммерческий директор / Заместитель генерального директора'}\n{snd['name']}\n\n_______________ / {k['signer'] or '________'} /", color=BLACK, size=11)
-    for s in doc.sections:
+    for s in ([] if brand else doc.sections):
         f = s.footer.paragraphs[0]
         f.text = ""
         _run(f, f"Претензия № {k['number']} · {k['contract_text']} · CRM БЕРГ-ХАУС", color=ACCENT, size=8)

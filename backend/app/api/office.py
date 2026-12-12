@@ -8,11 +8,13 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import tempfile
 import uuid
 from datetime import date, datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
 from sqlalchemy import String, cast, or_, select
 from sqlalchemy.orm import Session
@@ -24,7 +26,7 @@ from ..core.config import get_settings
 from ..core.files import file_response
 from ..db import get_db
 from ..models import Deal, LegalEntity, OfficeDoc, OfficeRoute, OfficeSigner, User
-from ..services import office as svc
+from ..services import letterhead, office as svc
 from ..services.deal_service import notify
 from .common import get_deal_or_404
 from ..services.office_ai import state as office_ai_state
@@ -507,6 +509,54 @@ async def upload(did: str, file: UploadFile = File(...), kind: str = Form("attac
         _assign_task(db, doc, user)
     db.commit()
     return svc.serialize(db, doc, user, full=True)
+
+
+class LetterChoice(BaseModel):
+    variant: letterhead.Variant
+
+
+@router.get("/letterhead")
+def current_letterhead(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    _signers_admin(user)
+    return {"variant": letterhead.active(db)}
+
+
+@router.put("/letterhead")
+def set_letterhead(body: LetterChoice, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    _signers_admin(user)
+    letterhead.change(db, body.variant, user.id)
+    return {"variant": body.variant}
+
+
+@router.get("/letterhead.docx")
+def download_letterhead(variant: Optional[letterhead.Variant] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    selected = variant or letterhead.active(db)
+    response = file_response(str(letterhead.FILES[selected]), f"Бланк_Берг-Хаус_{selected}.docx", inline=False)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@router.get("/docs/{did}/letter.docx")
+def download_letter_docx(did: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Выгрузка письма Канцелярии на фирменном бланке."""
+    from ..services.office_letter import build_letter_docx, letter_filename
+    doc = _get(db, did, user)
+    if doc.kind != "out" or not letterhead.is_ru(db, doc.entity_id):
+        raise HTTPException(422, "Бланк доступен только для исходящих писем ООО «Берг-Хаус»")
+    fd, tmp_path = tempfile.mkstemp(suffix=".docx")
+    os.close(fd)
+    try:
+        build_letter_docx(db, doc, tmp_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+    return file_response(
+        tmp_path,
+        letter_filename(doc),
+        inline=False,
+        background=BackgroundTask(lambda p=tmp_path: os.path.exists(p) and os.unlink(p)),
+    )
 
 
 @router.get("/docs/{did}/files/{fid}")

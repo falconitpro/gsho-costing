@@ -693,8 +693,10 @@ def send_request(db: Session, deal, pos: Position, factory: Factory, file_path: 
     elif via_mail and emails:
         try:
             from ..adapters.mail import OutgoingMail
+            from ..services.letterhead import branded
+            from html import escape
             result["mail"] = adapters.mail().send(OutgoingMail(to=emails, subject=f"Запрос технических характеристик / 技术参数询价 — {deal.number}",
-                                                               body_html=f"<p>{text}</p>", attachments=[file_path] + image_paths, box="supply", actor=user_id or "",
+                                                               body_html=branded(db, f"<p>{escape(text)}</p>", deal.seller_entity_id), attachments=[file_path] + image_paths, box="supply", actor=user_id or "",
                                                                deal_id=deal.id, ref=f"tech_params:{pos.id}"))
         except Exception as e:
             result["mail"] = f"ошибка: {e}"

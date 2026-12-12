@@ -254,11 +254,13 @@ class SendIn(BaseModel):
     only_unanswered: bool = False      # напоминание — только по строкам без ответа
 
 
-def send_supplier_file(sup: Factory, subject: str, path: str, wecom_text: str, ref: str, via_mail: bool = True, via_wecom: bool = True,
+def send_supplier_file(db, sup: Factory, subject: str, path: str, wecom_text: str, ref: str, via_mail: bool = True, via_wecom: bool = True,
                        roles: tuple[str, ...] = ("rfq",), entity=None, actor: str = "") -> list[dict]:
     """Файл поставщику: почта с вложением и сообщение WeCom контактам нужного направления (иначе — основному контакту).
     entity — компания группы, от имени которой идёт запрос: её почта и WeCom (LegalEntity.channels), каналы Берг-Хауса не подставляются."""
     from ..adapters.mail import OutgoingMail
+    from ..services.letterhead import branded
+    from html import escape
     from ..core.config import get_settings
     ch = (entity.channels or {}) if entity is not None else None
     mailer = adapters.mail() if ch is None else adapters.mail_for(ch.get("mail_profile", ""))
@@ -275,7 +277,7 @@ def send_supplier_file(sup: Factory, subject: str, path: str, wecom_text: str, r
             results.append({"via": "mail", "to": emails, "ok": False, "error": f"не отправлено: почта{who} не настроена"})
         else:
             try:
-                mailer.send(OutgoingMail(to=emails, subject=subject, body_html=f"<p>{subject}. Файл во вложении.</p>", attachments=[path],
+                mailer.send(OutgoingMail(to=emails, subject=subject, body_html=branded(db, f"<p>{escape(subject)}. Файл во вложении.</p>", entity.id if entity else None), attachments=[path],
                                          sender=(ch or {}).get("mail_from", ""), box="supply", actor=actor))
                 ok = s.mail_provider != "console"
                 results.append({"via": "mail", "to": emails, "ok": ok, "error": "" if ok else "почта не подключена — файл не ушёл"})
@@ -318,7 +320,7 @@ def rfq_send(rfq_id: str, body: SendIn, db: Session = Depends(get_db), user: Cur
     try:
         if entity is not None:
             subj = f"{entity.name} — {subj}"
-        results = send_supplier_file(sup, subj, path, f"{subj}: строк {len(rfq.lines)}. Файл отправлен на почту.", rfq.number, body.via_mail, body.via_wecom,
+        results = send_supplier_file(db, sup, subj, path, f"{subj}: строк {len(rfq.lines)}. Файл отправлен на почту.", rfq.number, body.via_mail, body.via_wecom,
                                      entity=entity, actor=user.id)
     finally:
         os.unlink(path)

@@ -125,6 +125,12 @@ class OutlookGraphMail(MailAdapter):
     def _message(self, msg: OutgoingMail, box: str) -> dict:
         m: dict = {"subject": msg.subject, "body": {"contentType": "HTML", "content": msg.body_html},
                    "toRecipients": self._rcpt(msg.to), "ccRecipients": self._rcpt(msg.cc)}
+        if 'src="cid:letterhead@berg-haus.com"' in msg.body_html:
+            import base64
+            from ..services.letterhead import logo
+            m["attachments"] = [{"@odata.type": "#microsoft.graph.fileAttachment", "name": "berg-haus.png",
+                                 "contentType": "image/png", "isInline": True, "contentId": "letterhead@berg-haus.com",
+                                 "contentBytes": base64.b64encode(logo()).decode()}]
         if msg.sender and msg.sender.lower() != box.lower():
             m["replyTo"] = self._rcpt([msg.sender])
         return m
@@ -266,6 +272,9 @@ class YandexSmtpMail(MailAdapter):
         m["Message-ID"] = mid
         m.set_content("Письмо в формате HTML.")
         m.add_alternative(msg.body_html, subtype="html")
+        if 'src="cid:letterhead@berg-haus.com"' in msg.body_html:
+            from ..services.letterhead import logo
+            m.get_payload()[-1].add_related(logo(), maintype="image", subtype="png", cid="<letterhead@berg-haus.com>", disposition="inline")
         for path in msg.attachments:
             ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
             main, sub = ctype.split("/", 1)

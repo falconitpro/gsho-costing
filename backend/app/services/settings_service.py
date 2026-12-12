@@ -163,7 +163,7 @@ def util_reference(s: dict[str, Any], hs_code: str = "", machine_type: str = "")
 
 
 def get_all(db: Session) -> dict[str, Any]:
-    rows = db.scalars(select(RateSetting).where(RateSetting.valid_to.is_(None))).all()
+    rows = db.scalars(select(RateSetting).where(RateSetting.valid_to.is_(None), ~RateSetting.key.startswith("office."))).all()
     out = dict(DEFAULTS)
     for r in rows:
         out[r.key] = r.value

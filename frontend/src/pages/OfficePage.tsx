@@ -111,6 +111,8 @@ export default function OfficePage({ me }: { me: Me }) {
             </MobileFilters>
             {journal && (meta.can_edit || meta.can_hr) && !creating && (
               <span className="push row">
+                {cur.key === "out" && <a className="btn ghost" href="/api/office/letterhead.docx">Бланк письма (.docx)</a>}
+                {cur.key === "out" && meta.can_signers && <a className="btn ghost" href="/settings?s=letterhead">Настроить бланк</a>}
                 {cur.kinds.split(",").filter((k) => meta.can_edit || k === "order").map((k) => (
                   <button key={k} className="btn" onClick={() => { setCreating(k); setDocId(""); }}>{k === "in" ? "Зарегистрировать входящее" : `Новый: ${meta.kinds[k].toLowerCase()}`}</button>))}
               </span>
@@ -236,7 +238,7 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
         {letter && f.deal && <label>Раздел сделки<select value={f.deal_section} onChange={set("deal_section")}>
           {Object.entries({ "": "Общее", sale: "Продажа", logistics: "Логистика", service: "Сервис", legal: "Договор и юр.", execution: "Исполнение", finance: "Финансы" }).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>}
         <label className={"span2" + aiMark("summary")}>{isIn ? "Краткое содержание" : "Краткое содержание (для журнала)"}<textarea rows={2} value={f.summary} onChange={set("summary")} /></label>
-        {!isIn && <label className="span2">Текст документа<textarea rows={6} value={f.body} onChange={set("body")} placeholder="Бланк юр. лица подставится, когда будут загружены шаблоны" /></label>}
+        {!isIn && <label className="span2">Текст документа<textarea rows={6} value={f.body} onChange={set("body")} placeholder="Введите текст документа без шапки и подписи" /></label>}
         <label className="span2">Комментарий делопроизводителя<input value={f.note} onChange={set("note")} placeholder="например: оригинал в папке «Претензии 2026», конверт сохранён" /></label>
         <label>{isIn ? "Скан письма *" : "Файл проекта"}<input type="file" onChange={(e) => pickScan(e.target.files?.[0] || null)} />
           {isIn && <span className="muted">{pre.busy ? "ИИ читает письмо…" : pre.msg || "скан бумажного письма или исходный файл (PDF, письмо .eml)" + (meta.ai.enabled ? " — ИИ сразу предложит реквизиты" : "")}</span>}</label>
@@ -327,6 +329,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
         {isIn && !d.has_scan && <span className="badge warn">нет скана — без него письмо не уйдёт на рассмотрение и исполнителю</span>}
         {d.kind === "out" && d.status === "signed" && !d.files.some((f) => f.kind === "scan") && <span className="badge warn">приложите скан подписанного письма</span>}
         {d.files.map((f) => <a key={f.id} href={`/api/office/docs/${d.id}/files/${f.id}`} target="_blank" rel="noreferrer">📎 {f.name} <span className="muted">({FILE_KIND[f.kind] || f.kind})</span></a>)}
+        {d.kind === "out" && meta.entities.some((e) => e.id === d.entity_id && e.code === "ru") && <a className="btn ghost" href={`/api/office/docs/${d.id}/letter.docx`}>Выгрузить на бланке (.docx)</a>}
         {(ed || d.is_executor || d.can_edit) && (
           <>
             <label className="btn ghost">+ скан<input type="file" hidden onChange={(e) => { const x = e.target.files?.[0]; if (x) api.upload<Doc>(`/api/office/docs/${d.id}/files`, x, { kind: "scan" }).then(upd); }} /></label>
