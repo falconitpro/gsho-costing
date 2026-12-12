@@ -27,7 +27,7 @@ from scripts.seed import run as seed  # noqa: E402
 
 H = lambda email, key=None: {"X-Dev-User": email, **({"Idempotency-Key": key} if key else {})}   # noqa: E731
 MGR, CD, GD, FD = "manager@example.com", "cd@example.com", "evgeniy@dobrov.pro", "fd@example.com"
-TODAY = date.today()
+from app.core.clock import today as msk_today
 
 
 def _entity_with_accounts(c, run: str, currencies=("RUB",)) -> tuple[str, dict]:
@@ -57,6 +57,7 @@ def _ob(eid, direction, amount, currency, on, run, key):
 
 
 def test_liquidity_starts_from_confirmed_balance_not_zero():
+    TODAY = msk_today()  # сбор тестов и выполнение могут оказаться по разные стороны полуночи
     seed()
     run = uuid.uuid4().hex[:10]
     with TestClient(app) as c:
@@ -66,7 +67,7 @@ def test_liquidity_starts_from_confirmed_balance_not_zero():
         late = _ob(eid, "in", "100000", "RUB", TODAY - timedelta(days=5), run, "late")
         _ob(eid, "in", "70000", "RUB", None, run, "nodate")
         _ob(eid, "out", "10000", "CNY", TODAY + timedelta(days=3), run, "cny")
-        url = f"/api/finance/liquidity?legal_entity_id={eid}&group_by=day&horizon_days=30"
+        url = f"/api/finance/liquidity?legal_entity_id={eid}&group_by=day&horizon_days=30&as_of={TODAY.isoformat()}"
         # остаток не подтверждён — не ноль, а «неизвестен»; RUB-консолидация без этой валюты
         liq = c.get(url, headers=H(FD)).json()
         rub = next(x for x in liq["currencies"] if x["currency"] == "RUB")
@@ -107,7 +108,7 @@ def test_liquidity_starts_from_confirmed_balance_not_zero():
         rub = next(x for x in c.get(url, headers=H(FD)).json()["currencies"] if x["currency"] == "RUB")
         assert rub["opening_balance"] == "1100000.00" and {p["on"]: p for p in rub["points"]}[TODAY.isoformat()]["balance"] == "1100000.00"
         # объяснение точки: состав и входящий остаток
-        ex = c.get(f"/api/finance/liquidity/explanation?currency=RUB&on={(TODAY + timedelta(days=20)).isoformat()}&group_by=day&horizon_days=30", headers=H(FD)).json()
+        ex = c.get(f"/api/finance/liquidity/explanation?currency=RUB&on={(TODAY + timedelta(days=20)).isoformat()}&group_by=day&horizon_days=30&as_of={TODAY.isoformat()}", headers=H(FD)).json()
         assert any(i["amount"] == "2000000.00" and i["direction"] == "out" for i in ex["items"])
         # CNY: курс ЦБ на дату → в RUB-консолидации; без курса — исключено с причиной
         c.post(f"/api/finance/accounts/{acc['CNY']['id']}/balance-snapshots", headers=H(FD, f"lc-{run}"),
