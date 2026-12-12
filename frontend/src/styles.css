@@ -3678,3 +3678,5 @@ a.wt-row-main { text-decoration: none; }
 /* Пилот АКБ: результат проверки ответа завода */
 .pilot-review-scroll { overflow-x: auto; }
 .pilot-review-missing td { background: var(--bad-bg); }
+
+.nc-snooze { margin-top: 4px; font-size: 12px; }

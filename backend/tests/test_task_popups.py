@@ -118,3 +118,39 @@ def test_assignment_time_and_popup():
         assert mine()
         c.post("/api/notifications/popups", headers=H(MGR), json={"ids": [x["id"] for x in mine()], "action": "read"})
         assert not mine()
+
+
+def test_snooze_until_tomorrow():
+    """Отложить на завтра: окно уходит, уведомление снова непрочитанное и вернётся завтра в 9:00 МСК (с учётом тихих часов)."""
+    seed()
+    from app.api.notifications import tomorrow_morning
+    from app.core.clock import MSK
+    from app.db import SessionLocal
+    from app.models import NotificationLog
+    with TestClient(app) as c:
+        mgr = _uid(c, MGR)
+        due = _workday(date.today() + timedelta(days=4)).isoformat()
+        t = c.post("/api/work-tasks", headers=H(GD), json={"title": "Отложить на завтра", "assignee_ids": [mgr], "due_on": due}).json()
+        pid = next(x["id"] for x in _popups(c, MGR)["items"] if x["url"] == f"/tasks?t={t['id']}")
+        assert c.post("/api/notifications/popups", headers=H(MGR), json={"ids": [pid], "action": "read"}).status_code == 200
+        r = c.post("/api/notifications/popups", headers=H(MGR), json={"ids": [pid], "action": "tomorrow"})
+        assert r.status_code == 200 and pid not in {x["id"] for x in r.json()["items"]}
+        with SessionLocal() as db:
+            n = db.get(NotificationLog, pid)
+            loc = n.popup_snooze_until.astimezone(MSK)
+            assert n.read_at is None and n.popup_closed_at is None and n.popup
+            assert loc.date() == datetime.now(MSK).date() + timedelta(days=1) and (loc.hour, loc.minute) == (9, 0)
+            n.popup_snooze_until = datetime.now(timezone.utc) - timedelta(minutes=1)   # «наступило завтра»
+            db.commit()
+        assert pid in {x["id"] for x in _popups(c, MGR)["items"]}
+        item = next(x for x in c.get("/api/notifications?kind=all&limit=200", headers=H(MGR)).json()["items"] if x["id"] == pid)
+        assert item["read"] is False and item["snoozed_until"] is None
+        # тихие часы до 10:00 — перенос на их окончание
+        c.put("/api/notifications/settings", headers=H(MGR), json={"reminders": {"quiet_from": "22:00", "quiet_to": "10:00"}})
+        with SessionLocal() as db:
+            class U:   # noqa: N801
+                id = mgr
+            at = tomorrow_morning(db, U, datetime(2026, 12, 12, 19, 0, tzinfo=timezone.utc)).astimezone(MSK)
+        assert (at.date().isoformat(), at.hour) == ("2026-12-13", 10)
+        c.put("/api/notifications/settings", headers=H(MGR), json={"reminders": {"quiet_from": "", "quiet_to": ""}})
+        assert c.post("/api/notifications/popups", headers=H(MGR), json={"ids": [pid], "action": "nope"}).status_code == 422
