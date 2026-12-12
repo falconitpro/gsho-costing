@@ -27,6 +27,34 @@ from .common import get_deal_or_404, serialize
 router = APIRouter(prefix="/api/deals/{deal_id}", tags=["tech-params"])
 
 
+@router.get("/tech-desk")
+def tech_desk(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Сводка без создания строк, записи решений и выдачи коммерческих полей."""
+    from ..services.tech_profiles import supplier_only
+    deal = get_deal_or_404(db, deal_id, user)
+    if not user.can("tech_params"):
+        raise HTTPException(403, "Нет доступа к техническим характеристикам")
+    rows = db.scalars(select(PositionTechParam).join(Position, Position.id == PositionTechParam.position_id)
+                      .where(Position.deal_id == deal.id).order_by(PositionTechParam.no)).all()
+    groups = {p.id: dict(id=p.id, name=p.designation or p.model or p.machine_type or "Позиция",
+                         qty=p.qty, rows=[]) for p in deal.positions}
+    for r in rows:
+        req = (r.customer_requirement_ru or "").strip()
+        val = (r.value_ru or r.value_zh or "").strip()
+        if supplier_only(f"{r.section} {r.name_ru} {r.name_zh} {req}") or r.local_ru:
+            state = "internal"
+        elif not req and not r.required and not val:
+            continue
+        elif not val:
+            state = "missing"
+        else:
+            result = offers_service.req_status(val, req, r.unit) if req else None
+            state = {"mismatch": "diff", "match": "verify"}.get(result, "review")
+        groups[r.position_id]["rows"].append(dict(id=r.id, name=r.name_ru or r.name_zh, unit=r.unit,
+                                                    requirement=req, value=val, state=state))
+    return list(groups.values())
+
+
 def _pos(db: Session, deal, pos_id: str) -> Position:
     pos = db.get(Position, pos_id)
     if pos is None or pos.deal_id != deal.id:

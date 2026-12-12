@@ -1,0 +1,149 @@
+.card.bhdesk { padding: 20px; }
+.bhdesk .bhheading { margin-right: auto; }
+.bhdesk .bhfull { width: 100%; }
+.bhdesk .bhscroll { overflow: auto; max-height: 60vh; }
+.bhdesk .bhscroll thead { position: sticky; top: 0; background: white; }
+.bhdesk .btn[data-stage] { background: white; color: #17334f; }
+.bhdesk .btn[data-stage="diff"], .bhdesk td[data-stage="diff"] { color: #ae2433; }
+.bhdesk .btn[data-stage][aria-pressed="true"] { background: #17334f; color: white; }
+.bhflow {
+  --ink: #17334f;
+  --line: #d7e1ec;
+  color: var(--ink);
+  margin-bottom: 20px;
+}
+.bhflow fieldset {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  margin: 0;
+}
+.bhflow .bhline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0;
+}
+.bhflow button,
+.bhflow button.btn,
+.bhflow select,
+.bhflow input:not([type="checkbox"]),
+.bhflow textarea {
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 9px 12px;
+  background: white;
+  color: var(--ink);
+  font: inherit;
+  box-shadow: none;
+}
+.bhflow button,
+.bhflow summary {
+  cursor: pointer;
+  font-weight: 600;
+  white-space: normal;
+}
+.bhflow button:not(:disabled):hover {
+  border-color: #436888;
+  background: #ecf3fa;
+  color: var(--ink);
+}
+.bhflow button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.bhflow button[aria-pressed="true"],
+.bhflow button.bhmain {
+  background: var(--ink);
+  color: white;
+}
+.bhflow .bhsection,
+.bhflow .bhdocs,
+.bhflow .bhmsg {
+  background: #f4f8fc;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 15px;
+  margin: 12px 0;
+}
+.bhflow .bhmsg {
+  background: #fff6e4;
+  color: #67450a;
+}
+.bhflow .bhstats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+}
+.bhflow .bhstats div {
+  padding: 14px;
+  background: #f9fbfd;
+  font-size: 13px;
+}
+.bhflow .bhstats strong {
+  display: block;
+  margin-top: 7px;
+  font-size: 23px;
+}
+.bhflow .bhdiff {
+  color: #ae2433;
+}
+.bhflow .bhgrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+.bhflow .bhgrid label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.bhflow .bhtable {
+  max-height: 60vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.bhflow table {
+  width: 100%;
+  table-layout: fixed;
+  min-width: 720px;
+  border-spacing: 0;
+}
+.bhflow th {
+  text-align: left;
+  position: sticky;
+  top: 0;
+  background: #edf3fa;
+  z-index: 1;
+}
+.bhflow th,
+.bhflow td {
+  padding: 12px;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+  white-space: normal;
+}
+.bhflow small {
+  display: block;
+  color: #58708a;
+  margin: 4px 0;
+}
+.bhflow td details > * {
+  margin: 6px 0;
+  display: block;
+}
+.bhflow td summary {
+  color: #245783;
+  display: list-item;
+}
+.bhflow .bhline select {
+  max-width: min(395px, 100%);
+}

@@ -8,9 +8,25 @@ from zipfile import ZipFile
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.datavalidation import DataValidation
 
 VERSION = "pilot-1"
 PROFILES = {"lhd-bev": ("ПДМ на АКБ", "lhd"), "truck-bev": ("Шахтный самосвал на АКБ", "truck")}
+PROFILES.update({"lhd-diesel": ("Дизельная ПДМ", "lhd"), "truck-diesel": ("Дизельный шахтный самосвал", "truck")})
+DIESEL = [
+    ("diesel.model", "Изготовитель и модель дизеля", "柴油机制造商和型号", ""),
+    ("diesel.power", "Номинальная мощность", "额定功率", "кВт"),
+    ("diesel.rpm", "Частота вращения при номинальной мощности", "额定功率转速", "об/мин"),
+    ("diesel.torque", "Максимальный крутящий момент и частота вращения", "最大扭矩和转速", "Н·м"),
+    ("diesel.tank", "Ёмкость топливного бака", "燃油箱容积", "л"),
+    ("diesel.fuel", "Расход топлива с указанием рабочего цикла", "注明工况的燃油消耗量", "л/ч"),
+    ("diesel.cool", "Система охлаждения", "冷却系统", ""),
+    ("exhaust.class", "Экологический класс и подтверждающий документ", "排放标准和证明文件", ""),
+    ("exhaust.filter", "Система очистки выхлопа и фильтрации частиц", "尾气净化和颗粒过滤系统", ""),
+    ("exhaust.air", "Требуемый расход вентиляционного воздуха", "所需通风量", "м³/мин"),
+    ("trans.model", "Тип и модель трансмиссии", "传动系统类型和型号", ""),
+    ("trans.gears", "Количество передач вперёд и назад", "前进及后退挡位数", ""),
+]
 # Самостоятельный пилотный словарь. Никаких ответов заводов и данных клиентов.
 DICTIONARY = loads(Path(__file__).with_name("tech_profile_v1.json").read_text(encoding="utf-8"))
 SECTIONS = {"common": "Общие характеристики", "axles": "Мосты", "traction": "Тяговые электродвигатели",
@@ -23,6 +39,14 @@ FAMILY = {
               ("lift_lower", "Время подъёма / опускания кузова", "车厢举升 / 下降时间", "с"), ("method", "Способ разгрузки кузова", "车厢卸载方式", "")]}
 
 
+SECTIONS.update(diesel="Двигатель", exhaust="Выхлоп и вентиляция", trans="Трансмиссия")
+
+
+def supplier_only(text: str) -> bool:
+    label = " ".join(text.casefold().split())
+    return any(term in label for term in ("статус поставщика", "инн поставщика", "реквизиты поставщика", "supplier status", "供应商身份"))
+
+
 def preview(profile: str, rows: list[dict]) -> dict:
     title, family = PROFILES[profile]
     fields, excluded = [], []
@@ -30,9 +54,15 @@ def preview(profile: str, rows: list[dict]) -> dict:
     library += [(f"{family}.{k}", ru, zh, u) for k, ru, zh, u in FAMILY[family]]
     library += [("common.model", "Модель машины", "设备型号", ""), ("battery.swap", "Способ замены АКБ", "电池更换方式", ""),
                 ("charger.scope", "Входит ли станция в поставку машины", "充电站是否包含在供货范围内", "")]
-    for module in ("common", family, "axles", "traction", "battery", "aux", "efficiency", "charger"):
+    diesel = profile.endswith("-diesel")
+    power = ("diesel", "exhaust", "trans") if diesel else ("traction", "battery", "aux", "efficiency", "charger")
+    if diesel:
+        library += DIESEL
+    for module in ("common", family, "axles", *power):
         for key, ru, zh, unit in library:
             if key.partition(".")[0] == module:
+                if diesel and key == "common.curb_mass":
+                    ru, zh = "Масса машины без груза", "空载整车质量"
                 fields.append(dict(key=key, section=SECTIONS[module], name=ru, zh=zh, unit=unit,
                                    requirement="", required=False))
     for r in rows:
@@ -43,8 +73,13 @@ def preview(profile: str, rows: list[dict]) -> dict:
         item = dict(key=f"position.{r['id']}", section="Требования позиции", name=r.get("name_ru") or "Без названия",
                     zh=r.get("name_zh") or "", unit=r.get("unit") or "", requirement=req, required=bool(r.get("required")))
         identity = (str(r.get("section") or "") + " " + item["name"]).casefold()
+        if supplier_only(" ".join([identity, req, item["zh"], r.get("customer_requirement_zh") or ""])):
+            item.update(origin=r.get("section") or "", reason="Внутренние сведения о поставщике", blocking=False)
+            excluded.append(item)
+            continue
         own, alien = ("ковш", "кузов") if family == "lhd" else ("кузов", "ковш")
-        conflict = any(word in identity for word in ("дизель", "двс", "выхлоп", "diesel", "柴油", "尾气"))
+        words = ("тяговая акб", "тяговой акб", "зарядная станция", "тяговая батарея", "动力电池", "充电站", "акб тяговая") if diesel else ("дизель", "двс", "выхлоп", "diesel", "柴油", "尾气")
+        conflict = any(word in identity for word in words)
         conflict |= alien in identity and own not in identity  # «кузов / ковш» относится к обеим машинам
         if r.get("local_ru") or conflict:
             item["origin"] = str(r.get("section") or "")  # раздел в таблице позиции: где искать строку
@@ -75,19 +110,25 @@ def workbook(data: dict, position_id: str) -> bytes:
     ws.title = "Опросник"
     ws.append([data["title"], data["profile"], data["version"], "Пилот / 试用版", token(data, position_id)])
     ws.append(["Ключ / 编码", "Раздел / 分组", "Параметр", "参数", "Ед. / 单位", "Требование заказчика / 客户要求",
-               "Обяз. / 必填", "Ответ завода / 供应商答复", "Источник / 依据"])
+               "Обяз. / 必填", "Ответ завода / 供应商答复", "Источник / 依据", "Подтверждаю / 确认"])
     for f in data["fields"]:
         ws.append([f["key"], f["section"], f["name"], f["zh"], f["unit"], f["requirement"], "Да / 是" if f["required"] else "", "", ""])
         for cell in ws[ws.max_row]:
             cell.data_type = "s"  # исходный текст, в том числе начинающийся с «=», не формула
             cell.alignment = Alignment(wrap_text=True, vertical="top")
-    for col, width in enumerate((48, 34, 52, 36, 12, 60, 14, 42, 30), 1):
+    confirmation = DataValidation(type="list", formula1='"Да / 是,Нет / 否"', allow_blank=True)
+    ws.add_data_validation(confirmation)
+    confirmation.add(f"J3:J{ws.max_row}")
+    for row in ws.iter_rows(min_row=3, min_col=8, max_col=10):
+        for cell in row:
+            cell.fill = PatternFill("solid", fgColor="EDF4FB")
+    for col, width in enumerate((48, 34, 52, 36, 12, 60, 14, 42, 30, 24), 1):
         ws.column_dimensions[get_column_letter(col)].width = width
     for c in ws[2]:
         c.fill = PatternFill("solid", fgColor="24374A")
         c.font = Font(bold=True, color="FFFFFF")
     ws.freeze_panes = "C3"
-    ws.auto_filter.ref = f"A2:I{ws.max_row}"
+    ws.auto_filter.ref = f"A2:J{ws.max_row}"
     buf = BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -127,7 +168,7 @@ def review(content: bytes, data: dict, position_id: str) -> dict:
         if ws is None:
             raise ValueError("Файл не от этого опросника: другая позиция, профиль или требования менялись после скачивания. "
                              "Скачайте актуальный опросник.")
-        rows = ws.iter_rows(min_row=3, max_col=9)
+        rows = ws.iter_rows(min_row=3, max_col=12)
         expected = {f["key"]: f for f in data["fields"]}
         seen, by_key = set(), {}
         for i, row in enumerate(rows):
@@ -140,18 +181,25 @@ def review(content: bytes, data: dict, position_id: str) -> dict:
                 raise ValueError(f"Строка {i + 3}: неизвестный или повторный ключ характеристики")
             seen.add(key)
             f = expected[key]
+            if data.get("series") and any(_text(c.value) != _text(f[k]) for c, k in zip(row[10:12], ("hint", "question"))):
+                raise ValueError(f"Строка {i + 3}: изменена подсказка или вопрос")
             labels = [f["section"], f["name"], f["zh"], f["unit"], f["requirement"], "Да / 是" if f["required"] else ""]
             if any(_text(c.value) != _text(v) for c, v in zip(row[1:7], labels)):
                 raise ValueError(f"Строка {i + 3} «{f['name']}»: изменены поля шаблона или исходное требование")
-            if any(c.data_type in ("f", "e") for c in row[7:9]):
+            if any(c.data_type in ("f", "e") for c in row[7:10]):
                 raise ValueError(f"Строка {i + 3} «{f['name']}»: вместо формулы или ошибки укажите значение текстом или числом")
-            by_key[key] = [_answer(c.value) for c in row[7:9]]
+            by_key[key] = [_answer(c.value) for c in row[7:10]]
+            if by_key[key][2] not in ("", "Да / 是", "Нет / 否"):
+                raise ValueError(f"Строка {i + 3}: выберите подтверждение из списка")
         if seen != set(expected):
             lost = [expected[k]["name"] for k in expected if k not in seen]
             raise ValueError("В ответе отсутствуют строки опросника: " + "; ".join(lost[:5]) + ("…" if len(lost) > 5 else ""))
         result = [dict(key=f["key"], section=f["section"], name=f["name"], unit=f["unit"], requirement=f["requirement"],
                        required=f["required"], value=by_key[f["key"]][0], evidence=by_key[f["key"]][1]) for f in data["fields"]]
-        return dict(rows=result, answered=sum(bool(r["value"]) for r in result),
+        for r in result:
+            r["confirmation"] = by_key[r["key"]][2]
+            r["confirmed"] = bool(r["value"] and r["evidence"] and r["confirmation"] == "Да / 是")
+        return dict(rows=result, answered=sum(bool(r["value"]) for r in result), confirmed=sum(r["confirmed"] for r in result),
                     missing_required=[r["name"] for r in result if r["required"] and not r["value"]])
     finally:
         wb.close()

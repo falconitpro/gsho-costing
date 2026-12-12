@@ -1,0 +1,359 @@
+"""Позиционные снимки и общий комплект сделки. Не отправляет документы."""
+from copy import deepcopy
+from datetime import datetime, timezone
+from typing import Literal
+import tempfile
+from urllib.parse import quote
+import re
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+from sqlalchemy import select, func
+from sqlalchemy.orm import Session
+
+from ..core.auth import CurrentUser, get_current_user
+from ..core.roles import Role
+from ..core.workflow import DealStatus
+from ..db import get_db
+from ..models import Deal, Factory, Position, ProductionSite, TechnicalRevision as Rev
+from ..services import technical_case as tc
+from ..services.deal_service import audit
+from .common import get_deal_or_404, can_see_deal
+
+router = APIRouter(prefix="/api/deals/{deal_id}/technical", tags=["technical"])
+sites = APIRouter(prefix="/api/technical-sites", tags=["technical"])
+OPEN = {DealStatus.DRAFT, DealStatus.REWORK, DealStatus.LOGISTICS_CALC, DealStatus.SERVICE_CALC, DealStatus.CALC_READY}
+
+
+class Item(BaseModel):
+    key: str = Field("", max_length=128)
+    value: str = Field(max_length=4000)
+    name: str = Field("", max_length=512)
+    unit: str = Field("", max_length=64)
+    file: str = Field("", max_length=500)
+    quote: str = Field("", max_length=4000)
+    internal: bool = False
+
+
+class Command(BaseModel):
+    revision: int
+    action: Literal["setup", "requirements", "draft", "decision", "site", "passport", "confirm"]
+    profile: str = ""
+    recipient: str = ""
+    manufacturer: str = ""
+    details: dict[str, str] = Field(default_factory=dict, max_length=4)
+    items: list[Item] = Field(default_factory=list, max_length=500)
+    keys: list[str] = Field(default_factory=list, max_length=1000)
+    kind: str = ""
+    note: str = Field("", max_length=2000)
+    terms: bool = False
+    origin: str = ""
+    option: str = ""
+    final: str = Field("", max_length=1000)
+
+
+def scope(db, deal_id, user, write=False):
+    if write:
+        db.scalar(select(Deal.id).where(Deal.id == deal_id).with_for_update())
+    deal = get_deal_or_404(db, deal_id, user)
+    tc.check(user.can("tech_params"), "Нет доступа", 403)
+    editable = deal.status in OPEN and user.can("tech_params", 2) and (
+        user.has(Role.CD, Role.GD) or user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id))
+    tc.check(not write or editable, "Редактирование недоступно для роли или стадии сделки", 403)
+    return deal, editable
+
+
+def position(db, deal, pid, lock=False):
+    q = select(Position).where(Position.id == pid, Position.deal_id == deal.id)
+    pos = db.scalar(q.with_for_update() if lock else q)
+    tc.check(pos, "Позиция не найдена", 404)
+    return pos
+
+
+def current(db, pos, revision=None, reset=False):
+    rev = tc.latest(db, pos.id)
+    if revision is not None:
+        tc.check((rev.revision if rev else 0) == revision, "Карта уже изменена. Обновите данные", 409)
+    if not reset:
+        tc.check(rev and rev.snapshot["base"] == tc.fingerprint(pos), "Требования или состав изменились. Пересоберите карту", 409)
+    return rev
+
+
+def persist(db, deal, pos, s, action, revision, user, commit=True):
+    db.add(Rev(position_id=pos.id, revision=revision + 1, actor=user.id, author=user.display_name, action=action, snapshot=s))
+    audit(db, user.id, deal.id, "tech_case", pos.id, action, after={"revision": revision + 1, "edition": s["edition"]})
+    if commit:
+        db.commit()
+    return {"revision": revision + 1}
+
+
+def public(s, approved=None):
+    return {**s, "rows": [tc.view(r, approved) for r in s["rows"].values()], "candidate": tc.candidates(s)}
+
+
+def heads():
+    return select(Rev.position_id, func.max(Rev.revision).label("last")).group_by(Rev.position_id).subquery()
+
+
+@sites.get("/{fid}")
+def proposed_sites(fid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    tc.check(user.can("legal_profiles"), "Нет прав на карточку", 403)
+    factory = db.get(Factory, fid)
+    tc.check(factory, "Завод не найден", 404)
+    pending = []
+    if user.has(Role.GD) and user.can("tech_params", 2):
+        h = heads()
+        for r, p, d in db.execute(select(Rev, Position, Deal)
+                .join(h, (h.c.position_id == Rev.position_id) & (h.c.last == Rev.revision))
+                .join(Position, Position.id == Rev.position_id).join(Deal, Deal.id == Position.deal_id)
+                .where(Rev.snapshot["manufacturer"].as_string() == fid)):
+            if can_see_deal(user, d) and tc.candidates(r.snapshot) and r.snapshot["base"] == tc.fingerprint(p):
+                pending.append(dict(deal=d.id, number=d.number, model=p.model, values=tc.candidates(r.snapshot)))
+    return dict(card=tc.card(db, factory), pending=pending)
+
+
+def passports(db, user, s, pid):
+    h = heads()
+    results = []
+    query = (select(Rev, Position, Deal).join(h, (h.c.position_id == Rev.position_id) & (h.c.last == Rev.revision))
+             .join(Position, Position.id == Rev.position_id).join(Deal, Deal.id == Position.deal_id)
+             .where(Rev.position_id != pid, Rev.snapshot["profile"].as_string() == s["profile"],
+                    Rev.snapshot["manufacturer"].as_string() == s["manufacturer"]).order_by(Rev.at.desc()))
+    for rev, p, deal in db.execute(query):
+        old = rev.snapshot
+        if not can_see_deal(user, deal) or not old["model"] or old["base"] != tc.fingerprint(p):
+            continue
+        model = old["rows"]["common.model"].get("answer", {})
+        maker = old["rows"]["id.maker"].get("answer", {})
+        if not model.get("confirmed") or model["value"].casefold() != old["model"].casefold() or not maker.get("confirmed") or maker["value"] != old["site_base"]["maker"]:
+            continue
+        values = {}
+        for key, row in old["rows"].items():
+            a = row.get("answer", {})
+            if key.startswith(("position.", "custom.", "id.")) or not a.get("confirmed") or key not in s["rows"]:
+                continue
+            if row["unit"] != s["rows"][key]["unit"]:
+                continue  # Число в паспорте может быть записано без обозначения единицы.
+            if row.get("internal") or row.get("decision", {}).get("kind") in ("reject", "alternative"):
+                continue
+            values[key] = dict(value=a["value"], file=a["file"], evidence=a["evidence"],
+                               compare=tc.status(dict(s["rows"][key], answer=a)))
+        if values:
+            results.append(dict(origin=f"{p.id}:{rev.revision}", model=old["model"], date=rev.at, values=values,
+                                same=old["model"].casefold() == s["model"].casefold()))
+        if len(results) == 20:
+            break
+    return results
+
+
+@router.get("")
+def overview(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    deal, editable = scope(db, deal_id, user)
+    positions = []
+    for pos in deal.positions:
+        rev = tc.latest(db, pos.id)
+        positions.append(dict(id=pos.id, model=pos.model or pos.machine_type, qty=pos.qty, factory=pos.factory_id,
+                              revision=rev.revision if rev else 0, stale=bool(rev and rev.snapshot["base"] != tc.fingerprint(pos)),
+                              options=tc.options(pos) if editable and user.can("local_options") else {},
+                              data=public(rev.snapshot, tc.options(pos)) if rev else None))
+    return dict(editable=editable, director=user.has(Role.CD, Role.GD), gd=user.has(Role.GD), positions=positions,
+                profiles={k: v[0] for k, v in tc.profiles.PROFILES.items()}, documents=tc.DOCS,
+                factories=[dict(id=f.id, name=f.name) for f in db.scalars(select(Factory).where(Factory.is_active.is_(True)).order_by(Factory.name))] if editable else [])
+
+
+@router.get("/factory/{fid}")
+def factory_info(deal_id: str, fid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    _, edit = scope(db, deal_id, user)
+    factory = db.get(Factory, fid)
+    tc.check(edit and factory and factory.is_active, "Карточка недоступна", 403)
+    return tc.card(db, factory)
+
+
+@router.get("/{pid}/history")
+def history(deal_id: str, pid: str, version: int = 0, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    position(db, scope(db, deal_id, user)[0], pid)
+    if version:
+        rev = db.get(Rev, (pid, version))
+        tc.check(rev, "Версия не найдена", 404)
+        return public(rev.snapshot)
+    return [dict(r) for r in db.execute(select(Rev.revision, Rev.action, Rev.author, Rev.at)
+            .where(Rev.position_id == pid).order_by(Rev.revision.desc())).mappings()]
+
+
+@router.get("/{pid}/passports")
+def suggestions(deal_id: str, pid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    pos = position(db, scope(db, deal_id, user)[0], pid)
+    return passports(db, user, current(db, pos).snapshot, pid)
+
+
+@router.post("/{pid}/intake")
+async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = Form(""), requirements: bool = Form(True),
+                 files: list[UploadFile] | None = File(None), db: Session = Depends(get_db),
+                 user: CurrentUser = Depends(get_current_user)):
+    from .deal_spec import _run, _save_upload
+    from ..services.client_request import read_segments
+    deal, edit = scope(db, deal_id, user)
+    tc.check(edit, "Недоступно", 403)
+    s = current(db, position(db, deal, pid), revision).snapshot
+    tc.check(len(files or []) <= 10 and len(text) <= 150000, "Слишком большой пакет")
+    lines = [(f"Текст · {i}", line) for i, line in enumerate(text.splitlines(), 1)]
+    unread = []
+    for upload in files or []:
+        tc.check(upload.size is not None and upload.size <= 8_000_000, "Файл больше 8 МБ")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = await _save_upload(upload, tmp)
+            name = (upload.filename or "ТЗ")[:200]
+            comparison = tc.comparison_sheet(path, name) if requirements else None
+            if comparison:
+                lines.extend(comparison)
+                continue
+            segments, errors, _ = _run(lambda: read_segments(db, user.id, path, name))
+            unread.extend(errors)
+            for seg in segments:
+                where = str(seg.get("sheet") or seg.get("page") or "")
+                part = seg["text"].splitlines()
+                if seg.get("sheet") and len(part) >= 300:
+                    unread.append(dict(file=name, reason="Проверьте продолжение листа: предел чтения 300 строк"))
+                lines.extend((f"{name} · {where} · {i}", line) for i, line in enumerate(part, 1))
+    tc.check(len(lines) <= 3000, "Разделите входящий пакет")
+    items = tc.classify(lines, s["rows"])
+    tc.check(items or unread, "Нет текста для разбора")
+    return dict(items=items, total=sum(bool(line.strip()) for _, line in lines), unread=unread)
+
+
+class Batch(BaseModel):
+    pid: str
+    revision: int
+    keys: list[str] = Field(min_length=1, max_length=1000)
+
+
+@router.post("/batch/accept")
+def matches(deal_id: str, groups: list[Batch], db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    deal, _ = scope(db, deal_id, user, True)
+    tc.check(groups and len(groups) == len({g.pid for g in groups}), "Пустой набор или повтор позиции")
+    for group in groups:
+        pos = position(db, deal, group.pid, True)
+        s = deepcopy(current(db, pos, group.revision).snapshot)
+        for key in group.keys:
+            row = s["rows"].get(key)
+            tc.check(row and not row.get("decision") and tc.status(row) == "match", "В пакете есть спорная или уже принятая строка", 409)
+        cmd = Command(action="decision", kind="accept", revision=group.revision, keys=group.keys)
+        tc.decide(s, cmd, user.display_name, False)
+        persist(db, deal, pos, s, "decision", group.revision, user, commit=False)
+    db.commit()
+    return dict(accepted=sum(len(g.keys) for g in groups))
+
+
+@router.post("/{pid}")
+def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    deal, _ = scope(db, deal_id, user, True)
+    pos = position(db, deal, pid, True)
+    rev = current(db, pos, body.revision, body.action == "setup")
+    s = deepcopy(rev.snapshot) if rev else None
+    by = user.display_name
+    if body.action == "setup":
+        tc.check(not s or body.terms, "Подтвердите создание новой редакции", 409)
+        s = tc.setup(db, pos, body, s)
+    elif body.action in ("requirements", "draft"):
+        tc.amend(s, body, by)
+    elif body.action == "decision":
+        tc.decide(s, body, by, user.has(Role.CD, Role.GD))
+        if body.kind == "local" and (body.option or body.final):
+            tc.check(user.has(Role.CD, Role.GD) and user.can("local_options"), "Выпуск с дооснащением требует КД или ЗГД", 403)
+            option = tc.options(pos).get(body.option)
+            tc.check(option and len(body.keys) == 1 and body.final.strip(), "Укажите итоговое значение и утверждённую опцию")
+            row = s["rows"][body.keys[0]]
+            param = tc.norm(option["parameter"])
+            tc.check(param == tc.norm(row["name"]) or tc.ALIASES.get(param) == row["key"],
+                     "Опция утверждена для другой характеристики")
+            tc.check(option["value"] and (tc.norm(option["value"]) == tc.norm(body.final) or
+                     tc.req_status(body.final, option["value"], option["unit"]) == "match"),
+                     "Итог должен совпадать со значением утверждённой опции")
+            tc.check(tc.status(row) in ("match", "fact", "diff", "review"), "Нет подтверждения базовой комплектации")
+            tc.check(not row["key"].startswith("id.") and not tc.profiles.supplier_only(body.final), "Проверьте параметр")
+            tc.check(not row["requirement"] or tc.req_status(body.final, row["requirement"], row["unit"]) == "match",
+                     "Результат дооснащения не подтверждает соответствие требованию")
+            row["decision"].update(option=body.option, stamp=option["stamp"], final=body.final)
+    elif body.action == "confirm":
+        tc.check(body.note.strip() and body.terms and len(body.keys) == 1, "Подтвердите сверку с оригиналом и укажите источник")
+        row = s["rows"].get(body.keys[0], {})
+        a = row.get("answer", {})
+        tc.check(a.get("value") and not a.get("confirmed") and a.get("confirmation") != "Нет / 否", "Требуется новый ответ")
+        a.update(confirmed=True, evidence=body.note, checked_by=by, origin="manual_check")
+        row.pop("decision", None)
+    elif body.action == "passport":
+        result = next((x for x in passports(db, user, s, pid) if x["origin"] == body.origin and x["same"]), None)
+        tc.check(result, "Паспорт изменился или модель не совпадает", 409)
+        tc.check(not any(r.get("answer") for r in s["rows"].values()), "Подсказки доступны только до первого ответа", 409)
+        for key, entry in result["values"].items():
+            s["rows"][key].update(hint=entry["value"], passport=result["origin"])
+        s["edition"] += 1
+    elif body.action == "site":
+        tc.check(user.has(Role.GD), "Только ЗГД", 403)
+        candidate = tc.candidates(s)
+        tc.check(candidate and body.kind in ("approve", "return"), "Нет предложения для проверки")
+        if body.kind == "approve":
+            maker = db.scalar(select(Factory).where(Factory.id == s["manufacturer"]).with_for_update())
+            tc.check(maker and maker.name == candidate["maker"] and tc.card(db, maker) == s["site_base"],
+                     "Изготовитель или карточка изменились. Сначала сверьте реквизиты", 409)
+            db.merge(ProductionSite(factory_id=maker.id, address=candidate["site"], country=candidate["country"],
+                                    approved_by=user.id, at=datetime.now(timezone.utc)))
+        else:
+            tc.check(body.note.strip(), "Нужна причина возврата")
+            for key in ("id.country", "id.site"):
+                s["rows"][key]["decision"] = dict(kind="alternative", by=by, note=body.note)
+        s["site_review"] = dict(values=candidate, by=by, kind=body.kind, note=body.note)
+    return persist(db, deal, pos, s, body.action, body.revision, user)
+
+
+def excel(content, name):
+    encoded = quote(re.sub(r'[^\w. -]', '_', name)[:160] + ".xlsx", safe="")
+    return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": "attachment; filename*=UTF-8''" + encoded, "Cache-Control": "no-store"})
+
+
+@router.get("/{pid}/rfq")
+def rfq(deal_id: str, pid: str, revision: int, follow: bool = False, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    pos = position(db, scope(db, deal_id, user)[0], pid)
+    s = current(db, pos, revision).snapshot
+    label = "Дозапрос" if follow else "Запрос"
+    name = f"БХ-{label}-{s['model'][:36]}-{s['recipient_name'][:45]}-R{s['edition']}-раунд-{s['round'] + 1}-{pid[:8]}"
+    return excel(tc.rfq(s, pid, follow), name)
+
+
+@router.post("/{pid}/answer")
+def answer(deal_id: str, pid: str, revision: int = Form(...), follow: bool = Form(False), apply: str = Form(""),
+           file: UploadFile = File(...), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    deal, edit = scope(db, deal_id, user, bool(apply))
+    tc.check(edit, "Нет доступа", 403)
+    pos = position(db, deal, pid, bool(apply))
+    s = deepcopy(current(db, pos, revision).snapshot)
+    content = file.file.read(2_000_001)
+    tc.check(len(content) <= 2_000_000, "Размер файла не должен превышать 2 МБ", 413)
+    changes = tc.inspect(s, pid, follow, content)
+    token = tc.digest([pid, revision, file.filename, follow, tc.sha256(content).hexdigest()])
+    if not apply:
+        return {"changes": changes, "token": token}
+    tc.check(token == apply, "Повторите проверку файла", 409)
+    tc.apply_answer(s, changes, file.filename, user.display_name)
+    return persist(db, deal, pos, s, "answer", revision, user)
+
+
+@router.get("/documents/{kind}")
+def documents(deal_id: str, kind: str, pid: str = "", fmt: Literal["xlsx", "docx", "zip"] = "xlsx",
+              db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..services.technical_documents import render
+    deal, _ = scope(db, deal_id, user)
+    positions = [position(db, deal, pid)] if pid else deal.positions
+    tc.check(positions, "Нет позиций")
+    cases = [(pos, current(db, pos)) for pos in positions]
+    tc.check(kind in tc.DOCS or (kind == "packet" and fmt == "zip"), "Неизвестный документ")
+    tc.check(kind != "factory" or len({(r.snapshot["recipient"], r.snapshot["manufacturer"]) for _, r in cases}) == 1,
+             "Для разных адресатов выгрузите приложения отдельно", 409)
+    data = render(cases, kind, deal.number, fmt)
+    if fmt == "xlsx":
+        return excel(data, "BH-" + kind)
+    mime = "application/zip" if fmt == "zip" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    return Response(data, media_type=mime, headers={"Content-Disposition": f'attachment; filename="BH-{kind}.{fmt}"',
+                                                   "Cache-Control": "no-store"})
