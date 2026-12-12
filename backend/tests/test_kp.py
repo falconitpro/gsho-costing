@@ -97,3 +97,29 @@ def test_kp_mixed_models_price_per_set_and_contact(tmp_path):
     assert rows["Цена за единицу, RUB без НДС"] == "за комплект: 120 000 000"
     text = "\n".join(p.text for p in doc.paragraphs)
     assert "Контактное лицо: Иванов И.И.\n" in text + "\n" and "Иванов И.И.," not in text
+
+
+def test_project_template_alternatives_and_pagination(tmp_path):
+    from copy import deepcopy
+    from zipfile import ZipFile
+    data = _data()
+    alt = deepcopy(data.variants[0])
+    alt.name = "Вариант 2"
+    alt.total_rub = 150000000
+    alt.unit_price_rub = 75000000
+    data.variants.append(alt)
+    path = build_kp(data, str(tmp_path / "two.docx"))
+    doc = Document(path)
+    assert doc.core_properties.identifier == "bh-kp-v1"
+    with ZipFile(path) as z:
+        xml = z.read("word/document.xml").decode()
+        assert all(x in xml for x in ("Вариант 2", "120 000 000", "150 000 000", "E7ECF3", "EEF2F7", "w:tblHeader"))
+        assert "270 000 000" not in xml and "[" not in xml
+        assert "w:pageBreakBefore" in xml.split("ТЕХНИЧЕСКИЕ ХАРАКТЕРИСТИКИ")[0]
+        assert "[номер]" not in z.read("word/header1.xml").decode()
+        assert "www.berg-haus.com" in xml
+    data.seller = "Другое юрлицо"
+    with ZipFile(build_kp(data, str(tmp_path / "other.docx"))) as z:
+        for key in z.namelist():
+            if key.startswith("word/") and key.endswith(".xml"):
+                assert "berg-haus.com" not in z.read(key).decode()

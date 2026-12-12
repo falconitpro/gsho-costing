@@ -1,14 +1,4 @@
-"""Генератор коммерческого предложения по корпоративному шаблону (раздел 10 ТЗ).
-
-Бренд-бук BergHaus: акцент #FF3131 (заголовки таблиц, колонтитул, итоговая цена), текст #000000,
-гарнитура Intro (резерв — Arial). Логотипы — из настроек (шаблон kind=logo).
-
-Себестоимость, маржа и сценарии в КП никогда не попадают: `assert_no_cost_leak` проверяет готовый документ
-по списку стоп-слов и ключей, и генератор падает, если что-то просочилось.
-
-Первая очередь: сборка DOCX через python-docx по структуре ТЗ; во второй очереди — DOCX-шаблон с плейсхолдерами
-(docxtpl), который администратор может заменить в настройках.
-"""
+"""Клиентские КП на фирменном бланке. Внутренние показатели запрещены."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -82,7 +72,8 @@ class KpData:
     images: dict[str, list[tuple[str, str]]] = field(default_factory=dict)   # задача 10: позиция → [(путь, подпись)]
     brand_company: bool = False                                # задача 9: подача под брендом компании (без названия завода)
     forbidden_words: list[str] = field(default_factory=list)   # названия заводов, которых не должно быть в КП под брендом компании
-    currency: str = "RUB"                                # валюта цен в КП (цена клиенту назначена в валюте)
+    currency: str = "RUB"
+    seller: str = ""
 
 
 def _set_cell_bg(cell, hex_color: str) -> None:
@@ -128,117 +119,95 @@ def _table(doc, header: list[str], rows: list[list[str]], accent_last_row=False)
 
 
 def build_kp(data: KpData, path: str) -> str:
-    doc = Document()
-    style = doc.styles["Normal"]
-    style.font.name = FONT
-    style.element.rPr.rFonts.set(qn("w:eastAsia"), FONT)
-    style.font.color.rgb = BLACK
+    from .kp_layout import Layout
+    cur = data.currency
+    if not data.variants:
+        raise RuntimeError("В КП нет предложений с ценой")
+    first = data.variants[0]
+    multi = len(data.variants) > 1
+    places = 2 if any(v.model_lines or any(round(n, 2) != round(n) for n in
+                      (v.total_rub, v.unit_price_rub, v.total_rub * (1 + v.vat_pct/100), *[a for _, a in v.extra_lines + v.adjustments if a is not None])) for v in data.variants) else 0
 
-    # Титул: основной логотип (из настроек администратора или встроенный)
-    logo = data.logo_path or (DEFAULT_LOGO if os.path.exists(DEFAULT_LOGO) else None)
-    if logo:
-        try:
-            doc.add_picture(logo, width=Mm(55))
-        except Exception:   # pragma: no cover
-            pass
-    p = doc.add_paragraph()
-    p.alignment = WD_ALIGN_PARAGRAPH.LEFT
-    _run(p, "КОММЕРЧЕСКОЕ ПРЕДЛОЖЕНИЕ", bold=True, color=ACCENT, size=22)
-    p = doc.add_paragraph()
-    _run(p, f"№ {data.kp_no} от {data.kp_date} · действительно до {data.valid_until}", size=11)
-    p = doc.add_paragraph()
-    _run(p, f"Заказчик: {data.client}" + (f"\nКонтактное лицо: {', '.join(x for x in (data.manager, data.manager_contact) if x)}" if data.manager else ""), size=11)
-    doc.add_page_break()
+    def money(value):
+        return f"{value:,.{places}f}".replace(",", " ")
 
-    # Обращение
-    doc.add_paragraph(data.intro_text)
+    def term(v):
+        return v.delivery_term_text or f"{v.delivery_days} дн."
 
-    # Таблица предложения (одно предложение) или вариантов (альтернативы, задача 5)
-    _heading(doc, "Предложение" if data.single_offer else "Варианты предложения")
-    header = ["Показатель"] + (["Значение"] if data.single_offer else [v.name for v in data.variants])
-    rows = [
-        ["Модель" if data.brand_company else "Модель и завод"] + [v.model_factory for v in data.variants],
-        ["Количество"] + [v.qty_text or str(v.qty) for v in data.variants],
-        ["Комплектация и опции"] + [v.configuration for v in data.variants],
-        ["Базис поставки"] + [v.basis for v in data.variants],
-        ["Срок поставки"] + [v.delivery_term_text or f"{v.delivery_days} дн." for v in data.variants],
-        [f"Цена за единицу, {data.currency} без НДС"] + [("см. спецификацию по моделям" if v.model_lines else f"за комплект: {(v.base_total_rub if v.base_total_rub is not None else v.total_rub):,.0f}" if v.per_set else f"{v.unit_price_rub:,.0f}").replace(",", " ")
-                                                         for v in data.variants],
-        ["Условия оплаты"] + [v.payment_terms for v in data.variants],
-        ["Гарантия"] + [v.warranty for v in data.variants],
+    cards = [
+        ("ИТОГО БЕЗ НДС", f"{money(first.total_rub)} {cur}", first.basis),
+        ("СОСТАВ КОМПЛЕКТА", f"{first.qty} шт.", "См. раздел 01"),
+        ("СРОК ПОСТАВКИ", term(first) if len(term(first)) <= 28 else "По позициям", "См. раздел 03"),
+        ("ГАРАНТИЯ И СЕРВИС", (first.warranty or "См. раздел 03") if len(first.warranty or "") <= 28 else "По позициям", first.service_line or "См. раздел 03"),
+    ] if not multi else [
+        ("АЛЬТЕРНАТИВЫ", str(len(data.variants)), "Выберите одну"),
+        ("ЦЕНЫ БЕЗ НДС", cur, "По предложениям"),
+        ("СРОК ПОСТАВКИ", "По вариантам", "См. раздел 03"),
+        ("СРОК ДЕЙСТВИЯ", data.valid_until, ""),
     ]
-    if any(v.service_line for v in data.variants):
-        rows.append(["Сервис до наработки"] + [v.service_line or "—" for v in data.variants])
-    places = 2 if any(v.model_lines for v in data.variants) else 0
-    money = lambda x: f"{x:,.{places}f}".replace(",", " ")   # noqa: E731
-    if any(v.extra_lines or v.adjustments for v in data.variants):
-        rows.append([f"Стоимость оборудования, {data.currency} без НДС"] + [money(v.base_total_rub if v.base_total_rub is not None else v.total_rub) for v in data.variants])
-        names = list(dict.fromkeys(n for v in data.variants for n, _ in v.extra_lines))
-        for n in names:
-            vals = []
-            for v in data.variants:
-                amt = next((a for nn, a in v.extra_lines if nn == n), "—")
-                vals.append("включено в цену" if amt is None else amt if amt == "—" else money(amt))
-            rows.append([n] + vals)
-        labels = list(dict.fromkeys(lbl for v in data.variants for lbl, _ in v.adjustments))
-        for lbl in labels:
-            vals = [next((("−" if a < 0 else "+") + money(abs(a)) for ll, a in v.adjustments if ll == lbl), "—") for v in data.variants]
-            rows.append([lbl] + vals)
-    rows.append([f"Итого, {data.currency} без НДС"] + [f"{v.total_rub:,.{places}f}".replace(",", " ") for v in data.variants])
-    rows.append([f"Итого, {data.currency} с НДС {data.variants[0].vat_pct:.0f} %"] +
-                [f"{v.total_rub * (1 + v.vat_pct / 100):,.{places}f}".replace(",", " ") for v in data.variants])
-    _table(doc, header, rows, accent_last_row=True)
+    layout = Layout(data.kp_no, data.kp_date, data.valid_until, data.client,
+                    "Поставка оборудования" if multi or len(first.model_factory) > 60 else first.model_factory,
+                    cards, data.intro_text, data.seller)
+    doc = layout.doc
+    layout.section(3)
     for v in data.variants:
-        if v.model_lines:
-            _heading(doc, "Спецификация: " + v.name)
-            _table(doc, ["Модель", "Шт.", f"Цена/шт., {data.currency} без НДС", f"Сумма, {data.currency} без НДС"],
-                   [[name, str(qty), f"{unit:,.2f}".replace(",", " "), f"{amount:,.2f}".replace(",", " ")] for name, qty, unit, amount in v.model_lines])
-
-    # Техспецификация (+ изображения и чертежи по выбору КД, задача 10)
-    _heading(doc, "Техническая спецификация")
-    for pos, params in data.tech_specs.items():
-        p = doc.add_paragraph()
-        _run(p, pos, bold=True, size=11)
-        if params:
-            _table(doc, ["Параметр", "Значение", "Ед."], [[a, str(b), c] for a, b, c in params])
-        for img_path, caption in data.images.get(pos, []):   # не `path`: это путь файла КП (параметр build_kp)
-            _add_image(doc, img_path, caption)
-
-    # Сервис
+        if multi:
+            layout.note(v.name, True)
+        base = v.base_total_rub if v.base_total_rub is not None else v.total_rub
+        lines = v.model_lines or [(v.model_factory, "1 компл." if v.per_set else v.qty,
+                                  base if v.per_set else v.unit_price_rub, base)]
+        layout.grid(["№", "Наименование и модель", "Кол-во", f"Цена за единицу, {cur} без НДС", f"Сумма, {cur} без НДС"],
+                    [[i, name, qty, money(unit), money(amount)] for i, (name, qty, unit, amount) in enumerate(lines, 1)],
+                    [9, 67, 18, 38, 38])
+        rows = []
+        if v.qty_text:
+            rows.append(["Количество", v.qty_text])
+        if v.per_set and not v.model_lines:
+            rows.append([f"Цена за единицу, {cur} без НДС", "за комплект: " + money(base)])
+        if v.extra_lines or v.adjustments:
+            rows.append([f"Стоимость оборудования, {cur} без НДС", money(base)])
+            rows.extend([name, "включено в цену" if amount is None else money(amount)] for name, amount in v.extra_lines)
+            rows.extend([name, ("−" if amount < 0 else "+") + money(abs(amount))] for name, amount in v.adjustments)
+        rows.extend([[f"Итого, {cur} без НДС", money(v.total_rub)],
+                     [f"Итого, {cur} с НДС {v.vat_pct:g} %", money(v.total_rub * (1 + v.vat_pct/100))]])
+        layout.grid(None, rows, [100, 70], totals=2)
+    layout.section(6)
+    layout.grid(["Вариант" if multi else "Модель и состав", "Комплектация и опции"],
+                [[v.name + ": " + v.model_factory if multi else v.model_factory, v.configuration or "—"]
+                 for v in data.variants], [60, 110])
+    layout.section(8)
+    for v in data.variants:
+        if multi:
+            layout.note(v.name, True)
+        layout.conditions([("БАЗИС ПОСТАВКИ", v.basis), ("УСЛОВИЯ ОПЛАТЫ", v.payment_terms),
+                           ("СРОК ПОСТАВКИ", term(v)), ("ГАРАНТИЯ", v.warranty),
+                           ("СЕРВИС И ОБУЧЕНИЕ", v.service_line), ("СРОК ДЕЙСТВИЯ КП", "до " + data.valid_until)])
+    if data.delivery_terms:
+        layout.grid(["Условие", "Значение"], data.delivery_terms, [75, 95])
     if data.service_block:
         sb = data.service_block
-        _heading(doc, "Сервис до наработки")
-        doc.add_paragraph("Регламенты: " + ", ".join(sb.get("regulations", [])))
-        doc.add_paragraph("Объём ЗИП: " + sb.get("spare_parts", ""))
-        doc.add_paragraph("Выезды: " + sb.get("visits", ""))
-        p = doc.add_paragraph()
-        _run(p, "Стоимость: " + sb.get("price", "включено в цену"), bold=True, color=ACCENT)
-
-    # Условия поставки, документация, сертификация
-    _heading(doc, "Условия поставки, документация и сертификация")
-    if data.delivery_terms:
-        _table(doc, ["Условие", "Значение"], [[a, b] for a, b in data.delivery_terms])
-
-    _heading(doc, "Условия оплаты и гарантии")
-    doc.add_paragraph(data.payment_and_warranty)
-    if data.currency == "RUB":
-        doc.add_paragraph(f"Цена действительна до {data.valid_until}. При изменении курса ЦБ РФ более чем на ±{data.fx_clause_pct:g} % "
-                          f"относительно курса на дату предложения цена подлежит пересмотру.")
+        layout.note("Сервис до наработки", True)
+        layout.note("Регламенты: " + ", ".join(map(str, sb.get("regulations", []))) +
+                    ". Объём ЗИП: " + sb.get("spare_parts", "") + ". Выезды: " + sb.get("visits", "") +
+                    ". Стоимость: " + sb.get("price", "включено в цену"))
+    layout.note(data.payment_and_warranty)
+    if cur == "RUB":
+        layout.note(f"При изменении курса ЦБ РФ более чем на ±{data.fx_clause_pct:g} % "
+                    "относительно курса на дату предложения цена подлежит пересмотру.")
     else:
-        doc.add_paragraph(f"Цена действительна до {data.valid_until}. Цены указаны в {data.currency} без НДС.")
-
-    _heading(doc, "Подписи и реквизиты")
-    doc.add_paragraph(data.signatures)
-    doc.add_paragraph(data.requisites)
-
-    # Колонтитул: монохромный знак + номер КП
-    footer = doc.sections[0].footer.paragraphs[0]
-    if os.path.exists(DEFAULT_LOGO_MONO):
-        try:
-            footer.add_run().add_picture(DEFAULT_LOGO_MONO, height=Mm(6))
-        except Exception:   # pragma: no cover
-            pass
-    _run(footer, f"   Berghaus · КП № {data.kp_no}", color=ACCENT, size=8)
+        layout.note(f"Цены указаны в {cur} без НДС.")
+    layout.contact(data.manager, data.manager_contact, data.signatures)
+    layout.note(data.requisites)
+    technical = [pos for pos in dict.fromkeys([*data.tech_specs, *data.images])
+                 if data.tech_specs.get(pos) or data.images.get(pos)]
+    if technical:
+        layout.section(11)
+    for pos in technical:
+        layout.note(pos, True)
+        if data.tech_specs.get(pos):
+            layout.grid(["Параметр", "Значение", "Ед."], data.tech_specs[pos], [72, 78, 20])
+        for img_path, caption in data.images.get(pos, []):
+            _add_image(doc, img_path, caption)
 
     doc.save(path)
     assert_no_cost_leak(path, data.forbidden_words if data.brand_company else None, data.brand_company)

@@ -21,6 +21,7 @@ type Line = {
   eta?: string | null; shipped_qty?: number; warehouses?: { warehouse_id: string; warehouse: string; available: number; reserved: number }[]; supplier_id?: string | null; rfq_line_id?: string | null; quote_price?: number | null; quote_currency?: string;
 };
 type Req = {
+  can_mail_kp?: boolean;
   id: string; number: string; client_id: string; client_name: string; manager_name: string; machine: string; urgent: boolean; warranty: boolean;
   contact: string; channel: string; comment: string; closed: string; close_reason: string; created_at: string; status_text: string;
   stage?: string; stage_title?: string; deal?: { id: string; number: string } | null;
@@ -87,6 +88,29 @@ function RequestCard({ r, meta, seesCost, approver, act }: { r: Req; meta: Meta;
   const [reason, setReason] = useState("");
   const [comment, setComment] = useState("");
   const [sel, setSel] = useState<string[]>([]);
+  const [mail, setMail] = useState<{kp: Kp; contacts: {name: string; email: string}[]; hash: string} | null>(null);
+  const [address, setAddress] = useState("");
+  const [format, setFormat] = useState("pdf");
+  const [message, setMessage] = useState("");
+  const [sending, setSending] = useState(false);
+  async function prepare(kp: Kp) {
+    try {
+      const data = await api.get<{hash: string; contacts: {name: string; email: string}[]}>(`/api/parts/requests/kp/${kp.id}/mail`);
+      setMail({kp, ...data}); setAddress(""); setFormat("pdf");
+      setMessage("Добрый день!\n\nНаправляем коммерческое предложение на поставку запасных частей. Будем рады ответить на вопросы.\n\nС уважением,");
+    } catch (e) { await askAlert((e as Error).message); }
+  }
+  async function sendParts() {
+    if (!mail || sending || !address || !(await askConfirm(`Отправить ${mail.kp.number} клиенту ${r.client_name} на ${address}?`))) return;
+    setSending(true);
+    try {
+      await act(async () => {
+        const result = await api.post<Req>(`/api/parts/requests/kp/${mail.kp.id}/send`, {email: address, digest: mail.hash, format, message});
+        setMail(null);
+        return result;
+      }, "КП отправлено клиенту");
+    } finally { setSending(false); }
+  }
   const [kpCur, setKpCur] = useState("RUB");
   const [noFee, setNoFee] = useState(false);
   const [pick, setPick] = useState<{ line: string; q: string; items: { id: string; article: string; name_ru: string; manufacturer: string }[] } | null>(null);
@@ -243,9 +267,26 @@ function RequestCard({ r, meta, seesCost, approver, act }: { r: Req; meta: Meta;
               <td style={{ color: k.expired ? "var(--bad)" : undefined }}>{fmtDate(k.valid_until)}{k.expired && " — истекло"}</td>
               <td style={{ fontSize: 12 }}>{k.changes.length ? k.changes.map((c, i) => <div key={i}>{c.article}: {c.change}{c.old != null ? ` ${String(c.old)} → ${String(c.new)}` : ""}</div>) : <span className="muted">—</span>}</td>
               <td><a className="btn ghost" href={`/api/parts/requests/kp/${k.id}/docx`}>Word</a>
-                {!k.sent_at && !closed && <button className="btn ghost" onClick={() => act(() => api.post<Req>(`/api/parts/requests/kp/${k.id}/sent`), "Отмечено как отправленное")}>отправлено</button>}</td></tr>))}</tbody>
+                <a className="btn ghost" href={`/api/parts/requests/kp/${k.id}/docx?format=pdf`}>PDF</a>
+                {r.can_mail_kp && !k.expired && !k.sent_at && !closed && <button className="btn secondary" disabled={sending} onClick={() => prepare(k)}>Отправить клиенту</button>}
+                {!k.sent_at && !closed && <button className="btn ghost" onClick={() => act(() => api.post<Req>(`/api/parts/requests/kp/${k.id}/sent`), "Отмечено как отправленное")}>Отметить вручную</button>}</td></tr>))}</tbody>
         </table>)}
 
+      {mail && !closed && r.kps.some(k => k.id === mail.kp.id && !k.sent_at) && <div className="card">
+        <h3>{mail.kp.number} · {r.client_name}</h3>
+        {!mail.contacts.length && <p>Добавьте электронный адрес в контакты клиента и откройте отправку заново.</p>}
+        <label className="f">Кому<select value={address} onChange={e => setAddress(e.target.value)}>
+          <option value="">Выберите контакт клиента</option>
+          {mail.contacts.map(c => <option key={c.email} value={c.email}>{c.name} · {c.email}</option>)}
+        </select></label>
+        <label className="f">Текст письма<textarea rows={6} value={message} onChange={e => setMessage(e.target.value)} /></label>
+        <div className="row"><select aria-label="Вложение" value={format} onChange={e => setFormat(e.target.value)}>
+          <option value="pdf">PDF</option><option value="docx">Word</option><option value="both">Word и PDF</option>
+        </select>
+        <a href={`/api/parts/requests/kp/${mail.kp.id}/docx?format=${format === "docx" ? "docx" : "pdf"}`}>Проверить вложение</a>
+        <button className="btn secondary" disabled={sending || !address || !message.trim()} onClick={sendParts}>Отправить КП</button>
+        <button className="btn ghost" disabled={sending} onClick={() => setMail(null)}>Отмена</button></div>
+      </div>}
       <div className="row" style={{ marginTop: 10 }}>
         {!closed ? <>
           <select value={closeKind} onChange={(e) => setCloseKind(e.target.value)}><option value="">закрыть заявку…</option>{Object.entries(meta.close_kinds).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select>
