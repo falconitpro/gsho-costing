@@ -30,7 +30,7 @@ def is_action(ev: str) -> bool:
 
 
 # D-217: «срочно» — просрочка, сбой, угроза доступу или данным; показывается первым и выделяется. Остальные «требуют действия» — «важно».
-URGENT_EVENTS = frozenset({"task_overdue", "office_due", "parts_sla", "security_alert", "backup", "app_error",
+URGENT_EVENTS = frozenset({"tech_late", "task_overdue", "office_due", "parts_sla", "security_alert", "backup", "app_error",
                            "hr_offboard", "hr_permit_expired", "support_unassigned_offboard"})
 
 

@@ -84,7 +84,7 @@ def describe(row):
     stage = saved.get("stage", "open")
     today = datetime.now(timezone(timedelta(hours=3))).date().isoformat()
     return dict(category=category, team=saved.get("team") or TEAMS[RULES[category][1]], assignedTeam=bool(saved.get("team")),
-                assignee=saved.get("assignee", ""), due=due, stage=stage, note=saved.get("note", ""),
+                assignee_id=saved.get("assignee_id", ""), assignee=saved.get("assignee", ""), due=due, stage=stage, note=saved.get("note", ""),
                 by=saved.get("by", ""), at=saved.get("at", ""), reason=reason, suggested=code,
                 review=category == "other" or (ambiguous and not saved.get("category")),
                 late=bool(due and due < today and stage != "done"))
@@ -94,7 +94,7 @@ def update(row, patch, author):
     tc.check(row and row.get("requirement"), "Не найдено требование")
     saved = dict(row.get("tracking") or {})
     values = {k: v.strip() for k, v in patch.items() if v is not None}
-    tc.check(values and set(values) <= {"category", "team", "stage", "assignee", "due", "note"}, "Нет изменений")
+    tc.check(values and set(values) <= {"category", "team", "stage", "assignee", "assignee_id", "due", "note"}, "Нет изменений")
     for key, allowed in (("category", CATEGORIES), ("team", TEAMS), ("stage", STATES)):
         if key in values:
             tc.check(values[key] in allowed, "Проверьте категорию, отдел и статус")
@@ -103,7 +103,10 @@ def update(row, patch, author):
             values["due"] = date.fromisoformat(values["due"]).isoformat()
         except ValueError:
             tc.check(False, "Некорректная дата")
+    if "assignee" in values and "assignee_id" not in values:
+        tc.check(not saved.get("assignee_id"), "Измените назначение через список сотрудников")
     saved.update(values)
+    tc.check(not saved.get("assignee_id") or saved.get("due"), "Укажите срок исполнения задачи")
     saved.update(by=author, at=datetime.now(timezone.utc).isoformat())
     row["tracking"] = saved
 

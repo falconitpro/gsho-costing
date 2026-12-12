@@ -133,7 +133,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const [search, find] = useState("");
   const [buffers] = useState(() => new Map<string, DraftBuffer>());
   const [hasDraft, markDraft] = useState(false);
-  const [registry, openRegistry] = useState(false);
+  const [registry, openRegistry] = useState(() => new URLSearchParams(window.location.search).get("register") === "mine");
   const [editingRegistry, editing] = useState(false);
   useUnsaved(hasDraft, "разбор требований и ответов");
   const load = () => api.get<Overview>(base).then(set);

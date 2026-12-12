@@ -124,8 +124,15 @@ def _my_tasks(db: Session, user: CurrentUser, today: date) -> list[dict]:
             continue
         d = deals.get(t.deal_id) or db.get(Deal, t.deal_id)
         deals[t.deal_id] = d
+        url = f"/deals/{t.deal_id}"
+        if t.block == "tech_register":
+            from ..services.tech_tasks import link
+            from .common import can_see_deal as visible
+            if not d or t.assignee_id != user.id or not user.can("tech_params") or not visible(user, d):
+                continue
+            url = link(t.deal_id)
         days = (t.due - today).days
-        out.append({"id": t.id, "title": t.title, "due": t.due.isoformat(), "days_left": days, "overdue": days < 0, "deal_id": t.deal_id,
+        out.append({"id": t.id, "url": url, "title": t.title, "due": t.due.isoformat(), "days_left": days, "overdue": days < 0, "deal_id": t.deal_id,
                     "deal_number": d.number if d else "", "client_name": d.client.name if d and d.client else "", "block": t.block.split(":")[0],
                     "priority": "urgent" if days < 0 else "high" if days <= 1 else "normal", "as_deputy": bool(t.assignee_id and t.assignee_id in user.acting_for)})
     return out
@@ -153,7 +160,7 @@ def _todo(user: CurrentUser, today: date, tasks: list[dict], approvals: list[dic
         dl = t["days_left"]
         when = f"просрочено {-dl} дн." if dl < 0 else "сегодня" if dl == 0 else "завтра" if dl == 1 else f"до {t['due'][8:10]}.{t['due'][5:7]}"
         items.append({"kind": "task", "title": t["title"], "sub": f"{t['deal_number']} {t['client_name']}".strip() + (" · замещение" if t.get("as_deputy") else ""),
-                      "url": f"/deals/{t['deal_id']}", "action": "Открыть", "tone": "bad" if dl < 0 else "warn" if dl <= 1 else "info",
+                      "url": t.get("url") or f"/deals/{t['deal_id']}", "action": "Открыть", "tone": "bad" if dl < 0 else "warn" if dl <= 1 else "info",
                       "due": t["due"], "days_left": dl, "overdue": dl < 0, "when": when, "task_id": t["id"], "rank": 0 if dl < 0 else 2})
     for e in events:
         if e["kind"] == "task" or (e["kind"] == "kp" and any(e["url"].endswith(x) for x in task_deals)):

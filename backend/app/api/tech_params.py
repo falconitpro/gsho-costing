@@ -163,6 +163,8 @@ def save_rows(deal_id: str, pos_id: str, rows: list[RowIn], db: Session = Depend
     synced = tps.sync_position(db, pos)   # тип машины / модель из таблицы — в позицию (перечень позиций, все роли); страна — названием
     from ..services.offers_service import offer_from_position
     offer_from_position(db, deal, pos, user.id, "из таблицы технических характеристик")   # значения завода → «Заводы и ответы»
+    from ..services.tech_tasks import sync as sync_register
+    sync_register(db, deal, existing_only=True)
     audit(db, user.id, deal.id, "tech_params", pos.id, "save", after={"rows": len(rows), **synced})
     db.commit()
     db.refresh(pos)
@@ -295,6 +297,8 @@ async def import_apply(deal_id: str, pos_id: str, file: UploadFile = File(...), 
                               storage_path=stored.path, storage_url=stored.url, sha256=stored.sha256, size=stored.size, uploaded_by=user.id))
         except Exception as e:
             audit(db, user.id, deal.id, "tech_params", pos.id, "storage_failed", comment=str(e)[:300])
+        from ..services.tech_tasks import sync as sync_register
+        sync_register(db, deal, existing_only=True)
         audit(db, user.id, deal.id, "tech_params", pos.id, "import", after={"target": target, "matched": res["matched"], "added": res["added"], "offer_id": offer_id or None})
         db.commit()
         return res

@@ -31,7 +31,7 @@ export const WP_GROUPS: { key: string; title: string; blocks: string[] }[] = [
 const groupOf = (b: string) => WP_GROUPS.find((g) => g.blocks.includes(b))?.key || "all";
 
 type Ev = { on: string; time: string; title: string; sub: string; tone: string; url: string; kind: string };
-type TaskRow = { id: string; title: string; due: string; days_left: number; overdue: boolean; deal_id: string; deal_number: string; client_name: string; priority: string; as_deputy: boolean };
+type TaskRow = { url?: string; id: string; title: string; due: string; days_left: number; overdue: boolean; deal_id: string; deal_number: string; client_name: string; priority: string; as_deputy: boolean };
 type DealRow = { id: string; number: string; client_name: string; site: string; equipment: string; status: string; status_title: string; price_rub: number | null; manager_name: string; action: string; tone: string; exec: { done: number; total: number; delay: number } | null; priority: string; url?: string };
 type Approval = { kind: string; title: string; sub: string; url: string; waiting_since: string | null; tone: string };
 type Att = { title: string; sub: string; url: string; tone: string };
@@ -191,7 +191,7 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
           {d.tasks.length === 0 && <div className="muted" style={{ fontSize: 13 }}>Открытых задач нет.</div>}
           <ul className="wp-tasks">{d.tasks.map((t) => (
             <li key={t.id}><input type="checkbox" aria-label="Выполнено" onChange={async () => { if ((await askConfirm(`Закрыть задачу «${t.title}»?`))) done(t); }} />
-              <Link to={`/deals/${t.deal_id}`} style={{ flex: 1, minWidth: 0 }}><div style={{ fontWeight: 500 }}>{t.title}{t.as_deputy && <span className="badge" style={{ marginLeft: 6, fontSize: 10 }}>замещение</span>}</div>
+              <Link to={t.url || `/deals/${t.deal_id}`} style={{ flex: 1, minWidth: 0 }}><div style={{ fontWeight: 500 }}>{t.title}{t.as_deputy && <span className="badge" style={{ marginLeft: 6, fontSize: 10 }}>замещение</span>}</div>
                 <small style={{ color: t.overdue ? "var(--bad)" : "var(--muted)" }}>{t.overdue ? `просрочено ${-t.days_left} дн.` : t.days_left === 0 ? "сегодня" : t.days_left === 1 ? "завтра" : dShort(t.due)} · {t.deal_number} {t.client_name}</small></Link>
               {t.priority !== "normal" && <span className={`badge ${t.priority === "urgent" ? "bad" : "warn"}`}>{t.priority === "urgent" ? "срочно" : "важно"}</span>}</li>))}</ul>
         </div>);
@@ -378,7 +378,7 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
         ...(on("deadlines") ? [{ value: d.upcoming.length, label: "сроков за 2 недели", to: "/?w=tasks#deadlines" }] : []),
       ],
       top: td0 ? { label: <b>{td0.title}</b>, sub: `${td0.when} · ${td0.sub}`, to: td0.url, tone: td0.tone }
-        : t0 ? { label: <b>{t0.title}</b>, sub: `${t0.overdue ? `просрочено ${-t0.days_left} дн.` : t0.days_left === 0 ? "сегодня" : t0.days_left === 1 ? "завтра" : dShort(t0.due)} · ${t0.deal_number} ${t0.client_name}`, to: `/deals/${t0.deal_id}`, tone: t0.overdue ? "bad" : "" }
+        : t0 ? { label: <b>{t0.title}</b>, sub: `${t0.overdue ? `просрочено ${-t0.days_left} дн.` : t0.days_left === 0 ? "сегодня" : t0.days_left === 1 ? "завтра" : dShort(t0.due)} · ${t0.deal_number} ${t0.client_name}`, to: t0.url || `/deals/${t0.deal_id}`, tone: t0.overdue ? "bad" : "" }
         : dl0 ? { label: <b>{dl0.title}</b>, sub: `${dShort(dl0.on)} · ${dl0.sub}`, to: dl0.url, tone: dl0.tone } : null,
       links: [{ label: "Все данные направления", to: "/?w=tasks" }, { label: "Задачи", to: "/tasks" }],
       ...{ icon: "assign" as const } });
@@ -394,7 +394,7 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
     if (te?.top) {
       const todo = on("todo") ? d.todo || [] : [];
       te.more = (todo.length ? todo.map((x) => ({ label: <b>{x.title}</b>, sub: `${x.when} · ${x.sub}`, to: x.url, tone: x.tone }))
-        : (on("tasks") ? d.tasks : []).map((t) => ({ label: <b>{t.title}</b>, sub: `${t.overdue ? `просрочено ${-t.days_left} дн.` : t.days_left === 0 ? "сегодня" : t.days_left === 1 ? "завтра" : dShort(t.due)} · ${t.deal_number} ${t.client_name}`, to: `/deals/${t.deal_id}`, tone: t.overdue ? "bad" : "" })))
+        : (on("tasks") ? d.tasks : []).map((t) => ({ label: <b>{t.title}</b>, sub: `${t.overdue ? `просрочено ${-t.days_left} дн.` : t.days_left === 0 ? "сегодня" : t.days_left === 1 ? "завтра" : dShort(t.due)} · ${t.deal_number} ${t.client_name}`, to: t.url || `/deals/${t.deal_id}`, tone: t.overdue ? "bad" : "" })))
         .filter((x) => x.label && !used.has(key(x.to)) && x.to !== te.top!.to).slice(0, 2);
       te.more.forEach((x) => used.add(key(x.to)));
     }
