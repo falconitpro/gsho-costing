@@ -255,22 +255,26 @@ def test_kp_after_negotiation_shows_final_price(client):
     s = {**s, "price_rub": s["price_rub"] / k}
     first = first / k
 
-    def kp_text():
+    def check_kp(expected):
         r = client.get(f"/api/deals/{did}/kp/file?format=docx", headers=H(CD))
         doc = Document(io.BytesIO(r.content))
-        return {row.cells[0].text: row.cells[1].text for t in doc.tables for row in t.rows if len(row.cells) > 1}
-    rows = kp_text()
-    num = lambda x: float(x.replace(" ", "").replace(" ", ""))  # noqa: E731
-    unit = num(next(v for k, v in rows.items() if k.startswith("Цена за единицу")))
-    total = num(next(v for k, v in rows.items() if k.startswith("Итого") and "без НДС" in k))
-    qty = int(next(v for k, v in rows.items() if k == "Количество"))
-    assert abs(total - s["price_rub"]) < 2 and abs(unit * qty - s["price_rub"]) < 2 * qty and abs(total - first) > 1
+        table = next(t for t in doc.tables if any(c.text.startswith("Цена за единицу") for c in t.rows[0].cells))
+        assert table.rows[0].cells[2].text == "Кол-во" and table.rows[0].cells[4].text.startswith("Сумма,")
+        cells = table.rows[1].cells
+
+        def num(cell):
+            return float(cell.text.replace(" ", "").replace("\u00a0", ""))
+
+        qty, unit, amount = int(cells[2].text), num(cells[3]), num(cells[4])
+        total = next(num(row.cells[1]) for t in doc.tables for row in t.rows
+                     if row.cells[0].text.startswith("Итого,") and "без НДС" in row.cells[0].text)
+        assert abs(total - expected) < 2 and abs(unit * qty - expected) < 2 * qty
+        assert abs(amount - expected) < 2 and abs(total - first) > 1
+
+    check_kp(s["price_rub"])
     # второй шаг — снова конечная цена
     s2 = _ok(client.post(f"/api/deals/{did}/negotiation/steps", headers=H(CD), json={"prices": {vid: {"mode": "pct", "value": 1}}, "reason": "client"}), 201)
-    rows = kp_text()
-    p2 = s2["price_rub"] / k
-    assert abs(num(next(v for kk, v in rows.items() if kk.startswith("Итого") and "без НДС" in kk)) - p2) < 2
-    assert abs(num(next(v for kk, v in rows.items() if kk.startswith("Цена за единицу"))) * qty - p2) < 2 * qty
+    check_kp(s2["price_rub"] / k)
 
 
 def test_kp_history_in_deal_currency_per_unit(client):
