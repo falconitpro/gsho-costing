@@ -128,6 +128,7 @@ def questionnaire_send(deal_id: str, body: SendIn, db: Session = Depends(get_db)
     import html
     from .. import adapters
     from ..adapters.mail import MailNotAllowed, OutgoingMail
+    from ..services.letterhead import branded
     from ..models import Attachment, FeedEntry
     from ..services.deal_service import ensure_folders
     deal = get_deal_or_404(db, deal_id, user)
@@ -145,7 +146,7 @@ def questionnaire_send(deal_id: str, body: SendIn, db: Session = Depends(get_db)
                  f"请填写附件中的问卷并回复此邮件。</p><ol>{names}</ol><p>Сделка / 项目: {html.escape(deal.number)}</p>"
                  f"<p>{html.escape(user.display_name or '')}<br>ООО «БЕРГ-ХАУС»</p>")
     try:
-        msg_id = adapters.mail().send(OutgoingMail(to=to, cc=[a for a in body.cc if a], subject=subject, body_html=html_body,
+        msg_id = adapters.mail().send(OutgoingMail(to=to, cc=[a for a in body.cc if a], subject=subject, body_html=branded(db, html_body, deal.seller_entity_id),
                                                    attachments=[p for p, _ in paths], sender=user.email or "", box="supply", actor=user.id,
                                                    deal_id=deal.id, ref=f"questionnaire:{f.id}"))
     except MailNotAllowed as e:

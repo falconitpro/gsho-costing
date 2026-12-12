@@ -1,3 +1,4 @@
+import Letterhead from "./Letterhead";
 import { useLocation, useNavigate } from "react-router-dom";
 import type { Me } from "../types";
 import { MarkupsBlock } from "./PartsSetupPage";
@@ -21,9 +22,10 @@ import { useAutoTableCards } from "../components/useTableLabels";
 // «Настройки» одним разделом: ставки и нормативы, сотрудники, уровни доступа, администрирование.
 // Доступ к каждому блоку — как и раньше (уровни доступа и администрирование — ЗГД / админ / ФД); блок виден только тем, кому он доступен.
 
-type Sec = "workplace" | "security" | "rates" | "team" | "access" | "admin" | "security_admin" | "access_review" | "security_audit" | "backup" | "app_errors" | "ai";
+type Sec = "letterhead" | "workplace" | "security" | "rates" | "team" | "access" | "admin" | "security_admin" | "access_review" | "security_audit" | "backup" | "app_errors" | "ai";
 
 const SEC_HINT: Record<Sec, string> = {
+  letterhead: "основной или резервный бланк исходящих писем ООО «Берг-Хаус»",
   workplace: "блоки главной страницы: порядок, видимость, обязательные по ролям",
   security: "пароль, вход с кодом из приложения, активные входы",
   rates: "ставки и нормативы, наценки между компаниями группы, правила внутригрупповых цепочек",
@@ -42,7 +44,7 @@ const SEC_HINT: Record<Sec, string> = {
 const GROUPS: [string, Sec[]][] = [
   ["Личное", ["workplace", "security"]],
   ["Команда и доступ", ["team", "access", "access_review", "security_admin"]],
-  ["Компания", ["rates", "admin", "ai"]],
+  ["Компания", ["rates", "letterhead", "admin", "ai"]],
   ["Контроль и надёжность", ["security_audit", "backup", "app_errors"]],
 ];
 
@@ -71,6 +73,7 @@ export default function SettingsHub({ me }: { me: Me }) {
     ["security_audit", "Журнал и предупреждения", perm("security_audit", 1)],
     ["backup", "Резервные копии", perm("backup_status", 1)],
     ["app_errors", "Ошибки системы", perm("security_audit", 1)],
+    ["letterhead", "Бланк писем", perm("office_signers", 2)],
     ["ai", "ИИ", has("gd", "admin")],
   ];
   const visible = sections.filter(([, , ok]) => ok);
@@ -98,6 +101,7 @@ export default function SettingsHub({ me }: { me: Me }) {
       {cur === "access" && <AccessPage me={me} embedded />}
       {cur === "admin" && <AdminPage me={me} embedded />}
       {cur === "backup" && <BackupStatusBlock />}
+      {cur === "letterhead" && <Letterhead />}
       {cur === "ai" && <AiSettings />}
       {cur === "app_errors" && <AppErrorsPage />}
       {cur === "security" && <SecuritySettingsPage me={me} onChanged={() => window.dispatchEvent(new CustomEvent("gsho:security-gate"))} />}

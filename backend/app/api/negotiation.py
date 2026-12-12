@@ -232,6 +232,7 @@ def step_send(deal_id: str, step_id: str, body: SendIn, db: Session = Depends(ge
     """КП шага — клиенту: письмом из системы (когда почта подключена) или отметка «отправлено вручную»."""
     import html
     from ..adapters.mail import MailNotAllowed, OutgoingMail
+    from ..services.letterhead import branded
     from .deals import mark_kp_sent
     from .pricing import _mail_provider, _to_pdf
     deal = get_deal_or_404(db, deal_id, user)
@@ -257,7 +258,7 @@ def step_send(deal_id: str, step_id: str, body: SendIn, db: Session = Depends(ge
         subject = body.subject or f"Коммерческое предложение {deal.number} (ред. {rev.no})"
         html_body = "".join(f"<p>{html.escape(par).replace(chr(10), '<br>')}</p>" for par in (body.body or "").split("\n\n"))
         try:
-            msg_id = adapters.mail().send(OutgoingMail(to=to, cc=cc, subject=subject, body_html=html_body, attachments=files, sender=user.email or "", box="sales", actor=user.id,
+            msg_id = adapters.mail().send(OutgoingMail(to=to, cc=cc, subject=subject, body_html=branded(db, html_body, deal.seller_entity_id), attachments=files, sender=user.email or "", box="sales", actor=user.id,
                                                           deal_id=deal.id, ref="kp"))
         except MailNotAllowed as e:
             raise HTTPException(403, f"Письмо не отправлено: {e}")

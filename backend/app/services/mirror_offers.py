@@ -89,6 +89,8 @@ def send_from_entity(db: Session, deal: Deal, pos: Position, entity: LegalEntity
                      user_id: Optional[str], via_wecom: bool, via_mail: bool) -> dict:
     """Запрос от имени компании группы: её почта и WeCom (профили в LegalEntity.channels). Каналы Берг-Хауса не подставляются."""
     from ..adapters.mail import OutgoingMail
+    from ..services.letterhead import branded
+    from html import escape
     from ..models import Attachment
     from .deal_service import ensure_folders
     ch = entity.channels or {}
@@ -119,7 +121,7 @@ def send_from_entity(db: Session, deal: Deal, pos: Position, entity: LegalEntity
             else:
                 try:
                     res["mail"] = m.send(OutgoingMail(to=emails, subject=f"{entity.name} — request for quotation / 询价 — {deal.number}",
-                                                      body_html=f"<p>{text}</p>", attachments=[file_path] + image_paths, sender=ch.get("mail_from", "")))
+                                                      body_html=branded(db, f"<p>{escape(text)}</p>", entity.id), attachments=[file_path] + image_paths, sender=ch.get("mail_from", "")))
                 except Exception as e:   # pragma: no cover
                     res["mail"] = f"ошибка: {e}"
     try:

@@ -1,0 +1,4 @@
+.letter-option { padding: 16px 0; border-top: 1px solid var(--line); }
+.letter-option input[type=radio] { width: auto; accent-color: var(--ink); }
+.letter-option label.row { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.letter-option a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
