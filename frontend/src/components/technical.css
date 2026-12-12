@@ -1,3 +1,8 @@
+.bhflow .bhseparate { overflow-wrap: anywhere; padding: 10px 0; border-bottom: 1px solid currentColor; }
+.bhflow .bhcommon { overflow-wrap: anywhere; margin-bottom: 12px; }
+.bhflow .bhcommon label { display: block; padding: 6px 0; }
+.bhflow .bhcommon select { max-width: 100%; }
+.bhflow .bhchoices { max-height: 280px; overflow: auto; }
 .bhflow .bhrequirement {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 120px;

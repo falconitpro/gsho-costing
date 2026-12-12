@@ -25,6 +25,7 @@ const groups = ["К проверке", "Конфликты", "Без поля", 
 const methods: Record<string, string> = {
   exact: "Название",
   dictionary: "Словарь",
+  learned: "Выбор специалиста в этой сделке",
   ai: "Подсказка ИИ",
   scan: "Скан",
   manual: "Вручную",
@@ -35,6 +36,8 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
   const [query, find] = useState("");
   const [page, turn] = useState(0);
   const [feedback, say] = useState("");
+  const [compact, compactSet] = useState(false);
+  const [later, defer] = useState<number[]>([]);
   const [started] = useState(() => Date.now());
   const [actions, count] = useState(0);
   const targets = new Map(rows.map((r) => [r.key, r]));
@@ -47,7 +50,8 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
     const replace = !!row && !same && !!(row.requirement || row.answer || row.decision);
     const invalid = !x.value.trim() || (!x.key && !x.name?.trim()) || (!!x.key && !row) || duplicate;
     const ready = !x.skip && !invalid && (same || x.chosen);
-    const safe = !x.skip && !invalid && !replace && !x.internal && !!row && x.method === "exact" && !same;
+    const safe =
+      !x.measurement && !x.skip && !invalid && !replace && !x.internal && !!row && x.method === "exact" && !same;
     return { x, i, row, same, duplicate, replace, invalid, ready, safe };
   });
   const sets = [
@@ -64,6 +68,24 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
   );
   const last = Math.max(0, Math.ceil(active.length / 8) - 1);
   const current = Math.min(page, last);
+  const visible = active.slice(current * 8, current * 8 + 8);
+  const separate = group === 2 && compact;
+  const names = new Map<string, number>();
+  const clean = (name: string) => name.trim().toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ");
+  for (const r of rows) names.set(clean(r.name), 1);
+  for (const x of items) if (!x.skip && x.name) names.set(clean(x.name), (names.get(clean(x.name)) || 0) + 1);
+  const standalone = visible.filter(
+    ({ x, invalid, ready, i }) =>
+      !later.includes(i) &&
+      !invalid &&
+      !ready &&
+      x.name &&
+      names.get(clean(x.name)) === 1 &&
+      !x.method &&
+      x.quote &&
+      !/^условие строки|: *условие строки|^тип$|^исполнение$|:$|^объект$/i.test(x.name) &&
+      x.name.length >= 6,
+  );
   const toSave = sets[4].filter((a) => !a.same);
   const candidates = active
     .filter((a) => !a.x.key && !a.x.skip && !a.x.internal && !a.ready && a.x.quote && a.x.method !== "manual")
@@ -164,83 +186,152 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
             Точные совпадения принимаются только в пустые поля.
           </small>
           {!active.length && <p>В этой группе нет строк. Откройте «Все» или измените поиск.</p>}
-          {active.slice(current * 8, current * 8 + 8).map(({ x, i, row, duplicate, replace, invalid, same, ready }) => {
-            const edit = (patch: Partial<Item>) =>
-              update(i, { ...patch, method: "manual", chosen: false, skip: false });
-            return (
-              <article className="bhrequirement" key={i}>
-                <div>
+          {group === 2 && !!active.length && (
+            <div className="bhline">
+              <button aria-pressed={compact} onClick={() => compactSet(!compact)}>
+                {compact ? "Вернуться к выбору полей" : "Проверить как отдельные условия"}
+              </button>
+            </div>
+          )}
+          {separate && (
+            <p>
+              Сверьте название и значение. Отдельное условие станет новым вопросом заводу. Повторы, строки без ясного
+              названия и ручные правки проверяйте по одной. Отложенные строки остаются в очереди.
+            </p>
+          )}
+          {separate
+            ? visible.map(({ x, i, ready }) => (
+                <div key={i} className="bhseparate">
                   <small>
-                    № {i + 1} · {methods[x.method || ""] || "Источник"} · {x.file || "Ввод менеджера"}
+                    № {i + 1} · {x.file} ·{" "}
+                    {ready ? "Принято" : standalone.some((a) => a.i === i) ? "В пакет" : "Проверить отдельно"}
                   </small>
-                  <div>{x.quote || x.name || "Новое требование"}</div>
-                  {row && (
-                    <small>
-                      В карте: {row.requirement || "не задано"} {row.unit}
-                    </small>
+                  <div>
+                    <b>{x.name}</b> · {x.value}
+                  </div>
+                  {standalone.some((a) => a.i === i) && <button onClick={() => defer([...later, i])}>Отложить</button>}
+                  {later.includes(i) && !ready && (
+                    <button onClick={() => defer(later.filter((v) => v !== i))}>Вернуть в пакет</button>
                   )}
-                  {replace && <strong>Изменение снимет прежний ответ и решение по этой строке.</strong>}
-                  {duplicate && (
-                    <strong>Несколько условий для одного поля. Разведите по разным полям или пропустите повтор.</strong>
-                  )}
+                  {ready && <button onClick={() => update(i, { chosen: false })}>Отменить выбор</button>}
                 </div>
-                <div>
-                  <select
-                    disabled={x.internal}
-                    aria-label="Характеристика"
-                    value={x.key || ""}
-                    onChange={(e) => edit({ key: e.target.value })}
-                  >
-                    <option value="">Отдельное условие</option>
-                    {rows.map((r) => (
-                      <option key={r.key} value={r.key}>
-                        {r.name} · {r.unit} · {r.section}
-                      </option>
-                    ))}
-                  </select>
-                  {!x.key && (
-                    <input
-                      aria-label="Название условия"
-                      placeholder="Название условия"
-                      value={x.name || ""}
-                      onChange={(e) => edit({ name: e.target.value })}
-                    />
-                  )}
-                  <textarea
-                    aria-label="Значение требования"
-                    rows={2}
-                    placeholder="Значение с единицей"
-                    value={x.value}
-                    onChange={(e) => edit({ value: e.target.value })}
-                  />
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={!!x.internal}
-                      onChange={(e) => edit({ internal: e.target.checked, key: "" })}
-                    />{" "}
-                    Внутри БХ
-                  </label>
-                </div>
-                <div>
-                  {same && !duplicate ? (
-                    <small>Уже в карте</small>
-                  ) : (
-                    <button
-                      disabled={invalid || x.skip}
-                      aria-pressed={!!ready}
-                      onClick={() => update(i, { chosen: !x.chosen })}
-                    >
-                      {ready ? "Принято" : replace ? "Заменить" : "Принять"}
-                    </button>
-                  )}
-                  <button onClick={() => update(i, { skip: !x.skip, chosen: false })}>
-                    {x.skip ? "Вернуть" : "Пропустить"}
-                  </button>
-                </div>
-              </article>
-            );
-          })}
+              ))
+            : visible.map(({ x, i, row, duplicate, replace, invalid, same, ready }) => {
+                const edit = (patch: Partial<Item>) =>
+                  update(i, {
+                    ...patch,
+                    method: "manual",
+                    chosen: false,
+                    skip: false,
+                    remember: false,
+                    measurement: undefined,
+                  });
+                return (
+                  <article className="bhrequirement" key={i}>
+                    <div>
+                      <small>
+                        № {i + 1} · {methods[x.method || ""] || "Источник"} · {x.file || "Ввод менеджера"}
+                      </small>
+                      <div>{x.quote || x.name || "Новое требование"}</div>
+                      {row && (
+                        <small>
+                          В карте: {row.requirement || "не задано"} {row.unit}
+                        </small>
+                      )}
+                      {replace && <strong>Изменение снимет прежний ответ и решение по этой строке.</strong>}
+                      {x.measurement && <strong>{x.measurement}</strong>}
+                      {duplicate && (
+                        <strong>
+                          Несколько условий для одного поля. Разведите по разным полям или пропустите повтор.
+                        </strong>
+                      )}
+                    </div>
+                    <div>
+                      <select
+                        disabled={x.internal}
+                        aria-label="Характеристика"
+                        value={x.key || ""}
+                        onChange={(e) => edit({ key: e.target.value })}
+                      >
+                        <option value="">Отдельное условие</option>
+                        {rows.map((r) => (
+                          <option key={r.key} value={r.key}>
+                            {r.name} · {r.unit} · {r.section}
+                          </option>
+                        ))}
+                      </select>
+                      {x.method === "manual" &&
+                        !!row &&
+                        !same &&
+                        !/^(custom|position|id)\./.test(row.key) &&
+                        x.name &&
+                        x.name.length >= 6 &&
+                        x.name.length <= 120 &&
+                        x.quote?.startsWith(x.name) &&
+                        !/^(условие строки)|клети|выработ|тоннел|габариты груза/i.test(x.name) && (
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={!!x.remember}
+                              onChange={(e) => update(i, { remember: e.target.checked })}
+                            />{" "}
+                            Запомнить связь в этой сделке для такого же исполнения
+                          </label>
+                        )}
+                      {!x.key && (
+                        <input
+                          aria-label="Название условия"
+                          placeholder="Название условия"
+                          value={x.name || ""}
+                          onChange={(e) => edit({ name: e.target.value })}
+                        />
+                      )}
+                      <textarea
+                        aria-label="Значение требования"
+                        rows={2}
+                        placeholder="Значение с единицей"
+                        value={x.value}
+                        onChange={(e) => edit({ value: e.target.value })}
+                      />
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={!!x.internal}
+                          onChange={(e) => edit({ internal: e.target.checked, key: "" })}
+                        />{" "}
+                        Внутри БХ
+                      </label>
+                    </div>
+                    <div>
+                      {same && !duplicate ? (
+                        <small>Уже в карте</small>
+                      ) : (
+                        <button
+                          disabled={invalid || x.skip}
+                          aria-pressed={!!ready}
+                          onClick={() => update(i, { chosen: !x.chosen })}
+                        >
+                          {ready ? "Принято" : replace ? "Заменить" : "Принять"}
+                        </button>
+                      )}
+                      <button onClick={() => update(i, { skip: !x.skip, chosen: false })}>
+                        {x.skip ? "Вернуть" : "Пропустить"}
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+          {separate && !!standalone.length && (
+            <button
+              onClick={() => {
+                const indices = new Set(standalone.map((a) => a.i));
+                draft(items.map((x, i) => (indices.has(i) ? { ...x, chosen: true } : x)));
+                say("Отмечено отдельных требований: " + indices.size + ". Пока не сохранено.");
+              }}
+            >
+              Проверено на этой странице · {standalone.length}
+            </button>
+          )}
           {last > 0 && (
             <div className="bhline">
               <button disabled={!current} onClick={() => turn(current - 1)}>
@@ -281,6 +372,8 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
               <button
                 onClick={() => {
                   draft([]);
+                  defer([]);
+                  compactSet(false);
                   choose(0);
                   find("");
                   say("");

@@ -3,6 +3,7 @@ import { api } from "../api";
 import SpecAi from "./SpecAi";
 import FactoryAi from "./FactoryAi";
 import RequirementQueue from "./RequirementQueue";
+import SharedRequirements from "./SharedRequirements";
 import { useUnsaved } from "../unsaved";
 import "./technical.css";
 
@@ -37,7 +38,7 @@ type Snapshot = {
   edition: number;
   round: number;
 };
-type Position = {
+export type Position = {
   id: string;
   model: string;
   qty: number;
@@ -58,6 +59,8 @@ type Overview = {
 };
 type Version = { revision: number; author: string; action: string; at: string };
 export type Item = {
+  measurement?: string;
+  remember?: boolean;
   key?: string;
   value: string;
   name?: string;
@@ -161,7 +164,13 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const external = rows.filter((x) => !x.r.internal);
   const shown = rows.filter(
     ({ r }) =>
-      (!filter || r.state === filter) &&
+      (!filter ||
+        r.state === filter ||
+        (!!r.requirement &&
+          !r.internal &&
+          ((filter === "noRequest" && r.blocked) ||
+            (filter === "noOffer" && !r.offer) ||
+            (filter === "noContract" && !r.contract)))) &&
       [r.name, r.requirement, r.answer?.value, r.section].join(" ").toLowerCase().includes(search.trim().toLowerCase()),
   );
   const select = (p?: Position, t = 0) => {
@@ -277,6 +286,49 @@ export default function TechnicalFlow({ id }: { id: string }) {
         )}
         {tab === 0 && rows.length > 0 && (
           <>
+            {!pos && desk.editable && list.length > 1 && (
+              <SharedRequirements
+                key={list.map((p) => p.id + ":" + p.revision).join(",")}
+                positions={list}
+                disabled={hasDraft}
+                submit={(body, n) =>
+                  run(
+                    async () => {
+                      await api.post(base + "/batch/requirements", body);
+                      await load();
+                    },
+                    "Перенесено требований: " + n + ". Выгрузите новые запросы для изменённых машин.",
+                  )
+                }
+              />
+            )}
+            <div className="bhline">
+              <b>Требования клиента в карте · {external.filter((x) => x.r.requirement).length}</b>
+              {(
+                [
+                  ["noRequest", "Вне запроса"],
+                  ["noOffer", "Вне КП"],
+                  ["noContract", "Вне договора"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  aria-pressed={filter === key}
+                  onClick={() => {
+                    find("");
+                    choose(filter === key ? "" : key);
+                  }}
+                >
+                  {label} ·{" "}
+                  {
+                    external.filter(
+                      ({ r }) =>
+                        r.requirement && (key === "noRequest" ? r.blocked : key === "noOffer" ? !r.offer : !r.contract),
+                    ).length
+                  }
+                </button>
+              ))}
+            </div>
             {!pos && (
               <div className="bhline">
                 {list
@@ -298,6 +350,9 @@ export default function TechnicalFlow({ id }: { id: string }) {
               />
               <select value={filter} aria-label="Очередь" onChange={(e) => choose(e.target.value)}>
                 <option value="">Все состояния · {rows.length}</option>
+                <option value="noRequest">Требования вне запроса</option>
+                <option value="noOffer">Требования вне КП</option>
+                <option value="noContract">Требования вне договора</option>
                 {Object.entries(stateName).map(([k, v]) => (
                   <option value={k} key={k}>
                     {v} · {rows.filter((x) => x.r.state === k).length}
