@@ -85,11 +85,12 @@ export type Item = {
   chosen?: boolean;
   skip?: boolean;
 };
-type Preview = {
+export type Preview = {
   token: string;
   changes: { key: string; name: string; previous: string; answer: Answer; state: string }[];
 };
-type DraftBuffer = {
+export type DraftBuffer = {
+  target?: string;
   answerFile?: File;
   follow?: boolean;
   preview?: Preview;
@@ -462,7 +463,9 @@ export default function TechnicalFlow({ id }: { id: string }) {
                 desk={desk}
                 base={base}
                 run={run}
-                blocked={hasDraft}
+                blocked={hasDraft && !buffers.has(x.id + ":" + x.revision + ":6")}
+                buffers={buffers}
+                markDraft={markDraft}
                 refresh={load}
                 inspect={(name) => {
                   select(x);
@@ -791,6 +794,7 @@ function Panel({
   const [profile, select] = useState(d?.profile || "");
   const [reset, allow] = useState(false);
   const cacheKey = p.id + ":" + p.revision + ":" + tab;
+  const savedElsewhere = [...buffers.keys()].some((k) => k.startsWith(p.id + ":") && k !== cacheKey);
   const [file, setFile] = useState<File | undefined>(() => buffers.get(cacheKey)?.answerFile);
   const [follow, mode] = useState(() => buffers.get(cacheKey)?.follow || false);
   const [preview, review] = useState<Preview | undefined>(() => buffers.get(cacheKey)?.preview);
@@ -1201,7 +1205,7 @@ function Panel({
               </button>
             )}
             <button
-              disabled={!file || !!items.length || !!text || !!scans.length || !!files.length}
+              disabled={!!savedElsewhere || !file || !!items.length || !!text || !!scans.length || !!files.length}
               onClick={() => run(() => loadAnswer().then(review))}
             >
               Проверить Excel
@@ -1218,7 +1222,7 @@ function Panel({
               </div>
               <button
                 className="bhmain"
-                disabled={!!items.length || !!text || !!scans.length || !!files.length}
+                disabled={savedElsewhere || !!items.length || !!text || !!scans.length || !!files.length}
                 onClick={() =>
                   run(async () => {
                     await loadAnswer(preview.token);

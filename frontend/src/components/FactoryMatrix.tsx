@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import type { Position, Overview } from "./TechnicalFlow";
+import type { Position, Overview, DraftBuffer, Preview } from "./TechnicalFlow";
 import "./tech-work.css";
 
 type Cell = {
@@ -25,10 +25,7 @@ type Bid = {
   stats: Record<string, number>;
   cells: Record<string, Cell>;
 };
-type Check = {
-  token: string;
-  changes: { key: string; name: string; previous: string; answer: { value: string; confirmed: boolean } }[];
-};
+type Check = Preview;
 type Card = { maker: string; brand: string; country: string; site: string };
 const labels = {
   maker: "Изготовитель",
@@ -41,12 +38,14 @@ type Props = {
   desk: Overview;
   p: Position;
   blocked: boolean;
+  buffers: Map<string, DraftBuffer>;
+  markDraft: (value: boolean) => void;
   refresh: () => Promise<void>;
   run: (task: () => Promise<unknown>, message?: string) => void;
   inspect: (name: string) => void;
 };
 
-export default function FactoryMatrix({ base, desk, p, blocked, refresh, run, inspect }: Props) {
+export default function FactoryMatrix({ base, desk, p, blocked, refresh, run, inspect, buffers, markDraft }: Props) {
   const url = base + "/" + p.id;
   const [bids, set] = useState<Bid[]>([]);
   const [error, fail] = useState("");
@@ -56,12 +55,29 @@ export default function FactoryMatrix({ base, desk, p, blocked, refresh, run, in
   const [maker, plant] = useState("");
   const [model, name] = useState("");
   const [card, fill] = useState<Card>();
-  const [target, select] = useState("");
-  const [follow, repeat] = useState(false);
-  const [file, pick] = useState<File>();
-  const [check, preview] = useState<Check>();
+  const cacheKey = p.id + ":" + p.revision + ":6";
+  const [target, select] = useState(() => buffers.get(cacheKey)?.target || "");
+  const [follow, repeat] = useState(() => buffers.get(cacheKey)?.follow || false);
+  const [file, pick] = useState<File | undefined>(() => buffers.get(cacheKey)?.answerFile);
+  const [check, preview] = useState<Check | undefined>(() => buffers.get(cacheKey)?.preview);
+  useEffect(() => {
+    if (file && target)
+      buffers.set(cacheKey, {
+        answerFile: file,
+        target,
+        follow,
+        preview: check,
+        text: "",
+        items: [],
+        scans: [],
+        files: [],
+        report: "",
+      });
+    else buffers.delete(cacheKey);
+    markDraft(buffers.size > 0);
+  }, [cacheKey, file, target, follow, check, buffers, markDraft]);
   const [confirm, ask] = useState("");
-  const edit = desk.editable && !blocked;
+  const edit = desk.editable && !blocked && !file;
   const lead = edit && desk.director;
   useEffect(() => {
     let live = true;
@@ -110,8 +126,11 @@ export default function FactoryMatrix({ base, desk, p, blocked, refresh, run, in
           follow: String(follow),
           apply: token,
         });
-        if (token) await refresh();
-        else preview(data);
+        if (token) {
+          buffers.delete(cacheKey);
+          markDraft(buffers.size > 0);
+          await refresh();
+        } else preview(data);
       },
       token ? "Ответ сохранён для выбранного завода." : "",
     );
@@ -299,7 +318,7 @@ export default function FactoryMatrix({ base, desk, p, blocked, refresh, run, in
           );
         })}
       </div>
-      {confirm && (
+      {confirm && !file && (
         <div className="bhsection">
           <b>Переключить сверку на {bids.find((b) => b.id === confirm)?.name}?</b> Ответы прежнего завода останутся в
           сравнении. Визы между заводами не переносятся.
@@ -339,7 +358,16 @@ export default function FactoryMatrix({ base, desk, p, blocked, refresh, run, in
             <button disabled={!file} onClick={() => upload()}>
               Проверить файл
             </button>
-            <button onClick={() => select("")}>Отмена</button>
+            {file && <span>{file.name}</span>}
+            <button
+              onClick={() => {
+                select("");
+                pick(undefined);
+                preview(undefined);
+              }}
+            >
+              Отмена
+            </button>
           </div>
           {check && (
             <>
@@ -361,7 +389,7 @@ export default function FactoryMatrix({ base, desk, p, blocked, refresh, run, in
       <div className="bhline">
         <input
           type="search"
-          placeholder="Характеристика или значение"
+          placeholder="Поиск по матрице"
           aria-label="Поиск в сравнении"
           value={query}
           onChange={(e) => find(e.target.value)}
