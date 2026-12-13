@@ -65,19 +65,19 @@ def render_docx(kp: Mapping[str, Any], client_name: str, path: str, company: str
     from .kp_layout import Layout
     from .kp_generator import assert_no_cost_leak
     cur = kp["currency"]
-    layout = Layout(kp["number"], kp["date"], kp["valid_until"], client_name, "Поставка запасных частей",
-                    [("ИТОГО", money(kp["total"], cur), ""),
+    layout = Layout(kp["number"], kp["date"], kp["valid_until"], client_name, "На поставку запасных частей" + (f" для {kp['machine']}" if kp.get("machine") else ""),
+                    [("ИТОГО БЕЗ НДС", money(kp["total"], cur), ""),
                      ("ПОЗИЦИЙ", str(len(kp["lines"])), "Запасные части"),
                      ("СРОК ПОСТАВКИ", "По позициям", "См. раздел 01"),
                      ("СРОК ДЕЙСТВИЯ", kp["valid_until"], "")],
-                    "Техника: " + kp["machine"] if kp.get("machine") else "", company)
+                    f"Цены указаны в {cur} без НДС.", company)
     doc = layout.doc
     layout.section(3)
     rows = [[str(i), l["article"], l["name"] + (f" ({l['manufacturer']})" if l.get("manufacturer") else ""), f"{l['qty']:g} {l['unit']}",
              money(l["price"], cur), money(l["sum"], cur), l["lead"]] for i, l in enumerate(kp["lines"], start=1)]
     if kp.get("handling_fee"):
         rows.append([str(len(rows) + 1), "", "Обработка заказа", "1", money(kp["handling_fee"], cur), money(kp["handling_fee"], cur), ""])
-    rows.append(["", "", "Итого", "", "", money(kp["total"], cur), ""])
+    rows.append(["", "", "Итого без НДС", "", "", money(kp["total"], cur), ""])
     layout.grid(["№", "Артикул", "Наименование", "Кол-во", "Цена", "Сумма", "Срок поставки"],
                 rows, [8, 24, 40, 16, 28, 28, 26], totals=1)
     layout.section(8)

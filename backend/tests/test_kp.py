@@ -110,7 +110,7 @@ def test_project_template_alternatives_and_pagination(tmp_path):
     data.variants.append(alt)
     path = build_kp(data, str(tmp_path / "two.docx"))
     doc = Document(path)
-    assert doc.core_properties.identifier == "bh-kp-v1"
+    assert doc.core_properties.identifier == "bh-kp-v2"
     with ZipFile(path) as z:
         xml = z.read("word/document.xml").decode()
         assert all(x in xml for x in ("Вариант 2", "120 000 000", "150 000 000", "E7ECF3", "EEF2F7", "w:tblHeader"))
@@ -123,3 +123,14 @@ def test_project_template_alternatives_and_pagination(tmp_path):
         for key in z.namelist():
             if key.startswith("word/") and key.endswith(".xml"):
                 assert "berg-haus.com" not in z.read(key).decode()
+
+def test_supply_title_and_net_prices(tmp_path):
+    from app.services.kp_generator import supply_title
+    data = _data()
+    data.machine_types = ["Погрузочно-доставочная машина на АКБ", "Шахтный самосвал", "Шахтный самосвал"]
+    title = "На поставку погрузочно-доставочной машины на АКБ и шахтного самосвала"
+    assert supply_title(data.machine_types) == title
+    assert supply_title(["ПДМ", "ПДМ"]) == "На поставку ПДМ"
+    doc = Document(build_kp(data, str(tmp_path / "net.docx")))
+    assert title in doc.tables[1].cell(0, 0).text
+    assert all("с НДС" not in c.text for t in doc.tables for r in t.rows for c in r.cells)

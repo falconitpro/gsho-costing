@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
+import KpReissue from "./KpReissue";
 import Ico from "./Ico";
 import KpRecipients, { newDispatchKey, type Candidate, type Picked } from "./KpRecipients";
 
@@ -20,7 +21,8 @@ export default function KpActions({ dealId, status, canAct, canMark = canAct, on
   const [devWarn, setDevWarn] = useState<string[]>([]);   // D-317: отклонения от ТЗ без решения — предупреждение, не блокировка
   const ready = ["approved", "kp_sent", "contract", "execution"].includes(status);
   useEffect(() => { if (ready) api.get<{ mail_configured: boolean }>(`/api/deals/${dealId}/kp/recipients`).then((r) => setMailOn(r.mail_configured)).catch(() => undefined); }, [dealId, ready]);
-  if (!ready) return null;
+  const reissue = canAct && <KpReissue key={dealId} dealId={dealId} onDone={() => { setOpen(false); setMsg(""); onDone(); }} />;
+  if (!ready) return status === "closed" ? reissue : null;
 
   async function build() {
     setBusy(true);
@@ -61,6 +63,7 @@ export default function KpActions({ dealId, status, canAct, canMark = canAct, on
         <a className="btn ghost" href={`/api/deals/${dealId}/kp/file?format=pdf`}>{<Ico name="download" size={16} />}PDF</a>
         {canAct && status === "approved" && mailOn && <button className="btn" disabled={busy} onClick={openSend}>Отправить клиенту</button>}
         {canMark && status === "approved" && !mailOn && <button className="btn" disabled={busy} onClick={() => openSend()} title="КП отправлено своей почтой — отметить в сделке">Отправил клиенту — отметить</button>}
+        {reissue}
       </div>
       {msg && <div className="alert info" style={{ marginTop: 6 }}>{msg}</div>}
       {open && (

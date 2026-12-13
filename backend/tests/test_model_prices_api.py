@@ -81,10 +81,34 @@ def test_multi_model_kp(client, monkeypatch, tmp_path):
     assert history()[-1]["sent_at"] is None
     file = client.get(root+"/kp/revisions/"+issued["id"]+"/file", headers=H(CD))
     rows = {r.cells[0].text: r.cells[-1].text for t in Document(BytesIO(file.content)).tables for r in t.rows}
+    assert not any("с НДС" in label for label in rows)
     for label, amount in [("Стоимость оборудования, CNY без НДС", pv["amount"]), ("Обучение", q["extras"]),
-                          ("Итого, CNY без НДС", q["net"]), (f"Итого, CNY с НДС {q['vat_pct']:g} %", q["gross"])]:
+                          ("Итого, CNY без НДС", q["net"])]:
         assert rows[label] == f"{amount:,.2f}".replace(",", " ")
     assert client.get(root+"/kp/revisions/"+r1["id"]+"/file", headers=H(CD)).content == original
+
+    # Перевыпуск не создаёт коммерческую редакцию. Только подтверждение сохраняет копии.
+    import shutil
+    if not shutil.which("soffice") and not shutil.which("libreoffice"):
+        def fake_pdf(path, directory):
+            out = tmp_path / "preview.pdf"
+            out.write_bytes(b"%PDF-test")
+            return str(out)
+        monkeypatch.setattr("app.api.pricing._to_pdf", fake_pdf)
+    reissue = root + "/kp/reissue"
+    assert client.post(reissue, headers=H(LOG), json={}).status_code in (403, 404)
+    preview = post(reissue, {})
+    assert preview["pdf"].startswith("JVBER") and preview["active"] and preview["verified"]
+    assert preview["prices"][0]["amount"] == q["net"] and preview["prices"][0]["currency"] == "CNY"
+    assert get(reissue+"s") == []
+    assert client.post(reissue, headers=H(CD), json={"preview_hash":"obsolete"}).status_code == 409
+    confirm = {"preview_hash":preview["preview_hash"]}
+    saved = post(reissue, confirm)["history"][0]
+    assert client.get(saved["old"],headers=H(CD)).content == file.content
+    assert client.get(saved["pdf"],headers=H(CD)).content.startswith(b"%PDF")
+    assert client.get(saved["word"],headers=H(CD)).content == client.get(root+"/kp/file",headers=H(CD)).content
+    assert client.post(reissue, headers=H(CD), json=confirm).status_code == 409
+    assert history()[-1]["id"] == issued["id"]
 
     # Duplicate through the real workflow, then try bad data only on the duplicate.
     clone = post(root+"/duplicate", {"copy_calcs": True, "comment": "ТЕСТ. Ошибочные данные. Не отправлять."}, CD, 201)
@@ -122,6 +146,11 @@ def test_multi_model_kp(client, monkeypatch, tmp_path):
     for bad,code in [({"full_scope":False},422),({"acceptance_basis":""},422),({"offer_hash":"wrong"},409),({"offer_id":r1["id"]},409),({"won_variant_id":clone["offer"]["id"]},409)]:
         assert client.post(root+"/outcome",headers=H(CD),json={**body,**bad}).status_code==code
     assert post(root+"/outcome",body)["status"]=="contract"
+    preview = post(reissue, {})
+    assert not preview["active"] and "принято клиентом" in preview["source"]
+    assert preview["prices"][0]["amount"] == q["net"]
+    assert not post(reissue, {"preview_hash":preview["preview_hash"]})["active"]
+    assert get(root)["status"] == "contract"
     plan_path=root+"/execution/machine-groups"
     plan=get(root+"/execution/stages")["machine_groups"]
     assert plan["revision"]==0 and plan["groups"]==[]
