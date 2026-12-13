@@ -1,3 +1,4 @@
+import { useKpPeople } from "./useKpPeople";
 import { useEffect, useState } from "react";
 import { api, fmtDate, fmtCur, fmtRub } from "../api";
 
@@ -22,6 +23,7 @@ const pct = (v: number | null | undefined) => (v == null ? "—" : `${v.toFixed(
 
 /** История КП и его изменение (КД / ЗГД): скидки и надбавки, услуги, комплектация — новая редакция с файлом и описанием. */
 export default function KpRevisions({ dealId, status, onDone, readonly = false, onNegotiate, collapsible = false }: { dealId: string; status: string; onDone: () => void; readonly?: boolean; onNegotiate?: () => void; collapsible?: boolean }) {
+  const {people, fields, valid} = useKpPeople(dealId);
   const [shown, setShown] = useState(!collapsible);   // D-098: в карточке сделки история КП свёрнута в одну строку
   const [rows, setRows] = useState<Row[]>([]);
   const [variants, setVariants] = useState<Variant[]>([]);
@@ -60,7 +62,7 @@ export default function KpRevisions({ dealId, status, onDone, readonly = false, 
   async function create() {
     setBusy(true);
     try {
-      const r = await api.post<{ no: number; price_rub: number }>(`/api/deals/${dealId}/kp/revisions`, { changes: payload(), description: desc });
+      const r = await api.post<{ no: number; price_rub: number }>(`/api/deals/${dealId}/kp/revisions`, { changes: payload(), description: desc, people });
       setMsg(`Сформирована редакция КП №${r.no}`); setOpen(false); load(); onDone();
     } catch (e) { setMsg((e as Error).message); } finally { setBusy(false); }
   }
@@ -132,10 +134,11 @@ export default function KpRevisions({ dealId, status, onDone, readonly = false, 
                   <span>Итог: <b>{fmtRub(t.total)}</b> RUB без НДС</span><span className="muted">было {fmtRub(t.base)}</span>
                   <span className={"badge " + (t.margin_pct != null && t.margin_pct < thr ? "bad" : "ok")}>маржа {pct(t.margin_pct)}{t.margin_pct != null && t.margin_pct < thr ? ` — ниже порога ${thr} %` : ""}</span></div>}
               </div>); })}
+          {fields}
           <label className="f">Описание изменений (обязательно)<textarea rows={2} style={{ width: "100%" }} value={desc} placeholder="напр. скидка 5 % по итогам переговоров, добавлено обучение операторов" onChange={(e) => setDesc(e.target.value)} /></label>
           <div className="row" style={{ marginTop: 8 }}>
             <button className="btn ghost" onClick={preview}>Пересчитать итог и маржу</button>
-            <button className="btn" disabled={busy || !desc.trim()} onClick={create}>Сформировать новую редакцию КП</button>
+            <button className="btn" disabled={busy || !valid || !desc.trim()} onClick={create}>Сформировать новую редакцию КП</button>
             <button className="btn ghost" onClick={() => setOpen(false)}>Отмена</button>
           </div>
         </div>)}

@@ -1,3 +1,4 @@
+import { useKpPeople } from "./useKpPeople";
 import { useState } from "react";
 import { api, designation } from "../api";
 import type { Position } from "../types";
@@ -18,6 +19,7 @@ function DiscountInput({d, change, cur}: {d: Discount; change: (v: Discount) => 
 export default function ModelPrices({dealId, vid, positions, currency, saved, revised, reload}: {
   dealId: string; vid: string; positions: Position[]; currency: string; saved?: PricePlan; revised: boolean; reload: () => void;
 }) {
+  const {people, fields, valid} = useKpPeople(dealId + vid);
   const [plan, setPlan] = useState<PricePlan>(() => ({discount: saved?.discount || zero(), prices: Object.fromEntries(positions.map(p => [p.id, saved?.prices[p.id] || {unit:"", count:p.qty, discount:zero()}]))}));
   const [result, setResult] = useState<Result | null>(null), [msg, setMsg] = useState(""), [busy, setBusy] = useState(false);
   const [reason, setReason] = useState("");
@@ -27,7 +29,7 @@ export default function ModelPrices({dealId, vid, positions, currency, saved, re
     setBusy(true); setMsg("");
     try {
       const guard = save && result?.quote ? `&expected_revision=${result.quote.revision}` : "";
-      const r = await api.post<Result & {no?: number}>(`/api/deals/${dealId}/variants/${vid}/model-prices?preview=${!save}${guard}`, {...plan, reason});
+      const r = await api.post<Result & {no?: number}>(`/api/deals/${dealId}/variants/${vid}/model-prices?preview=${!save}${guard}`, {...plan, reason, people: revised ? people : undefined});
       if (save) {setMsg(r.no ? `Создана редакция КП № ${r.no}. Клиенту не отправлена.` : "Цены по моделям сохранены"); setResult(null); reload();}
       else setResult(r);
     } catch (e) {setMsg((e as Error).message); setResult(null);} finally {setBusy(false);}
@@ -57,7 +59,8 @@ export default function ModelPrices({dealId, vid, positions, currency, saved, re
       <details><summary>Итог по каждой модели</summary><table><thead><tr><th>Модель</th><th>Себестоимость, ₽</th><th>Прибыль, ₽</th><th>Маржа</th></tr></thead><tbody>
       {positions.map(p => {const e = result.models[p.id]; return <tr key={p.id}><td>{designation(p)}</td><td>{fmt(e.cost)}</td><td>{fmt(e.profit)}</td><td>{fmt(e.margin)}%</td></tr>;})}</tbody></table></details>
       {result.needs_reason && <label>Причина цены ниже порога или убытка <input value={reason} onChange={e => setReason(e.target.value)}/></label>}
-      <button className="btn" disabled={busy || (result.needs_reason && !reason.trim())} onClick={() => run(true)}>{revised ? "Выпустить редакцию КП без отправки" : "Сохранить цены моделей"}</button></>}
+      {revised && fields}
+      <button className="btn" disabled={busy || (revised && !valid) || (result.needs_reason && !reason.trim())} onClick={() => run(true)}>{revised ? "Выпустить редакцию КП без отправки" : "Сохранить цены моделей"}</button></>}
     {msg && <p role="status">{msg}</p>}
   </section>;
 }

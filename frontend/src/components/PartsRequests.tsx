@@ -1,3 +1,4 @@
+import { useKpPeople } from "./useKpPeople";
 import { Crumbs } from "./Levels";
 import PartsRequestCreate from "./PartsRequestCreate";
 import NewSupplierInline from "./NewSupplierInline";
@@ -111,6 +112,7 @@ function RequestCard({ r, meta, seesCost, approver, act }: { r: Req; meta: Meta;
       }, "КП отправлено клиенту");
     } finally { setSending(false); }
   }
+  const {people, fields: kpFields, valid: kpValid} = useKpPeople(r.id);
   const [kpCur, setKpCur] = useState("RUB");
   const [noFee, setNoFee] = useState(false);
   const [pick, setPick] = useState<{ line: string; q: string; items: { id: string; article: string; name_ru: string; manufacturer: string }[] } | null>(null);
@@ -253,7 +255,8 @@ function RequestCard({ r, meta, seesCost, approver, act }: { r: Req; meta: Meta;
           <button className="btn ghost" onClick={() => setSel(r.lines.filter((l) => l.price != null && !["cancelled", "unavailable"].includes(l.status)).map((l) => l.id))}>отметить все с ценой</button>
           <label className="row">валюта КП<select value={kpCur} onChange={(e) => setKpCur(e.target.value)}>{["RUB", "EUR", "CNY", "USD"].map((c) => <option key={c}>{c}</option>)}</select></label>
           {approver && r.summary.handling_fee_rub > 0 && <label className="row"><input type="checkbox" checked={noFee} onChange={(e) => setNoFee(e.target.checked)} /> без «Обработки заказа» (ФД увидит)</label>}
-          <button className="btn" disabled={!kpSel.length} onClick={() => act(() => api.post<Req & { reserve_short?: string[] }>(`${base}/kp`, { line_ids: kpSel, currency: kpCur, remove_handling_fee: noFee })
+          {kpFields}
+          <button className="btn" disabled={!kpSel.length || !kpValid} onClick={() => act(() => api.post<Req & { reserve_short?: string[] }>(`${base}/kp`, { line_ids: kpSel, currency: kpCur, remove_handling_fee: noFee, people })
             .then((x) => { if (x.reserve_short?.length) void askAlert(`Свободного остатка не хватило для строк: ${x.reserve_short.join(", ")}`); return x; }), "КП сформировано, строки «со склада» в мягком резерве")}>Сформировать КП</button>
         </div>)}
       {r.kps?.length > 0 && (

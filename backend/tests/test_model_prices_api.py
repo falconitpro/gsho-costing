@@ -95,18 +95,28 @@ def test_multi_model_kp(client, monkeypatch, tmp_path):
             out.write_bytes(b"%PDF-test")
             return str(out)
         monkeypatch.setattr("app.api.pricing._to_pdf", fake_pdf)
+    source_doc = Document(BytesIO(file.content))
+    assert source_doc._element.xml.count("Волохов Сергей") == 2
     reissue = root + "/kp/reissue"
     assert client.post(reissue, headers=H(LOG), json={}).status_code in (403, 404)
     preview = post(reissue, {})
     assert preview["pdf"].startswith("JVBER") and preview["active"] and preview["verified"]
     assert preview["prices"][0]["amount"] == q["net"] and preview["prices"][0]["currency"] == "CNY"
     assert get(reissue+"s") == []
+    other = {"contact": "Тестов Иван", "contact_title": "Менеджер", "contacts": "test@example.org",
+             "signer": "Примерова Анна", "signer_title": "Директор"}
+    assert client.post(reissue, headers=H(CD), json={"people":{"contact":" "}}).status_code == 422
+    assert client.post(reissue, headers=H(CD), json={"preview_hash":preview["preview_hash"],"people":other}).status_code == 409
+    preview = post(reissue, {"people":other})
     assert client.post(reissue, headers=H(CD), json={"preview_hash":"obsolete"}).status_code == 409
-    confirm = {"preview_hash":preview["preview_hash"]}
+    confirm = {"preview_hash":preview["preview_hash"],"people":other}
     saved = post(reissue, confirm)["history"][0]
     assert client.get(saved["old"],headers=H(CD)).content == file.content
     assert client.get(saved["pdf"],headers=H(CD)).content.startswith(b"%PDF")
-    assert client.get(saved["word"],headers=H(CD)).content == client.get(root+"/kp/file",headers=H(CD)).content
+    new_word = client.get(saved["word"],headers=H(CD)).content
+    assert new_word == client.get(root+"/kp/file",headers=H(CD)).content
+    xml = Document(BytesIO(new_word))._element.xml
+    assert all(value in xml for value in other.values()) and "Волохов Сергей" not in xml and "cd@example.com" not in xml
     assert client.post(reissue, headers=H(CD), json=confirm).status_code == 409
     assert history()[-1]["id"] == issued["id"]
 

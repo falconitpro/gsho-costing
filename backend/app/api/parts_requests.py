@@ -19,6 +19,7 @@ from ..db import get_db
 from ..models import Client, Factory, LegalEntity, Part, PartKp, PartRequest, PartRequestLine, User
 from ..services import settings_service
 from ..services.deal_service import audit, notify
+from ..services.kp_people import KpForm
 from ..services.parts_kp import build_kp_lines, diff_kp, release_expired, render_docx, reserve_soft
 from ..services.parts_pricing import CURRENCIES, DELETABLE_LINE, LINE_STATUS, to_rub, kp_summary, request_stage, request_status
 from ..services.parts_requests import approvals_pending, supplier_currency_of, line_payload, match_lines, next_number, parse_lines_text, price_lines
@@ -448,7 +449,7 @@ def reopen(rid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(
 
 # ------------------------------------------------------------------ КП (частичная отправка, редакции, мягкий резерв)
 
-class KpIn(BaseModel):
+class KpIn(KpForm):
     line_ids: list[str]
     currency: str = "RUB"
     remove_handling_fee: bool = False
@@ -490,7 +491,7 @@ def create_kp(rid: str, body: KpIn, db: Session = Depends(get_db), user: Current
     prev = db.scalars(select(PartKp).where(PartKp.request_id == req.id).order_by(PartKp.revision_no.desc())).first()
     rev = (prev.revision_no if prev else 0) + 1
     today = msk_today()
-    kp = PartKp(request_id=req.id, revision_no=rev, number=f"КП-{req.number}/{rev}", currency=body.currency, fx_rate=None if body.currency == "RUB" else rate,
+    kp = PartKp(kp_people=body.people.resolved(db).model_dump(), request_id=req.id, revision_no=rev, number=f"КП-{req.number}/{rev}", currency=body.currency, fx_rate=None if body.currency == "RUB" else rate,
                 lines=snap, handling_fee=fee, handling_fee_removed_by=removed_by, total=round(sum(l["sum"] for l in snap) + fee, 2),
                 valid_until=today + timedelta(days=int(settings_service.get(db, "parts_kp_validity_days") or 30)),
                 changes=diff_kp(prev.lines, snap) if prev else [], comment=body.comment, created_by=user.id)
@@ -533,7 +534,7 @@ def _part_document(db, kp, req, directory):
     seller = default_seller(db)
     path = os.path.join(directory, safe_filename(kp.number.replace("/", "-") + ".docx", "KP.docx"))
     render_docx({"number": kp.number, "date": (kp.created_at or datetime.now(timezone.utc)).strftime("%d.%m.%Y"), "valid_until": kp.valid_until.strftime("%d.%m.%Y"),
-                 "currency": kp.currency, "fx_rate": kp.fx_rate, "lines": kp.lines, "handling_fee": kp.handling_fee, "total": kp.total, "machine": req.machine},
+                 "currency": kp.currency, "fx_rate": kp.fx_rate, "lines": kp.lines, "handling_fee": kp.handling_fee, "total": kp.total, "machine": req.machine, "people": kp.kp_people},
                 client.name if client else "", path, seller.name if seller and seller.code != "ru" else "")
     # Сравниваем содержимое, а не дату упаковки ZIP.
     digest = sha256()

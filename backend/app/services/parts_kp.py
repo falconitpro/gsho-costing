@@ -88,6 +88,9 @@ def render_docx(kp: Mapping[str, Any], client_name: str, path: str, company: str
     notes.append("Срок «в наличии» — товар на складе, резерв на срок действия предложения. Остальные сроки — с даты оплаты.")
     for n in notes:
         layout.note(n)
+    from .kp_people import KpPeople
+    people = KpPeople.model_validate(kp.get("people") or {})
+    layout.contact(people.label, people.contacts, people.signature)
     doc.save(path)
     assert_no_cost_leak(path)
     return path

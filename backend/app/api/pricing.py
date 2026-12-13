@@ -26,6 +26,7 @@ from ..services.model_prices import Schedule, calculate as price_rows
 from ..services.catalog_service import price_in_currency
 from ..services.deal_calc import approval_flags, build_calc_input, negotiated, run_calc
 from ..services.deal_service import apply_transition, audit, complete_tasks, create_version, ensure_folders, notify, sla
+from ..services.kp_people import KpForm, KpPeople
 from ..services.kp_generator import KpData, KpVariant, build_kp
 from ..services.offers_service import kp_brand_check, kp_model_name
 from .common import get_deal_or_404, payment_terms_set, serialize
@@ -282,7 +283,7 @@ def model_prices(deal_id: str, vid: str, body: Schedule, preview: bool = True, e
         raise HTTPException(422, str(exc)) from exc
     amount = round(sum(r["amount"] for r in rows), 2)
     rub = round(amount * rate, 2)
-    schedule = {"plan": body.model_dump(mode="json"), "currency": cur, "rows": rows, "qty": qty, "rate": rate}
+    schedule = {"plan": body.model_dump(mode="json", exclude={"people"}), "currency": cur, "rows": rows, "qty": qty, "rate": rate}
     vi.price_rub, vi.model_prices = rub, schedule
     if _contract_ccy(db, deal, inp)["code"] == cur:
         vi.client_currency = cur
@@ -333,7 +334,7 @@ def model_prices(deal_id: str, vid: str, body: Schedule, preview: bool = True, e
         raise HTTPException(422, "Для выпуска укажите причину цены ниже порога или убыточной позиции")
     if revised:
         return _save_revision(deal, ver, changes, body.reason.strip() or "Изменены построчные цены и скидки моделей", db, user,
-                              economics)
+                              economics, people=body.people)
     before = v.model_prices
     v.model_prices, v.price_mode, v.price_amount, v.price_rub = schedule, "amount", amount, rub
     v.price_currency, v.price_fx_rate = cur, rate
@@ -825,7 +826,7 @@ def _issue_rate(deal, ver, v):
     return float(rate)
 
 
-def _build_kp_file(db: Session, deal: Deal, ver: DealVersion, changes: Optional[dict] = None, revision_no: int = 0, capture=None, workdir=None) -> str:
+def _build_kp_file(db: Session, deal: Deal, ver: DealVersion, changes: Optional[dict] = None, revision_no: int = 0, capture=None, workdir=None, people=None) -> str:
     s = settings_service.get_all(db)
     rev = revision_totals(deal, ver, changes) if changes is not None else {}
     res = ver.calc_result
@@ -942,20 +943,18 @@ def _build_kp_file(db: Session, deal: Deal, ver: DealVersion, changes: Optional[
     from datetime import timedelta
     forbidden = [factories[p.factory_id].name for p in deal.positions if p.factory_id in factories] + \
                 [factories[p.factory_id].name_zh for p in deal.positions if p.factory_id in factories and factories[p.factory_id].name_zh] if company else []
-    # D-119: в КП — имя менеджера и его телефон / почта (раньше печатался внутренний идентификатор)
-    _mgr = db.get(User, deal.manager_id) if deal.manager_id else None
-    _mgr_contact = ", ".join(x for x in ((_mgr.contacts or {}).get("mobile") if _mgr else None, _mgr.email if _mgr else None) if x)
+    people = (people or KpPeople()).resolved(db)
     from ..services.group_seller import deal_seller
     seller = deal_seller(db, deal)
     other = seller.name if seller and seller.code != "ru" else ""
     data = KpData(
         seller=other, machine_types=machine_types,
         kp_no=f"КП-{deal.number[2:]}" + (f"/{revision_no}" if revision_no else ""), kp_date=today.strftime("%d.%m.%Y"), valid_until=(today + timedelta(days=s["kp_validity_days"])).strftime("%d.%m.%Y"),
-        client=deal.client.name, site=deal.site, manager=_mgr.display_name if _mgr else "", manager_contact=_mgr_contact, intro_text=s.get("kp_intro_text") or
+        client=deal.client.name, site=deal.site, manager=people.label, manager_contact=people.contacts, intro_text=s.get("kp_intro_text") or
         "Уважаемые коллеги! Благодарим за запрос и направляем коммерческое предложение на поставку горношахтного оборудования.",
         variants=variants, tech_specs=tech, service_block=service_block, delivery_terms=delivery_terms,
         payment_and_warranty="Условия оплаты и гарантии — согласно таблице предложения.", fx_clause_pct=s["kp_fx_clause_pct"],
-        signatures="Коммерческий директор ________________", requisites="" if other else s.get("company_requisites", ""),
+        signatures=people.signature, requisites="" if other else s.get("company_requisites", ""),
         single_offer=single, images=images, brand_company=company, forbidden_words=[w for w in forbidden if w], currency=kp_currency or "RUB",
     )
     if capture is not None:
@@ -1025,7 +1024,7 @@ def _approved_version(db: Session, deal: Deal) -> DealVersion:
     return ver
 
 
-def _kp_local(db: Session, deal: Deal, ver: DealVersion, rebuild: bool = False) -> str:
+def _kp_local(db: Session, deal: Deal, ver: DealVersion, rebuild: bool = False, people=None) -> str:
     """Локальный путь к файлу КП утверждённой версии; при отсутствии или rebuild=True — собирается заново и сохраняется в «05 КП»."""
     if ver.kp_path and not rebuild:
         local = os.path.join(tempfile.mkdtemp(), os.path.basename(ver.kp_path))
@@ -1034,7 +1033,7 @@ def _kp_local(db: Session, deal: Deal, ver: DealVersion, rebuild: bool = False) 
         except Exception:
             pass
     capture = {}
-    path = _build_kp_file(db, deal, ver, capture=capture)
+    path = _build_kp_file(db, deal, ver, capture=capture, people=people)
     ensure_folders(db, deal)
     stored = adapters.storage().upload(path, deal.storage_folder, "05_kp", os.path.basename(path))
     ver.kp_path = stored.path
@@ -1080,7 +1079,7 @@ def _kp_pdf(db: Session, deal: Deal, ver: DealVersion, docx_path: str) -> str:
     return pdf
 
 
-class ReissueIn(BaseModel):
+class ReissueIn(KpForm):
     preview_hash: str = Field(default="", max_length=64)
 
 
@@ -1134,7 +1133,7 @@ def reissue_kp(deal_id: str, body: ReissueIn, db: Session = Depends(get_db), use
         if accepted and old_hash != accepted["sha256"]:
             raise HTTPException(409, "Файл отличается от принятого клиентом КП.")
         capture = {}
-        path = _build_kp_file(db, deal, ver, rev.changes if rev else None, no, capture, workdir=directory)
+        path = _build_kp_file(db, deal, ver, rev.changes if rev else None, no, capture, workdir=directory, people=body.people)
         baseline = (target.client_offer or {}).get("variants") or {}
         if baseline and (set(baseline) != set(capture) or any(
             old_row[key] != capture[k].get(key) for k, old_row in baseline.items()
@@ -1173,14 +1172,14 @@ def reissue_kp(deal_id: str, body: ReissueIn, db: Session = Depends(get_db), use
 
 
 @router.post("/kp/build")
-def kp_build(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+def kp_build(deal_id: str, body: Optional[KpForm] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """«Сформировать КП»: пересобрать файл по утверждённой версии (после правки подачи КП, изображений, реквизитов)."""
     deal = get_deal_or_404(db, deal_id, user)
     _kp_access(deal, user)
     from ..services.mirror_offers import require_chain_visa
     require_chain_visa(db, deal)
     ver = _approved_version(db, deal)
-    _kp_local(db, deal, ver, rebuild=True)
+    _kp_local(db, deal, ver, rebuild=True, people=body.people if body else None)
     audit(db, user.id, deal.id, "kp", ver.id, "kp_rebuilt")
     db.commit()
     return {"version_no": ver.version_no, "kp_path": ver.kp_path}
@@ -1469,7 +1468,7 @@ def _negotiation_revs(db: Session, deal: Deal) -> set[str]:
     return {r for r in db.scalars(select(NegotiationStep.kp_revision_id).where(NegotiationStep.deal_id == deal.id)).all() if r}
 
 
-class KpRevisionIn(BaseModel):
+class KpRevisionIn(KpForm):
     changes: dict = {}          # {variant_id: {adjustments: [{kind, mode, value, label}], extras: [{name, price_rub}], configuration, service_in_kp}}
     description: str = ""
 
@@ -1502,7 +1501,7 @@ def kp_revision_create(deal_id: str, body: KpRevisionIn, db: Session = Depends(g
     ver = _approved_version(db, deal)
     if any("model_prices" in (c or {}) for c in body.changes.values()):
         raise HTTPException(422, "Построчные цены задаются через таблицу моделей")
-    return _save_revision(deal, ver, _carry_negotiation(db, deal, ver, body.changes), body.description, db, user)
+    return _save_revision(deal, ver, _carry_negotiation(db, deal, ver, body.changes), body.description, db, user, people=body.people)
 
 
 def _revision_economics(totals, economics):
@@ -1522,14 +1521,14 @@ def _current_model_economics(db, deal, changes, totals):
     return {k: (calculated[k]["base"].cost_total_rub, calculated[k]["base"].client_fx_diff_rub or 0) for k in totals}
 
 
-def _save_revision(deal, ver, changes, description, db, user, economics=None):
+def _save_revision(deal, ver, changes, description, db, user, economics=None, people=None):
     from ..models import KpRevision
     totals = revision_totals(deal, ver, changes)
     prev = _last_revision(db, deal, ver)
     before = prev.price_rub if prev else sum(float(v.price_rub or 0) for v in deal.variants if v.in_kp and v.price_rub is not None)
     no = (prev.no if prev else 0) + 1
     capture = {}
-    path = _build_kp_file(db, deal, ver, changes, revision_no=no, capture=capture)
+    path = _build_kp_file(db, deal, ver, changes, revision_no=no, capture=capture, people=people)
     ensure_folders(db, deal)
     stored = adapters.storage().upload(path, deal.storage_folder, "05_kp", os.path.basename(path))
     db.add(Attachment(deal_id=deal.id, folder="05_kp", entity="version", entity_id=ver.id, file_name=os.path.basename(path),

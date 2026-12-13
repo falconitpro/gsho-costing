@@ -2,6 +2,7 @@
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Literal
 from pydantic import BaseModel, Field
+from .kp_people import KpForm
 
 
 class Reduction(BaseModel):
@@ -15,7 +16,7 @@ class UnitPrice(BaseModel):
     count: int = Field(default=0, ge=0)
 
 
-class Schedule(BaseModel):
+class Schedule(KpForm):
     prices: dict[str, UnitPrice]
     discount: Reduction = Field(default_factory=Reduction)
     reason: str = Field(default="", max_length=500)
