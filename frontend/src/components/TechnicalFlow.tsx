@@ -364,8 +364,11 @@ export default function TechnicalFlow({ id }: { id: string }) {
                   </span>
                 )}
                 <span>
-                  {desk.factories.find((f) => f.id === p.factory)?.name ||
-                    (desk.editable ? "Выберите адресата" : "Только просмотр")}
+                  {desk.factories.find((f) => f.id === p.factory)?.name
+                    ? "Адресат: " + desk.factories.find((f) => f.id === p.factory)?.name
+                    : desk.editable
+                      ? "Выберите адресата"
+                      : "Только просмотр"}
                 </span>
               </div>
               {!!p.intake?.warnings.length && (
@@ -857,6 +860,9 @@ function Panel({
   const [to, send] = useState(d?.recipient || p.factory || "");
   const [maker, plant] = useState(d?.manufacturer || to);
   const [card, fill] = useState<Card>(empty);
+  const [loadedMaker, loaded] = useState("");
+  const waitingCard = !!maker && loadedMaker !== maker;
+  const requiredFields = (Object.keys(titles) as (keyof Card)[]).filter((k) => !card[k]?.trim());
   const [profile, select] = useState(d?.profile || p.intake?.profile || "");
   const [reset, allow] = useState(false);
   const cacheKey = p.id + ":" + p.revision + ":" + tab;
@@ -886,11 +892,15 @@ function Panel({
     fail("");
     if (tab === 2 && desk.editable) {
       fill(empty);
+      loaded("");
       if (maker)
         api
           .get<Card>(base + "/factory/" + maker)
           .then((x) => {
-            if (active) fill(x);
+            if (active) {
+              fill(x);
+              loaded(maker);
+            }
           })
           .catch((e) => {
             if (active) fail(errorText(e));
@@ -971,9 +981,7 @@ function Panel({
               .filter((r) => r.warning)
               .map((r) => (
                 <article key={r.key} className="bhmsg">
-                  <b>
-                    {r.name} · {r.unit} · {r.section}
-                  </b>
+                  <b>{[r.name, r.unit, r.section].filter(Boolean).join(" · ")}</b>
                   <p>{r.warning}</p>
                   <details>
                     <summary>Исходная строка{r.source?.file && " · " + r.source.file}</summary>
@@ -981,7 +989,7 @@ function Panel({
                     {r.source?.quote || r.original || r.requirement}
                   </details>
                   <div className="bhline">
-                    <input
+                    <textarea
                       disabled={r.blocked}
                       aria-label={"Проверить: " + r.name}
                       value={items.find((i) => i.key === r.key)?.value ?? r.requirement}
@@ -1090,11 +1098,19 @@ function Panel({
             {(Object.keys(titles) as (keyof Card)[]).map((k) => (
               <label key={k}>
                 {titles[k]}
-                <input value={card[k]} onChange={(e) => fill({ ...card, [k]: e.target.value })} />
+                <input
+                  disabled={!maker || waitingCard}
+                  value={card[k] || ""}
+                  onChange={(e) => fill({ ...card, [k]: e.target.value })}
+                />
               </label>
             ))}
           </div>
           {err && <p>{err}</p>}
+          {waitingCard && !err && <p role="status">Загружаем карточку изготовителя…</p>}
+          {!!maker && !waitingCard && !!requiredFields.length && (
+            <p>Заполните: {requiredFields.map((k) => titles[k]).join(", ")}.</p>
+          )}
           {d && (
             <label>
               <input type="checkbox" checked={reset} onChange={(e) => allow(e.target.checked)} />
@@ -1109,7 +1125,8 @@ function Panel({
               !profile ||
               !to ||
               (!!d && !reset) ||
-              Object.keys(titles).some((k) => !card[k as keyof Card]?.trim())
+              waitingCard ||
+              !!requiredFields.length
             }
             onClick={() =>
               save({

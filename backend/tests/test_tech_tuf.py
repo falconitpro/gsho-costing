@@ -52,6 +52,50 @@ def test_local_language():
     )
 
 
+def test_legacy_return_and_units():
+    from app.services import technical_case as tc
+
+    row = {
+        "key": "x",
+        "name": "Колея",
+        "section": "Рама",
+        "zh": "",
+        "unit": "мм",
+        "requirement": "не более 2100 мм",
+    }
+    s = {
+        "profile": "lhd-bev",
+        "rows": {"x": row},
+        "series": "s",
+        "edition": 1,
+        "round": 0,
+    }
+    original = tc.questionnaire(s, False, legacy=True)
+    book = load_workbook(BytesIO(tc.profiles.workbook(original, "p")))
+    book.active["H3"] = "2100"
+    book.active["J3"] = "Да / 是"
+    assert not tc.inspect(s, "p", False, tc.save(book))[0]["answer"]["confirmed"]
+    book.active["I3"] = "Паспорт"
+    assert tc.inspect(s, "p", False, tc.save(book))[0]["answer"]["confirmed"]
+    assert pre.issues({"x": {**row, "requirement": "2 м"}})
+    assert (
+        len(
+            pre.issues(
+                {
+                    "x": {**row, "name": "бренд", "requirement": "А"},
+                    "y": {
+                        **row,
+                        "section": "ТЗ",
+                        "name": "Торговая марка",
+                        "requirement": "Б",
+                    },
+                }
+            )
+        )
+        == 2
+    )
+
+
 def test_guard_and_language(client):  # noqa: F811
     h = H(MGR)
     customer = _ok(client.get("/api/refs/clients", headers=h))[0]

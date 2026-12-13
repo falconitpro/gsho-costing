@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { askConfirm } from "./Dialogs";
 import type { Item } from "./TechnicalFlow";
 import "./factory-request.css";
 
@@ -90,15 +91,20 @@ export default function FactoryRequestPreview({
     if (!sections.has(field.section)) sections.set(field.section, []);
     sections.get(field.section)!.push(field);
   }
-  const download = (follow: boolean) => {
+  const download = async (follow: boolean) => {
     const count = gaps.filter((f) => !follow || f.follow).length;
     if (
       count &&
-      !window.confirm(
+      !(await askConfirm(
         "Без полного перевода: " + count + ". В файле останется русский оригинал. Продолжить выгрузку?",
-      )
-    )
+        { title: "Перевод не завершён", ok: "Скачать с пропусками", cancel: "Вернуться к переводу" },
+      ))
+    ) {
+      const panel = document.getElementById("bh-language");
+      panel?.setAttribute("open", "");
+      panel?.scrollIntoView({ block: "center" });
       return;
+    }
     run(async () => {
       await api.download(url + "/rfq?revision=" + revision + "&follow=" + follow);
       downloaded();
@@ -130,9 +136,9 @@ export default function FactoryRequestPreview({
         </p>
       )}
       {!!gaps.length && (
-        <details className="bhmsg">
+        <details id="bh-language" className="bhmsg" open={!blocked && !!items.length}>
           <summary>
-            Нужен перевод · {gaps.length} строк. Названий: {all.filter((f) => !f.zh).length}, требований:{" "}
+            Не переведено строк: {gaps.length}. Названий: {all.filter((f) => !f.zh).length}, требований:{" "}
             {all.filter((f) => f.untranslated).length}
           </summary>
           {blocked ? (

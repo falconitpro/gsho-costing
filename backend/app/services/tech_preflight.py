@@ -33,6 +33,7 @@ ALIASES = {
 def issues(rows):
     groups = defaultdict(list)
     result = {}
+    contexts = {}
     for key, row in rows.items():
         value = norm(row["requirement"])
         if row.get("internal") or not value:
@@ -40,7 +41,20 @@ def issues(rows):
         name = norm(row["name"])
         name = ALIASES.get(name, name)
         unit = norm(row.get("unit"))
-        groups[(norm(row.get("section")), name)].append((key, value, unit))
+        # Однозначные признаки машины проверяем и между разделами разных документов.
+        scope = (
+            ""
+            if name
+            in {
+                "торговая марка",
+                "грузоподъемность",
+                "год выпуска",
+                "страна производства",
+            }
+            else norm(row.get("section"))
+        )
+        contexts[key] = (scope, name)
+        groups[contexts[key]].append((key, value, unit))
         if name == "торговая марка" and re.fullmatch(r"[\d .,]+", value):
             result[key] = "Вместо марки указано только число"
         if unit in {"мм", "см", "м"} and re.search(
@@ -53,6 +67,18 @@ def issues(rows):
             )
         if unit in {"кг", "т", "квт", "°"} and re.search(r"\d\s*мм\b", value):
             result[key] = "Проверьте единицу: " + unit + " и мм"
+        measured = re.fullmatch(
+            r"(?:не менее|не более|[≈≤≥=<>])?\s*[\d., ]+\s*(мм|м|кг|т|квт|квт·ч|квтч|мпа|в|а)",
+            value,
+        )
+        if (
+            measured
+            and unit in {"мм", "м", "кг", "т", "квт", "квтч", "квт·ч", "мпа", "в", "а"}
+            and measured[1].replace("·", "") != unit.replace("·", "")
+        ):
+            result[key] = (
+                f"Единица поля: {unit}, в тексте: {measured[1]}. Проверьте пересчёт"
+            )
     for group in groups.values():
         if len(group) > 1:
             reason = (
@@ -65,8 +91,7 @@ def issues(rows):
     pending = {}
     for key, reason in result.items():
         row = rows[key]
-        name = norm(row["name"])
-        context = groups[(norm(row.get("section")), ALIASES.get(name, name))]
+        context = groups[contexts[key]]
         stamp = sha256(
             json.dumps([reason, sorted(context)], ensure_ascii=False).encode()
         ).hexdigest()

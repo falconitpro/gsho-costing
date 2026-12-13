@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { askConfirm } from "./Dialogs";
 import type { Position, Overview, DraftBuffer, Preview } from "./TechnicalFlow";
 import "./tech-work.css";
 
@@ -288,11 +289,12 @@ export default function FactoryMatrix({
                     <button
                       key={String(f)}
                       disabled={!!p.data?.rows.some((r) => r.warning) || (f && !n.clarify)}
-                      onClick={() =>
+                      onClick={async () =>
                         (!p.data?.untranslated ||
-                          window.confirm(
+                          (await askConfirm(
                             "В полном запросе есть строки без перевода: " + p.data.untranslated + ". Продолжить?",
-                          )) &&
+                            { title: "Перевод не завершён", ok: "Скачать с пропусками", cancel: "Не скачивать" },
+                          ))) &&
                         run(() =>
                           api.download(url + "/rfq?factory=" + b.id + "&revision=" + p.revision + "&follow=" + f),
                         )
