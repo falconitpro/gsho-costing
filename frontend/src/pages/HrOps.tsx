@@ -8,6 +8,7 @@ import { can, type Me } from "../types";
 import { notifySaved } from "../toast";
 import { MissingTerminations, SfrForm, Stage3Meta, Stage3Step, STAGE3_CRM, STAGE3_DATE, STAGE3_FILE, STAGE3_NO, type Schedule, type Sfr, type Termination } from "./HrStage3";
 import { NdflForm, SheetMembers, Stage4Meta, Stage4Step, STAGE4_DATE, STAGE4_NO } from "./HrStage4";
+import { Stage5Meta, Stage5Step, stage5Body, STAGE5_DATE, STAGE5_FILE, STAGE5_NO } from "./HrStage5";
 import { Approvals, CaseExtraMeta, ReportDocs, ReportForm, StepExtra, STAGE2_DATE, TimesheetForm, TripForm, type Report, type Timesheet, type Trip } from "./HrTrips";
 
 /** «Персонал», этап 1: кадровый и расчётный участок. Официальный расчёт — в ЗУП; здесь — маршрут, сроки и подтверждения.
@@ -37,6 +38,7 @@ const CASE_STATUS: Record<string, [string, string]> = { open: ["в работе"
 const ACTION: Record<string, string> = { create: "Дело открыто", step: "Шаг закрыт", comment: "Комментарий", link: "Связь", file: "Файл", cancel: "Отменено",
   defer: "Перенесено", assign: "Назначение", done: "Маршрут пройден", reopen: "Шаг возвращён", doc: "Документ",
   members: "Состав ведомости", dup_ok: "Отмечено «не дубль»", received: "Получение подтверждено" };
+const LINK_STATUS: Record<string, string> = { new: "новая", in_progress: "в работе", waiting: "ждём ответа", done: "выполнена", cancelled: "отменена", open: "в работе" };
 const DOC_STATE_LABEL: Record<string, string> = { expected: "ожидается", received: "получен", ok: "проверен", issues: "замечание", dropped: "не требуется" };
 const CHECK_STATE: Record<string, [string, string]> = { ok: ["выполнено", "ok"], blocked: ["блокирует", "bad"], manual: ["нужно подтверждение", "warn"], na: ["не входит в этап", ""] };
 const SHEET_KINDS: [string, string][] = [["advance", "Аванс"], ["salary", "Зарплата"], ["bonus", "Премия"], ["vacation", "Отпускные"], ["sick", "Больничные"]];
@@ -289,7 +291,7 @@ function CaseCard({ id, me, onBack }: { id: string; me: Me; onBack: () => void }
     { version: c.version, ext_no: f.ext_no, ext_date: f.ext_date || null, comment: f.comment, handover_to: f.handover_to || null, eln_no: f.eln_no,
       result: extra.result || f.result || null, sender_id: extra.sender_id || null, option: extra.option || null,
       days: extra.days?.trim() ? Number(extra.days.replace(",", ".")) : null,
-      amount: extra.amount?.trim() ? Number(extra.amount.replace(",", ".").replace(/\s/g, "")) : null, ...more }, newKey()), "Шаг закрыт");
+      amount: extra.amount?.trim() ? Number(extra.amount.replace(",", ".").replace(/\s/g, "")) : null, ...stage5Body(cur.need, extra), ...more }, newKey()), "Шаг закрыт");
   const upload = async () => {
     if (!file || !cur) return;
     try { setC(await api.upload<HrCase>(`/api/hr/ops/cases/${c.id}/files`, file, { step: cur.code })); setFile(null); } catch (x) { setMsg(err(x)); }
@@ -329,6 +331,7 @@ function CaseCard({ id, me, onBack }: { id: string; me: Me; onBack: () => void }
               <CaseExtraMeta c={c} />
               <Stage3Meta c={c} />
               <Stage4Meta c={c} />
+              <Stage5Meta c={c} />
               <div><span className="muted">Ответственный</span><b>{c.owner || "—"}</b></div>
             </div>
           </section>
@@ -356,20 +359,21 @@ function CaseCard({ id, me, onBack }: { id: string; me: Me; onBack: () => void }
               <StepExtra c={c} me={me} need={cur.need} extra={extra} setExtra={setExtra} people={people} />
               <Stage3Step c={c} me={me} need={cur.need} extra={extra} setExtra={setExtra} onChange={setC} />
               <Stage4Step me={me} need={cur.need} extra={extra} setExtra={setExtra} />
-              {(["ext", "ext_or_file", "date", "close", "handover"].includes(cur.need) || cur.need in STAGE3_DATE || cur.need in STAGE4_DATE || (cur.need in STAGE2_DATE && !(cur.need === "approve" && c.trip?.can_approve))) && <div className="row hr-filters">
-                {(["ext", "ext_or_file"].includes(cur.need) || cur.need in STAGE3_NO || cur.need in STAGE4_NO || (cur.need === "approve" && !c.trip?.can_approve)) && <label className="f">{cur.need === "approve" ? "№ служебной записки" : STAGE3_NO[cur.need] || STAGE4_NO[cur.need] || "Номер во внешней системе"}<input value={f.ext_no} maxLength={64} onChange={(x) => setF({ ...f, ext_no: x.target.value })} /></label>}
-                <label className="f">{cur.need === "close" ? "Последний день нетрудоспособности" : STAGE2_DATE[cur.need] || STAGE3_DATE[cur.need] || STAGE4_DATE[cur.need] || "Дата"}<input type="date" value={f.ext_date} onChange={(x) => setF({ ...f, ext_date: x.target.value })} /></label>
+              <Stage5Step c={c} me={me} need={cur.need} extra={extra} setExtra={setExtra} />
+              {(["ext", "ext_or_file", "date", "close", "handover"].includes(cur.need) || cur.need in STAGE3_DATE || cur.need in STAGE4_DATE || cur.need in STAGE5_DATE || (cur.need in STAGE2_DATE && !(cur.need === "approve" && c.trip?.can_approve))) && <div className="row hr-filters">
+                {(["ext", "ext_or_file"].includes(cur.need) || cur.need in STAGE3_NO || cur.need in STAGE4_NO || cur.need in STAGE5_NO || (cur.need === "approve" && !c.trip?.can_approve)) && <label className="f">{cur.need === "approve" ? "№ служебной записки" : STAGE3_NO[cur.need] || STAGE4_NO[cur.need] || STAGE5_NO[cur.need] || "Номер во внешней системе"}<input value={f.ext_no} maxLength={64} onChange={(x) => setF({ ...f, ext_no: x.target.value })} /></label>}
+                <label className="f">{cur.need === "close" ? "Последний день нетрудоспособности" : STAGE2_DATE[cur.need] || STAGE3_DATE[cur.need] || STAGE4_DATE[cur.need] || STAGE5_DATE[cur.need] || "Дата"}<input type="date" value={f.ext_date} onChange={(x) => setF({ ...f, ext_date: x.target.value })} /></label>
                 {cur.code === "open" && sick && <label className="f">Номер ЭЛН (если не внесён)<input value={f.eln_no} maxLength={64} onChange={(x) => setF({ ...f, eln_no: x.target.value })} /></label>}
               </div>}
-              {(cur.need === "ext_or_file" || cur.need === "file" || STAGE3_FILE.includes(cur.need) || (cur.need === "approve" && !c.trip?.can_approve)) && <div className="row hr-filters">
-                <label className="f">{cur.need === "file" ? "Файл табеля" : STAGE3_FILE.includes(cur.need) ? "Файл ответа" : "или файл"}<input type="file" onChange={(x) => setFile(x.target.files?.[0] || null)} /></label>
+              {(cur.need === "ext_or_file" || cur.need === "file" || STAGE3_FILE.includes(cur.need) || STAGE5_FILE.includes(cur.need) || (cur.need === "approve" && !c.trip?.can_approve)) && <div className="row hr-filters">
+                <label className="f">{cur.need === "file" ? "Файл табеля" : STAGE3_FILE.includes(cur.need) ? "Файл ответа" : STAGE5_FILE.includes(cur.need) ? (cur.need === "ct_archive" ? "Скан подписанного документа" : "Заключение юриста (файл)") : "или файл"}<input type="file" onChange={(x) => setFile(x.target.files?.[0] || null)} /></label>
                 <button className="btn ghost" disabled={!file} onClick={upload}>Приложить</button>
                 {curFiles.map((x) => <a key={x.id} href={`/api/hr/ops/files/${x.id}`} target="_blank" rel="noreferrer">{x.file_name}</a>)}</div>}
               <label className="f hr-wide">Комментарий<textarea rows={2} value={f.comment} onChange={(x) => setF({ ...f, comment: x.target.value })} /></label>
               {msg && <div className="alert bad" role="alert">{msg}</div>}
               <div className="row">
                 <button className="btn primary" onClick={() => done()}>{cur.need === "review" && f.result === "issues" ? "Записать замечания" : "Закрыть шаг"}</button>
-                <span className="muted">{cur.need === "order" || cur.need === "balance" || cur.need === "review" || cur.need === "handover" || ["docs", "docs_check", "ts_review", ...STAGE3_CRM].includes(cur.need) || (cur.need === "approve" && c.trip?.can_approve) ? "проверка — по данным CRM" : "внешнее действие — подтверждается вручную"}</span>
+                <span className="muted">{cur.need === "order" || cur.need === "balance" || cur.need === "review" || cur.need === "handover" || ["docs", "docs_check", "ts_review", "ct_terms", "ct_approve", "ct_archive", ...STAGE3_CRM].includes(cur.need) || (cur.need === "approve" && c.trip?.can_approve) ? "проверка — по данным CRM" : "внешнее действие — подтверждается вручную"}</span>
               </div>
             </section>)}
           {msg && !(cur && edit) && <div className="alert bad" role="alert">{msg}</div>}
@@ -384,7 +388,7 @@ function CaseCard({ id, me, onBack }: { id: string; me: Me; onBack: () => void }
             <div className="row"><button className="btn ghost" onClick={defer}>Перенести на следующий период</button><button className="btn ghost" onClick={cancel}>Отменить дело</button></div>
           </section>}
           {(c.links || []).length > 0 && <section className="card hr-side"><h3>Связано</h3><ul>{c.links!.map((l) => (
-            <li key={l.target_id}>{l.kind === "office_doc" ? "Приказ" : l.kind === "work_task" ? "Задача" : l.kind} {l.number || ""} <span className="muted">{l.signed ? "подписан" : l.status === "draft" ? "черновик" : l.status}</span> {l.link && <a href={l.link}>открыть</a>}</li>))}</ul></section>}
+            <li key={l.target_id}>{l.kind === "office_doc" ? "Приказ" : l.kind === "work_task" ? "Задача" : l.kind} {l.number || ""} <span className="muted">{l.signed ? "подписан" : l.status === "draft" ? "черновик" : LINK_STATUS[l.status || ""] || l.status}</span> {l.link && <a href={l.link}>открыть</a>}</li>))}</ul></section>}
           <section className="card hr-side"><h3>История</h3>
             <ul className="hr-hist">{(c.history || []).slice().reverse().map((h) => (
               <li key={h.id}><b>{ACTION[h.action] || h.action}</b>{h.step && <> · {c.steps.find((s) => s.code === h.step)?.title || h.step}</>}

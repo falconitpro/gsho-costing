@@ -162,9 +162,35 @@ TEMPLATES: dict[str, dict] = {
         {"code": "pay", "title": "Уплата ЕНП", "need": "ndfl_pay", "phase": "Выплата",
          "hint": "Дата и номер платёжного поручения ЕНП (п. 6 ст. 226 НК); обязательство в Финансах отмечается оплаченным там"},
     ]},
+    # этап 5: трудовой договор и допсоглашение (данные — hr_contracts). Условия оплаты — только с правом «Оплата труда»
+    "contract": {"version": 1, "title": "Трудовой договор", "prefix": "Д", "steps": [
+        {"code": "terms", "title": "Условия договора", "need": "ct_terms", "phase": "Заявление",
+         "hint": "Должность и подразделение — из события приёма; режим работы, испытательный срок, срок договора. Оплата — с правом «Оплата труда»"},
+        {"code": "legal", "title": "Проверка юристом", "need": "ct_legal", "phase": "Проверка",
+         "hint": "Юристу ставится задача в «Задачах»; шаг закрывается файлом проверенного проекта или номером и датой заключения"},
+        {"code": "approve", "title": "Согласование руководителем", "need": "ct_approve", "phase": "Проверка",
+         "hint": "Руководитель подразделения (из оргструктуры) или ЗГД"},
+        {"code": "sign", "title": "Подписание", "need": "ct_sign", "phase": "Приказ",
+         "hint": "Номер и дата договора, даты подписи работодателем и сотрудником. Не позднее 3 рабочих дней со дня допуска к работе (ст. 67 ТК)"},
+        {"code": "archive", "title": "Скан в архив", "need": "ct_archive", "phase": "Архив",
+         "hint": "Скан подписанного экземпляра; экземпляр сотрудника — под подпись на экземпляре работодателя"},
+    ]},
+    "amendment": {"version": 1, "title": "Дополнительное соглашение", "prefix": "ДС", "steps": [
+        {"code": "terms", "title": "Что меняется", "need": "ct_terms", "phase": "Заявление",
+         "hint": "Связь с договором и кадровым событием; что меняется и с какой даты (ст. 72 ТК). Оплата — с правом «Оплата труда»"},
+        {"code": "legal", "title": "Проверка юристом", "need": "ct_legal", "phase": "Проверка",
+         "hint": "Задача юристу; шаг закрывается файлом проверенного проекта или номером и датой заключения"},
+        {"code": "approve", "title": "Согласование руководителем", "need": "ct_approve", "phase": "Проверка",
+         "hint": "Руководитель подразделения (из оргструктуры) или ЗГД"},
+        {"code": "sign", "title": "Подписание", "need": "ct_sign", "phase": "Приказ",
+         "hint": "Номер и дата соглашения, даты подписи сторон — до даты изменения"},
+        {"code": "archive", "title": "Скан в архив", "need": "ct_archive", "phase": "Архив",
+         "hint": "Скан подписанного соглашения"},
+    ]},
 }
 STAGE3_KINDS = ("vacation_schedule", "termination", "sfr_request")
 STAGE4_KINDS = ("ndfl",)
+STAGE5_KINDS = ("contract", "amendment")
 PHASES = ("Заявление", "Проверка", "Приказ", "Расчёт", "Выплата", "Архив")
 
 # настройки сроков: ключ → (название, поля значения). Значений по умолчанию нет — без настройки срок «не настроен»
@@ -199,6 +225,9 @@ SETTINGS: dict[str, tuple[str, dict[str, str]]] = {
                        {"general": "общий", "priority": "алименты, вред здоровью, преступление"}),
     "subsistence_min": ("Прожиточный минимум трудоспособного населения в регионе, руб. (сохраняется по постановлению пристава)",
                         {"rub": "руб."}),
+    # этап 5: ЕФС-1, подраздел 1.1 (ст. 11 27-ФЗ); увольнение — termination_efs_workdays (этап 3)
+    "efs_hire_workdays": ("Приём — ЕФС-1 (подраздел 1.1) не позднее N рабочих дней после дня приказа", {"days": "раб. дней"}),
+    "efs_transfer_day": ("Перевод — ЕФС-1 (подраздел 1.1) не позднее N-го числа месяца, следующего за месяцем приказа", {"day": "число"}),
     "sfr_mail_workdays": ("Требование СФР заказным письмом — считается полученным на N-й рабочий день после отправки", {"days": "раб. дней"}),
 }
 # тип и предел значения поля (по умолчанию — целое 0..366); user — пользователь CRM (необязательно для всех полей)
@@ -206,6 +235,7 @@ SETTING_TYPES: dict[str, dict[str, tuple]] = {
     "per_diem_rub": {"rub": ("int", 0, 1_000_000)},
     "timesheet_receive_day": {"day": ("int", 1, 31)},
     "period_close_day": {"day": ("int", 1, 31)},
+    "efs_transfer_day": {"day": ("int", 1, 31)},
     "ndfl_notice_day": {"h1": ("int", 1, 31), "h2": ("int", 1, 31)},
     "ndfl_pay_day": {"h1": ("int", 1, 31), "h2": ("int", 1, 31)},
     "writ_transfer_days": {"days": ("int", 0, 30)},
@@ -364,7 +394,7 @@ def guard_open(db: Session, employer_id: str, months: Iterable[date]) -> None:
 
 
 def case_months(db: Session, c: HrCase) -> list[date]:
-    if c.kind in STAGE4_KINDS:   # уведомление и уплата НДФЛ за 23–31 число — уже после закрытия месяца: закрытие их не запрещает
+    if c.kind in STAGE4_KINDS + STAGE5_KINDS:   # договор подписывают и после закрытия месяца; уведомление и уплата НДФЛ за 23–31 число — уже после закрытия месяца: закрытие их не запрещает
         return []
     if c.absence_id:
         a = db.get(HrAbsence, c.absence_id)
@@ -409,6 +439,9 @@ def step_due(db: Session, c: HrCase, code: str) -> Optional[date]:
     if c.kind in STAGE4_KINDS:
         from . import hr_stage4
         return hr_stage4.step_due(db, c, code)
+    if c.kind in STAGE5_KINDS:
+        from . import hr_stage5
+        return hr_stage5.step_due(db, c, code)
     return None
 
 
@@ -501,6 +534,9 @@ def case_out(db: Session, user, c: HrCase, today: date, full: bool = False, name
     if c.kind in STAGE4_KINDS:
         from . import hr_stage4
         out.update(hr_stage4.extra_out(db, user, c, full, names))
+    if c.kind in STAGE5_KINDS:
+        from . import hr_stage5
+        out.update(hr_stage5.extra_out(db, user, c, full, names))
     if full:
         out["history"] = [entry_out(db, e, names) for e in db.scalars(select(HrCaseEntry).where(HrCaseEntry.case_id == c.id)
                                                                        .order_by(HrCaseEntry.at, HrCaseEntry.id))]
@@ -785,6 +821,13 @@ def complete_step(db: Session, user, c: HrCase, code: str, version: Optional[int
         fields += more
         if stop:
             return c
+    from . import hr_stage5
+    if need_ in hr_stage5.NEEDS:
+        confirm, ext_no, ext_date, data, more, stop = hr_stage5.on_step(db, user, c, code, need_, ext_no, ext_date, comment, data,
+                                                                        bool(files), idem_key)
+        fields += more
+        if stop:
+            return c
     if need_ == "handover" and sh is not None:
         hr_stage4.before_handover(db, c, sh)
     if need_ == "order" and c.kind == "vacation_schedule":
@@ -811,6 +854,7 @@ def complete_step(db: Session, user, c: HrCase, code: str, version: Optional[int
         data["fields"] = fields
     entry(db, c, user, "step", step=code, confirm=confirm, ext_no=ext_no, ext_date=ext_date, data=data, comment=comment, idem_key=idem_key)
     hr_stage4.after_step(db, user, c, code, ext_date)
+    hr_stage5.after_step(db, user, c, code, ext_no, ext_date)
     return advance(db, user, c)
 
 
@@ -850,6 +894,8 @@ def cancel_case(db: Session, user, c: HrCase, version: Optional[int], reason: st
     hr_stage3.on_cancel(db, user, c)
     from . import hr_stage4
     hr_stage4.on_cancel(db, user, c)
+    from . import hr_stage5
+    hr_stage5.on_cancel(db, user, c)
     c.status, c.step, c.due_on, c.closed_at = "cancelled", "", None, datetime.now(timezone.utc)
     entry(db, c, user, "cancel", comment=reason)
     bump(c)

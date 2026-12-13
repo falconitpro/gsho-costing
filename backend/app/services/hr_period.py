@@ -75,7 +75,7 @@ def checks(db: Session, user, employer_id: str, month: date) -> dict:
     # 3. обязательные дела периода закрыты или осознанно перенесены
     open_cases = db.scalars(hcs.cases_query(db, user).where(HrCase.employer_id == employer_id, HrCase.period == month,
                                                              HrCase.status == "open", HrCase.deferred_to.is_(None),
-                                                             HrCase.kind.not_in(hcs.STAGE4_KINDS))).all()
+                                                             HrCase.kind.not_in(hcs.STAGE4_KINDS + hcs.STAGE5_KINDS))).all()
     hidden = 0
     if not hcs.can_sick(user):   # чужие дела больничного тоже блокируют — без раскрытия, только числом
         hidden = len(db.scalars(select(HrCase.id).where(HrCase.employer_id == employer_id, HrCase.period == month, HrCase.status == "open",
@@ -144,6 +144,14 @@ def checks(db: Session, user, employer_id: str, month: date) -> dict:
                 "state": "blocked" if items else "ok", "items": items})
     items = hr_stage4.period_writ_items(db, user, employer_id, month)
     out.append({"code": "deductions", "title": "Удержания по исполнительным документам сверены и перечислены", "source": "crm",
+                "state": "blocked" if items else "ok", "items": items})
+    # этап 5: кадровые события месяца проведены в ЗУП; ЕФС-1 по событиям отправлены в срок
+    from . import hr_stage5
+    items = hr_stage5.period_zup_items(db, user, employer_id, month)
+    out.append({"code": "zup_events", "title": "Кадровые события месяца проведены в ЗУП", "source": "crm",
+                "state": "blocked" if items else "ok", "items": items + hr_stage5.period_zup_info(db, user, employer_id, month)})
+    items = hr_stage5.period_efs_items(db, user, employer_id, month)
+    out.append({"code": "efs", "title": "ЕФС-1 по кадровым событиям отправлены в срок", "source": "crm",
                 "state": "blocked" if items else "ok", "items": items})
     # 4–5. ручные подтверждения
     prev_ok = all(x["state"] == "ok" for x in out)
