@@ -261,8 +261,9 @@ def update_report_doc(doc_id: str, body: DocUpd, user: CurrentUser = Depends(_re
 
 @router.get("/approvals")
 def my_trip_approvals(user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Мои согласования командировок — руководителю подразделения доступ к делам «Персонала» не нужен."""
-    return ht.my_approvals(db, user)
+    """Мои согласования (командировки, строки графика отпусков, отпуска вне графика) — доступ к делам «Персонала» не нужен."""
+    from ..services import hr_stage3
+    return [{"type": "trip", **x} for x in ht.my_approvals(db, user)] + hr_stage3.my_approvals(db, user)
 
 
 class DecisionIn(BaseModel):
@@ -294,13 +295,18 @@ class StepIn(BaseModel):
     eln_no: str = Field("", max_length=64)
     amount: Optional[float] = Field(None, ge=0)
     sender_id: Optional[str] = None
+    days: Optional[float] = Field(None, ge=0, le=1000)   # этап 3: остаток отпуска к компенсации
+    option: Optional[str] = Field(None, max_length=16)   # этап 3: что выдано при увольнении / способ отправки в СФР
 
 
 @router.post("/cases/{case_id}/steps/{code}")
 def complete_step(case_id: str, code: str, body: StepIn, idempotency_key: Optional[str] = Header(None),
                   user: CurrentUser = Depends(_reader), db: Session = Depends(get_db)):
     c = hcs.visible_case(db, user, case_id)
-    data = {k: v for k, v in {"result": body.result, "handover_to": body.handover_to, "eln_no": body.eln_no, "sender_id": body.sender_id}.items() if v}
+    data = {k: v for k, v in {"result": body.result, "handover_to": body.handover_to, "eln_no": body.eln_no, "sender_id": body.sender_id,
+                                  "option": body.option}.items() if v}
+    if body.days is not None:
+        data["days"] = body.days
     if body.amount is not None:
         data["amount"] = body.amount
     hcs.complete_step(db, user, c, code, body.version, body.ext_no, body.ext_date, body.comment, data, _idem(user, idempotency_key))

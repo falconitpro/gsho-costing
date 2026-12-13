@@ -295,3 +295,119 @@ class HrTimesheet(Base):
     review_status: Mapped[str] = mapped_column(String(16), default="pending")      # pending | ok | issues
     version: Mapped[int] = mapped_column(Integer, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# ------------------------------------------------------------------ этап 3: график отпусков, увольнение, требования СФР
+
+class HrVacationSchedule(Base):
+    """Версия графика отпусков работодателя на год. Утверждённая версия не меняется: изменение — новая версия (parent_id)
+    с причиной и автором, своим приказом «о внесении изменений» и ознакомлением тех, кого изменение касается.
+    Маршрут версии — дело HR-Г (сбор пожеланий → проект → согласование → приказ → ознакомление)."""
+    __tablename__ = "hr_vacation_schedules"
+    __table_args__ = (UniqueConstraint("employer_id", "year", "version_no", name="uq_hr_vacation_schedules"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    case_id: Mapped[str] = mapped_column(ForeignKey("hr_cases.id"), index=True)
+    employer_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
+    year: Mapped[int] = mapped_column(Integer, index=True)
+    version_no: Mapped[int] = mapped_column(Integer, default=1)
+    parent_id: Mapped[Optional[str]] = mapped_column(ForeignKey("hr_vacation_schedules.id"))
+    status: Mapped[str] = mapped_column(String(16), default="draft")        # draft | approved | superseded | cancelled
+    reason: Mapped[str] = mapped_column(Text, default="")                    # причина новой версии
+    exclusions: Mapped[dict] = mapped_column(JSONType, default=dict)         # {employment_id: причина, почему не в графике}
+    office_doc_id: Mapped[Optional[str]] = mapped_column(ForeignKey("office_docs.id"))
+    approved_on: Mapped[Optional[date]] = mapped_column(Date)
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrVacationPlanItem(Base):
+    """Часть отпуска сотрудника в версии графика: пожелание сотрудника и плановые даты, согласование руководителем
+    (из оргструктуры или ЗГД), ознакомление с утверждённым графиком (в CRM — по листу ознакомления Канцелярии, иначе вручную)."""
+    __tablename__ = "hr_vacation_plan_items"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    schedule_id: Mapped[str] = mapped_column(ForeignKey("hr_vacation_schedules.id"), index=True)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("hr_employees.id"), index=True)
+    employment_id: Mapped[str] = mapped_column(ForeignKey("hr_employments.id"), index=True)
+    wish_from: Mapped[Optional[date]] = mapped_column(Date)
+    wish_to: Mapped[Optional[date]] = mapped_column(Date)
+    wish_note: Mapped[str] = mapped_column(Text, default="")
+    date_from: Mapped[date] = mapped_column(Date)
+    date_to: Mapped[date] = mapped_column(Date)
+    days: Mapped[int] = mapped_column(Integer, default=0)                   # календарных дней без нерабочих праздничных (ст. 120 ТК)
+    note: Mapped[str] = mapped_column(Text, default="")
+    origin_id: Mapped[Optional[str]] = mapped_column(String(36))            # та же часть в прежней версии графика
+    approver_id: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    approved_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    approve_confirm: Mapped[str] = mapped_column(String(16), default="")    # crm | manual
+    reject_comment: Mapped[str] = mapped_column(Text, default="")
+    ack_on: Mapped[Optional[date]] = mapped_column(Date)
+    ack_confirm: Mapped[str] = mapped_column(String(16), default="")        # crm | manual
+    ack_ref: Mapped[str] = mapped_column(String(64), default="")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrTermination(Base):
+    """Увольнение: дело HR-У на основе кадрового события terminate (событие не меняется — здесь только ссылка).
+    Остаток отпуска к компенсации — из ЗУП, вручную; сумма окончательного расчёта — зашифрована (право «Оплата труда»),
+    выплата — обязательство в Финансах (source_type=hr_termination)."""
+    __tablename__ = "hr_terminations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    case_id: Mapped[str] = mapped_column(ForeignKey("hr_cases.id"), index=True)
+    event_id: Mapped[str] = mapped_column(ForeignKey("hr_employee_events.id"), index=True)
+    employer_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("hr_employees.id"), index=True)
+    employment_id: Mapped[str] = mapped_column(ForeignKey("hr_employments.id"), index=True)
+    last_day: Mapped[date] = mapped_column(Date, index=True)
+    comp_days: Mapped[Optional[float]] = mapped_column(Numeric(6, 2))
+    comp_as_of: Mapped[Optional[date]] = mapped_column(Date)
+    order_signed_on: Mapped[Optional[date]] = mapped_column(Date)
+    amount_enc: Mapped[str] = mapped_column(Text, default="")
+    paid_on: Mapped[Optional[date]] = mapped_column(Date)
+    book_kind: Mapped[str] = mapped_column(String(16), default="")         # paper | std | both
+    book_on: Mapped[Optional[date]] = mapped_column(Date)
+    finance_obligation_id: Mapped[Optional[str]] = mapped_column(String(36))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrSfrRequest(Base):
+    """Требование СФР: вид, реквизиты, срок ответа (по настройке вида), перечень запрошенного, ответ и квитанция.
+    «Ответ готов», «отправлено» и «принято» — разные статусы; отправку и приём подтверждает человек (интеграции нет)."""
+    __tablename__ = "hr_sfr_requests"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    case_id: Mapped[str] = mapped_column(ForeignKey("hr_cases.id"), index=True)
+    employer_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))                            # docs | efs_fix | sick | other
+    req_no: Mapped[str] = mapped_column(String(64))
+    req_date: Mapped[date] = mapped_column(Date)
+    channel: Mapped[str] = mapped_column(String(16))                         # tks | mail | personal
+    posted_on: Mapped[Optional[date]] = mapped_column(Date)                  # заказное письмо: дата отправки
+    received_on: Mapped[date] = mapped_column(Date)
+    subject: Mapped[str] = mapped_column(Text, default="")
+    employee_id: Mapped[Optional[str]] = mapped_column(ForeignKey("hr_employees.id"))
+    notice_on: Mapped[Optional[date]] = mapped_column(Date)                  # уведомление о невозможности ответить в срок
+    extended_to: Mapped[Optional[date]] = mapped_column(Date)                # новый срок, установленный СФР
+    answer_status: Mapped[str] = mapped_column(String(16), default="none")  # none | ready | sent | accepted | rejected
+    sent_on: Mapped[Optional[date]] = mapped_column(Date)
+    send_method: Mapped[str] = mapped_column(String(16), default="")
+    receipt_no: Mapped[str] = mapped_column(String(64), default="")
+    receipt_on: Mapped[Optional[date]] = mapped_column(Date)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrSfrItem(Base):
+    """Позиция требования СФР: что запрошено, кто готовит, готово ли (файл из дела) или не требуется с причиной."""
+    __tablename__ = "hr_sfr_items"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    request_id: Mapped[str] = mapped_column(ForeignKey("hr_sfr_requests.id"), index=True)
+    title: Mapped[str] = mapped_column(String(255))
+    owner_id: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    state: Mapped[str] = mapped_column(String(16), default="expected")     # expected | ready | dropped
+    remark: Mapped[str] = mapped_column(Text, default="")
+    file_id: Mapped[Optional[str]] = mapped_column(String(36))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

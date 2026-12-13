@@ -670,6 +670,8 @@ def employment_event(employment_id: str, body: EventIn, user: CurrentUser = Depe
         _add_event(db, user, m, "cancel", target.effective_from, {}, cancels_id=target.id, comment=body.comment.strip())
         if target.kind == "terminate":
             m.end_date = None
+            from ..services import hr_stage3   # этап 3: открытое дело «Увольнение» отменяется с той же причиной
+            hr_stage3.cancel_for_event(db, user, target.id, body.comment)
         db.commit()
         return employee(m.employee_id, None, user, db)
     eff = body.effective_from or today()
@@ -681,9 +683,12 @@ def employment_event(employment_id: str, body: EventIn, user: CurrentUser = Depe
         later = [x for x in evs if x.id not in dead and x.kind in ("transfer", "rate") and x.effective_from > eff]
         if later:
             raise HTTPException(409, "После даты увольнения есть переводы — сначала отмените их")
-        _add_event(db, user, m, "terminate", eff, {"reason": body.reason.strip()}, comment=body.comment)
+        ev = _add_event(db, user, m, "terminate", eff, {"reason": body.reason.strip()}, comment=body.comment)
         m.end_date = eff
         db.flush()
+        if user.can("hr_cases", EDIT):   # этап 3: дело «Увольнение» (окончательный расчёт, ЕФС-1, трудовая книжка) — сразу
+            from ..services import hr_stage3
+            hr_stage3.open_termination_case(db, user, ev.id, auto=True)
         # D-207: последний рабочий день уже прошёл — вход в CRM блокируется сразу (иначе — фоновым заданием после этого дня)
         hc.block_if_gone(db, db.get(HrEmployee, m.employee_id), today(), user.id)
         db.commit()

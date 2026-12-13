@@ -11,6 +11,7 @@ import { useFormGuard, useUnsaved } from "../unsaved";
 import { notifySaved } from "../toast";
 import { Calendar, Cases, Close, EmployeeAbsences, EmployeeOverview, Terms, Workday } from "./HrOps";
 import { EmployeeTrips } from "./HrTrips";
+import { EmployeePlan, VacationSchedules } from "./HrStage3";
 
 /** D-205 (L1): блок «Персонал» — сотрудники, оргструктура, должности, штатное расписание. Только новый вид.
  *  Кадровые изменения — события с датой действия: история не переписывается, ошибочное событие отменяется с причиной.
@@ -51,7 +52,7 @@ export default function HrPage({ me }: { me: Me }) {
   if (!employers) return err ? <ErrorState hint={err} /> : <Loading />;
   // этап 1: основные экраны участка — сверху; прежние вкладки — в «Справочниках» (ключи и ссылки прежние)
   const ops = can(me, "hr_cases");
-  const main: [string, string][] = [...(ops ? [["day", "Рабочий день"], ["cases", "Дела и процессы"], ["cal", "Календарь"], ["close", "Закрытие месяца"]] as [string, string][] : []),
+  const main: [string, string][] = [...(ops ? [["day", "Рабочий день"], ["cases", "Дела и процессы"], ["vac", "График отпусков"], ["cal", "Календарь"], ["close", "Закрытие месяца"]] as [string, string][] : []),
     ["people", "Сотрудники"]];
   const refs: [string, string][] = [["summary", "Сводка"], ["org", "Оргструктура"], ["slots", "Штатное расписание"], ["adm", "Допуски"],
     ...(ops ? [["terms", "Сроки"] as [string, string]] : []), ...(can(me, "hr_core", 2) ? [["zup", "Загрузка из 1С ЗУП"] as [string, string]] : []), ...(isAdmin ? [["access", "Доступ"] as [string, string]] : [])];
@@ -60,7 +61,7 @@ export default function HrPage({ me }: { me: Me }) {
   const dflt = ops && isPayroll ? "day" : "people";   // «Рабочий день» по умолчанию — бухгалтеру по зарплате
   const cur = all.some(([k]) => k === tab) ? tab! : dflt;
   const refCur = refs.find(([k]) => k === cur);
-  const go = (k: string) => { setRefsOpen(false); setTab(k === dflt ? null : k, { drop: ["e", "case", "s"] }); };
+  const go = (k: string) => { setRefsOpen(false); setTab(k === dflt ? null : k, { drop: ["e", "case", "s", "vs"] }); };
   return (
     <div className="hr-page">
       <Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "Персонал" }]} />
@@ -75,7 +76,7 @@ export default function HrPage({ me }: { me: Me }) {
         </span></div>
       {employers.length === 0 && cur !== "access"
         ? <Empty title="Нет работодателей в вашей области" hint={isAdmin ? "Отметьте компании группы работодателями во вкладке «Доступ»." : "Попросите ЗГД добавить юрлица в вашу область доступа."} />
-        : cur === "day" ? <Workday me={me} /> : cur === "cases" ? <Cases me={me} employers={employers} /> : cur === "cal" ? <Calendar />
+        : cur === "day" ? <Workday me={me} /> : cur === "cases" ? <Cases me={me} employers={employers} /> : cur === "vac" ? <VacationSchedules me={me} employers={employers} /> : cur === "cal" ? <Calendar />
           : cur === "close" ? <Close me={me} employers={employers} /> : cur === "terms" ? <Terms me={me} employers={employers} />
             : cur === "people" ? <People me={me} employers={employers} /> : cur === "org" ? <Org me={me} employers={employers} />
               : cur === "slots" ? <Slots me={me} employers={employers} /> : cur === "summary" ? <Summary /> : cur === "adm" ? <AdmOverview me={me} /> : cur === "zup" ? <ZupImport me={me} employers={employers} /> : <Access onChange={loadEmployers} />}
@@ -322,7 +323,7 @@ function EmployeeCard({ id, me, employers, onBack }: { id: string; me: Me; emplo
   const openCase = (cid: string) => nav(`/hr?tab=cases&case=${cid}`);
   if (curSec === "overview") return <div className="hr-card">{head}<EmployeeOverview e={e} me={me} onOpenCase={openCase} /></div>;
   if (curSec === "trips") return <div className="hr-card">{head}<EmployeeTrips e={e} me={me} onOpenCase={openCase} /></div>;
-  if (curSec === "abs") return <div className="hr-card">{head}<EmployeeAbsences e={e} me={me} onOpenCase={openCase} /></div>;
+  if (curSec === "abs") return <div className="hr-card">{head}<EmployeePlan employeeId={e.id} me={me} /><EmployeeAbsences e={e} me={me} onOpenCase={openCase} /></div>;
   if (curSec === "personal") return <div className="hr-card">{head}<PersonalTab e={e} me={me} /></div>;
   if (curSec === "pay") return <div className="hr-card">{head}<PayTab e={e} me={me} /></div>;
   if (curSec === "docs") return <div className="hr-card">{head}<DocsTab e={e} /></div>;
