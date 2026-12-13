@@ -19,6 +19,7 @@ from ..db import get_db
 from ..models import TechnicalRelease, Deal, Factory, Position, ProductionSite, TechnicalRevision as Rev
 from ..services import technical_case as tc, tech_compare as compare
 from ..services import tech_preflight as pre
+from ..services.tech_consistency import checks as consistency
 from ..services import tech_language as lang
 from ..services import tech_translation as tr
 from ..services import tech_release as release, tech_intake as ti
@@ -102,9 +103,11 @@ def persist(db, deal, pos, s, action, revision, user, commit=True):
 def public(s, approved=None):
     from ..services.tech_next import recommend
     pending = pre.issues(s["rows"])
+    cross = consistency(s["rows"], answers=True)
     missing = sum(1 for r in s["rows"].values() if not r.get("internal")
                   for name,value in [lang.translate(r)] if not name or (lang.RU.search(r["requirement"]) and not value))
     result = {**{k:v for k,v in s.items() if k != "rivals"}, "rivals_count":len(s.get("rivals",{})), "rows": [dict(tc.view(r, approved), parts=ti.split_parts(r),
+            cross=cross.get(r["key"], (None,))[0],
             warning=pending.get(r["key"], {}).get("reason"), obligation=obligations.describe(r) if r["requirement"] else None)
             for r in s["rows"].values()], "candidate": tc.candidates(s), "untranslated":missing}
     result["tasks"] = recommend(result["rows"], result["candidate"], missing)
@@ -389,7 +392,9 @@ def matches(deal_id: str, groups: list[Batch], db: Session = Depends(get_db), us
     for group in groups:
         pos = position(db, deal, group.pid, True)
         s = deepcopy(current(db, pos, group.revision).snapshot)
+        cross = consistency(s["rows"], answers=True)
         for key in group.keys:
+            tc.check(key not in cross, "Связанные значения расходятся. Проверьте строки по отдельности", 409)
             row = s["rows"].get(key)
             tc.check(row and not row.get("decision") and tc.status(row) == "match", "В пакете есть спорная или уже принятая строка", 409)
         cmd = Command(action="decision", kind="accept", revision=group.revision, keys=group.keys)

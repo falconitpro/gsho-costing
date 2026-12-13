@@ -18,6 +18,7 @@ type Answer = { value: string; file: string; confirmed: boolean; evidence: strin
 type Row = {
   translation?: unknown;
   warning?: string;
+  cross?: string;
   critical?: boolean;
   obligation?: Obligation;
   parts?: string[];
@@ -30,7 +31,14 @@ type Row = {
   internal: boolean;
   blocked: boolean;
   original: string;
-  source?: { file?: string; quote?: string; page?: number; sheet?: string; position?: string; revision?: number };
+  source?: {
+    file?: string;
+    quote?: string;
+    page?: number;
+    sheet?: string;
+    position?: string;
+    revision?: number;
+  };
   state: string;
   label: string;
   answer?: Answer;
@@ -302,10 +310,15 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const go = (p: Position, t: NextTask) => {
     const target =
       (
-        { requirements: 1, warning: 2, translation: 2, request: 2, follow: 2, answer: 3, release: 7 } as Record<
-          string,
-          number
-        >
+        {
+          requirements: 1,
+          warning: 2,
+          translation: 2,
+          request: 2,
+          follow: 2,
+          answer: 3,
+          release: 7,
+        } as Record<string, number>
       )[t.code] || 0;
     select(p, target);
     clarify(t.code === "follow");
@@ -313,7 +326,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
   };
   const size = 40;
   const start = Math.min(page, Math.max(0, Math.ceil(shown.length / size) - 1)) * size;
-  const matches = shown.filter((x) => x.r.state === "match" && !x.r.decision);
+  const matches = shown.filter((x) => x.r.state === "match" && !x.r.decision && !x.r.cross);
   const batch = list
     .map((p) => ({
       pid: p.id,
@@ -387,7 +400,10 @@ export default function TechnicalFlow({ id }: { id: string }) {
                   ? "Исходные данные изменились. Документы заблокированы."
                   : "Требования клиента · подготовка запроса"}
               </small>
-              <h3>{p.model}</h3>
+              <h3>
+                {desk.positions.length > 1 && "Позиция " + (desk.positions.indexOf(p) + 1) + " · "}
+                {p.model} × {p.qty}
+              </h3>
               <div className="bhline">
                 <span>
                   Заполнено требований: <b>{p.intake?.count ?? 0}</b>
@@ -716,6 +732,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                     <tr key={p.id + r.key}>
                       <td>
                         <small>
+                          {desk.positions.length > 1 && "№ " + (desk.positions.indexOf(p) + 1) + " · "}
                           {p.model} · {r.section}
                         </small>
                         {r.name} {r.unit}
@@ -728,6 +745,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                       </td>
                       <td>
                         {r.answer?.value || "—"}
+                        {r.cross && <small className="twcheck">Сверить: {r.cross}</small>}
                         <small>{r.answer?.evidence || (r.hint ? "Подсказка: " + r.hint : "")}</small>
                       </td>
                       <td>
@@ -1265,7 +1283,11 @@ function Panel({
                 total: number;
                 scans: Item[];
                 unread: { file: string; reason: string; page?: number }[];
-              }>(url + "/intake", files, { text, revision: String(p.revision), requirements: String(tab === 1) });
+              }>(url + "/intake", files, {
+                text,
+                revision: String(p.revision),
+                requirements: String(tab === 1),
+              });
               draft(result.items);
               setScans(result.scans);
               if (result.items.length || result.scans.length) {

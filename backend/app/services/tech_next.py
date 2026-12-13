@@ -47,6 +47,15 @@ def recommend(rows, candidate, untranslated):
         "До решения перевод не попадёт в опросник.",
         [r for r in fields if r.get("translation")],
     )
+    add(
+        "consistency",
+        manager,
+        "Сопоставить ответы",
+        "Связанные значения завода расходятся. Сверьте единицы и исполнение по оригиналу.",
+        [r for r in fields if r.get("cross")]
+        if any(r.get("cross") for r in open_rows)
+        else [],
+    )
     if candidate:
         add(
             "site",
@@ -111,7 +120,7 @@ def recommend(rows, candidate, untranslated):
         manager,
         "Проверить совпадения",
         "Завод подтвердил значения в пределах ТЗ. Можно принять группой.",
-        [r for r in open_rows if r["state"] == "match"],
+        [r for r in open_rows if r["state"] == "match" and not r.get("cross")],
     )
     add(
         "fact",

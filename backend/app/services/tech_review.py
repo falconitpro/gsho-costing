@@ -3,19 +3,32 @@ import re
 from collections import defaultdict
 from . import technical_case as tc
 from .tech_intake import eligible, measurement, proposals
+from .tech_phrases import extract
 
-SITE = re.compile(r"клет[ьи]|выработ|тоннел|стволу|габариты груза|^объект$|условия эксплуатации")
+SITE = re.compile(r"клет[ьи]|выработ|тоннел|стволу|габариты груза|^объект$|условия эксплуатации|штрек|пандус|проезда|габариты прохода")
 GENERIC = set("должен должна должно должны имеется имеет быть налич предусмотр оборудован система систем машины машин оборудован тип значен предлож требов установ допуска предусм исполн поставк поставщ менее более количест обеспеч параметр строк услови".split())
 
 
 # Кандидаты только для сравнения с текстом, никогда не готовая привязка.
 RELATED = {
+    "полезная мощность двигателя": ("номинальная мощность",),
+    "полноприводная": ("колесная формула", "тип и модель трансмиссии"),
+    "переключение передач под нагрузкой": ("количество передач", "тип коробки передач"),
+    "рабочий тормоз": ("тип рабочего тормоза", "способ рабочего"),
+    "система автоматической активации тормоза": ("способ рабочего",),
+    "вибродемпфирование кабины": ("уровень вибрации",),
+    "ручной насос для заполн": ("насос ручной",),
+    "автономная система пожаротушения": ("тип системы пожаротушения", "огнетушители"),
+    "запасные шины": ("запасное колесо",),
+    "системой проверки функци": ("тип стояночного тормоза",),
+    "комплект инструмента": ("перечень прочего дополнительного",),
+    "комплект специального инструмента": ("перечень прочего дополнительного",),
+    "комплект расходных материалов": ("перечень прочего дополнительного",),
     "шины": ("типоразмер шин", "тип шин"),
     "освещение": ("тип освещения", "фонари рабочего освещения"),
     "выхлопная система": ("система очистки выхлопа",),
     "электрическая система": ("напряжение бортовой сети",),
     "камера заднего": ("количество камер обзора",),
-    "автономная система пожаротушения": ("тип системы пожаротушения",),
     "звуковым и визуальным сигналом заднего": ("звуковая сигнализация заднего",),
 }
 
@@ -42,7 +55,10 @@ def review(items, rows):
             item["route"] = "Условия объекта · не габариты машины"
             continue
         source = item["value"] if "условие строки" in name else name
-        aliases = next((a for start, a in RELATED.items() if tc.norm(source).startswith(start)), ())
+        normalized = tc.norm(source)
+        aliases = next((a for start, a in RELATED.items() if normalized.startswith(start)), ())
+        if normalized.startswith("системой проверки функци") and "стояночного тормоза" not in normalized:
+            aliases = ()
         close = [k for k in labels if aliases and tc.norm(rows[k]["name"]).startswith(aliases)]
         if close:
             item["suggestions"] = [option(k, rows[k], item["value"], "Смежная тема · проверьте смысл") for k in close[:3]]
@@ -77,12 +93,15 @@ def scan_lines(fragment, rows):
     """Оставляем оригинальную цитату с OCR-ошибками, в том числе в единицах."""
     output = []
     for n, original in enumerate(fragment["value"].splitlines(), 1):
-        text = re.sub(r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])", "", original.strip(" |"))
+        text = re.sub(r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])", "", original.strip(" |_."))
         if not 5 <= len(text) <= 512 or not re.search(r"[а-яА-ЯёЁa-zA-Z]{3}|[\u3400-\u9fff]{2}", text):
             continue
         text=text.replace("：",":")
         cells = [part.strip() for part in text.split("|") if part.strip()]
-        if len(cells) == 3 and re.search(r"\d", cells[-1]) and len(cells[1]) <= 12:
+        pair = extract(text)
+        if pair:
+            name, value = pair
+        elif len(cells) == 3 and re.search(r"\d", cells[-1]) and len(cells[1]) <= 12:
             name, unit, value = cells
             value = value + " " + unit
         else:

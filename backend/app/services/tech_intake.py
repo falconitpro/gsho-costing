@@ -134,12 +134,13 @@ def measurement(value, unit):
 
 
 def proposals(items, rows, learned=None):
+    from .tech_phrases import EXACT
     names = {k: tc.norm(r["name"]) for k, r in rows.items() if eligible(k, r)}
     for item in items:
         name = tc.norm(item["name"])
         if item.get("internal") or item.get("ocr"):
             continue
-        if any(t in name for t in ("клети", "клеть", "выработ", "габариты груза", "тоннел", "стволу")):
+        if any(t in name for t in ("клети", "клеть", "выработ", "габариты груза", "тоннел", "стволу", "штрек", "пандус", "проезда", "габариты прохода")):
             item["key"] = ""
             continue
         if item["key"] in names:
@@ -152,6 +153,9 @@ def proposals(items, rows, learned=None):
                 item.update(key=next(iter(known)), method="learned")
             continue
         candidates = {k for k, terms in LEXICON.items() if k in names and any(t in name for t in terms)}
+        direct = EXACT.get(re.sub(r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])", "", name))
+        if direct in names:
+            candidates.add(direct)
         for left, right in PAIRS:
             if left in name:
                 candidates.update(k for k, label in names.items() if right in label)
