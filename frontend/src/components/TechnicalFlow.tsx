@@ -8,6 +8,7 @@ import FactoryRequestPreview from "./FactoryRequestPreview";
 import RequirementQueue from "./RequirementQueue";
 import BriefReview from "./BriefReview";
 import SourceReview, { type SourceRow } from "./SourceReview";
+import TechQuality, { type Finding } from "./TechQuality";
 import EngineeringReview, { type Analysis } from "./EngineeringReview";
 import EngineeringHandbook from "./EngineeringHandbook";
 import FreeAnswer from "./FreeAnswer";
@@ -20,6 +21,7 @@ import "./technical.css";
 type Card = { maker: string; site: string; country: string; brand: string };
 type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string };
 type Row = {
+  quality?: Finding[];
   clientCheck?: string;
   derived?: string;
   translation?: unknown;
@@ -362,7 +364,9 @@ export default function TechnicalFlow({ id }: { id: string }) {
   };
   const size = 40;
   const start = Math.min(page, Math.max(0, Math.ceil(shown.length / size) - 1)) * size;
-  const matches = shown.filter((x) => x.r.state === "match" && !x.r.decision && !x.r.cross);
+  const matches = shown.filter(
+    (x) => x.r.state === "match" && !x.r.decision && !x.r.cross && !x.r.quality?.some((n) => n.field !== "hint"),
+  );
   const batch = list
     .map((p) => ({
       pid: p.id,
@@ -560,6 +564,22 @@ export default function TechnicalFlow({ id }: { id: string }) {
               </p>
             ))}
           </details>
+        )}
+        {!registry && tab === 0 && !queue && (
+          <TechQuality
+            key={list.map((p) => p.id).join(",")}
+            list={list}
+            all={desk.positions}
+            inspect={(p, key) =>
+              go(p, {
+                code: "inspect",
+                title: "Качество данных",
+                keys: [key],
+                owner: "",
+                reason: "Сверьте с оригиналом",
+              })
+            }
+          />
         )}
         {!registry && tab === 0 && !!missing.length && (
           <SourceReview
@@ -823,6 +843,11 @@ export default function TechnicalFlow({ id }: { id: string }) {
                           {p.model} · {r.section}
                         </small>
                         {r.name} {r.unit}
+                        {r.quality?.map((n, i) => (
+                          <small className="twcheck" key={i}>
+                            {n.reason} {n.action}
+                          </small>
+                        ))}
                       </td>
                       <td>
                         {r.requirement || "Не задано"}

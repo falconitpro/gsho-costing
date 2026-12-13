@@ -104,6 +104,7 @@ def test_preview_all_stages(client):  # noqa: F811
         ]
         assert "секрет" not in str(previous)
         assert previous[0]["source"] == "ТЗ · 1"
+        assert [n["field"] for n in previous[7]["quality"]] == ["requirement", "value"]
         assert all("confirmed" not in r and "answer" not in r for r in previous)
         assert data["editable"] == (status in OPEN)
         if status not in OPEN:
@@ -125,6 +126,7 @@ def test_preview_all_stages(client):  # noqa: F811
     _ok(client.post(api + "/" + pid, headers=H(CD), json=setup))
     row = read()[1][pid]
     assert row["revision"] == 1 and row["preliminary"] is None
+    assert all("quality" in r for r in row["data"]["rows"])
     assert all(not r.get("answer") for r in row["data"]["rows"])
     with SessionLocal() as db:
         db.scalar(

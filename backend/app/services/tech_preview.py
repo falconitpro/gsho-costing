@@ -2,6 +2,7 @@
 
 from . import technical_case as tc
 from .tech_preflight import issues
+from .tech_quality import diagnose
 
 
 def preview(pos):
@@ -36,12 +37,17 @@ def preview(pos):
         }
     flags = issues(rows)
     for key, row in rows.items():
+        row["quality"] = diagnose(
+            {**row, "warning": flags.get(key, {}).get("reason")}, preview=True
+        )
         if row.pop("internal"):
             state = "internal"
-        elif key in flags or row["machine"]:
+        elif key in flags or row["machine"] or row["quality"]:
             state = "review"
-            row["reason"] = (
-                flags.get(key, {}).get("reason") or "Проверьте машинный перевод"
+            row["reason"] = flags.get(key, {}).get("reason") or (
+                "Проверьте машинный перевод"
+                if row["machine"]
+                else row["quality"][0]["reason"]
             )
         elif not row["value"]:
             state = "missing" if row["requirement"] else "empty"

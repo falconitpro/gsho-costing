@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Overview, Position } from "./TechnicalFlow";
+import type { Finding } from "./TechQuality";
 
 const labels = {
   diff: "Отклонение",
@@ -11,6 +12,7 @@ const labels = {
   internal: "Внутри БХ",
 };
 export type SourceRow = {
+  quality?: Finding[];
   no: number;
   section: string;
   name: string;

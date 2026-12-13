@@ -18,6 +18,7 @@ from ..services.tech_tasks import OPEN
 from ..db import get_db
 from ..models import TechnicalRelease, Deal, Factory, Position, ProductionSite, TechnicalRevision as Rev
 from ..services import technical_case as tc, tech_compare as compare
+from ..services.tech_quality import batch_risks, diagnose
 from ..services import tech_preflight as pre
 from ..services import tech_engineering as eng
 from ..services.tech_consistency import checks as consistency
@@ -114,6 +115,8 @@ def public(s, approved=None):
             clientCheck=client_checks.get(r["key"], (None,))[0],
             warning=pending.get(r["key"], {}).get("reason"), obligation=obligations.describe(r) if r["requirement"] else None)
             for r in s["rows"].values()], "candidate": tc.candidates(s), "untranslated":missing}
+    for row in result["rows"]:
+        row["quality"] = diagnose(row)
     result["tasks"] = recommend(result["rows"], result["candidate"], missing)
     result["engineering"] = eng.conclusion(s,result["rows"])
     return result
@@ -410,9 +413,8 @@ def matches(deal_id: str, groups: list[Batch], db: Session = Depends(get_db), us
     for group in groups:
         pos = position(db, deal, group.pid, True)
         s = deepcopy(current(db, pos, group.revision).snapshot)
-        cross = consistency(s["rows"], answers=True)
+        tc.check(not batch_risks(s["rows"], group.keys), "Есть замечания к данным. Проверьте строки по отдельности", 409)
         for key in group.keys:
-            tc.check(key not in cross, "Связанные значения расходятся. Проверьте строки по отдельности", 409)
             row = s["rows"].get(key)
             tc.check(row and not row.get("decision") and tc.status(row) == "match", "В пакете есть спорная или уже принятая строка", 409)
         cmd = Command(action="decision", kind="accept", revision=group.revision, keys=group.keys)
