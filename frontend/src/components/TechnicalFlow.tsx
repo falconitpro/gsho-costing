@@ -6,6 +6,7 @@ import SpecAi from "./SpecAi";
 import FactoryAi from "./FactoryAi";
 import FactoryRequestPreview from "./FactoryRequestPreview";
 import RequirementQueue from "./RequirementQueue";
+import BriefReview from "./BriefReview";
 import EngineeringReview, { type Analysis } from "./EngineeringReview";
 import EngineeringHandbook from "./EngineeringHandbook";
 import FreeAnswer from "./FreeAnswer";
@@ -18,6 +19,7 @@ import "./technical.css";
 type Card = { maker: string; site: string; country: string; brand: string };
 type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string };
 type Row = {
+  clientCheck?: string;
   derived?: string;
   translation?: unknown;
   warning?: string;
@@ -139,7 +141,16 @@ export type Passport = {
     { compare: string; value: string; file: string; prior: string; decision: string; eligible: boolean }
   >;
 };
-const phases = ["Сверка", "Требования", "Запрос заводу", "Ответ завода", "Паспорта", "История"];
+const phases = [
+  "Сверка",
+  "Требования",
+  "Запрос заводу",
+  "Ответ завода",
+  "Паспорта",
+  "История",
+  "Сравнение заводов",
+  "Выпуск документов",
+];
 const actions: Record<string, string> = {
   translate_review: "Техническая проверка перевода",
   language: "Перевод опросника",
@@ -365,7 +376,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                 disabled={editingRegistry || busy}
                 key={p.id}
                 aria-pressed={focus === p.id}
-                onClick={() => select(p, p.data && !p.stale ? (tab >= 6 ? tab : 0) : 2)}
+                onClick={() => select(p, p.data && !p.stale ? tab : 2)}
               >
                 {i + 1} · {p.model} × {p.qty}
                 {p.data?.candidate.site ? " · ЗГД" : ""}
@@ -483,37 +494,29 @@ export default function TechnicalFlow({ id }: { id: string }) {
       <fieldset disabled={busy}>
         {(!!pos || !!rows.length) && (
           <nav className="bhline twnav" aria-label="Техническая работа">
-            {phases.map((name, i) =>
-              !pos && i !== 0 && !(single?.data && !single.stale) ? null : (
+            {[0, 1, 2, 3, 6, 7, 4, 5].map((i) =>
+              (i >= 6 ? !rows.length : !pos && i !== 0 && !(single?.data && !single.stale)) ? null : (
                 <button
-                  key={name}
+                  key={phases[i]}
                   disabled={editingRegistry || (!!pos && (!pos.data || pos.stale) && i !== 2 && i !== 5)}
                   aria-pressed={!registry && tab === i}
-                  onClick={() => select(pos || single, i)}
+                  onClick={() => select(i >= 6 ? pos : pos || single, i)}
                 >
-                  {name}
+                  {phases[i]}
                 </button>
               ),
             )}
             {!!rows.length && (
-              <>
-                <button disabled={editingRegistry} aria-pressed={tab === 6} onClick={() => select(pos, 6)}>
-                  Сравнение заводов
-                </button>
-                <button disabled={editingRegistry} aria-pressed={tab === 7} onClick={() => select(pos, 7)}>
-                  Выпуск документов
-                </button>
-                <button
-                  disabled={editingRegistry}
-                  aria-pressed={registry}
-                  onClick={() => {
-                    select();
-                    openRegistry(true);
-                  }}
-                >
-                  Реестр обязательств
-                </button>
-              </>
+              <button
+                disabled={editingRegistry}
+                aria-pressed={registry}
+                onClick={() => {
+                  select();
+                  openRegistry(true);
+                }}
+              >
+                Реестр обязательств
+              </button>
             )}
           </nav>
         )}
@@ -1403,6 +1406,7 @@ function Panel({
       )}
       {tab === 1 ? (
         <>
+          <BriefReview items={items} rows={d.rows} draft={draft} model={p.model} />
           {!items.length && !scans.length && (
             <details>
               <summary>Дополнительно: разбор файла через ИИ CRM</summary>

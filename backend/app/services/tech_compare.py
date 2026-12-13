@@ -6,14 +6,26 @@ from sqlalchemy import select
 from ..models import Factory, FactoryOffer
 from . import technical_case as tc
 
-META = ("recipient", "manufacturer", "recipient_name", "site_base", "series", "round", "site_review", "model")
+META = (
+    "recipient",
+    "manufacturer",
+    "recipient_name",
+    "site_base",
+    "series",
+    "round",
+    "site_review",
+    "model",
+)
 PRIVATE = ("answer", "decision", "hint", "passport", "previous")
 
 
 def pack(s):
     return {
         **{k: s[k] for k in META if k in s},
-        "values": {k: {field: r[field] for field in PRIVATE if field in r} for k, r in s["rows"].items()},
+        "values": {
+            k: {field: r[field] for field in PRIVATE if field in r}
+            for k, r in s["rows"].items()
+        },
     }
 
 
@@ -22,7 +34,9 @@ def project(s, factory):
         return s
     source = s.get("rivals", {}).get(factory)
     tc.check(source, "Завод не входит в сравнение", 404)
-    result = {k: v for k, v in s.items() if k not in (*META, "rows", "rivals", "reserve")}
+    result = {
+        k: v for k, v in s.items() if k not in (*META, "rows", "rivals", "reserve")
+    }
     result.update({k: source[k] for k in META if k in source})
     result["rows"] = {}
     for key, row in s["rows"].items():
@@ -37,9 +51,15 @@ def requirements_base(pos):
 
 
 def aligns(pos, s):
-    if not s or s.get("requirements_base") != requirements_base(pos) or s["recipient"] != pos.factory_id:
+    if (
+        not s
+        or s.get("requirements_base") != requirements_base(pos)
+        or s["recipient"] != pos.factory_id
+    ):
         return False
-    model, brand = (s["rows"][k].get("answer", {}) for k in ("common.model", "id.brand"))
+    model, brand = (
+        s["rows"][k].get("answer", {}) for k in ("common.model", "id.brand")
+    )
     return bool(
         model.get("confirmed")
         and brand.get("confirmed")
@@ -56,7 +76,9 @@ def sync(s):
             if not row or row.get("internal"):
                 del bid["values"][key]
             elif bid.get("requirements", {}).get(key) != row.get("requirement"):
-                bid["values"][key] = {k: v for k, v in bid["values"][key].items() if k == "hint"}
+                bid["values"][key] = {
+                    k: v for k, v in bid["values"][key].items() if k == "hint"
+                }
         bid["requirements"] = requirements(s)
 
 
@@ -78,7 +100,10 @@ def change(db, s, cmd, director):
         )
         recipient = db.get(Factory, fid)
         maker = db.get(Factory, cmd.manufacturer or fid)
-        tc.check(recipient and maker and recipient.is_active and maker.is_active, "Выберите действующий завод")
+        tc.check(
+            recipient and maker and recipient.is_active and maker.is_active,
+            "Выберите действующий завод",
+        )
         base = tc.card(db, maker)
         values = {}
         for k, (title, _) in tc.IDENTITY.items():
@@ -100,9 +125,13 @@ def change(db, s, cmd, director):
         return
     tc.check(director, "Выбор завода и критичности доступен КД или ЗГД", 403)
     if cmd.action == "critical":
-        tc.check(len(cmd.keys) == 1 and cmd.keys[0] in s["rows"], "Выберите характеристику")
+        tc.check(
+            len(cmd.keys) == 1 and cmd.keys[0] in s["rows"], "Выберите характеристику"
+        )
         row = s["rows"][cmd.keys[0]]
-        tc.check(row["requirement"] and not row.get("internal"), "Укажите требование клиента")
+        tc.check(
+            row["requirement"] and not row.get("internal"), "Укажите требование клиента"
+        )
         row["critical"] = cmd.terms
         return
     if cmd.action == "reserve" and not fid:
@@ -128,6 +157,11 @@ def change(db, s, cmd, director):
 
 
 def columns(db, pos, s, costs):
+    from .tech_selection import compare_bids
+    from .tech_consistency import checks
+    from .tech_preflight import issues
+
+    client_flags = set(issues(s["rows"])) | set(checks(s["rows"]))
     offers = db.scalars(
         select(FactoryOffer)
         .where(
@@ -141,9 +175,20 @@ def columns(db, pos, s, costs):
     result = []
     for fid in [s["recipient"], *s.get("rivals", {})]:
         bid = project(s, fid)
+        flags = client_flags | set(checks(bid["rows"], True))
         cells = {}
         stats = dict(
-            total=0, empty=0, confirmed=0, requirements=0, matched=0, critical=0, other=0, clarify=0, pending=0
+            total=0,
+            empty=0,
+            confirmed=0,
+            requirements=0,
+            matched=0,
+            critical=0,
+            other=0,
+            clarify=0,
+            pending=0,
+            unresolved=0,
+            conflicts=0,
         )
         approved = tc.options(pos)
         for key, r in bid["rows"].items():
@@ -155,7 +200,14 @@ def columns(db, pos, s, costs):
             stats["empty"] += int(not a.get("value"))
             stats["confirmed"] += int(bool(a.get("confirmed")))
             stats["requirements"] += int(bool(r["requirement"]))
-            stats["matched"] += int(bool(r["requirement"]) and state == "match")
+            stats["matched"] += int(
+                bool(r["requirement"]) and state == "match" and key not in flags
+            )
+            stats["unresolved"] += int(
+                bool(r.get("critical"))
+                and state != "diff"
+                and (state != "match" or key in flags)
+            )
             stats["clarify"] += int(tc.needs_follow_up(r))
             stats["pending"] += int(not tc.view(r, approved)["offer"])
             if state == "diff":
@@ -167,7 +219,12 @@ def columns(db, pos, s, costs):
                 and tc.norm(old["value"]) != tc.norm(a["value"])
                 and tc.req_status(a["value"], old["value"], r["unit"]) != "match"
             )
+            stats["conflicts"] += int(conflict or key in flags)
+            if conflict and key not in flags and r["requirement"] and state == "match":
+                stats["matched"] -= 1
+                stats["unresolved"] += int(bool(r.get("critical")))
             cells[key] = dict(
+                flagged=key in flags,
                 conflict=conflict,
                 value=a.get("value", ""),
                 file=a.get("file", ""),
@@ -178,10 +235,24 @@ def columns(db, pos, s, costs):
                 round=a.get("round"),
             )
         model = cells.get("common.model", {}).get("value") or bid["model"]
-        exact = [o for o in offers if o.factory_id == fid and tc.norm(o.model) == tc.norm(model)]
-        selected = exact[0] if exact else pos if fid == pos.factory_id and model == pos.model else None
+        exact = [
+            o
+            for o in offers
+            if o.factory_id == fid and tc.norm(o.model) == tc.norm(model)
+        ]
+        selected = (
+            exact[0]
+            if exact
+            else pos
+            if fid == pos.factory_id and model == pos.model
+            else None
+        )
         term = (selected.production_term or {}) if selected else {}
-        unit = {"calendar_days": "кал. дн.", "working_days": "раб. дн.", "weeks": "нед."}.get(term.get("unit"))
+        unit = {
+            "calendar_days": "кал. дн.",
+            "working_days": "раб. дн.",
+            "weeks": "нед.",
+        }.get(term.get("unit"))
         duration = (
             str(term.get("date") or "")
             if term.get("unit") == "date"
@@ -190,9 +261,20 @@ def columns(db, pos, s, costs):
         price = None
         if costs:
             if exact and exact[0].unit_price:
-                price = dict(amount=exact[0].unit_price, currency=exact[0].currency, basis=exact[0].basis)
-            elif fid == pos.factory_id and model == pos.model and pos.unit_price:
-                price = dict(amount=pos.unit_price, currency=pos.currency, basis=pos.basis)
+                price = dict(
+                    amount=exact[0].unit_price,
+                    currency=exact[0].currency,
+                    basis=exact[0].basis,
+                )
+            elif (
+                not exact
+                and fid == pos.factory_id
+                and model == pos.model
+                and pos.unit_price
+            ):
+                price = dict(
+                    amount=pos.unit_price, currency=pos.currency, basis=pos.basis
+                )
         result.append(
             dict(
                 id=fid,
@@ -201,10 +283,11 @@ def columns(db, pos, s, costs):
                 cells=cells,
                 stats=stats,
                 duration=duration,
+                term=term,
                 price=price,
                 reserve=fid == s.get("reserve"),
                 site=tc.candidates(bid),
                 rounds=bid["round"],
             )
         )
-    return result
+    return compare_bids(result, pos.qty)

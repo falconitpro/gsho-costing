@@ -106,10 +106,12 @@ def public(s, approved=None):
     from ..services.tech_next import recommend
     pending = pre.issues(s["rows"])
     cross = consistency(s["rows"], answers=True)
+    client_checks = consistency(s["rows"])
     missing = sum(1 for r in s["rows"].values() if not r.get("internal")
                   for name,value in [lang.translate(r)] if not name or (lang.RU.search(r["requirement"]) and not value))
     result = {**{k:v for k,v in s.items() if k != "rivals"}, "rivals_count":len(s.get("rivals",{})), "rows": [dict(tc.view(r, approved), parts=ti.split_parts(r),
             cross=cross.get(r["key"], (None,))[0],
+            clientCheck=client_checks.get(r["key"], (None,))[0],
             warning=pending.get(r["key"], {}).get("reason"), obligation=obligations.describe(r) if r["requirement"] else None)
             for r in s["rows"].values()], "candidate": tc.candidates(s), "untranslated":missing}
     result["tasks"] = recommend(result["rows"], result["candidate"], missing)
@@ -579,6 +581,23 @@ def comparison(deal_id: str, pid: str, revision: int, db: Session = Depends(get_
     pos = position(db, scope(db, deal_id, user)[0], pid)
     s = current(db, pos, revision).snapshot
     return compare.columns(db, pos, s, user.can("cost"))
+
+
+@router.get("/{pid}/shortlist")
+def shortlist(deal_id: str, pid: str, revision: int, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..services.tech_selection import shortlist as rank
+    deal, edit = scope(db, deal_id, user)
+    tc.check(edit, "Подбор доступен ответственным за сделку", 403)
+    s = current(db, position(db, deal, pid), revision).snapshot
+    h = heads()
+    query = (select(Rev, Position, Deal).join(h, (h.c.position_id == Rev.position_id) & (h.c.last == Rev.revision))
+             .join(Position, Position.id == Rev.position_id).join(Deal, Deal.id == Position.deal_id)
+             .where(Deal.id != deal.id, Rev.snapshot["profile"].as_string() == s["profile"])
+             .order_by(Rev.at.desc(), Rev.position_id.desc()).limit(100))
+    history = ((rev.snapshot, d.number, rev.at) for rev,p,d in db.execute(query)
+               if can_see_deal(user,d) and rev.snapshot["base"] == tc.fingerprint(p))
+    factories = {f.id:f.name for f in db.scalars(select(Factory).where(Factory.is_active.is_(True)))}
+    return rank(s, history, factories)
 
 
 @router.get("/{pid}/rfq-preview")

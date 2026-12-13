@@ -1,3 +1,18 @@
+.bhflow .bhbrief {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 10px;
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+.bhbrief summary { padding: 6px 0; cursor: pointer; }
+.bhbrief .bhline { margin: 6px 0; }
+.bhbrief textarea { max-width: 100%; }
+.bhflow .bhbrief > textarea { min-height: 174px; }
+.bhbrief .bhline > * { min-width: 0; white-space: normal; }
+.bhbrief small { display: block; line-height: 1.45; }
 .tw {
   min-width: 0;
   overflow-wrap: anywhere;
