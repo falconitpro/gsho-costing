@@ -134,3 +134,20 @@ def test_supply_title_and_net_prices(tmp_path):
     doc = Document(build_kp(data, str(tmp_path / "net.docx")))
     assert title in doc.tables[1].cell(0, 0).text
     assert all("с НДС" not in c.text for t in doc.tables for r in t.rows for c in r.cells)
+
+
+def test_deal_currency_is_not_supplier_currency():
+    from types import SimpleNamespace as Row
+    from app.api.pricing import _issue_rate, _kp_currency
+    from fastapi import HTTPException
+    deal = Row(deal_currency="EUR", positions=[Row(currency="CNY")])
+    variant = Row(price_currency="CNY", price_fx_rate=12)
+    version = Row(calc_input={"fx": {"rates": {"EUR": 102.5}}})
+    assert _kp_currency(deal) == "EUR"
+    assert _issue_rate(deal, version, variant) == 102.5
+    deal.deal_currency = "RUB"
+    assert _issue_rate(deal, version, variant) == 1
+    deal.deal_currency = "USD"
+    with pytest.raises(HTTPException) as err:
+        _issue_rate(deal, version, variant)
+    assert err.value.status_code == 409
