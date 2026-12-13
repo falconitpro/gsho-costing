@@ -219,7 +219,7 @@ def test_sheet_statuses_period_close_reopen(client, org):  # noqa: F811
     st = _ok(client.get(f"/api/hr/ops/periods/{emp}/2031-03", headers=H(PAYROLL)))
     codes = {x["code"]: x for x in st["checks"]}
     assert codes["absences"]["state"] == "blocked" and codes["sheets"]["state"] == "blocked" and not st["can_close"]
-    assert codes["deductions"]["state"] == "na"
+    assert codes["deductions"]["state"] == "ok"   # этап 4: проверка по данным CRM; исполнительных документов нет
     assert client.post(f"/api/hr/ops/periods/{emp}/2031-03/close", headers=H(PAYROLL), json={}).status_code == 409   # прямой вызов не обходит
     s = _ok(_step(client, PAYROLL, s, "review", result="ok"))
     s = _ok(_step(client, PAYROLL, s, "handover", handover_to=_uid(client, FD), ext_date="2031-04-08"))

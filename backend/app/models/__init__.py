@@ -3898,4 +3898,5 @@ from .hr_ops import (  # noqa: E402,F401
     HrAbsence, HrCase, HrCaseEntry, HrCaseFile, HrCaseLink, HrPayrollSheet, HrPeriod, HrPeriodEntry, HrSetting, HrVacationBalance,
     HrAdvanceDoc, HrAdvanceReport, HrTimesheet, HrTrip,
     HrSfrItem, HrSfrRequest, HrTermination, HrVacationPlanItem, HrVacationSchedule,
+    HrNdflDeduction, HrNdflPeriod, HrSheetMember, HrWrit, HrWritMonth,
 )

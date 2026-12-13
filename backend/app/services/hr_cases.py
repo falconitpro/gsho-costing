@@ -153,8 +153,18 @@ TEMPLATES: dict[str, dict] = {
         {"code": "receipt", "title": "Квитанция о приёме", "need": "sfr_receipt", "phase": "Архив",
          "hint": "Номер и дата квитанции; если СФР не принял — причина, ответ готовится заново"},
     ]},
+    # этап 4: НДФЛ за половину месяца (данные — hr_ndfl_periods). Налог считает ЗУП; CRM — сроки, подтверждения, обязательство в Финансах
+    "ndfl": {"version": 1, "title": "НДФЛ", "prefix": "Н", "steps": [
+        {"code": "withheld", "title": "НДФЛ удержан (по ЗУП)", "need": "ndfl_withheld", "phase": "Расчёт",
+         "hint": "Номер и дата отчёта ЗУП об удержанном налоге за половину месяца; сумма — с правом «Оплата труда»"},
+        {"code": "notice", "title": "Уведомление об исчисленном налоге", "need": "ndfl_notice", "phase": "Проверка",
+         "hint": "Номер и дата квитанции о приёме уведомления ИФНС (п. 9 ст. 58 НК) — подтверждено вручную"},
+        {"code": "pay", "title": "Уплата ЕНП", "need": "ndfl_pay", "phase": "Выплата",
+         "hint": "Дата и номер платёжного поручения ЕНП (п. 6 ст. 226 НК); обязательство в Финансах отмечается оплаченным там"},
+    ]},
 }
 STAGE3_KINDS = ("vacation_schedule", "termination", "sfr_request")
+STAGE4_KINDS = ("ndfl",)
 PHASES = ("Заявление", "Проверка", "Приказ", "Расчёт", "Выплата", "Архив")
 
 # настройки сроков: ключ → (название, поля значения). Значений по умолчанию нет — без настройки срок «не настроен»
@@ -178,6 +188,17 @@ SETTINGS: dict[str, tuple[str, dict[str, str]]] = {
     "sfr_answer_workdays": ("Требование СФР — ответить в течение N рабочих дней со дня получения (по виду требования)",
                             {"docs": "документы", "efs_fix": "пояснения / исправления ЕФС-1", "sick": "пособия", "other": "другое"}),
     "sfr_notice_workdays": ("Требование СФР — уведомить о невозможности ответить в срок в течение N рабочих дней со дня получения", {"days": "раб. дней"}),
+    # этап 4
+    "ndfl_notice_day": ("НДФЛ — уведомление об исчисленном налоге: число месяца для 1–22 числа (тот же месяц) и для 23 – конца (следующий)",
+                        {"h1": "1–22", "h2": "23 – конец"}),
+    "ndfl_pay_day": ("НДФЛ — уплата ЕНП: число месяца для 1–22 числа (тот же месяц) и для 23 – конца (следующий); за 23–31 декабря — "
+                     "последний рабочий день года", {"h1": "1–22", "h2": "23 – конец"}),
+    "writ_transfer_days": ("Исполнительный документ — перечислить взыскателю в течение N дней со дня выплаты дохода", {"days": "дней"}),
+    "writ_return_days": ("Исполнительный документ — вернуть при увольнении не позднее N дней после окончания исполнения", {"days": "дней"}),
+    "writ_limit_pct": ("Предел удержания по исполнительным документам, % дохода после НДФЛ (ст. 99 229-ФЗ, ст. 138 ТК)",
+                       {"general": "общий", "priority": "алименты, вред здоровью, преступление"}),
+    "subsistence_min": ("Прожиточный минимум трудоспособного населения в регионе, руб. (сохраняется по постановлению пристава)",
+                        {"rub": "руб."}),
     "sfr_mail_workdays": ("Требование СФР заказным письмом — считается полученным на N-й рабочий день после отправки", {"days": "раб. дней"}),
 }
 # тип и предел значения поля (по умолчанию — целое 0..366); user — пользователь CRM (необязательно для всех полей)
@@ -185,6 +206,12 @@ SETTING_TYPES: dict[str, dict[str, tuple]] = {
     "per_diem_rub": {"rub": ("int", 0, 1_000_000)},
     "timesheet_receive_day": {"day": ("int", 1, 31)},
     "period_close_day": {"day": ("int", 1, 31)},
+    "ndfl_notice_day": {"h1": ("int", 1, 31), "h2": ("int", 1, 31)},
+    "ndfl_pay_day": {"h1": ("int", 1, 31), "h2": ("int", 1, 31)},
+    "writ_transfer_days": {"days": ("int", 0, 30)},
+    "writ_return_days": {"days": ("int", 0, 30)},
+    "writ_limit_pct": {"general": ("int", 1, 100), "priority": ("int", 1, 100)},
+    "subsistence_min": {"rub": ("int", 0, 1_000_000)},
     "timesheet_sender": {"rotation": ("user",), "shift": ("user",), "salary": ("user",)},
 }
 
@@ -337,6 +364,8 @@ def guard_open(db: Session, employer_id: str, months: Iterable[date]) -> None:
 
 
 def case_months(db: Session, c: HrCase) -> list[date]:
+    if c.kind in STAGE4_KINDS:   # уведомление и уплата НДФЛ за 23–31 число — уже после закрытия месяца: закрытие их не запрещает
+        return []
     if c.absence_id:
         a = db.get(HrAbsence, c.absence_id)
         return months_between(a.date_from, a.date_to) if a else []
@@ -377,6 +406,9 @@ def step_due(db: Session, c: HrCase, code: str) -> Optional[date]:
     if c.kind in STAGE3_KINDS:
         from . import hr_stage3
         return hr_stage3.step_due(db, c, code)
+    if c.kind in STAGE4_KINDS:
+        from . import hr_stage4
+        return hr_stage4.step_due(db, c, code)
     return None
 
 
@@ -458,12 +490,17 @@ def case_out(db: Session, user, c: HrCase, today: date, full: bool = False, name
         out["absence"] = absence_out(db, user, db.get(HrAbsence, c.absence_id), emp, names)
     if c.sheet_id:
         out["sheet"] = sheet_out(db, user, db.get(HrPayrollSheet, c.sheet_id), names)
+        from . import hr_stage4
+        out["sheet"].update(hr_stage4.sheet_extra(db, user, c, full, names))
     if c.kind in ("trip", "advance_report", "timesheet"):
         from . import hr_trips
         out.update(hr_trips.extra_out(db, user, c, full, names))
     if c.kind in STAGE3_KINDS:
         from . import hr_stage3
         out.update(hr_stage3.extra_out(db, user, c, full, names))
+    if c.kind in STAGE4_KINDS:
+        from . import hr_stage4
+        out.update(hr_stage4.extra_out(db, user, c, full, names))
     if full:
         out["history"] = [entry_out(db, e, names) for e in db.scalars(select(HrCaseEntry).where(HrCaseEntry.case_id == c.id)
                                                                        .order_by(HrCaseEntry.at, HrCaseEntry.id))]
@@ -741,6 +778,15 @@ def complete_step(db: Session, user, c: HrCase, code: str, version: Optional[int
         fields += more
         if stop:
             return c
+    from . import hr_stage4
+    if need_ in hr_stage4.NEEDS:
+        confirm, ext_no, ext_date, data, more, stop = hr_stage4.on_step(db, user, c, code, need_, ext_no, ext_date, comment, data,
+                                                                        bool(files), idem_key)
+        fields += more
+        if stop:
+            return c
+    if need_ == "handover" and sh is not None:
+        hr_stage4.before_handover(db, c, sh)
     if need_ == "order" and c.kind == "vacation_schedule":
         hr_stage3.schedule_approved(db, user, c, data.get("office_doc_id"), ext_date)
     # побочные эффекты шагов
@@ -759,10 +805,12 @@ def complete_step(db: Session, user, c: HrCase, code: str, version: Optional[int
     if code == "pay" and sh is not None:
         sh.paid_status, sh.paid_on, sh.paid_confirm = "confirmed", ext_date, "manual"
         bump(sh)
+        hr_stage4.on_sheet_paid(db, user, sh)   # этап 4: выплата → дело НДФЛ за половину месяца выплаты
     data = {k: v for k, v in data.items() if k not in ("amount",)}
     if fields:
         data["fields"] = fields
     entry(db, c, user, "step", step=code, confirm=confirm, ext_no=ext_no, ext_date=ext_date, data=data, comment=comment, idem_key=idem_key)
+    hr_stage4.after_step(db, user, c, code, ext_date)
     return advance(db, user, c)
 
 
@@ -800,6 +848,8 @@ def cancel_case(db: Session, user, c: HrCase, version: Optional[int], reason: st
     hr_trips.on_cancel(db, user, c)
     from . import hr_stage3
     hr_stage3.on_cancel(db, user, c)
+    from . import hr_stage4
+    hr_stage4.on_cancel(db, user, c)
     c.status, c.step, c.due_on, c.closed_at = "cancelled", "", None, datetime.now(timezone.utc)
     entry(db, c, user, "cancel", comment=reason)
     bump(c)

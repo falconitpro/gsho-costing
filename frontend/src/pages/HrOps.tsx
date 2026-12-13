@@ -7,6 +7,7 @@ import { Empty, ErrorState, Loading } from "../components/States";
 import { can, type Me } from "../types";
 import { notifySaved } from "../toast";
 import { MissingTerminations, SfrForm, Stage3Meta, Stage3Step, STAGE3_CRM, STAGE3_DATE, STAGE3_FILE, STAGE3_NO, type Schedule, type Sfr, type Termination } from "./HrStage3";
+import { NdflForm, SheetMembers, Stage4Meta, Stage4Step, STAGE4_DATE, STAGE4_NO } from "./HrStage4";
 import { Approvals, CaseExtraMeta, ReportDocs, ReportForm, StepExtra, STAGE2_DATE, TimesheetForm, TripForm, type Report, type Timesheet, type Trip } from "./HrTrips";
 
 /** «Персонал», этап 1: кадровый и расчётный участок. Официальный расчёт — в ЗУП; здесь — маршрут, сроки и подтверждения.
@@ -34,7 +35,8 @@ type Person = { id: string; name: string; sick: boolean; edit: boolean };
 const PHASES = ["Заявление", "Проверка", "Приказ", "Расчёт", "Выплата", "Архив"];
 const CASE_STATUS: Record<string, [string, string]> = { open: ["в работе", "info"], done: ["завершено", "ok"], cancelled: ["отменено", ""] };
 const ACTION: Record<string, string> = { create: "Дело открыто", step: "Шаг закрыт", comment: "Комментарий", link: "Связь", file: "Файл", cancel: "Отменено",
-  defer: "Перенесено", assign: "Назначение", done: "Маршрут пройден", reopen: "Шаг возвращён", doc: "Документ" };
+  defer: "Перенесено", assign: "Назначение", done: "Маршрут пройден", reopen: "Шаг возвращён", doc: "Документ",
+  members: "Состав ведомости", dup_ok: "Отмечено «не дубль»", received: "Получение подтверждено" };
 const DOC_STATE_LABEL: Record<string, string> = { expected: "ожидается", received: "получен", ok: "проверен", issues: "замечание", dropped: "не требуется" };
 const CHECK_STATE: Record<string, [string, string]> = { ok: ["выполнено", "ok"], blocked: ["блокирует", "bad"], manual: ["нужно подтверждение", "warn"], na: ["не входит в этап", ""] };
 const SHEET_KINDS: [string, string][] = [["advance", "Аванс"], ["salary", "Зарплата"], ["bonus", "Премия"], ["vacation", "Отпускные"], ["sick", "Больничные"]];
@@ -122,7 +124,7 @@ export function Cases({ me, employers }: { me: Me; employers: Employer[] }) {
   const [kind, setKind] = useState("");
   const [q, setQ] = useState("");
   const [view, setView] = useState<"table" | "phases">("table");
-  const [creating, setCreating] = useState<"" | "vacation" | "sick" | "sheet" | "trip" | "report" | "timesheet" | "sfr">("");
+  const [creating, setCreating] = useState<"" | "vacation" | "sick" | "sheet" | "trip" | "report" | "timesheet" | "sfr" | "ndfl">("");
   const people = usePeople();
   const [caseId, setCase] = useQueryParam("case");
   const [e, setE] = useState("");
@@ -150,11 +152,13 @@ export function Cases({ me, employers }: { me: Me; employers: Employer[] }) {
           <button className="btn secondary" onClick={() => setCreating("trip")}>+ Командировка</button>
           <button className="btn secondary" onClick={() => setCreating("report")}>+ Авансовый отчёт</button>
           <button className="btn secondary" onClick={() => setCreating("timesheet")}>+ Табель</button>
-          <button className="btn secondary" onClick={() => setCreating("sfr")}>+ Требование СФР</button></div>}
+          <button className="btn secondary" onClick={() => setCreating("sfr")}>+ Требование СФР</button>
+          {can(me, "hr_payroll", 2) && <button className="btn secondary" onClick={() => setCreating("ndfl")}>+ НДФЛ</button>}</div>}
       {creating === "trip" && <TripForm onDone={(c) => { setCreating(""); if (c) setCase(c.id); }} />}
       {creating === "report" && <ReportForm me={me} onDone={(c) => { setCreating(""); if (c) setCase(c.id); }} />}
       {creating === "timesheet" && <TimesheetForm employers={employers} people={people} onDone={(c) => { setCreating(""); if (c) setCase(c.id); }} />}
       </div>
+      {creating === "ndfl" && <NdflForm employers={employers} onDone={(c) => { setCreating(""); if (c) setCase(c.id); }} />}
       {creating === "sfr" && <SfrForm employers={employers} onDone={(c) => { setCreating(""); if (c) setCase(c.id); }} />}
       {creating === "sheet" && <SheetForm employers={employers} onDone={(c) => { setCreating(""); if (c) setCase(c.id); }} />}
       {(creating === "vacation" || creating === "sick") && <AbsenceForm kind={creating} onDone={(c) => { setCreating(""); if (c) setCase(c.id); }} />}
@@ -324,6 +328,7 @@ function CaseCard({ id, me, onBack }: { id: string; me: Me; onBack: () => void }
               {c.balance !== undefined && c.kind === "vacation" && <div><span className="muted">Остаток отпуска</span>{c.balance ? <b>{c.balance.days} дн. на {fmtDate(c.balance.as_of)} · {c.balance.source_label}</b> : <b className="hr-warn">не внесён</b>}</div>}
               <CaseExtraMeta c={c} />
               <Stage3Meta c={c} />
+              <Stage4Meta c={c} />
               <div><span className="muted">Ответственный</span><b>{c.owner || "—"}</b></div>
             </div>
           </section>
@@ -334,6 +339,7 @@ function CaseCard({ id, me, onBack }: { id: string; me: Me; onBack: () => void }
                 {s.state === "done" && <span className="badge ok">выполнено</span>}{s.state === "current" && <span className="badge info">текущий</span>}</li>))}</ol>
           </section>
           {c.report && <ReportDocs c={c} me={me} onChange={(x) => setC(x)} />}
+          {c.sheet && <SheetMembers c={c} me={me} onChange={(x) => setC(x)} />}
           {cur && c.status === "open" && edit && (
             <section className="card hr-form">
               <h3>Шаг: {cur.title}</h3>
@@ -349,9 +355,10 @@ function CaseCard({ id, me, onBack }: { id: string; me: Me; onBack: () => void }
                   {people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label></div>}
               <StepExtra c={c} me={me} need={cur.need} extra={extra} setExtra={setExtra} people={people} />
               <Stage3Step c={c} me={me} need={cur.need} extra={extra} setExtra={setExtra} onChange={setC} />
-              {(["ext", "ext_or_file", "date", "close", "handover"].includes(cur.need) || cur.need in STAGE3_DATE || (cur.need in STAGE2_DATE && !(cur.need === "approve" && c.trip?.can_approve))) && <div className="row hr-filters">
-                {(["ext", "ext_or_file"].includes(cur.need) || cur.need in STAGE3_NO || (cur.need === "approve" && !c.trip?.can_approve)) && <label className="f">{cur.need === "approve" ? "№ служебной записки" : STAGE3_NO[cur.need] || "Номер во внешней системе"}<input value={f.ext_no} maxLength={64} onChange={(x) => setF({ ...f, ext_no: x.target.value })} /></label>}
-                <label className="f">{cur.need === "close" ? "Последний день нетрудоспособности" : STAGE2_DATE[cur.need] || STAGE3_DATE[cur.need] || "Дата"}<input type="date" value={f.ext_date} onChange={(x) => setF({ ...f, ext_date: x.target.value })} /></label>
+              <Stage4Step me={me} need={cur.need} extra={extra} setExtra={setExtra} />
+              {(["ext", "ext_or_file", "date", "close", "handover"].includes(cur.need) || cur.need in STAGE3_DATE || cur.need in STAGE4_DATE || (cur.need in STAGE2_DATE && !(cur.need === "approve" && c.trip?.can_approve))) && <div className="row hr-filters">
+                {(["ext", "ext_or_file"].includes(cur.need) || cur.need in STAGE3_NO || cur.need in STAGE4_NO || (cur.need === "approve" && !c.trip?.can_approve)) && <label className="f">{cur.need === "approve" ? "№ служебной записки" : STAGE3_NO[cur.need] || STAGE4_NO[cur.need] || "Номер во внешней системе"}<input value={f.ext_no} maxLength={64} onChange={(x) => setF({ ...f, ext_no: x.target.value })} /></label>}
+                <label className="f">{cur.need === "close" ? "Последний день нетрудоспособности" : STAGE2_DATE[cur.need] || STAGE3_DATE[cur.need] || STAGE4_DATE[cur.need] || "Дата"}<input type="date" value={f.ext_date} onChange={(x) => setF({ ...f, ext_date: x.target.value })} /></label>
                 {cur.code === "open" && sick && <label className="f">Номер ЭЛН (если не внесён)<input value={f.eln_no} maxLength={64} onChange={(x) => setF({ ...f, eln_no: x.target.value })} /></label>}
               </div>}
               {(cur.need === "ext_or_file" || cur.need === "file" || STAGE3_FILE.includes(cur.need) || (cur.need === "approve" && !c.trip?.can_approve)) && <div className="row hr-filters">
@@ -453,7 +460,7 @@ export function Calendar() {
 
 /* ───────── Закрытие месяца */
 
-type Check = { code: string; title: string; source: string; state: string; items: { text: string; case_id?: string }[]; available?: boolean;
+type Check = { code: string; title: string; source: string; state: string; items: { text: string; case_id?: string; warn?: boolean }[]; available?: boolean;
   confirmed?: { by: string; at: string; ext_no: string; ext_date: string | null; comment: string } };
 type Period = { employer_id: string; month: string; state: string; version: number; closed_at: string | null; closed_by: string; close_due: string | null;
   checks: Check[]; can_close: boolean; blockers: number; history: { action: string; check: string; by: string; at: string; comment: string }[]; note: string };
@@ -507,7 +514,7 @@ export function Close({ me, employers }: { me: Me; employers: Employer[] }) {
                   : <button className="btn secondary" disabled={!x.available} title={x.available ? "" : "Сначала — проверки выше"} onClick={() => confirmCheck(x.code)}>Подтвердить вручную</button>)}
               </div>
               {x.confirmed && <div className="pc-sub">подтверждено вручную: {x.confirmed.by}, {new Date(x.confirmed.at).toLocaleString("ru-RU")}{x.confirmed.ext_no ? ` · ${x.confirmed.ext_no}` : ""}</div>}
-              {x.items.length > 0 && <ul>{x.items.map((it, j) => <li key={j}>{it.case_id ? <button className="hr-name" onClick={() => goCase(it.case_id!)}>{it.text}</button> : it.text}</li>)}</ul>}
+              {x.items.length > 0 && <ul>{x.items.map((it, j) => <li key={j} className={it.warn ? "hr-warn" : ""}>{it.warn && "ⓘ "}{it.case_id ? <button className="hr-name" onClick={() => goCase(it.case_id!)}>{it.text}</button> : it.text}</li>)}</ul>}
             </li>);
         })}</ol>
         <div className="row">
