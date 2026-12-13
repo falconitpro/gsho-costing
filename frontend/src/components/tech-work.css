@@ -296,3 +296,18 @@
     width: 100%;
   }
 }
+.bhflow .twterms > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 0;
+  border-top: 1px solid #d5e0eb;
+  overflow-wrap: anywhere;
+}
+.bhflow .twterms small { display: block; color: #436888; }
+.bhflow .twcheck { color: #704907; background: #fff6df; padding: 5px; }
+@media (max-width: 700px) {
+  .bhflow .twterms > div { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .bhflow .twterms button { justify-self: start; }
+}

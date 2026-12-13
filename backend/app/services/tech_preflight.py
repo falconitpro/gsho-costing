@@ -108,10 +108,20 @@ def issues(rows):
             )
             for key, _, _ in group:
                 result.setdefault(key, reason)
+    from .tech_consistency import checks
+
+    related = checks(rows)
+    for key, (message, _) in related.items():
+        result.setdefault(key, message)
     pending = {}
     for key, reason in result.items():
         row = rows[key]
         context = groups[contexts[key]]
+        if key in related:
+            context = context + [
+                (k, norm(rows[k]["requirement"]), norm(rows[k].get("unit")))
+                for k in related[key][1]
+            ]
         stamp = sha256(
             json.dumps([reason, sorted(context)], ensure_ascii=False).encode()
         ).hexdigest()
@@ -188,8 +198,8 @@ def review(s, items, by):
         )
         tc.check(not test["blocking"], "Требование не соответствует профилю")
         r["requirement"] = value
-        r.pop("translation",None)
-        r.pop("returned_translation",None)
+        r.pop("translation", None)
+        r.pop("returned_translation", None)
         r["corrected_by"] = by
         for field in (
             "answer",

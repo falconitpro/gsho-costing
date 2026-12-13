@@ -265,6 +265,7 @@ def office(path, name, requirements):
 
 def prepare(lines):
     """Разделять перечисления только при наличии самостоятельных пар имя:значение."""
+    from .tech_phrases import enumerated, extract
     clean = []
     originals = {}
     for label, text in lines:
@@ -278,14 +279,13 @@ def prepare(lines):
         ):
             continue
         tc.check(len(raw) <= 4000, "Строка превышает 4000 знаков. Разделите текст.")
-        parts = (
-            re.split(r"[;；]\s*(?=[^;；:：|]{2,80}[:：])", raw)
-            if " | " not in raw and re.search(r"[:：].+[;；]", raw)
-            else [raw]
-        )
+        parts = enumerated(raw)
         for i, part in enumerate(parts, 1):
             where = label + (f" · часть {i}" if len(parts) > 1 else "")
             phrase = re.sub(r"^(?:[•▪●]\s*|\d+(?:\.\d+)*[.)]\s+)", "", part.strip())
+            pair = extract(phrase) if "|" not in phrase else None
+            if pair:
+                phrase = ": ".join(pair)
             phrase = (
                 re.sub(r"\s*(?:：|\t+|\s=\s|\s+-\s+(?=\d))\s*", ": ", phrase, count=1)
                 if not re.search(r"[:|]", phrase)
