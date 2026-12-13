@@ -599,7 +599,9 @@ def _hire(db: Session, user: CurrentUser, e: HrEmployee, h: HireIn) -> HrEmploym
     m = HrEmployment(employee_id=e.id, employer_id=h.employer_id, kind=h.kind, start_date=h.start_date, external_id=h.external_id.strip())
     db.add(m)
     db.flush()
-    _add_event(db, user, m, "hire", h.start_date, data, comment=h.comment)
+    ev = _add_event(db, user, m, "hire", h.start_date, data, comment=h.comment)
+    from ..services import hr_stage5   # этап 5: ЕФС-1, дело «Трудовой договор», проверка штатного расписания
+    hr_stage5.on_event(db, user, ev)
     return m
 
 
@@ -672,6 +674,8 @@ def employment_event(employment_id: str, body: EventIn, user: CurrentUser = Depe
             m.end_date = None
             from ..services import hr_stage3   # этап 3: открытое дело «Увольнение» отменяется с той же причиной
             hr_stage3.cancel_for_event(db, user, target.id, body.comment)
+        from ..services import hr_stage5   # этап 5: дела договора отменяются, ЕФС-1 — «не требуется» или отменяющая форма
+        hr_stage5.on_event_cancel(db, user, target, body.comment)
         db.commit()
         return employee(m.employee_id, None, user, db)
     eff = body.effective_from or today()
@@ -689,6 +693,8 @@ def employment_event(employment_id: str, body: EventIn, user: CurrentUser = Depe
         if user.can("hr_cases", EDIT):   # этап 3: дело «Увольнение» (окончательный расчёт, ЕФС-1, трудовая книжка) — сразу
             from ..services import hr_stage3
             hr_stage3.open_termination_case(db, user, ev.id, auto=True)
+        from ..services import hr_stage5
+        hr_stage5.on_event(db, user, ev)
         # D-207: последний рабочий день уже прошёл — вход в CRM блокируется сразу (иначе — фоновым заданием после этого дня)
         hc.block_if_gone(db, db.get(HrEmployee, m.employee_id), today(), user.id)
         db.commit()
@@ -702,6 +708,8 @@ def employment_event(employment_id: str, body: EventIn, user: CurrentUser = Depe
         data = _assign_data(db, m.employer_id, body, need=False)
         if not data:
             raise HTTPException(422, "Укажите, куда перевод: подразделение, должность или штатную единицу")
-    _add_event(db, user, m, body.kind, eff, data, eff_to=body.effective_to, comment=body.comment)
+    ev = _add_event(db, user, m, body.kind, eff, data, eff_to=body.effective_to, comment=body.comment)
+    from ..services import hr_stage5
+    hr_stage5.on_event(db, user, ev)
     db.commit()
     return employee(m.employee_id, None, user, db)

@@ -297,6 +297,15 @@ class StepIn(BaseModel):
     sender_id: Optional[str] = None
     days: Optional[float] = Field(None, ge=0, le=1000)   # этап 3: остаток отпуска к компенсации
     option: Optional[str] = Field(None, max_length=16)   # этап 3: что выдано при увольнении / способ отправки в СФР
+    # этап 5: трудовой договор и допсоглашение (условия оплаты — только в зашифрованное поле договора, не в историю)
+    schedule: Optional[str] = Field(None, max_length=255)
+    probation_months: Optional[int] = None
+    term: Optional[str] = Field(None, max_length=16)
+    term_until: Optional[date] = None
+    changes: Optional[str] = Field(None, max_length=4000)
+    pay: Optional[dict] = None
+    employer_signed_on: Optional[date] = None
+    employee_signed_on: Optional[date] = None
 
 
 @router.post("/cases/{case_id}/steps/{code}")
@@ -309,6 +318,9 @@ def complete_step(case_id: str, code: str, body: StepIn, idempotency_key: Option
         data["days"] = body.days
     if body.amount is not None:
         data["amount"] = body.amount
+    for f in ("schedule", "probation_months", "term", "term_until", "changes", "pay", "employer_signed_on", "employee_signed_on"):
+        if getattr(body, f) is not None:
+            data[f] = getattr(body, f)
     hcs.complete_step(db, user, c, code, body.version, body.ext_no, body.ext_date, body.comment, data, _idem(user, idempotency_key))
     audit(db, user.id, None, "hr_case", c.id, "step", after={"step": code, "amount": body.amount is not None})
     db.commit()

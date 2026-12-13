@@ -525,3 +525,149 @@ class HrWritMonth(Base):
     version: Mapped[int] = mapped_column(Integer, default=1)
     created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# ------------------------------------------------------------------ этап 5: кадровый учёт (ТЗ 6.8)
+
+class HrContract(Base):
+    """Трудовой договор или допсоглашение. Условия оплаты — только зашифрованными (право hr_payroll).
+    Допсоглашение ссылается на договор (parent_id) и кадровое событие; version_no — номер версии условий (договор — 1).
+    case_id пуст у договора, внесённого «как есть» (заключён до CRM) — подтверждено вручную."""
+    __tablename__ = "hr_contracts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    case_id: Mapped[Optional[str]] = mapped_column(ForeignKey("hr_cases.id"), unique=True)
+    kind: Mapped[str] = mapped_column(String(16))                            # contract | amendment
+    parent_id: Mapped[Optional[str]] = mapped_column(ForeignKey("hr_contracts.id"), index=True)
+    version_no: Mapped[int] = mapped_column(Integer, default=1)
+    employer_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("hr_employees.id"), index=True)
+    employment_id: Mapped[str] = mapped_column(ForeignKey("hr_employments.id"), index=True)
+    event_id: Mapped[Optional[str]] = mapped_column(ForeignKey("hr_employee_events.id"), index=True)
+    number: Mapped[str] = mapped_column(String(64), default="")
+    doc_date: Mapped[Optional[date]] = mapped_column(Date)
+    effective_from: Mapped[Optional[date]] = mapped_column(Date)
+    position_id: Mapped[Optional[str]] = mapped_column(ForeignKey("hr_positions.id"))
+    department_id: Mapped[Optional[str]] = mapped_column(ForeignKey("hr_departments.id"))
+    schedule: Mapped[str] = mapped_column(String(255), default="")
+    probation_months: Mapped[Optional[int]] = mapped_column(Integer)
+    term: Mapped[str] = mapped_column(String(16), default="indefinite")      # indefinite | fixed
+    term_until: Mapped[Optional[date]] = mapped_column(Date)
+    changes: Mapped[str] = mapped_column(Text, default="")                  # допсоглашение: что меняется (без сумм)
+    pay_enc: Mapped[str] = mapped_column(Text, default="")                   # условия оплаты
+    kid: Mapped[str] = mapped_column(String(16), default="")
+    employer_signed_on: Mapped[Optional[date]] = mapped_column(Date)
+    employee_signed_on: Mapped[Optional[date]] = mapped_column(Date)
+    lawyer_task_id: Mapped[Optional[str]] = mapped_column(String(36))
+    approver_id: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    status: Mapped[str] = mapped_column(String(16), default="draft")       # draft | signed | cancelled
+    source: Mapped[str] = mapped_column(String(16), default="crm")         # crm | existing
+    idem_key: Mapped[Optional[str]] = mapped_column(String(64), unique=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrEventZup(Base):
+    """Отметка о проведении кадрового события в ЗУП — только добавление. Исправление — новая отметка с cancels_id.
+    Дата события в CRM и дата в ЗУП хранятся раздельно; расхождение показывается, история не переписывается."""
+    __tablename__ = "hr_event_zup"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    event_id: Mapped[str] = mapped_column(ForeignKey("hr_employee_events.id"), index=True)
+    employer_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
+    doc_no: Mapped[str] = mapped_column(String(64), default="")
+    posted_on: Mapped[Optional[date]] = mapped_column(Date)
+    zup_effective_from: Mapped[Optional[date]] = mapped_column(Date)
+    source: Mapped[str] = mapped_column(String(16), default="manual")      # manual | import
+    cancels_id: Mapped[Optional[str]] = mapped_column(ForeignKey("hr_event_zup.id"))
+    comment: Mapped[str] = mapped_column(Text, default="")
+    idem_key: Mapped[Optional[str]] = mapped_column(String(64), unique=True)
+    recorded_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrWorkBook(Base):
+    """Трудовая книжка сотрудника у работодателя: форма (бумажная / электронная) и где хранится бумажная.
+    Бумажная книжка не создаётся автоматически — только по факту приёма книжки."""
+    __tablename__ = "hr_work_books"
+    __table_args__ = (UniqueConstraint("employee_id", "employer_id", name="uq_hr_work_book"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("hr_employees.id"), index=True)
+    employer_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
+    form: Mapped[str] = mapped_column(String(16))                            # paper | electronic
+    basis: Mapped[str] = mapped_column(String(16), default="application")  # application | first_job | law
+    basis_ref: Mapped[str] = mapped_column(String(128), default="")
+    chosen_on: Mapped[Optional[date]] = mapped_column(Date)
+    storage: Mapped[str] = mapped_column(String(255), default="")
+    responsible_id: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrWorkBookMove(Base):
+    """Движение бумажной книжки — только добавление: принята, выдана, возвращена, передана на хранение, утрачена."""
+    __tablename__ = "hr_work_book_moves"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    book_id: Mapped[str] = mapped_column(ForeignKey("hr_work_books.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))                            # received | issued | returned | stored | lost
+    on: Mapped[date] = mapped_column(Date)
+    ref: Mapped[str] = mapped_column(String(128), default="")
+    storage: Mapped[str] = mapped_column(String(255), default="")
+    comment: Mapped[str] = mapped_column(Text, default="")
+    idem_key: Mapped[Optional[str]] = mapped_column(String(64), unique=True)
+    recorded_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrWorkBookEntry(Base):
+    """Запись в бумажной книжке со ссылкой на кадровое событие и приказ — только добавление (ошибочную отменяет cancels_id)."""
+    __tablename__ = "hr_work_book_entries"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    book_id: Mapped[str] = mapped_column(ForeignKey("hr_work_books.id"), index=True)
+    event_id: Mapped[Optional[str]] = mapped_column(ForeignKey("hr_employee_events.id"), index=True)
+    office_doc_id: Mapped[Optional[str]] = mapped_column(ForeignKey("office_docs.id"))
+    entry_no: Mapped[str] = mapped_column(String(16), default="")
+    entry_on: Mapped[date] = mapped_column(Date)
+    text: Mapped[str] = mapped_column(Text, default="")
+    cancels_id: Mapped[Optional[str]] = mapped_column(ForeignKey("hr_work_book_entries.id"))
+    idem_key: Mapped[Optional[str]] = mapped_column(String(64), unique=True)
+    recorded_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrEfsItem(Base):
+    """Сведения о трудовой деятельности (ЕФС-1, подраздел 1.1) по кадровому событию: срок, подготовка, отправка, квитанция.
+    «Сформировано» ≠ «отправлено»: отправка подтверждается вручную — дата, автор и номер квитанции или протокола."""
+    __tablename__ = "hr_efs_items"
+    __table_args__ = (UniqueConstraint("event_id", "purpose", name="uq_hr_efs_event"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    event_id: Mapped[str] = mapped_column(ForeignKey("hr_employee_events.id"), index=True)
+    purpose: Mapped[str] = mapped_column(String(16), default="report")      # report | cancel (отменяющая форма)
+    employer_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("hr_employees.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))                            # hire | transfer | terminate
+    due_on: Mapped[Optional[date]] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(16), default="todo")        # todo | formed | sent | accepted | rejected | cancelled
+    formed_on: Mapped[Optional[date]] = mapped_column(Date)
+    sent_on: Mapped[Optional[date]] = mapped_column(Date)
+    sent_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    channel: Mapped[str] = mapped_column(String(16), default="")
+    receipt_no: Mapped[str] = mapped_column(String(64), default="")
+    receipt_on: Mapped[Optional[date]] = mapped_column(Date)
+    error: Mapped[str] = mapped_column(Text, default="")
+    late_reason: Mapped[str] = mapped_column(Text, default="")
+    history: Mapped[list] = mapped_column(JSONType, default=list)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrOrgOrder(Base):
+    """Приказ генерального директора по организации (ПВТР, положение об оплате труда, премирование…) — ссылка на документ Канцелярии."""
+    __tablename__ = "hr_org_orders"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    employer_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
+    topic: Mapped[str] = mapped_column(String(24))                           # pvtr | pay_policy | bonus | staffing | other
+    office_doc_id: Mapped[str] = mapped_column(ForeignKey("office_docs.id"), unique=True)
+    idem_key: Mapped[Optional[str]] = mapped_column(String(64), unique=True)
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -13,6 +13,7 @@ import { Calendar, Cases, Close, EmployeeAbsences, EmployeeOverview, Terms, Work
 import { EmployeeTrips } from "./HrTrips";
 import { EmployeePlan, VacationSchedules } from "./HrStage3";
 import { EmployeeWrits, Payroll } from "./HrStage4";
+import { EmployeePersonnel, Personnel, StaffWarn } from "./HrStage5";
 
 /** D-205 (L1): блок «Персонал» — сотрудники, оргструктура, должности, штатное расписание. Только новый вид.
  *  Кадровые изменения — события с датой действия: история не переписывается, ошибочное событие отменяется с причиной.
@@ -54,7 +55,7 @@ export default function HrPage({ me }: { me: Me }) {
   if (!employers) return err ? <ErrorState hint={err} /> : <Loading />;
   // этап 1: основные экраны участка — сверху; прежние вкладки — в «Справочниках» (ключи и ссылки прежние)
   const ops = can(me, "hr_cases");
-  const main: [string, string][] = [...(ops ? [["day", "Рабочий день"], ["cases", "Дела и процессы"], ["vac", "График отпусков"], ["calc", "Расчёты"], ["cal", "Календарь"], ["close", "Закрытие месяца"]] as [string, string][] : []),
+  const main: [string, string][] = [...(ops ? [["day", "Рабочий день"], ["cases", "Дела и процессы"], ["vac", "График отпусков"], ["calc", "Расчёты"], ["pers", "Кадровый учёт"], ["cal", "Календарь"], ["close", "Закрытие месяца"]] as [string, string][] : []),
     ["people", "Сотрудники"]];
   const refs: [string, string][] = [["summary", "Сводка"], ["org", "Оргструктура"], ["slots", "Штатное расписание"], ["adm", "Допуски"],
     ...(ops ? [["terms", "Сроки"] as [string, string]] : []), ...(can(me, "hr_core", 2) ? [["zup", "Загрузка из 1С ЗУП"] as [string, string]] : []), ...(isAdmin ? [["access", "Доступ"] as [string, string]] : [])];
@@ -78,7 +79,7 @@ export default function HrPage({ me }: { me: Me }) {
         </span></div>
       {employers.length === 0 && cur !== "access"
         ? <Empty title="Нет работодателей в вашей области" hint={isAdmin ? "Отметьте компании группы работодателями во вкладке «Доступ»." : "Попросите ЗГД добавить юрлица в вашу область доступа."} />
-        : cur === "day" ? <Workday me={me} /> : cur === "cases" ? <Cases me={me} employers={employers} /> : cur === "vac" ? <VacationSchedules me={me} employers={employers} /> : cur === "calc" ? <Payroll me={me} employers={employers} onOpenCase={(id) => nav(`/hr?tab=cases&case=${id}`)} /> : cur === "cal" ? <Calendar />
+        : cur === "day" ? <Workday me={me} /> : cur === "cases" ? <Cases me={me} employers={employers} /> : cur === "vac" ? <VacationSchedules me={me} employers={employers} /> : cur === "calc" ? <Payroll me={me} employers={employers} onOpenCase={(id) => nav(`/hr?tab=cases&case=${id}`)} /> : cur === "pers" ? <Personnel me={me} employers={employers} onOpenCase={(id) => nav(`/hr?tab=cases&case=${id}`)} /> : cur === "cal" ? <Calendar />
           : cur === "close" ? <Close me={me} employers={employers} /> : cur === "terms" ? <Terms me={me} employers={employers} />
             : cur === "people" ? <People me={me} employers={employers} /> : cur === "org" ? <Org me={me} employers={employers} />
               : cur === "slots" ? <Slots me={me} employers={employers} /> : cur === "summary" ? <Summary /> : cur === "adm" ? <AdmOverview me={me} /> : cur === "zup" ? <ZupImport me={me} employers={employers} /> : <Access onChange={loadEmployers} />}
@@ -277,6 +278,7 @@ function HireForm({ employers, onDone, employeeId }: { employers: Employer[]; on
         <label className="f">Отчество<input value={p.middle_name} onChange={(e) => setP({ ...p, middle_name: e.target.value })} /></label>
       </div>}
       <HireFields f={f} set={setF} employers={employers} />
+      <StaffWarn employerId={f.employer_id} on={f.start_date} slotId={f.staff_slot_id} positionId={f.position_id} departmentId={f.department_id} rate={f.rate} />
       <p className="muted">Паспорт, адреса, оплату труда и сканы документов заполните в карточке сотрудника после приёма. Кадровый приказ регистрируется в Канцелярии, как сейчас.</p>
       <div className="row"><button className="btn primary" disabled={!hireOk(f) || (!employeeId && (!p.last_name.trim() || !p.first_name.trim()))} onClick={save}>Принять</button>
         <button className="btn ghost" onClick={() => onDone()}>отмена</button></div>
@@ -342,6 +344,7 @@ function EmployeeCard({ id, me, employers, onBack }: { id: string; me: Me; emplo
         <span className="muted">Учётная запись CRM: {e.user ? `${e.user}${e.user_active ? "" : " — вход отключён"}` : "не связана"}</span>
         {edit && <UserLink e={e} onSaved={setE} />}
       </div>
+      <EmployeePersonnel employeeId={e.id} me={me} onOpenCase={openCase} />
       {e.employments.slice().reverse().map((m) => {
         const [ms, mt] = STATUS[m.status] || [m.status, ""];
         return (
@@ -428,6 +431,9 @@ function EventForm({ m, kind, onDone }: { m: Employment; kind: string; onDone: (
         {kind === "terminate" && <label className="f">Основание<input value={f.reason} placeholder="по собственному желанию" onChange={(e) => setF({ ...f, reason: e.target.value })} /></label>}
         <label className="f">Комментарий<input value={f.comment} placeholder="приказ № …" onChange={(e) => setF({ ...f, comment: e.target.value })} /></label>
       </div>
+      {kind !== "terminate" && (kind === "rate" || ok) && <StaffWarn employerId={m.employer_id} on={f.effective_from} employmentId={m.id}
+        slotId={f.staff_slot_id || (kind === "rate" || !(f.department_id || f.position_id) ? m.assignment.staff_slot_id || "" : "")}
+        positionId={f.position_id || m.assignment.position_id || ""} departmentId={f.department_id || m.assignment.department_id || ""} rate={kind === "rate" ? f.rate : String(m.assignment.rate ?? 1)} />}
       {kind === "terminate" && <p className="muted">Вход в CRM блокируется автоматически сразу после последнего рабочего дня (если дата уже прошла — сразу при сохранении). Вернуть доступ может только администратор безопасности.</p>}
       <div className="row"><button className="btn primary" disabled={!ok} onClick={save}>Сохранить</button><button className="btn ghost" onClick={() => onDone()}>отмена</button></div>
     </div>);
