@@ -63,6 +63,11 @@ export default function TechRelease({
   if (error) return <p role="alert">{error}</p>;
   if (!data) return <p role="status">Проверка техкарт и КП…</p>;
   const full = mode === "full";
+  const previewReason = blocked
+    ? "Завершите несохранённый разбор."
+    : !data.preview
+      ? "Проверьте состав позиций и соберите актуальные карты для комплекта."
+      : "";
   const issues = [
     ...data.blockers,
     ...(full ? data.contract : []),
@@ -110,6 +115,7 @@ export default function TechRelease({
         {data.canTrace && (
           <button
             disabled={blocked || !data.preview}
+            title={previewReason || undefined}
             onClick={() => run(() => api.download(url + "trace?pid=" + pid + "&token=" + data.token))}
           >
             Внутренняя сверка · Excel
@@ -146,6 +152,7 @@ export default function TechRelease({
           </article>
         ))}
       </div>
+      {previewReason && <p>Для предварительной выгрузки: {previewReason}</p>}
       {issues.length ? (
         <div className="bhmsg">
           <b>До выпуска</b>
@@ -161,6 +168,7 @@ export default function TechRelease({
       <div className="bhline">
         <button
           disabled={!data.preview || blocked}
+          title={previewReason || undefined}
           onClick={() => run(() => api.download(url + "draft?pid=" + pid + "&token=" + data.token))}
         >
           Черновики всех форм · ZIP
