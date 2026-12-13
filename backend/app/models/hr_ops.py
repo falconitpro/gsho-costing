@@ -411,3 +411,117 @@ class HrSfrItem(Base):
     file_id: Mapped[Optional[str]] = mapped_column(String(36))
     version: Mapped[int] = mapped_column(Integer, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# ------------------------------------------------------------------ этап 4: ведомости, НДФЛ, исполнительные документы (docs/hr-payroll-stage4.md)
+
+class HrSheetMember(Base):
+    """Состав ведомости — только кто в неё включён (без сумм): нужен для поиска дублей и сверки с отпусками и больничными."""
+    __tablename__ = "hr_sheet_members"
+    __table_args__ = (UniqueConstraint("sheet_id", "employment_id", name="uq_hr_sheet_member"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    sheet_id: Mapped[str] = mapped_column(ForeignKey("hr_payroll_sheets.id"), index=True)
+    employment_id: Mapped[str] = mapped_column(ForeignKey("hr_employments.id"), index=True)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("hr_employees.id"), index=True)
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrNdflPeriod(Base):
+    """НДФЛ за половину месяца (1–22 и 23 – конец): удержано по ЗУП → уведомление → уплата ЕНП.
+    Сам налог считает ЗУП; здесь — номер и дата документа ЗУП, сумма (зашифрована), сроки и подтверждения."""
+    __tablename__ = "hr_ndfl_periods"
+    __table_args__ = (UniqueConstraint("employer_id", "period", "half", name="uq_hr_ndfl_period"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    case_id: Mapped[str] = mapped_column(ForeignKey("hr_cases.id"), index=True)
+    employer_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
+    period: Mapped[date] = mapped_column(Date, index=True)                   # первое число месяца
+    half: Mapped[int] = mapped_column(Integer)                               # 1: 1–22 число, 2: 23 – конец месяца
+    withheld_enc: Mapped[str] = mapped_column(Text, default="")
+    kid: Mapped[str] = mapped_column(String(16), default="")
+    zup_ref: Mapped[str] = mapped_column(String(64), default="")
+    withheld_on: Mapped[Optional[date]] = mapped_column(Date)
+    notice_ref: Mapped[str] = mapped_column(String(64), default="")
+    notice_on: Mapped[Optional[date]] = mapped_column(Date)
+    paid_ref: Mapped[str] = mapped_column(String(64), default="")
+    paid_on: Mapped[Optional[date]] = mapped_column(Date)
+    finance_obligation_id: Mapped[Optional[str]] = mapped_column(String(36))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrNdflDeduction(Base):
+    """Заявление или уведомление ИФНС о вычете. Поздно полученный (с месяца раньше месяца получения) требует пересчёта в ЗУП."""
+    __tablename__ = "hr_ndfl_deductions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    employer_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("hr_employees.id"), index=True)
+    employment_id: Mapped[Optional[str]] = mapped_column(ForeignKey("hr_employments.id"))
+    kind: Mapped[str] = mapped_column(String(16))                            # child | property | social | other
+    basis: Mapped[str] = mapped_column(String(16))                           # application | ifns_notice
+    doc_no: Mapped[str] = mapped_column(String(64), default="")
+    doc_date: Mapped[Optional[date]] = mapped_column(Date)
+    received_on: Mapped[date] = mapped_column(Date)
+    from_month: Mapped[date] = mapped_column(Date)
+    recalc_ref: Mapped[str] = mapped_column(String(64), default="")
+    recalc_on: Mapped[Optional[date]] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(16), default="active")       # active | withdrawn
+    comment: Mapped[str] = mapped_column(Text, default="")
+    idem_key: Mapped[Optional[str]] = mapped_column(String(64), unique=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrWrit(Base):
+    """Исполнительный документ (право hr_writs). Реквизиты документа, взыскатель, получатель и суммы — только зашифрованными;
+    в списках, поиске, уведомлениях, журнале и ИИ-контексте их нет. Удержание считает ЗУП; CRM сверяет и контролирует сроки."""
+    __tablename__ = "hr_writs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    number: Mapped[str] = mapped_column(String(24), unique=True)
+    employer_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("hr_employees.id"), index=True)
+    employment_id: Mapped[str] = mapped_column(ForeignKey("hr_employments.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))                            # alimony | health | breadwinner | crime | other
+    source: Mapped[str] = mapped_column(String(16))                          # bailiff | claimant
+    doc_kind: Mapped[str] = mapped_column(String(16))                        # writ | court_order | bailiff_order | notary | other
+    received_on: Mapped[date] = mapped_column(Date)
+    method: Mapped[str] = mapped_column(String(16))                          # share | fixed | debt
+    share_pct: Mapped[Optional[float]] = mapped_column(Numeric(5, 2))
+    keep_min: Mapped[bool] = mapped_column(Boolean, default=False)          # сохранять прожиточный минимум (по постановлению)
+    data_enc: Mapped[str] = mapped_column(Text, default="")                  # реквизиты, взыскатель, получатель, суммы
+    kid: Mapped[str] = mapped_column(String(16), default="")
+    zup_ref: Mapped[str] = mapped_column(String(64), default="")
+    zup_on: Mapped[Optional[date]] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(16), default="active")       # active | ending | ended
+    end_reason: Mapped[str] = mapped_column(String(16), default="")         # paid | dismissal | recalled | other
+    ended_on: Mapped[Optional[date]] = mapped_column(Date)
+    return_due: Mapped[Optional[date]] = mapped_column(Date)
+    returned_on: Mapped[Optional[date]] = mapped_column(Date)
+    return_ref: Mapped[str] = mapped_column(String(64), default="")
+    idem_key: Mapped[Optional[str]] = mapped_column(String(64), unique=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrWritMonth(Base):
+    """Удержание по документу за месяц: доход после НДФЛ, удержано по ЗУП, должно быть по расчёту CRM, перечисление."""
+    __tablename__ = "hr_writ_months"
+    __table_args__ = (UniqueConstraint("writ_id", "period", name="uq_hr_writ_month"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    writ_id: Mapped[str] = mapped_column(ForeignKey("hr_writs.id"), index=True)
+    period: Mapped[date] = mapped_column(Date, index=True)
+    paid_on: Mapped[Optional[date]] = mapped_column(Date)                    # дата выплаты дохода
+    data_enc: Mapped[str] = mapped_column(Text, default="")                  # доход, удержано, расчёт, получатель
+    kid: Mapped[str] = mapped_column(String(16), default="")
+    has_diff: Mapped[bool] = mapped_column(Boolean, default=False)
+    diff_reason: Mapped[str] = mapped_column(Text, default="")
+    over_limit: Mapped[bool] = mapped_column(Boolean, default=False)
+    transfer_due: Mapped[Optional[date]] = mapped_column(Date)
+    transferred_on: Mapped[Optional[date]] = mapped_column(Date)
+    transfer_ref: Mapped[str] = mapped_column(String(64), default="")
+    idem_key: Mapped[Optional[str]] = mapped_column(String(64), unique=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

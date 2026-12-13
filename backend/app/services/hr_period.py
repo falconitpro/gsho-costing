@@ -67,11 +67,15 @@ def checks(db: Session, user, employer_id: str, month: date) -> dict:
     elif not any(s.review_status == "ok" for s in salary):
         items.append({"text": "Ведомость зарплаты не проверена"})
     items += [{"text": f"{hcs.SHEET_KINDS[s.kind]} № {s.ext_no}: есть замечания", "case_id": s.case_id} for s in issues]
-    out.append({"code": "sheets", "title": "Ведомость зарплаты зарегистрирована и проверена", "source": "crm",
-                "state": "blocked" if items else "ok", "total": len(sheets), "items": items})
+    from . import hr_stage4   # этап 4: дубль начисления блокирует; отпуск или больничный без ведомости — к сведению
+    dup_items, info_items = hr_stage4.period_sheet_items(db, user, employer_id, month)
+    items += dup_items
+    out.append({"code": "sheets", "title": "Ведомости месяца зарегистрированы и проверены, дублей нет", "source": "crm",
+                "state": "blocked" if items else "ok", "total": len(sheets), "items": items + info_items})
     # 3. обязательные дела периода закрыты или осознанно перенесены
     open_cases = db.scalars(hcs.cases_query(db, user).where(HrCase.employer_id == employer_id, HrCase.period == month,
-                                                             HrCase.status == "open", HrCase.deferred_to.is_(None))).all()
+                                                             HrCase.status == "open", HrCase.deferred_to.is_(None),
+                                                             HrCase.kind.not_in(hcs.STAGE4_KINDS))).all()
     hidden = 0
     if not hcs.can_sick(user):   # чужие дела больничного тоже блокируют — без раскрытия, только числом
         hidden = len(db.scalars(select(HrCase.id).where(HrCase.employer_id == employer_id, HrCase.period == month, HrCase.status == "open",
@@ -134,6 +138,13 @@ def checks(db: Session, user, employer_id: str, month: date) -> dict:
         out.append({"code": "vacation_schedule", "title": f"График отпусков на {month.year + 1} год утверждён", "source": "crm",
                     "state": "ok" if ok else "blocked",
                     "items": [] if ok else [{"text": f"Нет утверждённого графика на {month.year + 1} год — раздел «График отпусков»"}]})
+    # этап 4: НДФЛ месяца (удержание внесено, уведомление и уплата не просрочены, поздние вычеты пересчитаны) и исполнительные удержания
+    items = hr_stage4.period_ndfl_items(db, user, employer_id, month)
+    out.append({"code": "ndfl", "title": "НДФЛ месяца: удержание, уведомления и уплата в срок, вычеты учтены", "source": "crm",
+                "state": "blocked" if items else "ok", "items": items})
+    items = hr_stage4.period_writ_items(db, user, employer_id, month)
+    out.append({"code": "deductions", "title": "Удержания по исполнительным документам сверены и перечислены", "source": "crm",
+                "state": "blocked" if items else "ok", "items": items})
     # 4–5. ручные подтверждения
     prev_ok = all(x["state"] == "ok" for x in out)
     for code, title in MANUAL_CHECKS.items():
@@ -146,8 +157,6 @@ def checks(db: Session, user, employer_id: str, month: date) -> dict:
             item["confirmed"] = {"by": hcs._name(db, e.actor_id, names), "at": e.at, "ext_no": e.ext_no, "ext_date": e.ext_date, "comment": e.comment}
         item["available"] = True if code == "timesheet" else prev_ok and out[-1]["state"] == "ok"
         out.append(item)
-    out.append({"code": "deductions", "title": "Удержания и исполнительные листы", "source": "na", "state": "na",
-                "items": [{"text": "Не входит в этапы 1–3 — проверяется в ЗУП"}]})
     blockers = [x for x in out if x["state"] in ("blocked", "manual")]
     hist = []
     if p is not None:
