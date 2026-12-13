@@ -3753,3 +3753,8 @@ a.wt-row-main { text-decoration: none; }
 .pilot-review-missing td { background: var(--bad-bg); }
 
 .nc-snooze { margin-top: 4px; font-size: 12px; }
+
+/* Персонал, этап 2: табели и авансовые отчёты */
+.hr-ts-staff { margin: var(--space-2, 8px) 0; }
+.hr-check { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
+.hr-amt { width: 110px; }

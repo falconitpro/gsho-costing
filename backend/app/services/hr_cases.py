@@ -7,7 +7,7 @@ crm — по данным самой CRM). Интеграций с ЗУП, СБ�
 
 Больничный: вид «Больничный», номер ЭЛН и маршрут видят только пользователи с правом hr_sick (бухгалтер по зарплате, ЗГД, ФД).
 Остальным отсутствие отдаётся как «Отсутствие», без номера и источника; дела больничного им не видны вовсе (404).
-Номера дел нейтральные: HR-О — любое отсутствие, HR-В — ведомость.
+Номера дел нейтральные: HR-О — отпуск и больничный, HR-В — ведомость; этап 2: HR-К — командировка, HR-А — авансовый отчёт, HR-Т — табель.
 """
 from __future__ import annotations
 
@@ -75,6 +75,43 @@ TEMPLATES: dict[str, dict] = {
         {"code": "archive", "title": "Архив", "need": "ext_or_file", "phase": "Архив",
          "hint": "Реестр банка или место хранения"},
     ]},
+    # этап 2: командировка — даты в отсутствии (kind=trip); суммы — право hr_imprest; выплата подотчёта — обязательство в Финансах
+    "trip": {"version": 1, "title": "Командировка", "prefix": "К", "steps": [
+        {"code": "request", "title": "Заявление / служебная записка", "need": "ext_or_file", "phase": "Заявление",
+         "hint": "Номер и дата служебной записки или скан. Пересечения с отпуском, больничным и другой командировкой CRM не допускает"},
+        {"code": "approve", "title": "Согласование руководителем", "need": "approve", "phase": "Проверка",
+         "hint": "Руководитель подразделения (из оргструктуры) или ЗГД согласует в CRM; за него — только с датой и номером записки"},
+        {"code": "order", "title": "Приказ о командировке", "need": "order", "phase": "Приказ",
+         "hint": "Черновик приказа создаётся в Канцелярии; шаг закрывается, когда приказ подписан"},
+        {"code": "ack", "title": "Ознакомление с приказом", "need": "ext_or_file", "phase": "Приказ",
+         "hint": "Дата ознакомления в ЭКДО или на бумаге — подтверждается вручную"},
+        {"code": "zup", "title": "Даты командировки внесены в ЗУП", "need": "ext", "phase": "Расчёт",
+         "hint": "Номер и дата документа «Командировка» в ЗУП"},
+        {"code": "advance", "title": "Выдача под отчёт", "need": "advance", "phase": "Выплата",
+         "hint": "Сумма под отчёт и дата выдачи — обязательство «к оплате» появится в Финансах. Без подотчёта — причина в комментарии"},
+        {"code": "return", "title": "Возвращение", "need": "return", "phase": "Архив",
+         "hint": "Фактическая дата возвращения; авансовый отчёт создаётся автоматически, срок — от этой даты"},
+    ]},
+    "advance_report": {"version": 1, "title": "Авансовый отчёт", "prefix": "А", "steps": [
+        {"code": "docs", "title": "Сбор документов", "need": "docs", "phase": "Заявление",
+         "hint": "Отметьте полученные документы: билеты, посадочные, проживание, чеки. Ненужный — «не требуется» с причиной"},
+        {"code": "check", "title": "Проверка документов", "need": "docs_check", "phase": "Проверка",
+         "hint": "Каждый документ проверен; замечания — блокируют. Итог к возврату / доплате считает CRM"},
+        {"code": "register", "title": "Регистрация в учётной системе", "need": "ext", "phase": "Расчёт",
+         "hint": "Номер и дата авансового отчёта в учётной системе — подтверждено вручную"},
+        {"code": "settle", "title": "Возврат или доплата", "need": "settle", "phase": "Выплата",
+         "hint": "Дата возврата остатка или доплаты; обязательство появится в Финансах"},
+        {"code": "archive", "title": "Архив", "need": "ext_or_file", "phase": "Архив",
+         "hint": "Скан отчёта с документами или место хранения оригиналов"},
+    ]},
+    "timesheet": {"version": 1, "title": "Табель", "prefix": "Т", "steps": [
+        {"code": "receive", "title": "Получение табеля", "need": "file", "phase": "Заявление",
+         "hint": "Файл табеля от ответственного; каждая новая версия файла — заново на проверку. Разбор файла — не в этом этапе"},
+        {"code": "review", "title": "Сверка табеля", "need": "ts_review", "phase": "Проверка",
+         "hint": "Сверка с отсутствиями и командировками в CRM; расхождения — блокируют, после исправления — новая версия файла"},
+        {"code": "zup", "title": "Табель внесён в ЗУП", "need": "ext", "phase": "Расчёт",
+         "hint": "Номер и дата документа «Табель» в ЗУП"},
+    ]},
 }
 PHASES = ("Заявление", "Проверка", "Приказ", "Расчёт", "Выплата", "Архив")
 
@@ -86,6 +123,18 @@ SETTINGS: dict[str, tuple[str, dict[str, str]]] = {
     "salary_pay_days": ("Дни выплаты: аванс и зарплата (число месяца; зарплата — следующего месяца)", {"advance_day": "аванс", "salary_day": "зарплата"}),
     "period_close_day": ("Закрытие расчётного месяца — до N-го числа следующего месяца", {"day": "число"}),
     "remind_days_before": ("Напоминать о сроке шага за N рабочих дней", {"days": "дней"}),
+    # этап 2
+    "advance_report_days": ("Авансовый отчёт — не позднее N рабочих дней после возвращения из командировки", {"days": "раб. дней"}),
+    "per_diem_rub": ("Суточные — рублей за каждый день командировки (локальный акт работодателя)", {"rub": "руб."}),
+    "timesheet_receive_day": ("Табель за месяц — получить до N-го числа следующего месяца", {"day": "число"}),
+    "timesheet_sender": ("Кто присылает табель (по порядку работы)", {"rotation": "вахта", "shift": "сменный", "salary": "оклад"}),
+}
+# тип и предел значения поля (по умолчанию — целое 0..366); user — пользователь CRM (необязательно для всех полей)
+SETTING_TYPES: dict[str, dict[str, tuple]] = {
+    "per_diem_rub": {"rub": ("int", 0, 1_000_000)},
+    "timesheet_receive_day": {"day": ("int", 1, 31)},
+    "period_close_day": {"day": ("int", 1, 31)},
+    "timesheet_sender": {"rotation": ("user",), "shift": ("user",), "salary": ("user",)},
 }
 
 
@@ -170,15 +219,27 @@ def add_setting(db: Session, user, employer_id: Optional[str], key: str, value: 
     if key not in SETTINGS:
         raise HTTPException(422, "Неизвестная настройка")
     fields = SETTINGS[key][1]
-    clean = {}
+    clean: dict = {}
+    types = SETTING_TYPES.get(key, {})
     for f in fields:
+        typ = types.get(f, ("int", 0, 366))
+        if typ[0] == "user":
+            v = value.get(f) or None
+            if v is not None:
+                u = db.get(User, v)
+                if u is None or not u.is_active:
+                    raise HTTPException(422, f"Пользователь не найден: {fields[f]}")
+            clean[f] = v
+            continue
         try:
             v = int(value.get(f))
         except (TypeError, ValueError):
             raise HTTPException(422, f"Укажите целое число: {fields[f]}")
-        if not 0 <= v <= 366:
-            raise HTTPException(422, f"Недопустимое значение: {fields[f]}")
+        if not typ[1] <= v <= typ[2]:
+            raise HTTPException(422, f"Недопустимое значение: {fields[f]} (от {typ[1]} до {typ[2]})")
         clean[f] = v
+    if types and all(t[0] == "user" for t in types.values()) and not any(clean.values()):
+        raise HTTPException(422, "Укажите хотя бы одного пользователя")
     if not source.strip():
         raise HTTPException(422, "Укажите источник (норма, локальный акт, решение)")
     prev = db.scalars(select(HrSetting).where(HrSetting.key == key, HrSetting.employer_id.is_(None) if employer_id is None
@@ -255,6 +316,9 @@ def step_due(db: Session, c: HrCase, code: str) -> Optional[date]:
         if code in ("review", "handover", "pay"):
             return sh.pay_due
         return None
+    if c.kind in ("trip", "advance_report", "timesheet"):
+        from . import hr_trips
+        return hr_trips.step_due(db, c, code)
     return None
 
 
@@ -336,6 +400,9 @@ def case_out(db: Session, user, c: HrCase, today: date, full: bool = False, name
         out["absence"] = absence_out(db, user, db.get(HrAbsence, c.absence_id), emp, names)
     if c.sheet_id:
         out["sheet"] = sheet_out(db, user, db.get(HrPayrollSheet, c.sheet_id), names)
+    if c.kind in ("trip", "advance_report", "timesheet"):
+        from . import hr_trips
+        out.update(hr_trips.extra_out(db, user, c, full, names))
     if full:
         out["history"] = [entry_out(db, e, names) for e in db.scalars(select(HrCaseEntry).where(HrCaseEntry.case_id == c.id)
                                                                        .order_by(HrCaseEntry.at, HrCaseEntry.id))]
@@ -400,7 +467,8 @@ def done_codes(db: Session, c: HrCase) -> set[str]:
 def entry(db: Session, c: HrCase, user, action: str, step: str = "", confirm: str = "", ext_no: str = "", ext_date: Optional[date] = None,
           data: Optional[dict] = None, comment: str = "", idem_key: Optional[str] = None) -> HrCaseEntry:
     e = HrCaseEntry(case_id=c.id, action=action, step=step, confirm=confirm, ext_no=(ext_no or "")[:64], ext_date=ext_date,
-                    data=data or {}, comment=(comment or "").strip(), idem_key=idem_key, actor_id=user.id if user else None)
+                    data=data or {}, comment=(comment or "").strip(), idem_key=idem_key, actor_id=user.id if user else None,
+                    at=datetime.now(timezone.utc))   # время записи, а не начала транзакции: порядок записей одного запроса сохраняется
     db.add(e)
     db.flush()
     return e
@@ -412,7 +480,7 @@ def _create_case(db: Session, user, kind: str, employer_id: str, idem_key: Optio
     seq = next_seq(db, f"hr_case_{t['prefix']}", 0, 1)
     c = HrCase(number=f"HR-{t['prefix']}-{seq:04d}", employer_id=employer_id, kind=kind, template_version=t["version"],
                sensitivity="sick" if kind == "sick" else "normal", step=t["steps"][0]["code"], status="open",
-               owner_id=kw.pop("owner_id", None) or user.id, idem_key=idem_key, created_by=user.id, **kw)
+               owner_id=kw.pop("owner_id", None) or (user.id if user else None), idem_key=idem_key, created_by=user.id if user else None, **kw)
     db.add(c)
     db.flush()
     entry(db, c, user, "create", data={"template": kind, "version": t["version"]})
@@ -596,6 +664,13 @@ def complete_step(db: Session, user, c: HrCase, code: str, version: Optional[int
         sh.handover_status, sh.handover_to, sh.handover_on = "done", to, ext_date
         bump(sh)
         confirm = "crm"
+    from . import hr_trips
+    if need_ in hr_trips.NEEDS:
+        confirm, ext_no, ext_date, data, more, stop = hr_trips.on_step(db, user, c, code, need_, ext_no, ext_date, comment, data,
+                                                                       bool(files), idem_key)
+        fields += more
+        if stop:
+            return c   # расхождения не закрывают шаг
     # побочные эффекты шагов
     if code == "open" and c.kind == "sick":
         if data.get("eln_no"):
@@ -616,6 +691,11 @@ def complete_step(db: Session, user, c: HrCase, code: str, version: Optional[int
     if fields:
         data["fields"] = fields
     entry(db, c, user, "step", step=code, confirm=confirm, ext_no=ext_no, ext_date=ext_date, data=data, comment=comment, idem_key=idem_key)
+    return advance(db, user, c)
+
+
+def advance(db: Session, user, c: HrCase) -> HrCase:
+    """После записи о закрытии шага: следующий непройденный шаг или завершение дела."""
     steps = [s["code"] for s in tpl(c)["steps"]]
     done = done_codes(db, c)
     nxt = next((s for s in steps if s not in done), None)
@@ -644,6 +724,8 @@ def cancel_case(db: Session, user, c: HrCase, version: Optional[int], reason: st
             raise HTTPException(409, "Отсутствие уже проведено в ЗУП — сначала сторнируйте документ в ЗУП, затем отмените дело с причиной")
         a.status, a.cancel_reason = "cancelled", reason.strip()
         bump(a)
+    from . import hr_trips
+    hr_trips.on_cancel(db, user, c)
     c.status, c.step, c.due_on, c.closed_at = "cancelled", "", None, datetime.now(timezone.utc)
     entry(db, c, user, "cancel", comment=reason)
     bump(c)
@@ -689,8 +771,8 @@ def make_order_draft(db: Session, user, c: HrCase) -> OfficeDoc:
     from . import office as office_svc
     from .deal_service import audit, notify
     need(user, "hr_cases", EDIT)
-    if c.kind != "vacation" or c.step != "order":
-        raise HTTPException(409, "Черновик приказа создаётся на шаге «Приказ об отпуске»")
+    if c.kind not in ("vacation", "trip") or c.step != "order":
+        raise HTTPException(409, "Черновик приказа создаётся на шаге «Приказ»")
     for ln in db.scalars(select(HrCaseLink).where(HrCaseLink.case_id == c.id, HrCaseLink.kind == "office_doc")):
         d = db.get(OfficeDoc, ln.target_id)
         if d is not None and d.status != "cancelled":
@@ -699,9 +781,16 @@ def make_order_draft(db: Session, user, c: HrCase) -> OfficeDoc:
     e = db.get(HrEmployee, c.employee_id)
     ini = "".join(f"{x[0]}." for x in (e.first_name, e.middle_name) if x)
     days = (a.date_to - a.date_from).days + 1
-    subject = f"О предоставлении ежегодного оплачиваемого отпуска: {e.last_name} {ini}".strip()
-    body = (f"Предоставить {hc.full_name(e)} ежегодный оплачиваемый отпуск на {days} календарных дней "
-            f"с {a.date_from:%d.%m.%Y} по {a.date_to:%d.%m.%Y}.\nОснование: {'график отпусков' if a.by_schedule else 'заявление работника'}.")
+    if c.kind == "trip":
+        from .hr_trips import trip_of
+        t = trip_of(db, c)
+        subject = f"О направлении работника в командировку: {e.last_name} {ini}".strip()
+        body = (f"Направить {hc.full_name(e)} в командировку: {t.destination}, на {days} календарных дней "
+                f"с {a.date_from:%d.%m.%Y} по {a.date_to:%d.%m.%Y}.\nЦель: {t.purpose}.\nОснование: служебная записка.")
+    else:
+        subject = f"О предоставлении ежегодного оплачиваемого отпуска: {e.last_name} {ini}".strip()
+        body = (f"Предоставить {hc.full_name(e)} ежегодный оплачиваемый отпуск на {days} календарных дней "
+                f"с {a.date_from:%d.%m.%Y} по {a.date_to:%d.%m.%Y}.\nОснование: {'график отпусков' if a.by_schedule else 'заявление работника'}.")
     doc = OfficeDoc(entity_id=c.employer_id, kind="order", category="hr", subject=subject[:512],
                     summary=f"Сформирован в «Персонале» по делу {c.number}", body=body, effective_on=a.date_from, status="draft",
                     created_by=user.id, files=[], history=[], comments=[], pay_restricted=False, viewer_ids=[], planned_acks=[])

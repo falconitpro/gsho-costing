@@ -52,7 +52,7 @@ def checks(db: Session, user, employer_id: str, month: date) -> dict:
     # 1. отсутствия месяца проведены в ЗУП
     rows = db.scalars(select(HrAbsence).where(HrAbsence.employer_id == employer_id, HrAbsence.status != "cancelled",
                                               HrAbsence.date_from < end, or_(HrAbsence.date_to.is_(None), HrAbsence.date_to >= month))).all()
-    bad = [r for r in rows if r.zup_posted_on is None and r.kind in ("vacation", "sick")]
+    bad = [r for r in rows if r.zup_posted_on is None and r.kind in ("vacation", "sick", "trip")]
     out.append({"code": "absences", "title": "Отсутствия месяца проведены в ЗУП", "source": "crm",
                 "state": "blocked" if bad else "ok", "total": len(rows),
                 "items": [{"text": f"{a['employee']}: {a['kind_label'].lower()} с {r.date_from:%d.%m.%Y} — не проведено в ЗУП",
@@ -82,9 +82,42 @@ def checks(db: Session, user, employer_id: str, month: date) -> dict:
         items.append({"text": f"Ещё дел без доступа: {hidden}"})
     out.append({"code": "cases", "title": "Дела периода закрыты или перенесены с причиной", "source": "crm",
                 "state": "blocked" if items else "ok", "items": items})
+    # этап 2: командировки месяца закрыты, авансовые отчёты не просрочены
+    from . import hr_trips as ht
+    trips = db.scalars(select(HrCase).where(HrCase.employer_id == employer_id, HrCase.kind == "trip", HrCase.status == "open",
+                                            HrCase.deferred_to.is_(None))).all()
+    items = []
+    for c in trips:
+        a = db.get(HrAbsence, c.absence_id)
+        if a and a.date_from < end and (a.date_to or a.date_from) >= month:
+            items.append({"text": f"{c.number} — командировка {hcs.absence_out(db, user, a, names=names)['employee']}: "
+                                  f"открыт шаг «{(hcs.step_def(c, c.step) or {}).get('title', '')}»", "case_id": c.id})
+    over = db.scalars(select(HrCase).where(HrCase.employer_id == employer_id, HrCase.kind == "advance_report", HrCase.status == "open",
+                                           HrCase.due_on.is_not(None), HrCase.due_on < end)).all()
+    from ..core.clock import today as _today
+    now = _today()
+    for c in over:
+        if c.due_on < now:
+            items.append({"text": f"{c.number} — авансовый отчёт просрочен (срок {c.due_on:%d.%m.%Y})", "case_id": c.id})
+    out.append({"code": "trips", "title": "Командировки месяца закрыты, авансовые отчёты не просрочены", "source": "crm",
+                "state": "blocked" if items else "ok", "items": items})
+    # табели: если зарегистрированы в CRM — проверка по данным CRM (комплектность и сверка), иначе — ручное подтверждение
+    comp = ht.completeness(db, employer_id, month)
+    ts_crm = bool(comp["sheets"])
+    if ts_crm:
+        items = [{"text": f"Табель «{ht.SCHEDULES[s.schedule]}{(' · ' + s.label) if s.label else ''}»: "
+                          f"{'есть расхождения' if s.review_status == 'issues' else 'не сверен'}", "case_id": s.case_id}
+                 for s in comp["sheets"] if s.review_status != "ok"]
+        if comp["missing"]:
+            items.append({"text": f"Нет ни в одном табеле: {len(comp['missing'])} из {comp['staff']} работающих в месяце",
+                          "missing": [hc.full_name(db.get(hc.HrEmployee, m.employee_id)) for m in comp["missing"][:20]]})
+        out.append({"code": "timesheet", "title": "Табели месяца получены, комплектны и сверены", "source": "crm",
+                    "state": "blocked" if items else "ok", "total": len(comp["sheets"]), "items": items})
     # 4–5. ручные подтверждения
     prev_ok = all(x["state"] == "ok" for x in out)
     for code, title in MANUAL_CHECKS.items():
+        if code == "timesheet" and ts_crm:
+            continue
         e = _manual_state(db, p, code)
         st = "ok" if e else "manual"
         item = {"code": code, "title": title, "source": "manual", "state": st, "items": []}
@@ -93,7 +126,7 @@ def checks(db: Session, user, employer_id: str, month: date) -> dict:
         item["available"] = True if code == "timesheet" else prev_ok and out[-1]["state"] == "ok"
         out.append(item)
     out.append({"code": "deductions", "title": "Удержания и исполнительные листы", "source": "na", "state": "na",
-                "items": [{"text": "Не входит в этап 1 — проверяется в ЗУП"}]})
+                "items": [{"text": "Не входит в этапы 1–2 — проверяется в ЗУП"}]})
     blockers = [x for x in out if x["state"] in ("blocked", "manual")]
     hist = []
     if p is not None:

@@ -217,3 +217,81 @@ class HrVacationBalance(Base):
     comment: Mapped[str] = mapped_column(Text, default="")
     recorded_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# ------------------------------------------------------------------ этап 2: командировки, авансовые отчёты, табели
+
+class HrTrip(Base):
+    """Командировка: даты — в отсутствии (hr_absences, kind=trip), здесь — направление, цель, согласование и подотчёт.
+    Суммы (подотчёт, суточные) зашифрованы; выплата подотчёта — обязательство в существующих Финансах (source_type=hr_trip)."""
+    __tablename__ = "hr_trips"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    case_id: Mapped[str] = mapped_column(ForeignKey("hr_cases.id"), index=True)
+    absence_id: Mapped[str] = mapped_column(ForeignKey("hr_absences.id"), index=True)
+    employer_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("hr_employees.id"), index=True)
+    destination: Mapped[str] = mapped_column(String(255), default="")
+    purpose: Mapped[str] = mapped_column(Text, default="")
+    approver_id: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))      # руководитель подразделения или ЗГД
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    advance_enc: Mapped[str] = mapped_column(Text, default="")                     # подотчётная сумма («kid:шифротекст»)
+    per_diem_enc: Mapped[str] = mapped_column(Text, default="")                    # суточные (ставка из настройки × дни)
+    advance_on: Mapped[Optional[date]] = mapped_column(Date)                       # плановая дата выдачи подотчёта
+    finance_obligation_id: Mapped[Optional[str]] = mapped_column(String(36))
+    returned_on: Mapped[Optional[date]] = mapped_column(Date)                      # фактический день возвращения
+    report_case_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrAdvanceReport(Base):
+    """Авансовый отчёт подотчётного лица: основание (командировка или другое), ожидаемые документы, итог к возврату/доплате.
+    Отчёт регистрируется во внешней учётной системе — в CRM только номер, дата и способ подтверждения. Суммы зашифрованы."""
+    __tablename__ = "hr_advance_reports"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    case_id: Mapped[str] = mapped_column(ForeignKey("hr_cases.id"), index=True)
+    trip_id: Mapped[Optional[str]] = mapped_column(ForeignKey("hr_trips.id"), index=True)
+    employer_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("hr_employees.id"), index=True)
+    basis: Mapped[str] = mapped_column(Text, default="")                           # без командировки: на что выдан подотчёт
+    issued_enc: Mapped[str] = mapped_column(Text, default="")                      # выдано под отчёт
+    spent_enc: Mapped[str] = mapped_column(Text, default="")                       # подтверждено документами
+    result: Mapped[str] = mapped_column(String(16), default="")                    # refund | extra | zero (после проверки)
+    returned_on: Mapped[Optional[date]] = mapped_column(Date)                      # от этой даты считается срок отчёта
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrAdvanceDoc(Base):
+    """Ожидаемый документ авансового отчёта (билет, посадочный, чек, проживание…). Изменения состояния пишутся в историю дела."""
+    __tablename__ = "hr_advance_docs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    report_id: Mapped[str] = mapped_column(ForeignKey("hr_advance_reports.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(16), default="other")                # ticket | boarding | receipt | hotel | other
+    title: Mapped[str] = mapped_column(String(255), default="")
+    state: Mapped[str] = mapped_column(String(16), default="expected")            # expected | received | ok | issues | dropped
+    remark: Mapped[str] = mapped_column(Text, default="")
+    amount_enc: Mapped[str] = mapped_column(Text, default="")
+    received_on: Mapped[Optional[date]] = mapped_column(Date)
+    file_id: Mapped[Optional[str]] = mapped_column(String(36))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrTimesheet(Base):
+    """Табель за месяц по работодателю и порядку работы (вахта, сменный, оклад). Файлы — версии в hr_case_files (шаг receive):
+    тот же файл повторно не принимается (sha256). Отправитель выбирается при регистрации, а не прошит в коде."""
+    __tablename__ = "hr_timesheets"
+    __table_args__ = (UniqueConstraint("employer_id", "period", "schedule", "label", name="uq_hr_timesheets"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    case_id: Mapped[str] = mapped_column(ForeignKey("hr_cases.id"), index=True)
+    employer_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
+    period: Mapped[date] = mapped_column(Date, index=True)
+    schedule: Mapped[str] = mapped_column(String(16))                              # rotation | shift | salary
+    label: Mapped[str] = mapped_column(String(128), default="")                    # участок / вахта (несколько табелей за месяц)
+    sender_id: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    employment_ids: Mapped[list[str]] = mapped_column(JSONType, default=list)
+    files_count: Mapped[int] = mapped_column(Integer, default=0)
+    review_status: Mapped[str] = mapped_column(String(16), default="pending")      # pending | ok | issues
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
