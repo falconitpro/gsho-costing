@@ -373,7 +373,9 @@ def factory(items, rows):
     proposals(items, rows)
     review(items, rows)
     for item in items:
-        name = tc.norm(item["name"])
+        name = re.sub(
+            r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])", "", tc.norm(item["name"])
+        )
         if name == tc.norm(item["value"]):
             item.update(key="", route="Не найдено отдельное значение")
             continue

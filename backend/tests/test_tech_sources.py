@@ -49,3 +49,23 @@ def test_local_zh():
     assert tr.safe("мощность не менее 20 кВт", "功率≥20 kW")
     for value in ("功率≤20 kW", "功率≥21 kW", "功率≥20 kg"):
         assert not tr.safe("мощность не менее 20 кВт", value)
+
+
+def test_chinese_scan_spacing():
+    from app.services.tech_review import scan_lines
+
+    rows = {
+        "common.length": dict(
+            name="Длина", key="common.length", unit="мм", requirement="≤ 9000 мм"
+        ),
+        "common.height": dict(
+            name="Высота", key="common.height", unit="мм", requirement="≤ 2100 мм"
+        ),
+    }
+    fragment = dict(
+        file="OCR", name="Скан", value="整 车 长 度 : 8800 mm\n高 度 : 2200 mm"
+    )
+    items = scan_lines(fragment, rows)
+    src.factory(items, rows)
+    assert [x["comparison"] for x in items] == ["match", "mismatch"]
+    assert items[0]["quote"] == "整 车 长 度 : 8800 mm"

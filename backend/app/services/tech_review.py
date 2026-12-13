@@ -77,7 +77,7 @@ def scan_lines(fragment, rows):
     """Оставляем оригинальную цитату с OCR-ошибками, в том числе в единицах."""
     output = []
     for n, original in enumerate(fragment["value"].splitlines(), 1):
-        text = original.strip(" |")
+        text = re.sub(r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])", "", original.strip(" |"))
         if not 5 <= len(text) <= 512 or not re.search(r"[а-яА-ЯёЁa-zA-Z]{3}|[\u3400-\u9fff]{2}", text):
             continue
         text=text.replace("：",":")
