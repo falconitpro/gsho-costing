@@ -95,6 +95,11 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
             />
             <button
               disabled={!active.some((a) => a.safe && !a.x.chosen)}
+              title={
+                !active.some((a) => a.safe && !a.x.chosen)
+                  ? "Нет однозначных строк. Проверьте ответы по одному."
+                  : undefined
+              }
               onClick={() => draft(all.map((a) => (a.safe && !a.x.skip ? { ...a.x, chosen: true } : a.x)))}
             >
               Отметить точные без замен · {active.filter((a) => a.safe && !a.x.chosen).length}
@@ -200,6 +205,13 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
                     type="checkbox"
                     checked={!!x.chosen && !invalid && !x.skip}
                     disabled={!!invalid || x.skip}
+                    title={
+                      x.skip
+                        ? "Верните строку в разбор"
+                        : invalid
+                          ? "Проверьте привязку, значение и источник ответа"
+                          : undefined
+                    }
                     onChange={(e) => update(index, { chosen: e.target.checked })}
                   />
                   В черновик
@@ -228,6 +240,13 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
           <button
             className="bhmain"
             disabled={pending || !ready.length || active.length !== ready.length}
+            title={
+              pending
+                ? "Завершите проверку файлов или другой разбор"
+                : !ready.length || active.length !== ready.length
+                  ? "Примите или пропустите оставшиеся строки"
+                  : undefined
+            }
             onClick={async () => {
               if (
                 replace &&

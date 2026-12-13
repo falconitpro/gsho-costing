@@ -253,6 +253,13 @@ export default function FactoryMatrix({
           <button
             className="bhmain"
             disabled={!fid || !card}
+            title={
+              !fid
+                ? "Выберите адресата"
+                : !card
+                  ? "Выберите изготовителя и дождитесь загрузки карточки"
+                  : undefined
+            }
             onClick={() =>
               command("invite", fid, {
                 manufacturer: maker,
@@ -345,6 +352,13 @@ export default function FactoryMatrix({
                     <button
                       key={String(f)}
                       disabled={!!p.data?.rows.some((r) => r.warning || r.translation) || (f && !n.clarify)}
+                      title={
+                        p.data?.rows.some((r) => r.warning || r.translation)
+                          ? "Проверьте требования и перевод в разделе «Запрос заводу»"
+                          : f && !n.clarify
+                            ? "Нет строк для уточнения"
+                            : undefined
+                      }
                       onClick={async () =>
                         (!p.data?.untranslated ||
                           (await askConfirm(
@@ -383,6 +397,7 @@ export default function FactoryMatrix({
                       select("");
                     }}
                     disabled={!n.confirmed}
+                    title={!n.confirmed ? "Сначала загрузите подтверждённый ответ этого завода" : undefined}
                   >
                     Сделать основным
                   </button>
@@ -422,7 +437,11 @@ export default function FactoryMatrix({
               }}
             />
             {check && <span>{check.follow ? "Дозапрос" : "Основной запрос"}</span>}
-            <button disabled={!file} onClick={() => upload()}>
+            <button
+              disabled={!file}
+              title={!file ? "Выберите файл ответа завода" : undefined}
+              onClick={() => upload()}
+            >
               Проверить файл
             </button>
             {file && <span>{file.name}</span>}

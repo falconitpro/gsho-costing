@@ -185,17 +185,24 @@ def leads(deal):
 
 @router.get("")
 def overview(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..services.tech_preview import preview
     deal, editable = scope(db, deal_id, user)
     positions = []
     for pos in deal.positions:
         rev = tc.latest(db, pos.id)
+        stale = bool(rev and rev.snapshot["base"] != tc.fingerprint(pos))
         positions.append(dict(id=pos.id, model=pos.model or pos.machine_type, qty=pos.qty, factory=pos.factory_id,
                               intake=pre.summary(pos, tc.source(pos)),
-                              revision=rev.revision if rev else 0, stale=bool(rev and rev.snapshot["base"] != tc.fingerprint(pos)),
+                              preliminary=preview(pos) if not rev or stale else None,
+                              revision=rev.revision if rev else 0, stale=stale,
                               align=bool(editable and rev and rev.snapshot["base"] != tc.fingerprint(pos) and compare.aligns(pos, rev.snapshot)),
                               options=tc.options(pos) if editable and user.can("local_options") else {},
                               data=public(rev.snapshot, tc.options(pos)) if rev else None))
-    return dict(editable=editable, director=user.has(Role.CD, Role.GD), gd=user.has(Role.GD), positions=positions,
+    restriction = "" if editable else (
+        "На этой стадии доступен просмотр. Для новой редакции обратитесь к КД или ЗГД. Менять стадию ради сверки не нужно."
+        if deal.status not in OPEN else
+        "Изменения доступны ответственному менеджеру, КД или ЗГД с правом редактирования. Передайте им замечания.")
+    return dict(editable=editable, restriction=restriction, director=user.has(Role.CD, Role.GD), gd=user.has(Role.GD), positions=positions,
                 register=dict(people=tech_tasks.people(db, deal, can_see_deal) if editable else {}, me=user.id,
                               canReport=deal.status in OPEN, leads=leads(deal) if editable else {}, categories=obligations.CATEGORIES, teams=obligations.TEAMS, stages=obligations.STATES),
                 profiles={k: v[0] for k, v in tc.profiles.PROFILES.items()}, documents=tc.DOCS,
