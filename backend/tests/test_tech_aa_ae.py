@@ -114,3 +114,23 @@ def test_inconsistent_matches_not_recommended_for_bulk():
     assert all(t["code"] != "match" for t in tasks)
     rows["traction.peak"]["internal"] = True
     assert not checks(rows, True)
+
+
+def test_group_decision_requires_individual_review_even_for_director():
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    rows = fields()
+    for key, value in (("battery.energy", "150"), ("battery.usable", "220")):
+        rows[key].update(requirement=value, answer={"value": value, "confirmed": True})
+    cmd = SimpleNamespace(
+        keys=["battery.usable", "battery.energy"], kind="accept", note="", terms=True
+    )
+    with pytest.raises(HTTPException) as error:
+        tc.decide({"rows": rows}, cmd, "КД", True)
+    assert error.value.status_code == 409
+    assert not any(row.get("decision") for row in rows.values())
+    cmd.keys = ["battery.energy"]
+    tc.decide({"rows": rows}, cmd, "КД", True)
+    assert rows["battery.energy"]["decision"]["kind"] == "accept"

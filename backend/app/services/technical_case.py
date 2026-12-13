@@ -333,6 +333,10 @@ def amend(s, cmd, by):
 
 def decide(s, cmd, by, manager):
     check(cmd.keys and len(set(cmd.keys)) == len(cmd.keys), "Выберите строки без повторов")
+    if cmd.kind == "accept" and len(cmd.keys) > 1:
+        from .tech_consistency import checks
+        check(not set(cmd.keys).intersection(checks(s["rows"], answers=True)),
+              "Связанные значения расходятся. Проверьте строки по отдельности", 409)
     for key in cmd.keys:
         row = s["rows"].get(key)
         check(row is not None, "Характеристика не найдена")
