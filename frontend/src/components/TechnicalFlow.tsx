@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import TechRelease from "./TechRelease";
 import FactoryMatrix from "./FactoryMatrix";
 import SpecAi from "./SpecAi";
 import FactoryAi from "./FactoryAi";
@@ -29,7 +30,7 @@ type Row = {
   state: string;
   label: string;
   answer?: Answer;
-  decision?: { kind: string; by: string; note: string };
+  decision?: { final?:string; kind: string; by: string; note: string };
   offer: boolean;
   contract: boolean;
 };
@@ -270,7 +271,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
       {notice && <p className="bhmsg">{notice}</p>}
       {busy && <p role="status">Проверяем данные…</p>}
       <fieldset disabled={busy}>
-        {pos && tab !== 6 && (
+        {pos && tab < 6 && (
           <>
             <div className="bhline">
               {phases.map((name, i) => (
@@ -310,13 +311,15 @@ export default function TechnicalFlow({ id }: { id: string }) {
         {!!rows.length && (
           <div className="bhline">
             {!pos && <button disabled={editingRegistry} aria-pressed={!registry && tab===0} onClick={() => select()}>Техническая сверка</button>}
-            {pos && tab===6 && <button onClick={()=>select(pos)}>К сверке машины</button>}
+            {pos && tab>=6 && <button onClick={()=>select(pos)}>К сверке машины</button>}
             <button disabled={editingRegistry} aria-pressed={tab===6} onClick={()=>select(pos,6)}>Сравнение заводов</button>
+            <button disabled={editingRegistry} aria-pressed={tab===7} onClick={()=>select(pos,7)}>Выпуск документов</button>
             <button aria-pressed={registry} onClick={() => {select();openRegistry(true)}}>
               Реестр обязательств · {rows.filter((x) => x.r.obligation).length}
             </button>
           </div>
         )}
+        {tab===7 && <TechRelease key={list.map(x=>x.id+":"+x.revision).join(",")} list={list} pid={pos?.id||""} base={base} blocked={hasDraft} run={run} inspect={(x,name)=>{select(x);find(name)}}/>}
         {tab===6 && list.filter(x=>x.data&&!x.stale).map(x=><FactoryMatrix key={x.id+":"+x.revision} p={x} desk={desk} base={base} run={run} blocked={hasDraft} refresh={load} inspect={name=>{select(x);find(name)}}/>)}
         {!pos && registry && (
           <Obligations
@@ -481,24 +484,15 @@ export default function TechnicalFlow({ id }: { id: string }) {
             {!shown.length && <p>По этому фильтру строк нет.</p>}
           </>
         )}
-        {!missing.length && list.length > 0 && (
+        {tab===7 && !missing.length && list.length > 0 && (
           <details className="bhdocs">
-            <summary>Документы · {pos ? pos.model : "вся сделка"} · Excel / Word</summary>
+            <summary>Отдельные черновики прежнего формата</summary>
             <p>
               Черновики. Неурегулированные отклонения не включаются в договор. Состав и пропуски указаны на каждом
               листе.
             </p>
             <div className="bhline">
-              <button
-                className="bhmain"
-                onClick={() =>
-                  run(() =>
-                    api.download(base + "/documents/packet?fmt=zip" + (pos ? "&pid=" + pos.id : ""), "BH-packet.zip"),
-                  )
-                }
-              >
-                Весь комплект · ZIP
-              </button>
+
               <select aria-label="Формат" value={format} onChange={(e) => formatSet(e.target.value)}>
                 <option value="xlsx">Excel</option>
                 <option value="docx">Word</option>

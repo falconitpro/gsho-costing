@@ -16,9 +16,9 @@ from ..core.auth import CurrentUser, get_current_user
 from ..core.roles import Role
 from ..services.tech_tasks import OPEN
 from ..db import get_db
-from ..models import Deal, Factory, Position, ProductionSite, TechnicalRevision as Rev
+from ..models import TechnicalRelease, Deal, Factory, Position, ProductionSite, TechnicalRevision as Rev
 from ..services import technical_case as tc, tech_compare as compare
-from ..services import tech_intake as ti
+from ..services import tech_release as release, tech_intake as ti
 from ..services import tech_obligations as obligations, tech_tasks
 from ..services.deal_service import audit
 from .common import get_deal_or_404, can_see_deal
@@ -569,3 +569,79 @@ def documents(deal_id: str, kind: str, pid: str = "", fmt: Literal["xlsx", "docx
     mime = "application/zip" if fmt == "zip" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     return Response(data, media_type=mime, headers={"Content-Disposition": f'attachment; filename="BH-{kind}.{fmt}"',
                                                    "Cache-Control": "no-store"})
+
+
+def release_state(db, deal, pid):
+    return release.prepare(db, deal, [position(db,deal,pid)] if pid else sorted(deal.positions,key=lambda p:p.id))
+
+
+def release_access(deal, user):
+    return user.has(Role.GD,Role.CD) or (user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id))
+
+
+@router.get("/release/status")
+def release_status(deal_id: str, pid: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    deal, _ = scope(db,deal_id,user)
+    status = release_state(db,deal,pid)[3]
+    history = []
+    if release_access(deal,user):
+        for key,at,author,info in db.execute(select(TechnicalRelease.id,TechnicalRelease.at,TechnicalRelease.author,
+                TechnicalRelease.info).where(TechnicalRelease.deal_id==deal.id).order_by(TechnicalRelease.at.desc())):
+            if not pid or any(i["id"]==pid for i in info["items"]):
+                history.append(dict(id=key,at=at,author=author,label=info["kp"]["label"],mode=info["mode"],
+                                    models=[i["model"]+" v"+str(i["revision"]) for i in info["items"]]))
+    return dict(**status,history=history,director=user.has(Role.GD,Role.CD) and user.can("tech_params",2))
+
+
+def archive(data):
+    return Response(data,media_type="application/zip",headers={"Cache-Control":"no-store","Content-Disposition":"attachment; filename=BH-tech.zip"})
+
+
+@router.get("/release/draft")
+def release_draft(deal_id: str, token: str, pid: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    deal, _ = scope(db,deal_id,user)
+    cases,_,info,status = release_state(db,deal,pid)
+    tc.check(status["preview"] and token==status["token"],"Обновите состав комплекта",409)
+    return archive(release.packet(cases,"full",info))
+
+
+class Issue(BaseModel):
+    pid: str = ""
+    token: str
+    mode: Literal["offer","full"]
+
+
+@router.post("/release/create")
+def issue(deal_id: str, body: Issue, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..services.kp_reissue import original
+    db.scalar(select(Deal.id).where(Deal.id==deal_id).with_for_update())
+    deal,_ = scope(db,deal_id,user)
+    tc.check(user.has(Role.GD,Role.CD) and user.can("tech_params",2),"Выпуск доступен КД или ЗГД",403)
+    cases,target,info,status = release_state(db,deal,body.pid)
+    tc.check(body.token==status["token"],"Карта или КП изменились. Обновите состав",409)
+    blockers = status["blockers"] + (status["contract"] if body.mode=="full" else [])
+    tc.check(not blockers,"; ".join(blockers),409)
+    info["mode"] = body.mode
+    stamp = tc.digest(info)
+    existing = db.scalar(select(TechnicalRelease.id).where(TechnicalRelease.deal_id==deal.id,TechnicalRelease.stamp==stamp))
+    if existing:
+        return dict(id=existing)
+    with tempfile.TemporaryDirectory() as directory:
+        original(target,directory)
+    mark = "БХ · "+stamp[:12].upper()
+    data = release.packet(cases,body.mode,info,mark)
+    item = TechnicalRelease(deal_id=deal.id,stamp=stamp,author=user.display_name,info=info,content=data)
+    db.add(item)
+    db.flush()
+    audit(db,user.id,deal.id,"technical_release",item.id,"issue",after=dict(mode=body.mode,stamp=stamp,kp=info["kp"]))
+    db.commit()
+    return dict(id=item.id)
+
+
+@router.get("/release/archive/{key}")
+def release_archive(deal_id: str,key: str,db: Session = Depends(get_db),user: CurrentUser = Depends(get_current_user)):
+    deal,_ = scope(db,deal_id,user)
+    tc.check(release_access(deal,user),"Нет доступа к комплекту",403)
+    data = db.scalar(select(TechnicalRelease.content).where(TechnicalRelease.deal_id==deal.id,TechnicalRelease.id==key))
+    tc.check(data,"Выпуск не найден",404)
+    return archive(data)

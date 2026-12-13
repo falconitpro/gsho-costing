@@ -11,7 +11,7 @@ from docx.shared import Cm, Pt, RGBColor
 from .technical_case import DOCS, document, save
 
 
-def word(book):
+def word(book, issued=""):
     doc = Document()
     section = doc.sections[0]
     section.page_width, section.page_height = Cm(21), Cm(29.7)
@@ -24,7 +24,7 @@ def word(book):
     header = section.header.paragraphs[0].add_run("БЕРГ-ХАУС     /     ТЕХНИЧЕСКАЯ ДОКУМЕНТАЦИЯ")
     header.bold = True
     footer = section.footer.paragraphs[0]
-    footer.add_run("ЧЕРНОВИК   ·   НЕ ДЛЯ ОТПРАВКИ                                      Стр. ")
+    footer.add_run((issued or "ЧЕРНОВИК   ·   НЕ ДЛЯ ОТПРАВКИ") + "                       Стр. ")
     page = OxmlElement("w:fldSimple")
     page.set(qn("w:instr"), "PAGE")
     footer._p.append(page)

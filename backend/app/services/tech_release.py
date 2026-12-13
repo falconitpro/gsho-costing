@@ -1,0 +1,199 @@
+"""Выпуск из сверенной карты. Никаких изменений расчёта или отправки."""
+from io import BytesIO
+from zipfile import ZipFile, ZIP_DEFLATED
+from sqlalchemy import select
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+from ..models import DealVersion, KpRevision
+from ..core.workflow import DealStatus
+from . import technical_case as tc
+from .accepted_kp import active
+from .technical_documents import word
+
+FORMS = {"spec": "Техническая спецификация", "match": "Таблица соответствия ТЗ",
+         "delta": "Протокол отклонений", "contract": "Спецификация к договору",
+         "factory": "Задание заводу / 订货技术附件", "supply": "Комплектность · завод и РФ",
+         "control": "Контрольный лист приёмки"}
+CLIENT = ("spec","match","delta")
+
+
+def values(r):
+    answer = r.get("answer") or {}
+    fact = answer.get("value","") if answer.get("confirmed") else ""
+    final = (r.get("decision") or {}).get("final") or fact
+    return fact, final if r["offer"] else "", final if r["contract"] else ""
+
+
+def rows(pos, rev):
+    approved = tc.options(pos)
+    return [tc.view(r, approved) for r in rev.snapshot["rows"].values() if not r.get("internal")]
+
+
+def conflicts(pos, rev, data):
+    s = rev.snapshot
+    issues = []
+    if s["base"] != tc.fingerprint(pos):
+        issues.append("Изменился состав позиции")
+    if s["recipient"] != pos.factory_id:
+        issues.append("Основной завод отличается от расчёта")
+    if tc.candidates(s):
+        issues.append("ЗГД: проверить площадку")
+    model = s["rows"]["common.model"].get("answer",{}).get("value","")
+    if model and tc.norm(model) not in (tc.norm(pos.model),tc.norm(pos.designation)):
+        issues.append("Модель отличается от расчёта")
+    brand = s["rows"]["id.brand"].get("answer",{}).get("value","")
+    if pos.trademark and brand and tc.norm(brand) != tc.norm(pos.trademark):
+        issues.append("Торговая марка отличается от расчёта")
+    if not any(r["requirement"] for r in data):
+        issues.append("Не внесены требования клиента")
+    return issues
+
+
+def kp_rows(pos, rev):
+    data = rows(pos, rev)
+    if conflicts(pos, rev, data) or not all(r["offer"] and values(r)[0] for r in data):
+        return []
+    return [(r["name"], values(r)[1] + (" (отклонение)" if r["decision"]["kind"] == "offer" else ""), r["unit"])
+            for r in data]
+
+
+def basis(db, deal):
+    if not deal.approved_version_id or deal.archived_at or deal.status not in (
+        DealStatus.APPROVED, DealStatus.KP_SENT, DealStatus.WON, DealStatus.CONTRACT, DealStatus.EXECUTION):
+        return None, {}
+    ver = db.get(DealVersion, deal.approved_version_id)
+    if not ver or ver.deal_id != deal.id:
+        return None, {}
+    accepted = active(deal)
+    if accepted:
+        rev = db.get(KpRevision, accepted["source_id"]) if accepted["revision"] else None
+        if (rev or ver).id != accepted["source_id"] or (rev and (rev.version_id != ver.id or rev.deal_id != deal.id)):
+            return None, {}
+    else:
+        rev = db.scalar(select(KpRevision).where(KpRevision.version_id==ver.id,
+            KpRevision.deal_id==deal.id).order_by(KpRevision.no.desc()).limit(1))
+    source = rev or ver
+    offer = source.client_offer or {}
+    sha = offer.get("sha256")
+    if not source.kp_path or not sha or (accepted and sha != accepted["sha256"]):
+        return None, {}
+    variants = offer.get("variants",{})
+    if accepted:
+        variants = {accepted["variant_id"]:variants.get(accepted["variant_id"],{})}
+    label = f"КП · расчёт v{ver.version_no}" + (f" · ред. {rev.no}" if rev else "") + (" · принято" if accepted else "")
+    return source, dict(label=label, sha=sha, version=ver.id, source=source.id,
+                        variants={k:v.get("technical",{}) for k,v in variants.items()})
+
+
+def prepare(db, deal, positions):
+    target, kp = basis(db, deal)
+    cases, items, causes, contracts = [], [], [], []
+    variants = set(kp.get("variants",{}))
+    for p in positions:
+        rev = tc.latest(db, p.id)
+        if not rev or rev.snapshot["base"] != tc.fingerprint(p):
+            causes.append(p.model+": создайте актуальную карту")
+            continue
+        data = rows(p,rev)
+        cases.append((p,rev,data))
+        issues = conflicts(p,rev,data)
+        pending = [r for r in data if not r["offer"] or not values(r)[0]]
+        limited = [r for r in data if r["offer"] and not r["contract"]]
+        if pending:
+            issues.append(f"Без подтверждения или решения: {len(pending)}")
+        if limited:
+            contracts.append(f"{p.model}: только для предложения · {len(limited)}")
+        causes.extend(p.model+": "+reason for reason in issues)
+        stamp = tc.digest([p.id,rev.revision,p.qty,p.factory_id,kp_rows(p,rev)])
+        variants &= {k for k,v in kp.get("variants",{}).items() if v.get(p.id)==stamp}
+        items.append(dict(id=p.id, model=p.model, revision=rev.revision, factory=rev.snapshot["recipient_name"],
+                          total=len(data), pending=len(pending), limited=len(limited),
+                          first=(pending or limited or [{}])[0].get("name",""), stamp=stamp))
+    if not positions:
+        causes.append("Нет позиций")
+    if not kp:
+        causes.append("Нужно сформированное КП по утверждённому расчёту")
+    elif not variants:
+        causes.append("В одной редакции и варианте КП нет всех выбранных техкарт. Проверьте состав и версию КП.")
+    info = dict(kp={k:v for k,v in kp.items() if k!="variants"}, variants=sorted(variants), items=items, deal=deal.number)
+    return cases, target, info, dict(items=items, blockers=causes, contract=contracts, label=kp.get("label",""),
+        token=tc.digest(info), forms=FORMS, preview=bool(cases and len(cases)==len(positions)))
+
+
+def book(cases, kind, label, issued):
+    wb = Workbook()
+    wb.remove(wb.active)
+    for i,(p,rev,data) in enumerate(cases,1):
+        s = rev.snapshot
+        ws = wb.create_sheet("Позиция "+str(i))
+        factory = kind=="factory"
+        ws.append(["БЕРГ-ХАУС",FORMS[kind],s["recipient_name"] if factory else label,
+                   p.model, str(p.qty)+" шт.",f"ТЗ R{s['edition']} · v{rev.revision}"])
+        ws.append([issued or "ЧЕРНОВИК · НЕ ДЛЯ ОТПРАВКИ"])
+        ws.merge_cells("A2:F2")
+        heads = {"match":["Требование","Предлагается","Соответствие"],"delta":["Требование","Предлагается","Решение"],
+                 "control":["Проверить","Факт / дата","Результат / подпись"],"supply":["База завода","Итог поставки","Исполнитель"],
+                 "factory":["Значение / 数值","Контроль / 检查","Отметка / 备注"]}
+        ws.append(["№","Параметр / 参数" if factory else "Характеристика","Ед.",*heads.get(kind,["Раздел","Значение","Условие"])])
+        for r in data:
+            fact, offer, contract = values(r)
+            local = r.get("decision",{}).get("kind")=="local"
+            delta = r["state"]=="diff" or r.get("decision",{}).get("kind") in ("offer","agreed")
+            if kind=="delta" and not delta or kind=="match" and not r["requirement"]:
+                continue
+            if kind not in CLIENT and not contract or kind in CLIENT and not offer:
+                continue
+            note = ("Только предложение · отклонение" if not contract else "С дооснащением в РФ" if local else
+                    "Урегулированное отклонение" if delta else "Соответствует" if r["state"]=="match" else "Принято по сверке")
+            if kind in ("match","delta"):
+                cells = [r["requirement"],offer,note]
+            elif factory:
+                cells = [fact,"",""]
+            elif kind=="control":
+                cells = [contract,"",""]
+            elif kind=="supply":
+                cells = [fact,contract,"Завод + РФ" if local else "Завод"]
+            else:
+                cells = [r["section"],offer if kind=="spec" else contract,note if delta or local else ""]
+            title = r["name"] + (" / "+r.get("zh","") if factory and r.get("zh") else "")
+            ws.append([ws.max_row-2,title,r["unit"],*cells])
+            if delta and kind in CLIENT:
+                ws.cell(ws.max_row,6).font = Font(color="AF2332",bold=True)
+        if ws.max_row==3:
+            ws.append(["","Нет отклонений" if issued and kind=="delta" else "Нет готовых строк","","","",""])
+        if not issued:
+            ws["A2"] = f"ЧЕРНОВИК · НЕ ДЛЯ ОТПРАВКИ · Не готово: {sum(not r['offer' if kind in CLIENT else 'contract'] for r in data)}"
+        for j,width in enumerate((17,46,16,40,42,36),1):
+            ws.column_dimensions[get_column_letter(j)].width=width
+        for line in ws:
+            for c in line:
+                if c.value is not None:
+                    tc.put(c,c.value)
+                    if c.row<=3:
+                        c.font=Font(color="FFFFFF",bold=True)
+                        c.fill=PatternFill("solid",fgColor="17334F")
+        ws.row_dimensions[1].height=45
+        ws.freeze_panes="B4"
+        ws.print_title_rows="1:3"
+        ws.page_setup.orientation="landscape"
+        ws.sheet_properties.pageSetUpPr.fitToPage=True
+        ws.page_setup.fitToWidth=1
+        ws.page_setup.fitToHeight=0
+    return wb
+
+
+def packet(cases, mode, info, issued=""):
+    stream=BytesIO()
+    label=info["deal"]+" · "+info["kp"].get("label","Без КП")
+    with ZipFile(stream,"w",compression=ZIP_DEFLATED) as z:
+        for kind in CLIENT if mode=="offer" else FORMS:
+            groups = [[c] for c in cases] if kind=="factory" else [cases]
+            for i,group in enumerate(groups,1):
+                wb=book(group,kind,label,issued)
+                prefix = f"Заводу/{i}-{group[0][0].id[:8]}/" if kind=="factory" else (
+                    "Клиенту/" if kind in CLIENT else "Договор/" if kind=="contract" else "Внутренние/")
+                z.writestr(prefix+kind+".xlsx",tc.save(wb))
+                z.writestr(prefix+kind+".docx",word(wb,issued))
+    return stream.getvalue()
