@@ -6,6 +6,10 @@ import type { Item } from "./TechnicalFlow";
 import "./factory-request.css";
 
 type Field = {
+  rule: string;
+  aliases: string[];
+  units: string[];
+  why: string;
   prompt: string;
   reason: string;
   proposal?: string;
@@ -95,7 +99,7 @@ export default function FactoryRequestPreview({
     draft([...items.filter((i) => i.key !== key), next].filter((i) => i.name?.trim() || i.value.trim()));
   };
   const rows = groups[mode].filter((f) =>
-    [f.name, f.section, f.zh, f.requirement, f.hint, f.question, f.reason, f.prompt]
+    [f.name, f.section, f.zh, f.requirement, f.hint, f.question, f.reason, f.prompt, f.why, ...(f.aliases || [])]
       .join(" ")
       .toLowerCase()
       .includes(query.trim().toLowerCase()),
@@ -354,7 +358,7 @@ export default function FactoryRequestPreview({
           value={query}
           onChange={(e) => search(e.target.value)}
           aria-label="Найти параметр или значение"
-          placeholder="Найти параметр или значение"
+          placeholder="Параметр, синоним RU / EN / 中文 или значение"
         />
         <p>Фильтры меняют только просмотр. В Excel попадёт весь запрос либо все открытые вопросы.</p>
         {!rows.length && <p>По этому фильтру строк нет.</p>}
@@ -371,6 +375,17 @@ export default function FactoryRequestPreview({
                     {f.unit && " · " + f.unit}
                   </b>
                   <small>{f.zh || "Без перевода"}</small>
+                  <small>{f.why}</small>
+                  {f.rule && <small>{f.rule}</small>}
+                  {(!!f.aliases?.length || !!f.units?.length) && (
+                    <details>
+                      <summary>Справочник</summary>
+                      {!!f.aliases.length && <p>{f.aliases.join(" · ")}</p>}
+                      {!!f.units.length && (
+                        <p>Распознаваемые обозначения: {f.units.join(", ")}. Заполнять в единицах карты.</p>
+                      )}
+                    </details>
+                  )}
                 </div>
                 <div>
                   <small>Требование заказчика</small>

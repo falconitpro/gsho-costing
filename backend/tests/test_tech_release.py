@@ -109,6 +109,13 @@ def test_issue(client, tmp_path, limited):  # noqa: F811
         db.commit()
     state = status()
     assert not state["blockers"] and bool(state["contract"]) == limited
+    assert state["variants"] == ["v"] and state["items"][0]["linked"] == ["v"]
+    check = client.get(endpoint + "trace?token=" + state["token"], headers=h)
+    assert check.status_code == 200
+    trace = load_workbook(BytesIO(check.content)).active
+    assert "Общий вариант: v" in trace["A2"].value
+    width = next(row for row in list(trace.values)[4:] if row[4]=="2600 мм")
+    assert width[6] == width[7] and bool(width[8]) != limited
     if limited:
         assert issue(state["token"]).status_code == 409
     else:

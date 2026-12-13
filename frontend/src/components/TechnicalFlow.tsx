@@ -6,6 +6,8 @@ import SpecAi from "./SpecAi";
 import FactoryAi from "./FactoryAi";
 import FactoryRequestPreview from "./FactoryRequestPreview";
 import RequirementQueue from "./RequirementQueue";
+import EngineeringReview, { type Analysis } from "./EngineeringReview";
+import EngineeringHandbook from "./EngineeringHandbook";
 import FreeAnswer from "./FreeAnswer";
 import Knowledge from "./Knowledge";
 import SharedRequirements from "./SharedRequirements";
@@ -16,6 +18,7 @@ import "./technical.css";
 type Card = { maker: string; site: string; country: string; brand: string };
 type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string };
 type Row = {
+  derived?: string;
   translation?: unknown;
   warning?: string;
   cross?: string;
@@ -48,6 +51,7 @@ type Row = {
 };
 type NextTask = { code: string; title: string; owner: string; reason: string; keys: string[] };
 type Snapshot = {
+  engineering?: Analysis;
   tasks?: NextTask[];
   untranslated?: number;
   rows: Row[];
@@ -122,6 +126,9 @@ export type DraftBuffer = {
   files: File[];
 };
 export type Passport = {
+  safe: string[];
+  matches: number;
+  differences: number;
   number: string;
   origin: string;
   model: string;
@@ -151,6 +158,7 @@ const actions: Record<string, string> = {
   answer: "Ответ Excel",
   site: "Площадка",
   passport: "Данные паспорта",
+  site_questions: "Дополнение по условиям объекта",
   confirm: "Сверка с оригиналом",
 };
 const empty: Card = { maker: "", site: "", country: "", brand: "" };
@@ -279,7 +287,9 @@ export default function TechnicalFlow({ id }: { id: string }) {
       markDraft(buffers.size > 0);
       await load();
       show(
-        ["setup", "preflight", "language", "translate_review"].includes((body as { action: string }).action)
+        ["setup", "preflight", "language", "translate_review", "site_questions"].includes(
+          (body as { action: string }).action,
+        )
           ? 2
           : 0,
       );
@@ -388,6 +398,13 @@ export default function TechnicalFlow({ id }: { id: string }) {
             </div>
           ))}
         </div>
+      )}
+      {tab === 0 && !registry && !queue && !filter && !search && (
+        <EngineeringHandbook
+          base={base}
+          profiles={desk.profiles}
+          initial={pos?.data?.profile || single?.intake?.profile || ""}
+        />
       )}
       {!list.length && <p>Откройте «Запрос клиента», разберите пакет и подтвердите состав машин.</p>}
       {missing
@@ -514,6 +531,20 @@ export default function TechnicalFlow({ id }: { id: string }) {
               Вернуться к разбору
             </button>
           </div>
+        )}
+        {!registry && !search && !filter && !queue && tab === 0 && !!rows.length && (
+          <EngineeringReview
+            list={list.filter((p) => !p.stale && p.data?.engineering)}
+            extend={
+              desk.editable && !hasDraft && !busy
+                ? (p) => {
+                    pick(p.id);
+                    return save(p, { action: "site_questions", terms: true });
+                  }
+                : undefined
+            }
+            open={(p, title, keys) => go(p, { code: "inspect", title, keys, owner: "КД / ЗГД", reason: title })}
+          />
         )}
         {!registry && !search && !filter && !queue && tab === 0 && desk.editable && !hasDraft && !!rows.length && (
           <section className="twguide" aria-label="Следующие действия">
@@ -1011,7 +1042,9 @@ function Panel({
       active = false;
     };
   }, [url, tab, base, maker, desk.editable]);
-  const filtered = d?.rows.filter((r) => !r.internal && !r.blocked && !r.key.startsWith("id.")) || [];
+  const filtered =
+    d?.rows.filter((r) => !r.internal && !r.blocked && !r.key.startsWith("id.") && !(tab === 1 && r.derived)) ||
+    [];
   const factories = desk.factories.map((f) => (
     <option value={f.id} key={f.id}>
       {f.name}

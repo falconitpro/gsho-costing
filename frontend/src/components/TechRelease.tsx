@@ -3,6 +3,8 @@ import { api } from "../api";
 import type { Position } from "./TechnicalFlow";
 
 type State = {
+  canTrace: boolean;
+  variants: string[];
   label: string;
   token: string;
   blockers: string[];
@@ -11,6 +13,7 @@ type State = {
   director: boolean;
   preview: boolean;
   items: {
+    linked: string[];
     id: string;
     model: string;
     revision: number;
@@ -98,6 +101,25 @@ export default function TechRelease({
           .slice(0, full ? 7 : 3)
           .join(" · ")}
       </p>
+      <div className="bhline">
+        <b>
+          {data.variants?.length
+            ? "Общая версия КП · варианты: " + data.variants.join(", ")
+            : "Нет единого подтверждённого варианта КП"}
+        </b>
+        {data.canTrace && (
+          <button
+            disabled={blocked || !data.preview}
+            onClick={() => run(() => api.download(url + "trace?pid=" + pid + "&token=" + data.token))}
+          >
+            Внутренняя сверка · Excel
+          </button>
+        )}
+      </div>
+      <small>
+        ТЗ → ответ завода → версия КП → техспецификация → допуск в договор. Проверяются данные CRM, не текст
+        стороннего договора.
+      </small>
       <div className="twlist">
         {data.items.map((i) => (
           <article key={i.id}>
@@ -105,6 +127,9 @@ export default function TechRelease({
               {i.factory} · v{i.revision}
             </small>
             <h3>{i.model}</h3>
+            <small>
+              {i.linked?.length ? "Варианты КП: " + i.linked.join(", ") : "Карта не найдена в текущем КП"}
+            </small>
             <p>
               Готово к КП: {i.total - i.pending} из {i.total} · к договору: {i.total - i.pending - i.limited}
             </p>

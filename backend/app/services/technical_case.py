@@ -248,6 +248,9 @@ def status(row):
         return "missing"
     if not a.get("confirmed"):
         return "verify"
+    if row.get("derived") and row["key"].startswith("site."):
+        from .tech_engineering import site_status
+        return site_status(row, a["value"])
     if row.get("key", "").startswith("id.") and norm(a["value"]) != norm(row.get("hint", "")):
         return "review"
     if not row["requirement"]:
@@ -302,6 +305,7 @@ def amend(s, cmd, by):
         check(key in rows, "Нет такой характеристики")
         row = rows[key]
         if cmd.action == "requirements":
+            check(not row.get("derived"), "Измените исходное условие объекта, а не расчётный вопрос")
             check(val and not key.startswith("id."), "Измените изготовителя через настройки комплекта")
             internal = item.internal or profiles.supplier_only(row["name"] + " " + val) or office_only(row["name"]) or bool(row.get("internal"))
             if val == row["requirement"] and internal == bool(row.get("internal")):
