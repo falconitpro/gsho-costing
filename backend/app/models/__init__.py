@@ -3800,6 +3800,7 @@ class WorkTask(TimestampMixin, Base):
     deal_id: Mapped[Optional[str]] = mapped_column(ForeignKey("deals.id", ondelete="SET NULL"), index=True)
     legacy_id: Mapped[Optional[int]] = mapped_column(Integer, unique=True)       # id в прежнем задачнике (повторный импорт не дублирует)
     assignment_id: Mapped[Optional[str]] = mapped_column(String(36))             # D-302: задача переведена в поручение
+    hr_case_id: Mapped[Optional[str]] = mapped_column(ForeignKey("hr_cases.id", ondelete="SET NULL"), index=True)   # дело «Персонала» (этап 1)
 
 
 class WorkTaskComment(Base):
@@ -3890,3 +3891,9 @@ class MailMessage(TimestampMixin, Base):
     feed_entry_id: Mapped[Optional[str]] = mapped_column(String(36))
     attachments: Mapped[int] = mapped_column(Integer, default=0)
     blocked: Mapped[list[str]] = mapped_column(JSONType, default=list)        # вложения, не прошедшие антивирус
+
+
+# ------------------------------------------------------------------ «Персонал», этап 1: дела, отсутствия, ведомости, расчётный период
+from .hr_ops import (  # noqa: E402,F401
+    HrAbsence, HrCase, HrCaseEntry, HrCaseFile, HrCaseLink, HrPayrollSheet, HrPeriod, HrPeriodEntry, HrSetting, HrVacationBalance,
+)

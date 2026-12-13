@@ -2750,6 +2750,79 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .hr-zup .pc-sub.warn { color: var(--warn); }
 .hr-zup-errs { margin: 6px 0 10px; color: var(--bad); }
 .hr-zup-only { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
+
+/* ===== Персонал · этап 1: рабочий день, дела, календарь, закрытие месяца ===== */
+.hr-tabs { overflow: visible; flex-wrap: wrap; }
+.hr-refs { position: relative; margin-left: auto; }
+.hr-refs-menu { position: absolute; right: 0; top: 100%; z-index: 30; display: flex; flex-direction: column; min-width: 220px; padding: 4px 0;
+  background: var(--nv-surface, #fff); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0, 0, 0, .12); }
+.hr-refs-menu button { text-align: left; border: 0; border-bottom: 0; padding: 8px 14px; }
+.hr-refs-menu button:hover { background: var(--nv-row-hover, var(--bg)); }
+.hr-day, .hr-cases, .hr-cal, .hr-close, .hr-terms, .hr-ov, .hr-abs { display: flex; flex-direction: column; gap: 12px; }
+.hr-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.hr-kpi-box { padding: 12px 14px; border-left: 4px solid var(--line); }
+.hr-kpi-box b { display: block; font-size: 24px; line-height: 1.2; }
+.hr-kpi-box.ok { border-left-color: var(--ok); } .hr-kpi-box.warn { border-left-color: var(--warn); }
+.hr-kpi-box.bad { border-left-color: var(--bad); } .hr-kpi-box.info { border-left-color: var(--info); }
+.hr-kpi-box.accent { border-left-color: var(--accent); }
+.hr-day-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+.hr-day-list h3 { margin-top: 0; font-size: 15px; }
+.hr-day-list ul { list-style: none; margin: 0; padding: 0; }
+.hr-day-list li { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.hr-day-list li:last-child { border-bottom: 0; }
+.hr-seg { display: inline-flex; gap: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.hr-seg .btn { border-radius: 0; border: 0; }
+.hr-seg .btn.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.hr-phases { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(220px, 1fr); gap: 10px; overflow-x: auto; padding-bottom: 6px; }
+.hr-phase { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.hr-phase h4 { margin: 0; font-size: 13px; }
+.hr-phase-card { padding: 8px 10px; cursor: pointer; display: flex; flex-direction: column; gap: 4px; text-align: left; }
+.hr-progress { display: inline-flex; gap: 3px; vertical-align: middle; }
+.hr-progress i { width: 14px; height: 6px; border-radius: 3px; background: var(--line); }
+.hr-progress i.done { background: var(--ok); } .hr-progress i.current { background: var(--accent); }
+.hr-case { display: flex; flex-direction: column; gap: 12px; }
+.hr-case-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); gap: 12px; align-items: start; }
+.hr-case-grid > div { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.hr-case-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 6px 16px; margin: 0; }
+.hr-case-meta > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.hr-case-meta > div > .muted { font-size: 12px; }
+.hr-case-meta dt { color: var(--muted); font-size: 12px; } .hr-case-meta dd { margin: 0; }
+.hr-route { list-style: none; margin: 0; padding: 0; }
+.hr-route li { position: relative; padding: 8px 0 8px 22px; border-left: 2px solid var(--line); margin-left: 6px; }
+.hr-route li .hr-dot { position: absolute; left: -7px; top: 12px; }
+.hr-route li.done { border-left-color: var(--ok); } .hr-route li.current { background: var(--accent-soft); border-radius: 0 6px 6px 0; }
+.hr-dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; background: var(--nv-surface, #fff); border: 2px solid var(--line); }
+.hr-route li.done .hr-dot { background: var(--ok); border-color: var(--ok); }
+.hr-route li.current .hr-dot { border-color: var(--accent); background: var(--accent); }
+.hr-side h3 { margin-top: 0; font-size: 14px; }
+.hr-side ul { margin: 0; padding-left: 18px; }
+.hr-hist { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.hr-hist li { padding: 6px 0; border-bottom: 1px dashed var(--line); }
+.hr-hist li:last-child { border-bottom: 0; }
+.hr-cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.hr-cal-wd { font-size: 12px; color: var(--muted); text-align: center; padding: 4px 0; }
+.hr-cal-day { min-height: 92px; border: 1px solid var(--line); border-radius: 6px; padding: 4px; background: var(--nv-surface, #fff); display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.hr-cal-day.off { background: var(--bg); } .hr-cal-day.today { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.hr-cal-day.empty { border: 0; background: none; }
+.hr-cal-n { font-size: 12px; font-weight: 600; }
+.hr-cal-day.off .hr-cal-n { color: var(--muted); }
+.hr-cal-ev { display: block; width: 100%; font-size: 11px; line-height: 1.3; padding: 2px 4px; border-radius: 4px; border: 0; text-align: left; cursor: pointer;
+  background: var(--info-bg); color: var(--info); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: inherit; }
+.hr-cal-ev.pay { background: var(--ok-bg); color: var(--ok); } .hr-cal-ev.close { background: var(--warn-bg); color: var(--warn); }
+.hr-cal-ev.step { background: var(--info-bg); color: var(--info); } .hr-cal-ev.late { background: var(--bad-bg); color: var(--bad); font-weight: 600; }
+.hr-cal-title { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.hr-cal-foot { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.hr-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.hr-checks > li { border-left: 4px solid var(--line); }
+.hr-checks > li.ok { border-left-color: var(--ok); } .hr-checks > li.blocked { border-left-color: var(--bad); }
+.hr-checks > li.manual { border-left-color: var(--warn); } .hr-checks > li.na { opacity: .7; }
+.hr-checks ul { margin: 6px 0 0; padding-left: 18px; }
+.hr-check-head { gap: 8px; align-items: center; flex-wrap: wrap; }
+.hr-old { color: var(--muted); text-decoration: line-through; }
+.hr-ov-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; align-items: start; }
+.hr-ov-grid h3 { margin-top: 0; font-size: 14px; }
+@media (max-width: 1100px) { .hr-day-grid, .hr-case-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 700px) { .hr-cal-day { min-height: 60px; } .hr-cal-ev { font-size: 10px; } .hr-refs { margin-left: 0; } }
 /* D-242: документы машины по заводскому номеру */
 .md-row { font-size: 13px; }
 .md-meta { font-size: 11px; }
