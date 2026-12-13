@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
+import ModelSelection from "./ModelSelection";
 import { api } from "../api";
 import { askConfirm } from "./Dialogs";
 import type { Position, Overview, DraftBuffer, Preview } from "./TechnicalFlow";
 import "./tech-work.css";
 
 type Cell = {
+  flagged?: boolean;
   conflict: boolean;
   value: string;
   file: string;
@@ -15,6 +17,7 @@ type Cell = {
   round: number;
 };
 type Bid = {
+  delta?: { cost?: number; time?: number; unit?: string; matched?: number; incomparable?: boolean };
   id: string;
   name: string;
   model: string;
@@ -27,6 +30,7 @@ type Bid = {
   cells: Record<string, Cell>;
 };
 type Check = Preview;
+const signed = (n: number) => n.toLocaleString("ru-RU", { signDisplay: "exceptZero", maximumFractionDigits: 2 });
 type Card = { maker: string; brand: string; country: string; site: string };
 const labels = {
   maker: "Изготовитель",
@@ -66,6 +70,7 @@ export default function FactoryMatrix({
   const [maker, plant] = useState("");
   const [model, name] = useState("");
   const [card, fill] = useState<Card>();
+  const invite = useRef<HTMLDetailsElement>(null);
   const cacheKey = p.id + ":" + p.revision + ":6";
   const [target, select] = useState(() => buffers.get(cacheKey)?.target || "");
   const [follow, repeat] = useState(() => buffers.get(cacheKey)?.follow || false);
@@ -172,7 +177,7 @@ export default function FactoryMatrix({
               : mode === "Изменилось"
                 ? !!c.previous
                 : mode === "Противоречия"
-                  ? c.conflict
+                  ? c.conflict || c.flagged
                   : ["blocked", "review"].includes(c.state),
         ))
     );
@@ -188,7 +193,23 @@ export default function FactoryMatrix({
         <p className="bhmsg">Перед выгрузкой проверьте спорные требования в разделе «Запрос заводу».</p>
       )}
       {edit && (
-        <details className="bhsection">
+        <ModelSelection
+          url={url + "/shortlist?revision=" + p.revision}
+          existing={bids.map((b) => b.id)}
+          apply={(c) => {
+            choose(c.id);
+            if (maker !== c.maker) fill(undefined);
+            plant(c.maker);
+            name(c.model);
+            if (invite.current) {
+              invite.current.open = true;
+              invite.current.scrollIntoView({ block: "center" });
+            }
+          }}
+        />
+      )}
+      {edit && (
+        <details className="bhsection" ref={invite}>
           <summary>Добавить завод к этому ТЗ</summary>
           <div className="twform">
             <label>
@@ -244,6 +265,13 @@ export default function FactoryMatrix({
           </button>
         </details>
       )}
+      {bids.length > 1 && (
+        <small>
+          Разницы указаны относительно основного завода. Закупка за {p.qty} шт. без опций и логистики сравнивается
+          только при одинаковых валюте и базисе. Сроки сравниваются в одинаковых единицах. Решение остаётся за КД
+          или ЗГД.
+        </small>
+      )}
       <div className="twstrip">
         {bids.map((b, i) => {
           const n = b.stats;
@@ -271,12 +299,36 @@ export default function FactoryMatrix({
                 Отклонения: {n.critical} крит. · {n.other} проч.
               </div>
               {n.empty > 0 && <div>Нет ответа: {n.empty}</div>}
+              {!!n.unresolved && <div>Критичные без оценки: {n.unresolved}</div>}
+              {!!n.conflicts && <div>Сверить противоречия: {n.conflicts}</div>}
+              {i > 0 && b.delta && (
+                <div className="bhbrief">
+                  <b>К основному варианту</b>
+                  <div>Совпадения: {signed(b.delta.matched || 0)}</div>
+                  {b.delta.cost !== undefined ? (
+                    <div>
+                      Закупка: {signed(b.delta.cost)} {b.price?.currency}
+                    </div>
+                  ) : b.delta.incomparable ? (
+                    <div>Цены несопоставимы</div>
+                  ) : b.price ? (
+                    <div>Нет пары цен</div>
+                  ) : null}
+                  <div>
+                    {b.delta.time !== undefined
+                      ? "Срок: " + signed(b.delta.time) + " " + b.delta.unit
+                      : "Нет сопоставимых сроков"}
+                  </div>
+                </div>
+              )}
               <p>
                 {b.site.site
                   ? "Площадка на проверке ЗГД"
-                  : n.pending
-                    ? "Не готово к КП: " + n.pending
-                    : "Технические данные готовы"}
+                  : n.critical || n.unresolved || n.conflicts
+                    ? "Сначала проверьте технические риски"
+                    : n.pending
+                      ? "Не готово к КП: " + n.pending
+                      : "Технические данные готовы"}
               </p>
               {b.site.site && desk.gd && edit && (
                 <details>
@@ -458,6 +510,7 @@ export default function FactoryMatrix({
                       <b>{c.value || "—"}</b>
                       <div>{c.label}</div>
                       {c.conflict && <div>Проверить: изменено подтверждённое значение</div>}
+                      {c.flagged && <div>Сверьте ТЗ, единицы и связанные параметры</div>}
                       {c.previous && (
                         <small>
                           Было: {c.previous.value || "—"} · {c.previous.file}
