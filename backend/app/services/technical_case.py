@@ -356,10 +356,33 @@ def decide(s, cmd, by, manager):
 
 def needs_follow_up(row):
     kind = (row.get("decision") or {}).get("kind")
-    return kind not in ("reject", "local") and (kind == "alternative" or status(row) in ("missing", "verify"))
+    return not row.get("internal") and not row.get("blocked") and (
+        kind == "alternative" or (not kind and status(row) in ("missing", "verify")))
 
 
-def questionnaire(s, follow, legacy=False):
+def clarification(row):
+    """Не цитируем переписку, внутренние визы и источники."""
+    if not needs_follow_up(row):
+        return "", ""
+    d = row.get("decision", {})
+    if d.get("kind") == "alternative":
+        check(not profiles.supplier_only(d["note"]), "Уберите статус поставщика из вопроса")
+        return "Вопрос менеджера", d["note"]
+    a = row.get("answer", {})
+    if a.get("confirmation") == "Нет / 否":
+        return "Завод не подтвердил", "Предложите доступный вариант и укажите отличие от ТЗ. / 请提供可行方案并说明与要求的差异。"
+    if not a.get("value"):
+        if row.get("hint"):
+            return "Проверить подсказку", "Подтвердите или исправьте значение K. Внесите ответ в H. / 请核对或更正 K 列预填值，在 H 列填写实际值。"
+        if row.get("unit"):
+            return "Нет значения", "Укажите фактическое значение в единицах столбца E. / 请按 E 列单位填写实际参数。"
+        return "Нет значения", "Укажите фактическое исполнение и соответствие требованию. / 请说明实际配置及是否符合要求。"
+    if not a.get("evidence"):
+        return "Нет источника", "Повторите значение, укажите основание в I и подтвердите в J. / 请重填实际值，在 I 列注明依据并在 J 列确认。"
+    return "Нет подтверждения", "Укажите значение и источник повторно, подтвердите в J. / 请重新填写实际值及依据，并在 J 列确认。"
+
+
+def questionnaire(s, follow, legacy=False, previous=False):
     from .tech_language import translate
     fields = []
     for r in s["rows"].values():
@@ -375,6 +398,8 @@ def questionnaire(s, follow, legacy=False):
             if translated:
                 field["requirement_zh"] = translated
         field.update(required=True, hint=r.get("hint", ""), question=decision.get("note", "") if decision.get("kind") == "alternative" else "")
+        if follow and not legacy and not previous:
+            field["question"] = clarification(r)[1]
         fields.append(field)
     check(fields, "Нет открытых вопросов", 409)
     return dict(title=profiles.PROFILES[s["profile"]][0], profile=s["profile"],
@@ -425,10 +450,17 @@ def inspect(s, pid, follow, content):
     except ValueError as exc:
         if not str(exc).startswith("Файл не от этого опросника"):
             raise HTTPException(422, str(exc)) from exc
-        try:
-            result = profiles.review(content, questionnaire(s, follow, legacy=True), pid)
-        except Exception as older:
-            raise HTTPException(422, str(exc)) from older
+        for variant in ([{"previous": True}, {"legacy": True}] if follow else [{"legacy": True}]):
+            try:
+                result = profiles.review(content, questionnaire(s, follow, **variant), pid)
+                break
+            except ValueError as older:
+                if not str(older).startswith("Файл не от этого опросника"):
+                    raise HTTPException(422, str(older)) from older
+            except Exception as older:
+                raise HTTPException(422, str(exc)) from older
+        else:
+            raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(422, "Не удалось прочитать ответ Excel") from exc
     changes = []

@@ -135,13 +135,17 @@ export default function FactoryMatrix({
           factory: target,
           revision: String(p.revision),
           follow: String(follow),
+          detect: String(!token),
           apply: token,
         });
         if (token) {
           buffers.delete(cacheKey);
           markDraft(buffers.size > 0);
           await refresh();
-        } else preview(data);
+        } else {
+          repeat(!!data.follow);
+          preview(data);
+        }
       },
       token ? "Ответ сохранён для выбранного завода." : "",
     );
@@ -285,7 +289,7 @@ export default function FactoryMatrix({
               )}
               {!blocked && (
                 <div className="bhline">
-                  {[false, true].map((f) => (
+                  {(b.rounds || Object.values(b.cells).some((c) => c.value) ? [false, true] : [false]).map((f) => (
                     <button
                       key={String(f)}
                       disabled={!!p.data?.rows.some((r) => r.warning || r.translation) || (f && !n.clarify)}
@@ -365,17 +369,7 @@ export default function FactoryMatrix({
                 preview(undefined);
               }}
             />
-            <label>
-              <input
-                type="checkbox"
-                checked={follow}
-                onChange={(e) => {
-                  repeat(e.target.checked);
-                  preview(undefined);
-                }}
-              />
-              Ответ на дозапрос
-            </label>
+            {check && <span>{check.follow ? "Дозапрос" : "Основной запрос"}</span>}
             <button disabled={!file} onClick={() => upload()}>
               Проверить файл
             </button>

@@ -6,6 +6,8 @@ import type { Item } from "./TechnicalFlow";
 import "./factory-request.css";
 
 type Field = {
+  prompt: string;
+  reason: string;
   proposal?: string;
   translation?: { author: string; name: string; value: string };
   returned?: { note: string; name: string; value: string };
@@ -22,6 +24,7 @@ type Field = {
   follow: boolean;
 };
 type Preview = {
+  started: boolean;
   title: string;
   model: string;
   recipient: string;
@@ -32,6 +35,7 @@ type Preview = {
   fields: Field[];
 };
 type Props = {
+  followFirst: boolean;
   url: string;
   revision: number;
   pending: boolean;
@@ -45,6 +49,7 @@ type Props = {
 };
 
 export default function FactoryRequestPreview({
+  followFirst,
   url,
   revision,
   pending,
@@ -58,7 +63,7 @@ export default function FactoryRequestPreview({
 }: Props) {
   const [data, setData] = useState<Preview>();
   const [error, fail] = useState("");
-  const [mode, select] = useState(0);
+  const [mode, select] = useState(followFirst ? 3 : 0);
   const [query, search] = useState("");
   useEffect(() => {
     let active = true;
@@ -80,6 +85,9 @@ export default function FactoryRequestPreview({
   const waiting = all.filter((f) => f.translation);
   const remaining = all.filter((f) => !f.translation && (!f.zh || f.untranslated));
   const questions = all.filter((f) => f.follow);
+  const repeat = data.started && questions.length > 0;
+  const reasons = new Map<string, number>();
+  for (const f of questions) reasons.set(f.reason, (reasons.get(f.reason) || 0) + 1);
   const gaps = all.filter((f) => !f.zh || f.untranslated);
   const groups = [all, all.filter((f) => f.requirement), all.filter((f) => f.hint), questions, gaps];
   const update = (key: string, patch: Partial<Item>) => {
@@ -87,7 +95,7 @@ export default function FactoryRequestPreview({
     draft([...items.filter((i) => i.key !== key), next].filter((i) => i.name?.trim() || i.value.trim()));
   };
   const rows = groups[mode].filter((f) =>
-    [f.name, f.section, f.zh, f.requirement, f.hint, f.question]
+    [f.name, f.section, f.zh, f.requirement, f.hint, f.question, f.reason, f.prompt]
       .join(" ")
       .toLowerCase()
       .includes(query.trim().toLowerCase()),
@@ -297,26 +305,41 @@ export default function FactoryRequestPreview({
           )}
         </details>
       )}
+      {repeat && (
+        <div className="twbrief">
+          <b>
+            Дозапрос · {questions.length} из {all.length}
+          </b>
+          <p>{[...reasons].map(([reason, count]) => reason + ": " + count).join(" · ")}</p>
+          <small>
+            Вопросы уже в колонке L. Ответы и подтверждения завод заполняет заново только по этим строкам.
+            Проверьте вопросы менеджера на языке адресата.
+          </small>
+        </div>
+      )}
       <div className="bhline">
+        {repeat && (
+          <button
+            className="bhmain"
+            disabled={pending || blocked || !!waiting.length || !!items.length}
+            onClick={() => download(true)}
+          >
+            Скачать дозапрос · {questions.length}
+          </button>
+        )}
         <button
           disabled={pending || blocked || !!waiting.length || !!items.length}
-          className="bhmain"
+          className={repeat ? "" : "bhmain"}
           onClick={() => download(false)}
         >
           Скачать запрос RU/CN · {all.length}
-        </button>
-        <button
-          disabled={pending || blocked || !!waiting.length || !!items.length || !questions.length}
-          onClick={() => download(true)}
-        >
-          Только открытые вопросы · {questions.length}
         </button>
       </div>
       <p>
         Завод подтверждает каждую строку, включая предварительные значения. Внутренних строк исключено:{" "}
         {data.internal}.
       </p>
-      <details>
+      <details open={followFirst}>
         <summary>Проверить состав · {sections.size} разд.</summary>
         <div className="bhline">
           {["Все", "Из ТЗ", "Предзаполнено", "К уточнению", "Без перевода"].map((name, i) => (
@@ -357,7 +380,15 @@ export default function FactoryRequestPreview({
                 <div>
                   <small>Предварительно</small>
                   {f.hint || "Заполняет завод"}
-                  {f.question && <p>Уточнить: {f.question}</p>}
+                  {repeat && f.follow ? (
+                    <p>
+                      <b>{f.reason} · L</b>
+                      <br />
+                      {f.prompt}
+                    </p>
+                  ) : (
+                    f.question && <p>Уточнить: {f.question}</p>
+                  )}
                 </div>
               </div>
             ))}

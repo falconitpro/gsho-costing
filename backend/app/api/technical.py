@@ -100,12 +100,15 @@ def persist(db, deal, pos, s, action, revision, user, commit=True):
 
 
 def public(s, approved=None):
+    from ..services.tech_next import recommend
     pending = pre.issues(s["rows"])
     missing = sum(1 for r in s["rows"].values() if not r.get("internal")
                   for name,value in [lang.translate(r)] if not name or (lang.RU.search(r["requirement"]) and not value))
-    return {**{k:v for k,v in s.items() if k != "rivals"}, "rivals_count":len(s.get("rivals",{})), "rows": [dict(tc.view(r, approved), parts=ti.split_parts(r),
+    result = {**{k:v for k,v in s.items() if k != "rivals"}, "rivals_count":len(s.get("rivals",{})), "rows": [dict(tc.view(r, approved), parts=ti.split_parts(r),
             warning=pending.get(r["key"], {}).get("reason"), obligation=obligations.describe(r) if r["requirement"] else None)
             for r in s["rows"].values()], "candidate": tc.candidates(s), "untranslated":missing}
+    result["tasks"] = recommend(result["rows"], result["candidate"], missing)
+    return result
 
 
 def heads():
@@ -559,14 +562,17 @@ def rfq_preview(deal_id: str, pid: str, revision: int, db: Session = Depends(get
     pos = position(db, scope(db, deal_id, user)[0], pid)
     s = current(db, pos, revision).snapshot
     data = tc.questionnaire(s, False)
+    clarify = {k:tc.clarification(row) for k,row in s["rows"].items()}
     return dict(title=data["title"], model=s["model"], recipient=s["recipient_name"], qty=s["qty"],
+                started=any(r.get("answer") or r.get("decision",{}).get("kind")=="alternative" for r in s["rows"].values()),
                 edition=s["edition"], round=s["round"]+1,
                 internal=sum(bool(r.get("internal")) for r in s["rows"].values()),
                 fields=[dict(f, untranslated=bool(lang.RU.search(f["requirement"]) and not f.get("requirement_zh")),
                              translation=s["rows"][f["key"]].get("translation"),
                              returned=s["rows"][f["key"]].get("returned_translation"),
                              proposal=tr.propose(f["requirement"]) if not f.get("requirement_zh") else "",
-                             follow=tc.needs_follow_up(s["rows"][f["key"]])) for f in data["fields"]])
+                             reason=clarify[f["key"]][0], prompt=clarify[f["key"]][1],
+                             follow=bool(clarify[f["key"]][0])) for f in data["fields"]])
 
 
 @router.get("/{pid}/rfq")
@@ -579,7 +585,7 @@ def rfq(deal_id: str, pid: str, revision: int, follow: bool = False, factory: st
 
 
 @router.post("/{pid}/answer")
-def answer(deal_id: str, pid: str, revision: int = Form(...), follow: bool = Form(False), apply: str = Form(""), factory: str = Form(""),
+def answer(deal_id: str, pid: str, revision: int = Form(...), follow: bool = Form(False), detect: bool = Form(False), apply: str = Form(""), factory: str = Form(""),
            file: UploadFile = File(...), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     deal, edit = scope(db, deal_id, user, bool(apply))
     tc.check(edit, "Нет доступа", 403)
@@ -588,10 +594,18 @@ def answer(deal_id: str, pid: str, revision: int = Form(...), follow: bool = For
     s = compare.project(root, factory)
     content = file.file.read(2_000_001)
     tc.check(len(content) <= 2_000_000, "Размер файла не должен превышать 2 МБ", 413)
-    changes = tc.inspect(s, pid, follow, content)
+    try:
+        changes = tc.inspect(s, pid, follow, content)
+    except HTTPException as exc:
+        if not detect or apply or not str(exc.detail).startswith("Файл не от этого опросника"):
+            raise
+        if not follow and not any(tc.needs_follow_up(r) for r in s["rows"].values()):
+            raise
+        follow = not follow
+        changes = tc.inspect(s, pid, follow, content)
     token = tc.digest([pid, revision, factory, file.filename, follow, tc.sha256(content).hexdigest()])
     if not apply:
-        return {"changes": changes, "token": token}
+        return {"changes": changes, "token": token, "follow": follow}
     tc.check(token == apply, "Повторите проверку файла", 409)
     tc.apply_answer(s, changes, file.filename, user.display_name)
     if root is not s:
