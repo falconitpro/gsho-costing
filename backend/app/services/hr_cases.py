@@ -112,7 +112,49 @@ TEMPLATES: dict[str, dict] = {
         {"code": "zup", "title": "Табель внесён в ЗУП", "need": "ext", "phase": "Расчёт",
          "hint": "Номер и дата документа «Табель» в ЗУП"},
     ]},
+    # этап 3: график отпусков (версия графика — hr_vacation_schedules), увольнение (кадровое событие terminate), требование СФР
+    "vacation_schedule": {"version": 1, "title": "График отпусков", "prefix": "Г", "steps": [
+        {"code": "wishes", "title": "Сбор пожеланий", "need": "vs_wishes", "phase": "Заявление",
+         "hint": "Пожелания сотрудников по датам; кто не в графике (декрет, увольнение) — с причиной. Шаг закрывается, когда учтены все"},
+        {"code": "draft", "title": "Проект графика", "need": "vs_draft", "phase": "Проверка",
+         "hint": "Плановые даты каждому сотруднику; пересечения частей CRM не допускает; часть не менее 14 дней (ст. 125 ТК) — иначе основание"},
+        {"code": "approve", "title": "Согласование руководителями", "need": "vs_approve", "phase": "Проверка",
+         "hint": "Руководитель подразделения (из оргструктуры) или ЗГД согласует свои строки в CRM; за него — с номером и датой записки"},
+        {"code": "order", "title": "Приказ об утверждении графика", "need": "order", "phase": "Приказ",
+         "hint": "Черновик приказа — в Канцелярии, лист ознакомления назначается при подписании. Шаг закрывается, когда приказ подписан"},
+        {"code": "ack", "title": "Ознакомление сотрудников с графиком", "need": "vs_ack", "phase": "Приказ",
+         "hint": "У кого есть вход в CRM — по листу ознакомления Канцелярии; остальные — дата и способ (бумага, ЭКДО), подтверждено вручную"},
+    ]},
+    "termination": {"version": 1, "title": "Увольнение", "prefix": "У", "steps": [
+        {"code": "basis", "title": "Основание увольнения", "need": "ext_or_file", "phase": "Заявление",
+         "hint": "Заявление, соглашение сторон или иной документ — номер и дата или скан"},
+        {"code": "order", "title": "Приказ об увольнении", "need": "term_order", "phase": "Приказ",
+         "hint": "Приказ формируется на карточке сотрудника по событию увольнения и подписывается в Канцелярии — шаг закроется по нему"},
+        {"code": "efs", "title": "ЕФС-1 в СФР (подраздел 1.1)", "need": "ext", "phase": "Расчёт",
+         "hint": "Номер и дата квитанции о приёме ЕФС-1. Срок — по настройке от даты приказа (рабочие дни)"},
+        {"code": "balance", "title": "Остаток отпуска к компенсации", "need": "term_balance", "phase": "Расчёт",
+         "hint": "Неиспользованные дни отпуска на день увольнения — из ЗУП, подтверждено вручную; компенсацию считает ЗУП"},
+        {"code": "zup", "title": "Окончательный расчёт в ЗУП", "need": "ext", "phase": "Расчёт",
+         "hint": "Номер и дата документа «Увольнение» в ЗУП (с компенсацией отпуска)"},
+        {"code": "pay", "title": "Выплата в день увольнения", "need": "term_pay", "phase": "Выплата",
+         "hint": "Дата выплаты окончательного расчёта (ст. 140 ТК — в день увольнения); сумма — с правом «Оплата труда», обязательство в Финансах"},
+        {"code": "book", "title": "Трудовая книжка или СТД-Р", "need": "term_book", "phase": "Архив",
+         "hint": "Что выдано и когда — в день увольнения (ст. 84.1 ТК); позже — с причиной"},
+        {"code": "archive", "title": "Архив", "need": "ext_or_file", "phase": "Архив",
+         "hint": "Скан подписанных документов или место хранения личного дела"},
+    ]},
+    "sfr_request": {"version": 1, "title": "Требование СФР", "prefix": "С", "steps": [
+        {"code": "collect", "title": "Сбор документов", "need": "sfr_items", "phase": "Заявление",
+         "hint": "По каждой позиции требования — ответственный и отметка «готово» (с файлом) или «не требуется» с причиной"},
+        {"code": "answer", "title": "Ответ подготовлен", "need": "sfr_answer", "phase": "Проверка",
+         "hint": "Приложите файл ответа. «Ответ готов» — ещё не «отправлено»"},
+        {"code": "send", "title": "Отправлено в СФР", "need": "sfr_send", "phase": "Расчёт",
+         "hint": "Дата и способ отправки (ТКС, почта, лично) — подтверждено вручную; позже срока — только с уведомлением или причиной"},
+        {"code": "receipt", "title": "Квитанция о приёме", "need": "sfr_receipt", "phase": "Архив",
+         "hint": "Номер и дата квитанции; если СФР не принял — причина, ответ готовится заново"},
+    ]},
 }
+STAGE3_KINDS = ("vacation_schedule", "termination", "sfr_request")
 PHASES = ("Заявление", "Проверка", "Приказ", "Расчёт", "Выплата", "Архив")
 
 # настройки сроков: ключ → (название, поля значения). Значений по умолчанию нет — без настройки срок «не настроен»
@@ -128,6 +170,15 @@ SETTINGS: dict[str, tuple[str, dict[str, str]]] = {
     "per_diem_rub": ("Суточные — рублей за каждый день командировки (локальный акт работодателя)", {"rub": "руб."}),
     "timesheet_receive_day": ("Табель за месяц — получить до N-го числа следующего месяца", {"day": "число"}),
     "timesheet_sender": ("Кто присылает табель (по порядку работы)", {"rotation": "вахта", "shift": "сменный", "salary": "оклад"}),
+    # этап 3
+    "vacation_notice_days_before": ("Отпуск по графику — известить сотрудника под подпись не позднее чем за N календарных дней до начала",
+                                    {"days": "дней"}),
+    "vacation_schedule_days_before_year": ("График отпусков — утвердить не позднее чем за N календарных дней до нового года", {"days": "дней"}),
+    "termination_efs_workdays": ("Увольнение — ЕФС-1 (подраздел 1.1) не позднее N рабочих дней после дня приказа", {"days": "раб. дней"}),
+    "sfr_answer_workdays": ("Требование СФР — ответить в течение N рабочих дней со дня получения (по виду требования)",
+                            {"docs": "документы", "efs_fix": "пояснения / исправления ЕФС-1", "sick": "пособия", "other": "другое"}),
+    "sfr_notice_workdays": ("Требование СФР — уведомить о невозможности ответить в срок в течение N рабочих дней со дня получения", {"days": "раб. дней"}),
+    "sfr_mail_workdays": ("Требование СФР заказным письмом — считается полученным на N-й рабочий день после отправки", {"days": "раб. дней"}),
 }
 # тип и предел значения поля (по умолчанию — целое 0..366); user — пользователь CRM (необязательно для всех полей)
 SETTING_TYPES: dict[str, dict[str, tuple]] = {
@@ -298,7 +349,11 @@ def step_due(db: Session, c: HrCase, code: str) -> Optional[date]:
     """Срок шага по действующей настройке. None — «срок не настроен» (честно, без выдуманной константы)."""
     if c.kind == "vacation":
         a = db.get(HrAbsence, c.absence_id)
-        if code in ("request", "check", "order", "ack"):
+        if code == "request" and a.by_schedule:   # по графику — известить под подпись (ст. 123 ТК); берётся более ранний срок
+            ns = [x for x in (setting_int(db, c.employer_id, "vacation_order_days_before", "days", a.date_from),
+                              setting_int(db, c.employer_id, "vacation_notice_days_before", "days", a.date_from)) if x is not None]
+            n = max(ns) if ns else None
+        elif code in ("request", "check", "order", "ack"):
             n = setting_int(db, c.employer_id, "vacation_order_days_before", "days", a.date_from)
         elif code in ("zup", "pay"):
             n = setting_int(db, c.employer_id, "vacation_pay_days_before", "days", a.date_from)
@@ -319,6 +374,9 @@ def step_due(db: Session, c: HrCase, code: str) -> Optional[date]:
     if c.kind in ("trip", "advance_report", "timesheet"):
         from . import hr_trips
         return hr_trips.step_due(db, c, code)
+    if c.kind in STAGE3_KINDS:
+        from . import hr_stage3
+        return hr_stage3.step_due(db, c, code)
     return None
 
 
@@ -403,6 +461,9 @@ def case_out(db: Session, user, c: HrCase, today: date, full: bool = False, name
     if c.kind in ("trip", "advance_report", "timesheet"):
         from . import hr_trips
         out.update(hr_trips.extra_out(db, user, c, full, names))
+    if c.kind in STAGE3_KINDS:
+        from . import hr_stage3
+        out.update(hr_stage3.extra_out(db, user, c, full, names))
     if full:
         out["history"] = [entry_out(db, e, names) for e in db.scalars(select(HrCaseEntry).where(HrCaseEntry.case_id == c.id)
                                                                        .order_by(HrCaseEntry.at, HrCaseEntry.id))]
@@ -625,6 +686,8 @@ def complete_step(db: Session, user, c: HrCase, code: str, version: Optional[int
             raise HTTPException(409, "Даты пересекаются с другим отсутствием сотрудника")
         confirm = "crm"
         data = {**data, "balance_days": b["days"], "balance_as_of": str(b["as_of"]), "absence_days": days}
+        from . import hr_stage3   # этап 3: сверка с утверждённым графиком; отклонение — только с согласованием руководителя
+        confirm, data = hr_stage3.vacation_schedule_check(db, user, c, a, ext_no, ext_date, bool(files), confirm, data)
     if need_ == "order":
         d = _linked_signed_order(db, c)
         if d is None:
@@ -671,6 +734,15 @@ def complete_step(db: Session, user, c: HrCase, code: str, version: Optional[int
         fields += more
         if stop:
             return c   # расхождения не закрывают шаг
+    from . import hr_stage3
+    if need_ in hr_stage3.NEEDS:
+        confirm, ext_no, ext_date, data, more, stop = hr_stage3.on_step(db, user, c, code, need_, ext_no, ext_date, comment, data,
+                                                                        bool(files), idem_key)
+        fields += more
+        if stop:
+            return c
+    if need_ == "order" and c.kind == "vacation_schedule":
+        hr_stage3.schedule_approved(db, user, c, data.get("office_doc_id"), ext_date)
     # побочные эффекты шагов
     if code == "open" and c.kind == "sick":
         if data.get("eln_no"):
@@ -726,6 +798,8 @@ def cancel_case(db: Session, user, c: HrCase, version: Optional[int], reason: st
         bump(a)
     from . import hr_trips
     hr_trips.on_cancel(db, user, c)
+    from . import hr_stage3
+    hr_stage3.on_cancel(db, user, c)
     c.status, c.step, c.due_on, c.closed_at = "cancelled", "", None, datetime.now(timezone.utc)
     entry(db, c, user, "cancel", comment=reason)
     bump(c)
@@ -771,12 +845,15 @@ def make_order_draft(db: Session, user, c: HrCase) -> OfficeDoc:
     from . import office as office_svc
     from .deal_service import audit, notify
     need(user, "hr_cases", EDIT)
-    if c.kind not in ("vacation", "trip") or c.step != "order":
+    if c.kind not in ("vacation", "trip", "vacation_schedule") or c.step != "order":
         raise HTTPException(409, "Черновик приказа создаётся на шаге «Приказ»")
     for ln in db.scalars(select(HrCaseLink).where(HrCaseLink.case_id == c.id, HrCaseLink.kind == "office_doc")):
         d = db.get(OfficeDoc, ln.target_id)
         if d is not None and d.status != "cancelled":
             raise HTTPException(409, f"Приказ уже есть: {d.number or 'черновик'} — откройте его в Канцелярии")
+    if c.kind == "vacation_schedule":
+        from . import hr_stage3
+        return hr_stage3.schedule_order_draft(db, user, c)
     a = db.get(HrAbsence, c.absence_id)
     e = db.get(HrEmployee, c.employee_id)
     ini = "".join(f"{x[0]}." for x in (e.first_name, e.middle_name) if x)

@@ -245,7 +245,9 @@ export function StepExtra({ c, me, need, extra, setExtra, people }: { c: HrCase 
 
 /* ───────── рабочий день: мои согласования */
 
-type Approval = { trip_id: string; case_id: string; number: string; employee: string; destination: string; purpose: string; date_from: string; date_to: string; version: number };
+type Approval = { type: "trip" | "schedule" | "vacation"; trip_id?: string; item_id?: string; case_id: string; number: string; employee: string; destination?: string; purpose?: string;
+  date_from: string; date_to: string; days?: number; year?: number; wish_from?: string | null; wish_to?: string | null; reject_comment?: string; rejected?: boolean; version: number };
+const APPROVAL_TITLE: Record<string, string> = { trip: "Командировка", schedule: "График отпусков", vacation: "Отпуск вне графика" };
 
 export function Approvals() {
   const [rows, setRows] = useState<Approval[] | null>(null);
@@ -258,19 +260,24 @@ export function Approvals() {
     let comment = "";
     if (!approve) {
       const { askPrompt } = await import("../components/Dialogs");
-      const v = await askPrompt("Причина отказа:", "", { title: `Командировка ${a.number}`, required: true });
+      const v = await askPrompt("Причина отказа:", "", { title: `${APPROVAL_TITLE[a.type]} ${a.number}`, required: true });
       if (!v) return;
       comment = v;
     }
-    try { await api.postIdem(`/api/hr/ops/trips/${a.trip_id}/decision`, { version: a.version, approve, comment }, newKey()); notifySaved(() => undefined, approve ? "Согласовано" : "Отказ записан"); load(); }
+    const url = a.type === "trip" ? `/api/hr/ops/trips/${a.trip_id}/decision` : a.type === "schedule" ? `/api/hr/ops/vacation-plan/${a.item_id}/decision`
+      : `/api/hr/ops/cases/${a.case_id}/deviation-decision`;
+    try { await api.postIdem(url, { version: a.version, approve, comment }, newKey()); notifySaved(() => undefined, approve ? "Согласовано" : "Отказ записан"); load(); }
     catch (x) { setMsg(err(x)); }
   };
   return (
     <section className="card hr-day-list">
       <h3>Ждут моего согласования <span className="muted">{rows.length}</span></h3>
       <ul>{rows.map((a) => (
-        <li key={a.trip_id}><b>{a.number}</b> <span>{a.employee} · {a.destination}</span> <span className="muted">{fmtDate(a.date_from)} — {fmtDate(a.date_to)}</span>
-          <div className="pc-sub">{a.purpose}</div>
+        <li key={`${a.type}-${a.trip_id || a.item_id || a.case_id}`}><span className="badge">{APPROVAL_TITLE[a.type]}{a.year ? ` ${a.year}` : ""}</span> <b>{a.number}</b>{" "}
+          <span>{a.employee}{a.destination ? ` · ${a.destination}` : ""}</span> <span className="muted">{fmtDate(a.date_from)} — {fmtDate(a.date_to)}{a.days ? ` · ${a.days} дн.` : ""}</span>
+          {a.purpose && <div className="pc-sub">{a.purpose}</div>}
+          {a.wish_from && a.wish_to && <div className="pc-sub">пожелание: {fmtDate(a.wish_from)} — {fmtDate(a.wish_to)}</div>}
+          {(a.reject_comment || a.rejected) && <div className="pc-sub">ранее отказано{a.reject_comment ? `: ${a.reject_comment}` : ""}</div>}
           <div className="row"><button className="btn secondary" onClick={() => decide(a, true)}>Согласовать</button><button className="btn ghost" onClick={() => decide(a, false)}>Отказать</button></div></li>))}</ul>
       {msg && <div className="alert bad" role="alert">{msg}</div>}
     </section>);

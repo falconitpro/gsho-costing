@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import HTTPException
@@ -113,6 +113,27 @@ def checks(db: Session, user, employer_id: str, month: date) -> dict:
                           "missing": [hc.full_name(db.get(hc.HrEmployee, m.employee_id)) for m in comp["missing"][:20]]})
         out.append({"code": "timesheet", "title": "Табели месяца получены, комплектны и сверены", "source": "crm",
                     "state": "blocked" if items else "ok", "total": len(comp["sheets"]), "items": items})
+    # этап 3: требования СФР не просрочены (увольнения месяца — в «Дела периода»: дело HR-У относится к месяцу последнего дня)
+    from ..core.clock import today as _now
+    edge = min(_now(), end - timedelta(days=1))
+    sfr = db.scalars(select(HrCase).where(HrCase.employer_id == employer_id, HrCase.kind == "sfr_request", HrCase.status == "open",
+                                          HrCase.due_on.is_not(None), HrCase.due_on <= edge, HrCase.step.in_(("collect", "answer", "send")))).all()
+    items, hidden = [], 0
+    for c in sfr:
+        if c.sensitivity == "sick" and not hcs.can_sick(user):
+            hidden += 1
+            continue
+        items.append({"text": f"{c.number} — требование СФР: срок ответа {c.due_on:%d.%m.%Y}, открыт шаг «{(hcs.step_def(c, c.step) or {}).get('title', '')}»",
+                      "case_id": c.id})
+    if hidden:
+        items.append({"text": f"Ещё требований без доступа: {hidden}"})
+    out.append({"code": "sfr", "title": "Требования СФР отвечены в срок", "source": "crm", "state": "blocked" if items else "ok", "items": items})
+    if month.month == 12:   # декабрь: график отпусков на следующий год утверждён (ст. 123 ТК)
+        from . import hr_stage3
+        ok = hr_stage3.approved_schedule(db, employer_id, month.year + 1) is not None
+        out.append({"code": "vacation_schedule", "title": f"График отпусков на {month.year + 1} год утверждён", "source": "crm",
+                    "state": "ok" if ok else "blocked",
+                    "items": [] if ok else [{"text": f"Нет утверждённого графика на {month.year + 1} год — раздел «График отпусков»"}]})
     # 4–5. ручные подтверждения
     prev_ok = all(x["state"] == "ok" for x in out)
     for code, title in MANUAL_CHECKS.items():
@@ -126,7 +147,7 @@ def checks(db: Session, user, employer_id: str, month: date) -> dict:
         item["available"] = True if code == "timesheet" else prev_ok and out[-1]["state"] == "ok"
         out.append(item)
     out.append({"code": "deductions", "title": "Удержания и исполнительные листы", "source": "na", "state": "na",
-                "items": [{"text": "Не входит в этапы 1–2 — проверяется в ЗУП"}]})
+                "items": [{"text": "Не входит в этапы 1–3 — проверяется в ЗУП"}]})
     blockers = [x for x in out if x["state"] in ("blocked", "manual")]
     hist = []
     if p is not None:

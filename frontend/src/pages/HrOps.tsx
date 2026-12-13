@@ -6,6 +6,7 @@ import { askPrompt } from "../components/Dialogs";
 import { Empty, ErrorState, Loading } from "../components/States";
 import { can, type Me } from "../types";
 import { notifySaved } from "../toast";
+import { MissingTerminations, SfrForm, Stage3Meta, Stage3Step, STAGE3_CRM, STAGE3_DATE, STAGE3_FILE, STAGE3_NO, type Schedule, type Sfr, type Termination } from "./HrStage3";
 import { Approvals, CaseExtraMeta, ReportDocs, ReportForm, StepExtra, STAGE2_DATE, TimesheetForm, TripForm, type Report, type Timesheet, type Trip } from "./HrTrips";
 
 /** «Персонал», этап 1: кадровый и расчётный участок. Официальный расчёт — в ЗУП; здесь — маршрут, сроки и подтверждения.
@@ -27,7 +28,7 @@ export type HrCase = { id: string; number: string; kind: string; title: string; 
   step: string; step_title: string; phase: string; status: string; due_on: string | null; due_set: boolean; overdue: boolean; deferred_to: string | null;
   owner_id: string | null; owner: string; watcher_ids: string[]; version: number; steps: Step[]; progress: [number, number]; template_version: number;
   absence?: Absence; sheet?: Sheet; history?: Hist[]; links?: Link[]; files?: CaseFile[]; balance?: Balance;
-  trip?: Trip; report?: Report; timesheet?: Timesheet };
+  trip?: Trip; report?: Report; timesheet?: Timesheet; schedule?: Schedule; termination?: Termination; sfr?: Sfr };
 type Person = { id: string; name: string; sick: boolean; edit: boolean };
 
 const PHASES = ["Заявление", "Проверка", "Приказ", "Расчёт", "Выплата", "Архив"];
@@ -89,6 +90,7 @@ export function Workday({ me }: { me: Me }) {
           .map(([key, label, tone]) => <div key={key} className={`card hr-kpi-box ${tone}`}><b>{k[key] ?? 0}</b><span>{label}</span></div>)}
       </div>
       <Approvals />
+      <MissingTerminations me={me} onOpen={goCase} />
       <div className="hr-day-grid">
         {list("Просрочено", d.overdue, "Просроченных шагов нет")}
         {list("Срок сегодня", d.due_today, "На сегодня сроков нет")}
@@ -120,7 +122,7 @@ export function Cases({ me, employers }: { me: Me; employers: Employer[] }) {
   const [kind, setKind] = useState("");
   const [q, setQ] = useState("");
   const [view, setView] = useState<"table" | "phases">("table");
-  const [creating, setCreating] = useState<"" | "vacation" | "sick" | "sheet" | "trip" | "report" | "timesheet">("");
+  const [creating, setCreating] = useState<"" | "vacation" | "sick" | "sheet" | "trip" | "report" | "timesheet" | "sfr">("");
   const people = usePeople();
   const [caseId, setCase] = useQueryParam("case");
   const [e, setE] = useState("");
@@ -147,11 +149,13 @@ export function Cases({ me, employers }: { me: Me; employers: Employer[] }) {
           <button className="btn secondary" onClick={() => setCreating("sheet")}>+ Ведомость</button>
           <button className="btn secondary" onClick={() => setCreating("trip")}>+ Командировка</button>
           <button className="btn secondary" onClick={() => setCreating("report")}>+ Авансовый отчёт</button>
-          <button className="btn secondary" onClick={() => setCreating("timesheet")}>+ Табель</button></div>}
+          <button className="btn secondary" onClick={() => setCreating("timesheet")}>+ Табель</button>
+          <button className="btn secondary" onClick={() => setCreating("sfr")}>+ Требование СФР</button></div>}
       {creating === "trip" && <TripForm onDone={(c) => { setCreating(""); if (c) setCase(c.id); }} />}
       {creating === "report" && <ReportForm me={me} onDone={(c) => { setCreating(""); if (c) setCase(c.id); }} />}
       {creating === "timesheet" && <TimesheetForm employers={employers} people={people} onDone={(c) => { setCreating(""); if (c) setCase(c.id); }} />}
       </div>
+      {creating === "sfr" && <SfrForm employers={employers} onDone={(c) => { setCreating(""); if (c) setCase(c.id); }} />}
       {creating === "sheet" && <SheetForm employers={employers} onDone={(c) => { setCreating(""); if (c) setCase(c.id); }} />}
       {(creating === "vacation" || creating === "sick") && <AbsenceForm kind={creating} onDone={(c) => { setCreating(""); if (c) setCase(c.id); }} />}
       {e && <ErrorState hint={e} />}
@@ -279,7 +283,8 @@ function CaseCard({ id, me, onBack }: { id: string; me: Me; onBack: () => void }
   };
   const done = (more: Record<string, unknown> = {}) => cur && run(api.postIdem<HrCase>(`/api/hr/ops/cases/${c.id}/steps/${cur.code}`,
     { version: c.version, ext_no: f.ext_no, ext_date: f.ext_date || null, comment: f.comment, handover_to: f.handover_to || null, eln_no: f.eln_no,
-      result: extra.result || f.result || null, sender_id: extra.sender_id || null,
+      result: extra.result || f.result || null, sender_id: extra.sender_id || null, option: extra.option || null,
+      days: extra.days?.trim() ? Number(extra.days.replace(",", ".")) : null,
       amount: extra.amount?.trim() ? Number(extra.amount.replace(",", ".").replace(/\s/g, "")) : null, ...more }, newKey()), "Шаг закрыт");
   const upload = async () => {
     if (!file || !cur) return;
@@ -318,6 +323,7 @@ function CaseCard({ id, me, onBack }: { id: string; me: Me; onBack: () => void }
                 <span className={`badge ${c.sheet.paid_status === "confirmed" ? "ok" : ""}`}>выплата: {c.sheet.paid_status === "confirmed" ? `${fmtDate(c.sheet.paid_on || "")} · ${c.sheet.paid_confirm_label}` : "ожидает"}</span></div>}
               {c.balance !== undefined && c.kind === "vacation" && <div><span className="muted">Остаток отпуска</span>{c.balance ? <b>{c.balance.days} дн. на {fmtDate(c.balance.as_of)} · {c.balance.source_label}</b> : <b className="hr-warn">не внесён</b>}</div>}
               <CaseExtraMeta c={c} />
+              <Stage3Meta c={c} />
               <div><span className="muted">Ответственный</span><b>{c.owner || "—"}</b></div>
             </div>
           </section>
@@ -342,20 +348,21 @@ function CaseCard({ id, me, onBack }: { id: string; me: Me; onBack: () => void }
                 <label className="f">Кому передана<select value={f.handover_to} onChange={(x) => setF({ ...f, handover_to: x.target.value })}><option value="">— выберите —</option>
                   {people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label></div>}
               <StepExtra c={c} me={me} need={cur.need} extra={extra} setExtra={setExtra} people={people} />
-              {(["ext", "ext_or_file", "date", "close", "handover"].includes(cur.need) || (cur.need in STAGE2_DATE && !(cur.need === "approve" && c.trip?.can_approve))) && <div className="row hr-filters">
-                {(["ext", "ext_or_file"].includes(cur.need) || (cur.need === "approve" && !c.trip?.can_approve)) && <label className="f">{cur.need === "approve" ? "№ служебной записки" : "Номер во внешней системе"}<input value={f.ext_no} maxLength={64} onChange={(x) => setF({ ...f, ext_no: x.target.value })} /></label>}
-                <label className="f">{cur.need === "close" ? "Последний день нетрудоспособности" : STAGE2_DATE[cur.need] || "Дата"}<input type="date" value={f.ext_date} onChange={(x) => setF({ ...f, ext_date: x.target.value })} /></label>
+              <Stage3Step c={c} me={me} need={cur.need} extra={extra} setExtra={setExtra} onChange={setC} />
+              {(["ext", "ext_or_file", "date", "close", "handover"].includes(cur.need) || cur.need in STAGE3_DATE || (cur.need in STAGE2_DATE && !(cur.need === "approve" && c.trip?.can_approve))) && <div className="row hr-filters">
+                {(["ext", "ext_or_file"].includes(cur.need) || cur.need in STAGE3_NO || (cur.need === "approve" && !c.trip?.can_approve)) && <label className="f">{cur.need === "approve" ? "№ служебной записки" : STAGE3_NO[cur.need] || "Номер во внешней системе"}<input value={f.ext_no} maxLength={64} onChange={(x) => setF({ ...f, ext_no: x.target.value })} /></label>}
+                <label className="f">{cur.need === "close" ? "Последний день нетрудоспособности" : STAGE2_DATE[cur.need] || STAGE3_DATE[cur.need] || "Дата"}<input type="date" value={f.ext_date} onChange={(x) => setF({ ...f, ext_date: x.target.value })} /></label>
                 {cur.code === "open" && sick && <label className="f">Номер ЭЛН (если не внесён)<input value={f.eln_no} maxLength={64} onChange={(x) => setF({ ...f, eln_no: x.target.value })} /></label>}
               </div>}
-              {(cur.need === "ext_or_file" || cur.need === "file" || (cur.need === "approve" && !c.trip?.can_approve)) && <div className="row hr-filters">
-                <label className="f">{cur.need === "file" ? "Файл табеля" : "или файл"}<input type="file" onChange={(x) => setFile(x.target.files?.[0] || null)} /></label>
+              {(cur.need === "ext_or_file" || cur.need === "file" || STAGE3_FILE.includes(cur.need) || (cur.need === "approve" && !c.trip?.can_approve)) && <div className="row hr-filters">
+                <label className="f">{cur.need === "file" ? "Файл табеля" : STAGE3_FILE.includes(cur.need) ? "Файл ответа" : "или файл"}<input type="file" onChange={(x) => setFile(x.target.files?.[0] || null)} /></label>
                 <button className="btn ghost" disabled={!file} onClick={upload}>Приложить</button>
                 {curFiles.map((x) => <a key={x.id} href={`/api/hr/ops/files/${x.id}`} target="_blank" rel="noreferrer">{x.file_name}</a>)}</div>}
               <label className="f hr-wide">Комментарий<textarea rows={2} value={f.comment} onChange={(x) => setF({ ...f, comment: x.target.value })} /></label>
               {msg && <div className="alert bad" role="alert">{msg}</div>}
               <div className="row">
                 <button className="btn primary" onClick={() => done()}>{cur.need === "review" && f.result === "issues" ? "Записать замечания" : "Закрыть шаг"}</button>
-                <span className="muted">{cur.need === "order" || cur.need === "balance" || cur.need === "review" || cur.need === "handover" || ["docs", "docs_check", "ts_review"].includes(cur.need) || (cur.need === "approve" && c.trip?.can_approve) ? "проверка — по данным CRM" : "внешнее действие — подтверждается вручную"}</span>
+                <span className="muted">{cur.need === "order" || cur.need === "balance" || cur.need === "review" || cur.need === "handover" || ["docs", "docs_check", "ts_review", ...STAGE3_CRM].includes(cur.need) || (cur.need === "approve" && c.trip?.can_approve) ? "проверка — по данным CRM" : "внешнее действие — подтверждается вручную"}</span>
               </div>
             </section>)}
           {msg && !(cur && edit) && <div className="alert bad" role="alert">{msg}</div>}
