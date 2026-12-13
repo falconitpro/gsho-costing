@@ -39,6 +39,16 @@ def test_machine_and_conflicts():
     assert pre.issues(rows)["a"]["reason"] == "Возможный дубль"
 
 
+def test_component_is_not_a_parameter():
+    rows = {
+        str(i): {"name": "Кабина оператора", "unit": "", "requirement": v}
+        for i, v in enumerate(("Утепление", "Обогрев стекла", "Кондиционер"))
+    }
+    assert not pre.issues(rows)
+    rows["3"] = rows["1"].copy()
+    assert set(pre.issues(rows)) == {"1", "3"}
+
+
 def test_local_language():
     assert lang.auto("не менее 14 т") == "≥ 14 t"
     assert lang.auto("не более 2350 мм") == "≤ 2350 mm"

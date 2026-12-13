@@ -79,8 +79,28 @@ def issues(rows):
             result[key] = (
                 f"Единица поля: {unit}, в тексте: {measured[1]}. Проверьте пересчёт"
             )
-    for group in groups.values():
+    for (_, name), group in groups.items():
         if len(group) > 1:
+            # Объединённая ячейка с названием узла часто охватывает разные условия.
+            # Для свободного текста ловим совпадающие фразы, а не весь раздел.
+            if name not in {
+                "торговая марка",
+                "грузоподъемность",
+                "год выпуска",
+                "страна производства",
+                "модель машины",
+                "колея",
+            } and not any(
+                unit not in {"", "—", "-"} or re.fullmatch(r"[<>=≤≥±≈+\d., -]+", val)
+                for _, val, unit in group
+            ):
+                seen = {}
+                for key, val, _ in group:
+                    if val in seen:
+                        result.setdefault(key, "Возможный дубль")
+                        result.setdefault(seen[val], "Возможный дубль")
+                    seen[val] = key
+                continue
             reason = (
                 "Возможный дубль"
                 if len({x[1:] for x in group}) == 1
