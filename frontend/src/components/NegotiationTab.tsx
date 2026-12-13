@@ -1,3 +1,4 @@
+import { useKpPeople } from "./useKpPeople";
 import { useEffect, useMemo, useRef, useState } from "react";
 import KpRecipients, { newDispatchKey, type Candidate, type Picked } from "./KpRecipients";
 import { api, fmtDate, fmtRub } from "../api";
@@ -47,6 +48,7 @@ const vatLbl = (fx: Fx) => (fx.gross ? `с НДС ${fx.vat} %` : "без НДС"
 const mm = (m: Money, gross: boolean) => cur2(m, gross);
 
 export default function NegotiationTab({ dealId, variants, onChanged }: { dealId: string; variants: Variant[]; onChanged: () => void }) {
+  const {people, fields, valid} = useKpPeople(dealId);
   const [d, setD] = useState<Data | null>(null);
   const [err, setErr] = useState("");
   const [msg, setMsg] = useState("");
@@ -96,7 +98,7 @@ export default function NegotiationTab({ dealId, variants, onChanged }: { dealId
   async function fix(force = false) {
     setBusy(true);
     try {
-      const r = await api.post<Step & { kp_revision_no: number }>(`/api/deals/${dealId}/negotiation/steps`, { ...body, confirm_below_threshold: force });
+      const r = await api.post<Step & { kp_revision_no: number }>(`/api/deals/${dealId}/negotiation/steps`, { ...body, people, confirm_below_threshold: force });
       setMsg(`Шаг ${r.no} зафиксирован, сформировано КП ред. ${r.kp_revision_no}. Выгрузите или отправьте его в истории ниже.`);
       await load(); onChanged();
     } catch (e) {
@@ -191,11 +193,12 @@ export default function NegotiationTab({ dealId, variants, onChanged }: { dealId
               </div>
               <label className="pf-field"><span className="pf-label">Комментарий / обоснование {confirm && <b style={{ color: "var(--accent)" }}>— обязательно при цене ниже порога</b>}</span>
                 <textarea rows={2} value={comment} placeholder="что просил клиент, что предложили взамен, кто согласовал" onChange={(e) => setComment(e.target.value)} /></label>
+              {fields}
               {confirm && <div className="alert warn">Ниже порога: {confirm}. ЗГД получит уведомление.
-                <div className="row" style={{ gap: 8, marginTop: 6 }}><button className="btn" disabled={busy || !comment.trim()} onClick={() => fix(true)}>Подтверждаю — зафиксировать</button>
+                <div className="row" style={{ gap: 8, marginTop: 6 }}><button className="btn" disabled={busy || !valid || !comment.trim()} onClick={() => fix(true)}>Подтверждаю — зафиксировать</button>
                   <button className="btn ghost" onClick={() => setConfirm("")}>Отмена</button></div></div>}
               {!confirm && <div className="row" style={{ gap: 8, marginTop: 8 }}>
-                <button className="btn" disabled={busy || !dirty} onClick={() => fix(false)}>Зафиксировать шаг и сформировать КП</button>
+                <button className="btn" disabled={busy || !dirty || !valid} onClick={() => fix(false)}>Зафиксировать шаг и сформировать КП</button>
                 {dirty && <button className="btn ghost" onClick={() => reset(d)}>Очистить</button>}</div>}
             </div>
             <Decision dec={show} preview={!!prev} vars={d.variants} comps={d.competitors} gross={gross} client={d.client_rates} />

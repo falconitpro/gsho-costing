@@ -32,7 +32,7 @@ def fill(cell, *lines):
 class Layout:
     def __init__(self, number, date, valid, client, subject, cards, intro, seller=""):
         doc = self.doc = Document(TEMPLATE)
-        doc.core_properties.identifier = "bh-kp-v1"
+        doc.core_properties.identifier = "bh-kp-v2"
         doc.core_properties.title = f"Коммерческое предложение № {number}"
         self.tables = doc.tables
         head, title, summary = self.tables[:3]

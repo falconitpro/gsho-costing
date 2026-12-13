@@ -2247,6 +2247,7 @@ class PartRequestLine(TimestampMixin, Base):
 class PartKp(Base):
     """Редакция КП по заявке на запчасти: снимок выбранных строк, цены, срок действия. КП можно отправлять частями."""
     __tablename__ = "part_kps"
+    kp_people: Mapped[Optional[dict]] = mapped_column(JSONType)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     request_id: Mapped[str] = mapped_column(ForeignKey("part_requests.id", ondelete="CASCADE"), index=True)
     revision_no: Mapped[int] = mapped_column(Integer)

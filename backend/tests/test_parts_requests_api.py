@@ -152,7 +152,7 @@ def test_kp_partial_revisions_reserve(client, monkeypatch):
     # строка с маржой ниже порога не войдёт в КП без визы
     assert client.post(f"/api/parts/requests/{r['id']}/kp", headers=H(MGR), json={"line_ids": [l1["id"], l2["id"]]}).status_code == 409
     _ok(client.post(f"/api/parts/requests/{r['id']}/approve", headers=H(FD), json={}))
-    r = _ok(client.post(f"/api/parts/requests/{r['id']}/kp", headers=H(MGR), json={"line_ids": [l1["id"], l2["id"]], "currency": "RUB"}), 201)
+    r = _ok(client.post(f"/api/parts/requests/{r['id']}/kp", headers=H(MGR), json={"line_ids": [l1["id"], l2["id"]], "currency": "RUB", "people": {"signer": "Тестов Пётр", "signer_title": "Директор филиала"}}), 201)
     kp2 = r["kps"][0]
     assert kp2["number"].endswith("/2") and {"article": f"KP-{t}-2", "change": "добавлена"} in kp2["changes"]
     stock = _ok(client.get(f"/api/parts/catalog/{a['id']}", headers=H(MGR)))["stock"]
@@ -166,6 +166,10 @@ def test_kp_partial_revisions_reserve(client, monkeypatch):
     # документ и отметка об отправке
     d = client.get(f"/api/parts/requests/kp/{kp2['id']}/docx", headers=H(MGR))
     assert d.status_code == 200 and d.headers["content-type"].startswith("application/vnd.openxmlformats") and len(d.content) > 1000
+    from zipfile import ZipFile
+    from io import BytesIO
+    xml = ZipFile(BytesIO(d.content)).read("word/document.xml").decode()
+    assert "Тестов Пётр" in xml and "Директор филиала" in xml and "Волохов Сергей" in xml
     r = _ok(client.post(f"/api/parts/requests/kp/{kp2['id']}/sent", headers=H(MGR)))
     assert next(k for k in r["kps"] if k["id"] == kp2["id"])["sent_at"]
     from app.api import pricing

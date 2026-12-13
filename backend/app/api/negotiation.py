@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from .. import adapters
+from ..services.kp_people import KpForm
 from ..core.auth import CurrentUser, require_roles
 from ..core.roles import Role
 from ..core.workflow import DealStatus
@@ -62,7 +63,7 @@ def _rates(db: Session, deal) -> dict:
     return {k: v for k, v in build_calc_input(db, deal).fx.rates.items()}
 
 
-class StepIn(BaseModel):
+class StepIn(KpForm):
     prices: dict[str, dict] = Field(default_factory=dict)    # {variant_id: {mode: pct|amount|target, basis: net|gross, currency, value}}
     terms: dict[str, dict] = Field(default_factory=dict)     # {variant_id: {client_payments: [...], delivery_term}}
     reason: str = "client"
@@ -137,7 +138,8 @@ def create_step(deal_id: str, body: StepIn, db: Session = Depends(get_db), user:
     totals = revision_totals(deal, ver, changes)
     prev = ng._last_rev(db, deal, ver)
     rno = (prev.no if prev else 0) + 1
-    path = _build_kp_file(db, deal, ver, changes, revision_no=rno)
+    capture = {}
+    path = _build_kp_file(db, deal, ver, changes, revision_no=rno, capture=capture, people=body.people)
     ensure_folders(db, deal)
     stored = adapters.storage().upload(path, deal.storage_folder, "05_kp", os.path.basename(path))
     db.add(Attachment(deal_id=deal.id, folder="05_kp", entity="version", entity_id=ver.id, file_name=os.path.basename(path),
@@ -147,6 +149,7 @@ def create_step(deal_id: str, body: StepIn, db: Session = Depends(get_db), user:
     kind = "price_terms" if prices and terms else "price" if prices else "terms"
     desc = _describe(st, prices, terms, body)
     rev = KpRevision(deal_id=deal.id, version_id=ver.id, no=rno, created_by=user.id, description=desc, changes=changes, price_before_rub=before,
+                     client_offer={"sha256": stored.sha256, "variants": capture},
                      price_rub=total, margin_pct=round((total - cost) / total * 100, 2) if cost and total else None,
                      prices={k: t["total"] for k, t in totals.items()}, kp_path=stored.path)
     db.add(rev)

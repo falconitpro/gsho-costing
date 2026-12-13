@@ -1,0 +1,8 @@
+.kp-people { flex-basis:100%; width:100%; min-width:0; margin:6px 0; color:var(--ink); overflow-wrap:anywhere; }
+.kp-people summary { cursor:pointer; font-size:14px; padding:7px 0; }
+.kp-people-body { padding:14px; background:#f0f4f8; border-radius:10px; }
+.kp-people-grid { display:grid; gap:14px; grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); }
+.kp-people .f { min-width:0; display:grid; gap:4px; }
+.kp-people input { min-width:0; width:100%; box-sizing:border-box; }
+.kp-people-grid button { margin-top:8px; }
+.kp-people-body > .row { margin-top:10px; flex-wrap:wrap; }

@@ -162,10 +162,7 @@ def check_kp(scn: str, did: str, m: dict, rev_id: str | None = None, label: str 
         check(scn, f"{label}: количество", num(rows.get("Количество", "")), m["units"], tol=0)
     check(scn, f"{label}: сумма позиции в разделе 01", num(rows.get("Сумма позиции", "")), m["price"])
     check(scn, f"{label}: итого без НДС", num(rows.get(f"Итого, {cur} без НДС", "")), round(m["price"]))
-    gross_key = next((k for k in rows if k.startswith(f"Итого, {cur} с НДС")), None)
-    check_true(scn, f"{label}: строка «Итого с НДС»", gross_key is not None)
-    if gross_key:
-        check(scn, f"{label}: итого с НДС {m['vat']:g} %", num(rows[gross_key]), round(m["price"] * (1 + m["vat"] / 100)), tol=2)
+    check_true(scn, f"{label}: нет стоимости с НДС", not any("с НДС" in k for k in rows))
     check_true(scn, f"{label}: валюта в тексте", f"Цены указаны в {cur} без НДС" in text)
     check_true(scn, f"{label}: контактное лицо — имя, не идентификатор", not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-", text))
     return rows
@@ -338,7 +335,7 @@ async def s4_rework_qty(browser):
 
 async def s5_bargain_contract(browser):
     """5. Торги −3 % → выигрыш → договор"""
-    scn = "5. Торги −3 % → выигрыш → платежи клиента в договоре = КП с НДС"
+    scn = "5. Торги −3 % → выигрыш → платежи клиента в договоре = КП без НДС + налог"
     did, var, pos = new_deal("E2E: торги и договор", [{"model": "E2E-T", "qty": 2, "unit_price": 1500000}])
     logistics(did, pos)
     api(CD, "POST", f"/api/deals/{did}/price", {"variant_id": var["id"], "mode": "margin", "value": 20})
@@ -367,8 +364,9 @@ async def s5_bargain_contract(browser):
         for s_ in pay_in:   # справочно: ₽ без НДС = сумма без НДС × прогноз курса на плановую дату оплаты
             check(scn, f"{s_['code']}: справочно ₽ без НДС по курсу на дату оплаты", s_["amount_rub_net"], s_["amount"] / (1 + m["vat"] / 100) * s_["ref_rate"], tol=s_["amount"] * 0.0001 + 2)
         rows, _ = kp_rows(did)
-        gross_key = next((k for k in rows if k.startswith(f"Итого, {m['cur']} с НДС")), "")
-        check(scn, "платежи клиента = «Итого с НДС» в КП", sum(s["amount"] for s in pay_in), num(rows.get(gross_key, "")), tol=2)
+        net = num(rows[f"Итого, {m['cur']} без НДС"])
+        check(scn, "платежи клиента = итог КП без НДС плюс налог", sum(s["amount"] for s in pay_in),
+              net * (1 + m["vat"] / 100), tol=2)
 
 
 def upload(user, path, name, data: bytes, kind: str):

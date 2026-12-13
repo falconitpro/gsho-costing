@@ -41,3 +41,4 @@ def test_render_docx_without_cost(tmp_path):
     text = "\n".join([p.text for p in doc.paragraphs] + [c.text for t in doc.tables for r in t.rows for c in r.cells])
     assert "КП-ЗЧ-2026-0001/1" in text and "Обработка заказа" in text and "в наличии" in text and "142,50 EUR" in text
     assert "100,0000 ₽" in text
+    assert "На поставку запасных частей" in text and "Итого без НДС" in text and "с НДС" not in text

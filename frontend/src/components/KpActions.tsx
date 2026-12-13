@@ -1,10 +1,13 @@
+import { useKpPeople } from "./useKpPeople";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
+import KpReissue from "./KpReissue";
 import Ico from "./Ico";
 import KpRecipients, { newDispatchKey, type Candidate, type Picked } from "./KpRecipients";
 
 /** КП в карточке сделки: «Сформировать КП», «Выгрузить КП» (Word / PDF), «Отправить клиенту» (письмо из системы, отметка «КП отправлено»). */
 export default function KpActions({ dealId, status, canAct, canMark = canAct, onDone }: { dealId: string; status: string; canAct: boolean; canMark?: boolean; onDone: () => void }) {
+  const {people, fields, valid} = useKpPeople(dealId);
   const [open, setOpen] = useState(false);
   const [cand, setCand] = useState<Candidate[]>([]);   // D-188: контакты клиента из справочника, ничего не отмечено
   const [clientId, setClientId] = useState<string | null>(null);
@@ -20,11 +23,12 @@ export default function KpActions({ dealId, status, canAct, canMark = canAct, on
   const [devWarn, setDevWarn] = useState<string[]>([]);   // D-317: отклонения от ТЗ без решения — предупреждение, не блокировка
   const ready = ["approved", "kp_sent", "contract", "execution"].includes(status);
   useEffect(() => { if (ready) api.get<{ mail_configured: boolean }>(`/api/deals/${dealId}/kp/recipients`).then((r) => setMailOn(r.mail_configured)).catch(() => undefined); }, [dealId, ready]);
-  if (!ready) return null;
+  const reissue = canAct && <KpReissue people={people} valid={valid} key={dealId} dealId={dealId} onDone={() => { setOpen(false); setMsg(""); onDone(); }} />;
+  if (!ready) return status === "closed" && canAct ? <>{fields}{reissue}</> : null;
 
   async function build() {
     setBusy(true);
-    try { const r = await api.post<{ version_no: number }>(`/api/deals/${dealId}/kp/build`); setOpen(false); setMsg(`Исходное КП сформировано заново по версии ${r.version_no}. Если есть редакции, для отправки используется последняя.`); onDone(); }
+    try { const r = await api.post<{ version_no: number }>(`/api/deals/${dealId}/kp/build`, {people}); setOpen(false); setMsg(`Исходное КП сформировано заново по версии ${r.version_no}. Если есть редакции, для отправки используется последняя.`); onDone(); }
     catch (e) { setMsg((e as Error).message); } finally { setBusy(false); }
   }
   async function openSend() {
@@ -55,12 +59,14 @@ export default function KpActions({ dealId, status, canAct, canMark = canAct, on
 
   return (
     <>
+      {canAct && fields}
       <div className="row" style={{ flexWrap: "wrap" }}>
-        {canAct && <button className="btn secondary" disabled={busy} onClick={build} title="пересобрать файл КП по утверждённой версии расчёта">{<Ico name="doc" size={16} />}Сформировать КП</button>}
+        {canAct && <button className="btn secondary" disabled={busy || !valid} onClick={build} title="пересобрать файл КП по утверждённой версии расчёта">{<Ico name="doc" size={16} />}Сформировать КП</button>}
         <a className="btn ghost" href={`/api/deals/${dealId}/kp/file?format=docx`}>{<Ico name="download" size={16} />}Выгрузить КП: Word</a>
         <a className="btn ghost" href={`/api/deals/${dealId}/kp/file?format=pdf`}>{<Ico name="download" size={16} />}PDF</a>
         {canAct && status === "approved" && mailOn && <button className="btn" disabled={busy} onClick={openSend}>Отправить клиенту</button>}
         {canMark && status === "approved" && !mailOn && <button className="btn" disabled={busy} onClick={() => openSend()} title="КП отправлено своей почтой — отметить в сделке">Отправил клиенту — отметить</button>}
+        {reissue}
       </div>
       {msg && <div className="alert info" style={{ marginTop: 6 }}>{msg}</div>}
       {open && (

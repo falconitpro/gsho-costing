@@ -73,6 +73,7 @@ class KpData:
     brand_company: bool = False                                # задача 9: подача под брендом компании (без названия завода)
     forbidden_words: list[str] = field(default_factory=list)   # названия заводов, которых не должно быть в КП под брендом компании
     currency: str = "RUB"
+    machine_types: list[str] = field(default_factory=list)
     seller: str = ""
 
 
@@ -118,6 +119,36 @@ def _table(doc, header: list[str], rows: list[list[str]], accent_last_row=False)
     return t
 
 
+def supply_title(types: list[str]) -> str:
+    """Склоняем типовые названия техники, сохраняем сокращения и индексы."""
+    import re
+    nouns = {"машина": "машины", "установка": "установки", "платформа": "платформы",
+             "техника": "техники", "тележка": "тележки", "станция": "станции",
+             "самосвал": "самосвала", "погрузчик": "погрузчика", "автомобиль": "автомобиля",
+             "тягач": "тягача", "автобус": "автобуса", "транспортёр": "транспортёра",
+             "экскаватор": "экскаватора", "комплекс": "комплекса", "оборудование": "оборудования",
+             "транспорт": "транспорта", "подъёмник": "подъёмника"}
+    labels = []
+    for raw in types:
+        words = (raw or "").strip().split()
+        if not words:
+            continue
+        for i, word in enumerate(words):
+            if word.lower() not in nouns:
+                continue
+            words[i] = nouns[word.lower()]
+            for j in range(i):
+                if not words[j].isupper():
+                    words[j] = re.sub(r"(ая|ый|ой|ое)$", lambda m: "ой" if m[0] == "ая" else "ого", words[j].lower())
+            break
+        label = " ".join(words)
+        if label not in labels:
+            labels.append(label)
+    if not labels:
+        return "На поставку оборудования"
+    return "На поставку " + (", ".join(labels[:-1]) + " и " if len(labels) > 1 else "") + labels[-1]
+
+
 def build_kp(data: KpData, path: str) -> str:
     from .kp_layout import Layout
     cur = data.currency
@@ -126,7 +157,7 @@ def build_kp(data: KpData, path: str) -> str:
     first = data.variants[0]
     multi = len(data.variants) > 1
     places = 2 if any(v.model_lines or any(round(n, 2) != round(n) for n in
-                      (v.total_rub, v.unit_price_rub, v.total_rub * (1 + v.vat_pct/100), *[a for _, a in v.extra_lines + v.adjustments if a is not None])) for v in data.variants) else 0
+                      (v.total_rub, v.unit_price_rub, *[a for _, a in v.extra_lines + v.adjustments if a is not None])) for v in data.variants) else 0
 
     def money(value):
         return f"{value:,.{places}f}".replace(",", " ")
@@ -146,7 +177,7 @@ def build_kp(data: KpData, path: str) -> str:
         ("СРОК ДЕЙСТВИЯ", data.valid_until, ""),
     ]
     layout = Layout(data.kp_no, data.kp_date, data.valid_until, data.client,
-                    "Поставка оборудования" if multi or len(first.model_factory) > 60 else first.model_factory,
+                    supply_title(data.machine_types),
                     cards, data.intro_text, data.seller)
     doc = layout.doc
     layout.section(3)
@@ -168,9 +199,8 @@ def build_kp(data: KpData, path: str) -> str:
             rows.append([f"Стоимость оборудования, {cur} без НДС", money(base)])
             rows.extend([name, "включено в цену" if amount is None else money(amount)] for name, amount in v.extra_lines)
             rows.extend([name, ("−" if amount < 0 else "+") + money(abs(amount))] for name, amount in v.adjustments)
-        rows.extend([[f"Итого, {cur} без НДС", money(v.total_rub)],
-                     [f"Итого, {cur} с НДС {v.vat_pct:g} %", money(v.total_rub * (1 + v.vat_pct/100))]])
-        layout.grid(None, rows, [100, 70], totals=2)
+        rows.append([f"Итого, {cur} без НДС", money(v.total_rub)])
+        layout.grid(None, rows, [100, 70], totals=1)
     layout.section(6)
     layout.grid(["Вариант" if multi else "Модель и состав", "Комплектация и опции"],
                 [[v.name + ": " + v.model_factory if multi else v.model_factory, v.configuration or "—"]
