@@ -310,6 +310,8 @@ def amend(s, cmd, by):
             row.update(requirement=val, internal=internal, source=dict(file=item.file, quote=item.quote or val, author=by),
                        blocked=bool(test["blocking"] or row.get("blocked")) and not internal)
             row.pop("tracking", None)
+            row.pop("checked", None)
+            row.pop("requirement_zh", None)
             row.pop("answer", None)
             row.pop("previous", None)
             row.pop("decision", None)
@@ -352,7 +354,8 @@ def needs_follow_up(row):
     return kind not in ("reject", "local") and (kind == "alternative" or status(row) in ("missing", "verify"))
 
 
-def questionnaire(s, follow):
+def questionnaire(s, follow, legacy=False):
+    from .tech_language import translate
     fields = []
     for r in s["rows"].values():
         check(not r.get("blocked") or r.get("internal"), "Сначала разберите конфликт профиля", 409)
@@ -362,6 +365,10 @@ def questionnaire(s, follow):
         if follow and not needs_follow_up(r):
             continue
         field = {k: r[k] for k in ("key", "name", "section", "zh", "unit", "requirement")}
+        if not legacy:
+            field["zh"], translated = translate(r)
+            if translated:
+                field["requirement_zh"] = translated
         field.update(required=True, hint=r.get("hint", ""), question=decision.get("note", "") if decision.get("kind") == "alternative" else "")
         fields.append(field)
     check(fields, "Нет открытых вопросов", 409)
@@ -382,6 +389,9 @@ def save(book):
 
 
 def rfq(s, pid, follow):
+    from .tech_preflight import issues
+    pending = issues(s["rows"])
+    check(not pending, f"Сначала проверьте спорные требования: {len(pending)}. Откройте «Запрос заводу».", 409)
     data = questionnaire(s, follow)
     book = load_workbook(BytesIO(profiles.workbook(data, pid)))
     ws = book.active
@@ -407,7 +417,12 @@ def inspect(s, pid, follow, content):
     try:
         result = profiles.review(content, data, pid)
     except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
+        if not str(exc).startswith("Файл не от этого опросника"):
+            raise HTTPException(422, str(exc)) from exc
+        try:
+            result = profiles.review(content, questionnaire(s, follow, legacy=True), pid)
+        except Exception as older:
+            raise HTTPException(422, str(exc)) from older
     except Exception as exc:
         raise HTTPException(422, "Не удалось прочитать ответ Excel") from exc
     changes = []

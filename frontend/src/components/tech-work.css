@@ -231,3 +231,57 @@
     padding: 12px;
   }
 }
+.bhstart {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 18px;
+  align-items: center;
+  background: #f4f8fc;
+  border: 1px solid #d5e1ed;
+  border-left: 4px solid #173654;
+  padding: 20px;
+  border-radius: 10px;
+  margin: 12px 0;
+  color: #173654;
+  overflow-wrap: anywhere;
+}
+.bhstart h3 {
+  margin: 7px 0 12px;
+  font-size: 19px;
+}
+.bhstart small {
+  color: #48647f;
+  font-size: 13px;
+}
+.bhstart .bhline span + span {
+  padding-left: 12px;
+  border-left: 1px solid #c6d4e3;
+}
+.bhstart details {
+  margin-top: 12px;
+  padding: 10px 14px;
+  background: #fff;
+  border-radius: 8px;
+}
+.bhstart summary {
+  font-weight: 600;
+  color: #795411;
+  cursor: pointer;
+}
+.bhstart details p {
+  margin: 8px 0;
+}
+@media (max-width: 760px) {
+  .bhstart {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 14px;
+    gap: 8px;
+  }
+  .bhstart .bhline span + span {
+    padding: 0;
+    border: 0;
+  }
+  .bhstart button {
+    width: 100%;
+  }
+}

@@ -18,6 +18,8 @@ from ..services.tech_tasks import OPEN
 from ..db import get_db
 from ..models import TechnicalRelease, Deal, Factory, Position, ProductionSite, TechnicalRevision as Rev
 from ..services import technical_case as tc, tech_compare as compare
+from ..services import tech_preflight as pre
+from ..services import tech_language as lang
 from ..services import tech_release as release, tech_intake as ti
 from ..services import tech_obligations as obligations, tech_tasks
 from ..services.deal_service import audit
@@ -40,7 +42,7 @@ class Item(BaseModel):
 
 class Command(BaseModel):
     revision: int
-    action: Literal["setup", "requirements", "draft", "decision", "site", "passport", "confirm", "split", "invite", "primary", "reserve", "critical", "align"]
+    action: Literal["setup", "requirements", "draft", "decision", "site", "passport", "confirm", "split", "invite", "primary", "reserve", "critical", "align", "preflight", "language"]
     profile: str = ""
     recipient: str = ""
     manufacturer: str = ""
@@ -83,21 +85,26 @@ def current(db, pos, revision=None, reset=False):
 
 
 def persist(db, deal, pos, s, action, revision, user, commit=True):
+    if action in {"setup", "requirements", "split", "preflight"}:
+        lang.freeze(db,s)
     s["requirements_base"] = compare.requirements_base(pos)
     compare.sync(s)
     db.add(Rev(position_id=pos.id, revision=revision + 1, actor=user.id, author=user.display_name, action=action, snapshot=s))
     audit(db, user.id, deal.id, "tech_case", pos.id, action, after={"revision": revision + 1, "edition": s["edition"]})
     if commit:
-        if action in {"setup", "requirements", "split"}:
+        if action in {"setup", "requirements", "split", "preflight", "language"}:
             tech_tasks.sync(db, deal)
         db.commit()
     return {"revision": revision + 1}
 
 
 def public(s, approved=None):
+    pending = pre.issues(s["rows"])
+    missing = sum(1 for r in s["rows"].values() if not r.get("internal")
+                  for name,value in [lang.translate(r)] if not name or (lang.RU.search(r["requirement"]) and not value))
     return {**{k:v for k,v in s.items() if k != "rivals"}, "rivals_count":len(s.get("rivals",{})), "rows": [dict(tc.view(r, approved), parts=ti.split_parts(r),
-            obligation=obligations.describe(r) if r["requirement"] else None)
-            for r in s["rows"].values()], "candidate": tc.candidates(s)}
+            warning=pending.get(r["key"], {}).get("reason"), obligation=obligations.describe(r) if r["requirement"] else None)
+            for r in s["rows"].values()], "candidate": tc.candidates(s), "untranslated":missing}
 
 
 def heads():
@@ -169,6 +176,7 @@ def overview(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
     for pos in deal.positions:
         rev = tc.latest(db, pos.id)
         positions.append(dict(id=pos.id, model=pos.model or pos.machine_type, qty=pos.qty, factory=pos.factory_id,
+                              intake=pre.summary(pos, tc.source(pos)),
                               revision=rev.revision if rev else 0, stale=bool(rev and rev.snapshot["base"] != tc.fingerprint(pos)),
                               align=bool(editable and rev and rev.snapshot["base"] != tc.fingerprint(pos) and compare.aligns(pos, rev.snapshot)),
                               options=tc.options(pos) if editable and user.can("local_options") else {},
@@ -434,6 +442,11 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
         s = tc.setup(db, pos, body, s)
     elif body.action in ("invite", "primary", "reserve", "critical"):
         compare.change(db, s, body, user.has(Role.CD, Role.GD))
+    elif body.action == "language":
+        tc.check(not any(i.remember for i in body.items) or user.has(Role.CD, Role.GD), "Словарь подтверждает КД или ЗГД",403)
+        lang.edit(db,s,body,user)
+    elif body.action == "preflight":
+        pre.review(s, body.items, by)
     elif body.action == "split":
         ti.split(s, body.keys, by)
     elif body.action in ("requirements", "draft"):
@@ -527,7 +540,8 @@ def rfq_preview(deal_id: str, pid: str, revision: int, db: Session = Depends(get
     return dict(title=data["title"], model=s["model"], recipient=s["recipient_name"], qty=s["qty"],
                 edition=s["edition"], round=s["round"]+1,
                 internal=sum(bool(r.get("internal")) for r in s["rows"].values()),
-                fields=[dict(f, follow=tc.needs_follow_up(s["rows"][f["key"]])) for f in data["fields"]])
+                fields=[dict(f, untranslated=bool(lang.RU.search(f["requirement"]) and not f.get("requirement_zh")),
+                             follow=tc.needs_follow_up(s["rows"][f["key"]])) for f in data["fields"]])
 
 
 @router.get("/{pid}/rfq")

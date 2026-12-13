@@ -104,6 +104,10 @@ def token(data: dict, position_id: str) -> str:
     return sha256(dumps([position_id, data], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
+def bilingual(f):
+    return f["requirement"] + ("\n" + f["requirement_zh"] if f.get("requirement_zh") else "")
+
+
 def workbook(data: dict, position_id: str) -> bytes:
     wb = Workbook()
     ws = wb.active
@@ -112,7 +116,7 @@ def workbook(data: dict, position_id: str) -> bytes:
     ws.append(["Ключ / 编码", "Раздел / 分组", "Параметр", "参数", "Ед. / 单位", "Требование заказчика / 客户要求",
                "Обяз. / 必填", "Ответ завода / 供应商答复", "Источник / 依据", "Подтверждаю / 确认"])
     for f in data["fields"]:
-        ws.append([f["key"], f["section"], f["name"], f["zh"], f["unit"], f["requirement"], "Да / 是" if f["required"] else "", "", ""])
+        ws.append([f["key"], f["section"], f["name"], f["zh"], f["unit"], bilingual(f), "Да / 是" if f["required"] else "", "", ""])
         for cell in ws[ws.max_row]:
             cell.data_type = "s"  # исходный текст, в том числе начинающийся с «=», не формула
             cell.alignment = Alignment(wrap_text=True, vertical="top")
@@ -183,7 +187,7 @@ def review(content: bytes, data: dict, position_id: str) -> dict:
             f = expected[key]
             if data.get("series") and any(_text(c.value) != _text(f[k]) for c, k in zip(row[10:12], ("hint", "question"))):
                 raise ValueError(f"Строка {i + 3}: изменена подсказка или вопрос")
-            labels = [f["section"], f["name"], f["zh"], f["unit"], f["requirement"], "Да / 是" if f["required"] else ""]
+            labels = [f["section"], f["name"], f["zh"], f["unit"], bilingual(f), "Да / 是" if f["required"] else ""]
             if any(_text(c.value) != _text(v) for c, v in zip(row[1:7], labels)):
                 raise ValueError(f"Строка {i + 3} «{f['name']}»: изменены поля шаблона или исходное требование")
             if any(c.data_type in ("f", "e") for c in row[7:10]):
