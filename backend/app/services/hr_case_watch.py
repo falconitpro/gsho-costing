@@ -18,7 +18,13 @@ from . import hr_cases as hcs
 from .hr_watch import _send
 
 MSK = timezone(timedelta(hours=3))
-EV_DUE, EV_OVERDUE = "hr_case_due", "hr_case_overdue"
+EV_DUE, EV_OVERDUE, EV_ESCALATE = "hr_case_due", "hr_case_overdue", "hr_advance_escalated"
+
+
+def _escalate_to(db: Session) -> set[str]:
+    from .access_service import perms_for
+    return {u.id for u in db.scalars(select(User).where(User.is_active.is_(True)))
+            if perms_for(db, u).get("hr_imprest", 0) >= 2 and perms_for(db, u).get("hr_cases", 0) >= 1}
 
 
 def _workdays_until(today, due) -> int:
@@ -44,15 +50,19 @@ def _recipients(db: Session, c: HrCase) -> set[str]:
 def check(db: Session, now: Optional[datetime] = None) -> int:
     now = (now or datetime.now(timezone.utc)).astimezone(MSK)
     today = now.date()
+    from . import hr_trips
+    sent = hr_trips.auto_reports(db, today)   # авансовый отчёт после даты возвращения — и в выходные
     if not CAL.is_workday(today) or now.hour < 9:
-        return 0
-    sent = 0
+        return sent
     for c in db.scalars(select(HrCase).where(HrCase.status == "open", HrCase.due_on.is_not(None))):
         sd = hcs.step_def(c, c.step) if c.step else None
         what = "отсутствие" if c.sensitivity == "sick" else (sd["title"] if sd else "")
         link = f"/hr?tab=cases&case={c.id}&due={c.due_on.isoformat()}&step={c.step}"
         if c.due_on < today:
             sent += _send(db, _recipients(db, c), EV_OVERDUE, f"Просрочен срок по делу {c.number} ({what}): {c.due_on:%d.%m.%Y}", link)
+            if c.kind == "advance_report":   # эскалация: подотчёт не закрыт в срок — тем, кто отвечает за подотчётные суммы
+                sent += _send(db, _escalate_to(db) - _recipients(db, c), EV_ESCALATE,
+                              f"Авансовый отчёт {c.number} просрочен (срок {c.due_on:%d.%m.%Y}) — подотчёт не закрыт", link)
             continue
         before = hcs.setting_int(db, c.employer_id, "remind_days_before", "days", today) or 0
         if _workdays_until(today, c.due_on) <= before:

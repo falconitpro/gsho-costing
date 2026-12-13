@@ -6,6 +6,7 @@ import { askPrompt } from "../components/Dialogs";
 import { Empty, ErrorState, Loading } from "../components/States";
 import { can, type Me } from "../types";
 import { notifySaved } from "../toast";
+import { Approvals, CaseExtraMeta, ReportDocs, ReportForm, StepExtra, STAGE2_DATE, TimesheetForm, TripForm, type Report, type Timesheet, type Trip } from "./HrTrips";
 
 /** «Персонал», этап 1: кадровый и расчётный участок. Официальный расчёт — в ЗУП; здесь — маршрут, сроки и подтверждения.
  *  Всё, что сделано во внешней системе, подписано способом подтверждения: «в CRM», «подтверждено вручную», «подтверждено интеграцией».
@@ -25,13 +26,15 @@ type Balance = { days: number; as_of: string; source_label: string; recorded_by:
 export type HrCase = { id: string; number: string; kind: string; title: string; employer_id: string; employee_id: string | null; employee: string; period: string | null;
   step: string; step_title: string; phase: string; status: string; due_on: string | null; due_set: boolean; overdue: boolean; deferred_to: string | null;
   owner_id: string | null; owner: string; watcher_ids: string[]; version: number; steps: Step[]; progress: [number, number]; template_version: number;
-  absence?: Absence; sheet?: Sheet; history?: Hist[]; links?: Link[]; files?: CaseFile[]; balance?: Balance };
+  absence?: Absence; sheet?: Sheet; history?: Hist[]; links?: Link[]; files?: CaseFile[]; balance?: Balance;
+  trip?: Trip; report?: Report; timesheet?: Timesheet };
 type Person = { id: string; name: string; sick: boolean; edit: boolean };
 
 const PHASES = ["Заявление", "Проверка", "Приказ", "Расчёт", "Выплата", "Архив"];
 const CASE_STATUS: Record<string, [string, string]> = { open: ["в работе", "info"], done: ["завершено", "ok"], cancelled: ["отменено", ""] };
 const ACTION: Record<string, string> = { create: "Дело открыто", step: "Шаг закрыт", comment: "Комментарий", link: "Связь", file: "Файл", cancel: "Отменено",
-  defer: "Перенесено", assign: "Назначение", done: "Маршрут пройден", reopen: "Шаг возвращён" };
+  defer: "Перенесено", assign: "Назначение", done: "Маршрут пройден", reopen: "Шаг возвращён", doc: "Документ" };
+const DOC_STATE_LABEL: Record<string, string> = { expected: "ожидается", received: "получен", ok: "проверен", issues: "замечание", dropped: "не требуется" };
 const CHECK_STATE: Record<string, [string, string]> = { ok: ["выполнено", "ok"], blocked: ["блокирует", "bad"], manual: ["нужно подтверждение", "warn"], na: ["не входит в этап", ""] };
 const SHEET_KINDS: [string, string][] = [["advance", "Аванс"], ["salary", "Зарплата"], ["bonus", "Премия"], ["vacation", "Отпускные"], ["sick", "Больничные"]];
 const todayIso = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Moscow" });
@@ -85,6 +88,7 @@ export function Workday({ me }: { me: Me }) {
         {([["overdue", "Просрочено", "bad"], ["today", "Сегодня", "warn"], ["soon", "На 7 дней", "info"], ["no_due", "Без срока", ""], ["mine", "Мои дела", "accent"], ["absent", "Отсутствуют сегодня", ""]] as const)
           .map(([key, label, tone]) => <div key={key} className={`card hr-kpi-box ${tone}`}><b>{k[key] ?? 0}</b><span>{label}</span></div>)}
       </div>
+      <Approvals />
       <div className="hr-day-grid">
         {list("Просрочено", d.overdue, "Просроченных шагов нет")}
         {list("Срок сегодня", d.due_today, "На сегодня сроков нет")}
@@ -116,7 +120,8 @@ export function Cases({ me, employers }: { me: Me; employers: Employer[] }) {
   const [kind, setKind] = useState("");
   const [q, setQ] = useState("");
   const [view, setView] = useState<"table" | "phases">("table");
-  const [creating, setCreating] = useState<"" | "vacation" | "sick" | "sheet">("");
+  const [creating, setCreating] = useState<"" | "vacation" | "sick" | "sheet" | "trip" | "report" | "timesheet">("");
+  const people = usePeople();
   const [caseId, setCase] = useQueryParam("case");
   const [e, setE] = useState("");
   const [tpls, setTpls] = useState<Record<string, { title: string }>>({});
@@ -139,7 +144,13 @@ export function Cases({ me, employers }: { me: Me; employers: Employer[] }) {
         {edit && <div className="row add">
           <button className="btn secondary" onClick={() => setCreating("vacation")}>+ Отпуск</button>
           {can(me, "hr_sick", 2) && <button className="btn secondary" onClick={() => setCreating("sick")}>+ Больничный</button>}
-          <button className="btn secondary" onClick={() => setCreating("sheet")}>+ Ведомость</button></div>}
+          <button className="btn secondary" onClick={() => setCreating("sheet")}>+ Ведомость</button>
+          <button className="btn secondary" onClick={() => setCreating("trip")}>+ Командировка</button>
+          <button className="btn secondary" onClick={() => setCreating("report")}>+ Авансовый отчёт</button>
+          <button className="btn secondary" onClick={() => setCreating("timesheet")}>+ Табель</button></div>}
+      {creating === "trip" && <TripForm onDone={(c) => { setCreating(""); if (c) setCase(c.id); }} />}
+      {creating === "report" && <ReportForm me={me} onDone={(c) => { setCreating(""); if (c) setCase(c.id); }} />}
+      {creating === "timesheet" && <TimesheetForm employers={employers} people={people} onDone={(c) => { setCreating(""); if (c) setCase(c.id); }} />}
       </div>
       {creating === "sheet" && <SheetForm employers={employers} onDone={(c) => { setCreating(""); if (c) setCase(c.id); }} />}
       {(creating === "vacation" || creating === "sick") && <AbsenceForm kind={creating} onDone={(c) => { setCreating(""); if (c) setCase(c.id); }} />}
@@ -253,6 +264,7 @@ function CaseCard({ id, me, onBack }: { id: string; me: Me; onBack: () => void }
   const [f, setF] = useState({ ext_no: "", ext_date: todayIso(), comment: "", result: "", handover_to: "", eln_no: "" });
   const [file, setFile] = useState<File | null>(null);
   const [amount, setAmount] = useState<string | null>(null);
+  const [extra, setExtra] = useState<Record<string, string>>({});
   const people = usePeople();
   const load = () => api.get<HrCase>(`/api/hr/ops/cases/${id}`).then(setC).catch((x) => setMsg(err(x)));
   useEffect(() => { load(); }, [id]);
@@ -262,11 +274,13 @@ function CaseCard({ id, me, onBack }: { id: string; me: Me; onBack: () => void }
   const cur = c.steps.find((s) => s.state === "current");
   const run = async (p: Promise<HrCase | { case: HrCase }>, ok = "Сохранено") => {
     setMsg("");
-    try { const r = await p; setC("case" in r ? r.case : r); notifySaved(() => undefined, ok); setF({ ...f, ext_no: "", comment: "", result: "", eln_no: "" }); }
+    try { const r = await p; setC("case" in r ? r.case : r); notifySaved(() => undefined, ok); setF({ ...f, ext_no: "", comment: "", result: "", eln_no: "" }); setExtra({}); }
     catch (x) { setMsg(err(x)); load(); }
   };
-  const done = (extra: Record<string, unknown> = {}) => cur && run(api.postIdem<HrCase>(`/api/hr/ops/cases/${c.id}/steps/${cur.code}`,
-    { version: c.version, ext_no: f.ext_no, ext_date: f.ext_date || null, comment: f.comment, result: f.result || null, handover_to: f.handover_to || null, eln_no: f.eln_no, ...extra }, newKey()), "Шаг закрыт");
+  const done = (more: Record<string, unknown> = {}) => cur && run(api.postIdem<HrCase>(`/api/hr/ops/cases/${c.id}/steps/${cur.code}`,
+    { version: c.version, ext_no: f.ext_no, ext_date: f.ext_date || null, comment: f.comment, handover_to: f.handover_to || null, eln_no: f.eln_no,
+      result: extra.result || f.result || null, sender_id: extra.sender_id || null,
+      amount: extra.amount?.trim() ? Number(extra.amount.replace(",", ".").replace(/\s/g, "")) : null, ...more }, newKey()), "Шаг закрыт");
   const upload = async () => {
     if (!file || !cur) return;
     try { setC(await api.upload<HrCase>(`/api/hr/ops/cases/${c.id}/files`, file, { step: cur.code })); setFile(null); } catch (x) { setMsg(err(x)); }
@@ -303,6 +317,7 @@ function CaseCard({ id, me, onBack }: { id: string; me: Me; onBack: () => void }
                 <span className={`badge ${c.sheet.handover_status === "done" ? "ok" : ""}`}>передача: {c.sheet.handover_status === "done" ? `${c.sheet.handover_to}, ${fmtDate(c.sheet.handover_on || "")}` : "ожидает"}</span>
                 <span className={`badge ${c.sheet.paid_status === "confirmed" ? "ok" : ""}`}>выплата: {c.sheet.paid_status === "confirmed" ? `${fmtDate(c.sheet.paid_on || "")} · ${c.sheet.paid_confirm_label}` : "ожидает"}</span></div>}
               {c.balance !== undefined && c.kind === "vacation" && <div><span className="muted">Остаток отпуска</span>{c.balance ? <b>{c.balance.days} дн. на {fmtDate(c.balance.as_of)} · {c.balance.source_label}</b> : <b className="hr-warn">не внесён</b>}</div>}
+              <CaseExtraMeta c={c} />
               <div><span className="muted">Ответственный</span><b>{c.owner || "—"}</b></div>
             </div>
           </section>
@@ -312,6 +327,7 @@ function CaseCard({ id, me, onBack }: { id: string; me: Me; onBack: () => void }
               <li key={s.code} className={s.state}><span className="hr-dot" aria-hidden /> <b>{s.title}</b> <span className="muted">{s.phase}</span>
                 {s.state === "done" && <span className="badge ok">выполнено</span>}{s.state === "current" && <span className="badge info">текущий</span>}</li>))}</ol>
           </section>
+          {c.report && <ReportDocs c={c} me={me} onChange={(x) => setC(x)} />}
           {cur && c.status === "open" && edit && (
             <section className="card hr-form">
               <h3>Шаг: {cur.title}</h3>
@@ -325,20 +341,21 @@ function CaseCard({ id, me, onBack }: { id: string; me: Me; onBack: () => void }
               {cur.need === "handover" && <div className="row hr-filters">
                 <label className="f">Кому передана<select value={f.handover_to} onChange={(x) => setF({ ...f, handover_to: x.target.value })}><option value="">— выберите —</option>
                   {people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label></div>}
-              {["ext", "ext_or_file", "date", "close", "handover"].includes(cur.need) && <div className="row hr-filters">
-                {["ext", "ext_or_file"].includes(cur.need) && <label className="f">Номер во внешней системе<input value={f.ext_no} maxLength={64} onChange={(x) => setF({ ...f, ext_no: x.target.value })} /></label>}
-                <label className="f">{cur.need === "close" ? "Последний день нетрудоспособности" : "Дата"}<input type="date" value={f.ext_date} onChange={(x) => setF({ ...f, ext_date: x.target.value })} /></label>
+              <StepExtra c={c} me={me} need={cur.need} extra={extra} setExtra={setExtra} people={people} />
+              {(["ext", "ext_or_file", "date", "close", "handover"].includes(cur.need) || (cur.need in STAGE2_DATE && !(cur.need === "approve" && c.trip?.can_approve))) && <div className="row hr-filters">
+                {(["ext", "ext_or_file"].includes(cur.need) || (cur.need === "approve" && !c.trip?.can_approve)) && <label className="f">{cur.need === "approve" ? "№ служебной записки" : "Номер во внешней системе"}<input value={f.ext_no} maxLength={64} onChange={(x) => setF({ ...f, ext_no: x.target.value })} /></label>}
+                <label className="f">{cur.need === "close" ? "Последний день нетрудоспособности" : STAGE2_DATE[cur.need] || "Дата"}<input type="date" value={f.ext_date} onChange={(x) => setF({ ...f, ext_date: x.target.value })} /></label>
                 {cur.code === "open" && sick && <label className="f">Номер ЭЛН (если не внесён)<input value={f.eln_no} maxLength={64} onChange={(x) => setF({ ...f, eln_no: x.target.value })} /></label>}
               </div>}
-              {cur.need === "ext_or_file" && <div className="row hr-filters">
-                <label className="f">или файл<input type="file" onChange={(x) => setFile(x.target.files?.[0] || null)} /></label>
+              {(cur.need === "ext_or_file" || cur.need === "file" || (cur.need === "approve" && !c.trip?.can_approve)) && <div className="row hr-filters">
+                <label className="f">{cur.need === "file" ? "Файл табеля" : "или файл"}<input type="file" onChange={(x) => setFile(x.target.files?.[0] || null)} /></label>
                 <button className="btn ghost" disabled={!file} onClick={upload}>Приложить</button>
                 {curFiles.map((x) => <a key={x.id} href={`/api/hr/ops/files/${x.id}`} target="_blank" rel="noreferrer">{x.file_name}</a>)}</div>}
               <label className="f hr-wide">Комментарий<textarea rows={2} value={f.comment} onChange={(x) => setF({ ...f, comment: x.target.value })} /></label>
               {msg && <div className="alert bad" role="alert">{msg}</div>}
               <div className="row">
                 <button className="btn primary" onClick={() => done()}>{cur.need === "review" && f.result === "issues" ? "Записать замечания" : "Закрыть шаг"}</button>
-                <span className="muted">{cur.need === "order" || cur.need === "balance" || cur.need === "review" || cur.need === "handover" ? "проверка — по данным CRM" : "внешнее действие — подтверждается вручную"}</span>
+                <span className="muted">{cur.need === "order" || cur.need === "balance" || cur.need === "review" || cur.need === "handover" || ["docs", "docs_check", "ts_review"].includes(cur.need) || (cur.need === "approve" && c.trip?.can_approve) ? "проверка — по данным CRM" : "внешнее действие — подтверждается вручную"}</span>
               </div>
             </section>)}
           {msg && !(cur && edit) && <div className="alert bad" role="alert">{msg}</div>}
@@ -353,10 +370,11 @@ function CaseCard({ id, me, onBack }: { id: string; me: Me; onBack: () => void }
             <div className="row"><button className="btn ghost" onClick={defer}>Перенести на следующий период</button><button className="btn ghost" onClick={cancel}>Отменить дело</button></div>
           </section>}
           {(c.links || []).length > 0 && <section className="card hr-side"><h3>Связано</h3><ul>{c.links!.map((l) => (
-            <li key={l.target_id}>{l.kind === "office_doc" ? "Приказ" : l.kind === "work_task" ? "Задача" : l.kind} {l.number || ""} <span className="muted">{l.status}</span> {l.link && <a href={l.link}>открыть</a>}</li>))}</ul></section>}
+            <li key={l.target_id}>{l.kind === "office_doc" ? "Приказ" : l.kind === "work_task" ? "Задача" : l.kind} {l.number || ""} <span className="muted">{l.signed ? "подписан" : l.status === "draft" ? "черновик" : l.status}</span> {l.link && <a href={l.link}>открыть</a>}</li>))}</ul></section>}
           <section className="card hr-side"><h3>История</h3>
             <ul className="hr-hist">{(c.history || []).slice().reverse().map((h) => (
               <li key={h.id}><b>{ACTION[h.action] || h.action}</b>{h.step && <> · {c.steps.find((s) => s.code === h.step)?.title || h.step}</>}
+                {h.action === "doc" && h.data?.title ? <> · {String(h.data.title)} → {DOC_STATE_LABEL[String(h.data.state)] || String(h.data.state)}</> : null}
                 {h.confirm_label && <span className={`badge ${h.confirm === "crm" ? "info" : h.confirm === "integration" ? "ok" : "warn"}`}>{h.confirm_label}</span>}
                 <div className="pc-sub">{h.actor} · {new Date(h.at).toLocaleString("ru-RU")}{h.ext_no ? ` · № ${h.ext_no}` : ""}{h.ext_date ? ` от ${fmtDate(h.ext_date)}` : ""}</div>
                 {h.comment && <div>{h.comment}</div>}</li>))}</ul></section>
@@ -502,9 +520,11 @@ export function Close({ me, employers }: { me: Me; employers: Employer[] }) {
 type SettingRow = { id: string; employer_id: string | null; key: string; title: string; value: Record<string, number>; valid_from: string; valid_to: string | null; source: string; checked_on: string | null; by: string };
 
 export function Terms({ me, employers }: { me: Me; employers: Employer[] }) {
-  const [d, setD] = useState<{ keys: { key: string; title: string; fields: Record<string, string> }[]; items: SettingRow[] } | null>(null);
+  const [d, setD] = useState<{ keys: { key: string; title: string; fields: Record<string, string>; types?: Record<string, string> }[]; items: SettingRow[] } | null>(null);
   const [f, setF] = useState<{ key: string; employer_id: string; valid_from: string; source: string; checked_on: string; value: Record<string, string> }>({ key: "", employer_id: "", valid_from: todayIso(), source: "", checked_on: todayIso(), value: {} });
   const [msg, setMsg] = useState("");
+  const people = usePeople();
+  const userName = (v: unknown) => people.find((p) => p.id === v)?.name || (v ? "пользователь" : "не указан");
   const load = () => api.get<typeof d>("/api/hr/ops/settings").then(setD).catch((x) => setMsg(err(x)));
   useEffect(() => { load(); }, []);
   if (!d) return msg ? <ErrorState hint={msg} /> : <Loading />;
@@ -526,7 +546,7 @@ export function Terms({ me, employers }: { me: Me; employers: Employer[] }) {
           return rows.length === 0 ? <tr key={key.key}><td>{key.title}</td><td colSpan={5}><span className="badge warn">не настроено</span></td></tr>
             : rows.map((r, i) => (
               <tr key={r.id} className={r.valid_to ? "hr-old" : ""}><td>{i === 0 ? key.title : ""}</td><td data-label="Работодатель">{name(r.employer_id)}</td>
-                <td data-label="Значение">{Object.entries(r.value).map(([fk, v]) => `${key.fields[fk] || fk}: ${v}`).join(", ")}</td>
+                <td data-label="Значение">{Object.entries(r.value).map(([fk, v]) => `${key.fields[fk] || fk}: ${key.types?.[fk] === "user" ? userName(v) : v}`).join(", ")}</td>
                 <td data-label="Действует">с {fmtDate(r.valid_from)}{r.valid_to ? ` по ${fmtDate(r.valid_to)}` : ""}</td><td data-label="Источник">{r.source}</td>
                 <td data-label="Проверено">{r.checked_on ? fmtDate(r.checked_on) : "—"} <span className="muted">{r.by}</span></td></tr>));
         })}</tbody>
@@ -538,7 +558,10 @@ export function Terms({ me, employers }: { me: Me; employers: Employer[] }) {
             {d.keys.map((x) => <option key={x.key} value={x.key}>{x.title}</option>)}</select></label>
           <label className="f">Работодатель<select value={f.employer_id} onChange={(x) => setF({ ...f, employer_id: x.target.value })}><option value="">все работодатели</option>
             {employers.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}</select></label>
-          {k && Object.entries(k.fields).map(([fk, label]) => <label key={fk} className="f">{label}<input inputMode="numeric" value={f.value[fk] || ""} onChange={(x) => setF({ ...f, value: { ...f.value, [fk]: x.target.value } })} /></label>)}
+          {k && Object.entries(k.fields).map(([fk, label]) => k.types?.[fk] === "user"
+            ? <label key={fk} className="f">{label}<select value={f.value[fk] || ""} onChange={(x) => setF({ ...f, value: { ...f.value, [fk]: x.target.value } })}><option value="">— не указан —</option>
+              {people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+            : <label key={fk} className="f">{label}<input inputMode="numeric" value={f.value[fk] || ""} onChange={(x) => setF({ ...f, value: { ...f.value, [fk]: x.target.value } })} /></label>)}
           <label className="f">Действует с<input type="date" value={f.valid_from} onChange={(x) => setF({ ...f, valid_from: x.target.value })} /></label>
           <label className="f">Проверено<input type="date" value={f.checked_on} onChange={(x) => setF({ ...f, checked_on: x.target.value })} /></label>
         </div>

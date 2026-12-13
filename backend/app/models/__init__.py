@@ -3896,4 +3896,5 @@ class MailMessage(TimestampMixin, Base):
 # ------------------------------------------------------------------ «Персонал», этап 1: дела, отсутствия, ведомости, расчётный период
 from .hr_ops import (  # noqa: E402,F401
     HrAbsence, HrCase, HrCaseEntry, HrCaseFile, HrCaseLink, HrPayrollSheet, HrPeriod, HrPeriodEntry, HrSetting, HrVacationBalance,
+    HrAdvanceDoc, HrAdvanceReport, HrTimesheet, HrTrip,
 )

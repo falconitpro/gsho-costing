@@ -10,6 +10,7 @@ import { can, type Me } from "../types";
 import { useFormGuard, useUnsaved } from "../unsaved";
 import { notifySaved } from "../toast";
 import { Calendar, Cases, Close, EmployeeAbsences, EmployeeOverview, Terms, Workday } from "./HrOps";
+import { EmployeeTrips } from "./HrTrips";
 
 /** D-205 (L1): блок «Персонал» — сотрудники, оргструктура, должности, штатное расписание. Только новый вид.
  *  Кадровые изменения — события с датой действия: история не переписывается, ошибочное событие отменяется с причиной.
@@ -303,7 +304,7 @@ function EmployeeCard({ id, me, employers, onBack }: { id: string; me: Me; emplo
     try { setE(await api.post<Employee>(`/api/hr/employments/${m.id}/events`, { kind: "cancel", cancels_id: ev.id, comment: why })); } catch (x) { setMsg((x as Error).message); }
   };
   const [st, tone] = STATUS[e.status] || [e.status, ""];
-  const secs: [string, string][] = [["overview", "Обзор"], ["jobs", "Кадры"], ["abs", "Отсутствия"], ...(can(me, "hr_personal") ? [["personal", "Личные данные"] as [string, string]] : []),
+  const secs: [string, string][] = [["overview", "Обзор"], ["jobs", "Кадры"], ["abs", "Отсутствия"], ...(can(me, "hr_cases") ? [["trips", "Командировки"] as [string, string]] : []), ...(can(me, "hr_personal") ? [["personal", "Личные данные"] as [string, string]] : []),
     ...(can(me, "hr_payroll") ? [["pay", "Оплата труда"] as [string, string]] : []), ["adm", "Допуски и обучение"], ["docs", "Документы и сканы"]];
   const curSec = secs.some(([k]) => k === sec) ? sec! : "overview";
   const head = (
@@ -320,6 +321,7 @@ function EmployeeCard({ id, me, employers, onBack }: { id: string; me: Me; emplo
     </>);
   const openCase = (cid: string) => nav(`/hr?tab=cases&case=${cid}`);
   if (curSec === "overview") return <div className="hr-card">{head}<EmployeeOverview e={e} me={me} onOpenCase={openCase} /></div>;
+  if (curSec === "trips") return <div className="hr-card">{head}<EmployeeTrips e={e} me={me} onOpenCase={openCase} /></div>;
   if (curSec === "abs") return <div className="hr-card">{head}<EmployeeAbsences e={e} me={me} onOpenCase={openCase} /></div>;
   if (curSec === "personal") return <div className="hr-card">{head}<PersonalTab e={e} me={me} /></div>;
   if (curSec === "pay") return <div className="hr-card">{head}<PayTab e={e} me={me} /></div>;

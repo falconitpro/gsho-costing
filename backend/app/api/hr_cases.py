@@ -27,6 +27,7 @@ from ..models import (AuditLog, HrAbsence, HrCase, HrCaseFile, HrEmployee, HrEmp
 from ..services import hr_cases as hcs
 from ..services import hr_core as hc
 from ..services import hr_period as hp
+from ..services import hr_trips as ht
 from ..services.deal_service import audit
 
 router = APIRouter(prefix="/api/hr/ops", tags=["hr-ops"])
@@ -141,6 +142,148 @@ def create_sheet_case(body: SheetIn, idempotency_key: Optional[str] = Header(Non
     return _out(db, user, c)
 
 
+# ------------------------------------------------------------------ этап 2: командировки, авансовые отчёты, табели
+
+class TripIn(BaseModel):
+    employment_id: str
+    date_from: date
+    date_to: date
+    destination: str = Field(max_length=255)
+    purpose: str = Field(max_length=4000)
+    owner_id: Optional[str] = None
+    comment: str = Field("", max_length=4000)
+
+
+@router.post("/cases/trip")
+def create_trip_case(body: TripIn, idempotency_key: Optional[str] = Header(None), user: CurrentUser = Depends(_reader),
+                     db: Session = Depends(get_db)):
+    c = ht.open_trip_case(db, user, body.employment_id, body.date_from, body.date_to, body.destination, body.purpose,
+                          owner_id=body.owner_id, idem_key=_idem(user, idempotency_key), comment=body.comment)
+    audit(db, user.id, None, "hr_case", c.id, "create", after={"kind": "trip", "fields": ["date_from", "date_to", "destination", "purpose"]})
+    db.commit()
+    return _out(db, user, c)
+
+
+class ReportIn(BaseModel):
+    employment_id: str
+    basis: str = Field(max_length=4000)
+    issued: Optional[float] = Field(None, ge=0)
+    returned_on: Optional[date] = None
+    owner_id: Optional[str] = None
+
+
+@router.post("/cases/advance-report")
+def create_report_case(body: ReportIn, idempotency_key: Optional[str] = Header(None), user: CurrentUser = Depends(_reader),
+                       db: Session = Depends(get_db)):
+    """Авансовый отчёт без командировки (хозяйственные расходы и т. п.): основание обязательно."""
+    c = ht.open_report_case(db, user, body.employment_id, body.basis, body.issued, body.returned_on or today(), owner_id=body.owner_id,
+                            idem_key=_idem(user, idempotency_key))
+    audit(db, user.id, None, "hr_case", c.id, "create", after={"kind": "advance_report", "fields": ["basis"] + (["issued"] if body.issued is not None else [])})
+    db.commit()
+    return _out(db, user, c)
+
+
+class TimesheetIn(BaseModel):
+    employer_id: str
+    period: date
+    schedule: str = Field(pattern="^(rotation|shift|salary)$")
+    label: str = Field("", max_length=128)
+    sender_id: Optional[str] = None
+    employment_ids: list[str] = Field(default_factory=list, max_length=2000)
+    owner_id: Optional[str] = None
+
+
+@router.post("/cases/timesheet")
+def create_timesheet_case(body: TimesheetIn, idempotency_key: Optional[str] = Header(None), user: CurrentUser = Depends(_reader),
+                          db: Session = Depends(get_db)):
+    c = ht.open_timesheet_case(db, user, body.employer_id, body.period, body.schedule, body.label, body.sender_id, body.employment_ids,
+                               owner_id=body.owner_id, idem_key=_idem(user, idempotency_key))
+    audit(db, user.id, None, "hr_case", c.id, "create", after={"kind": "timesheet", "headcount": len(body.employment_ids)})
+    db.commit()
+    return _out(db, user, c)
+
+
+@router.get("/timesheets/{employer_id}/{month}")
+def timesheet_completeness(employer_id: str, month: str, user: CurrentUser = Depends(_reader), db: Session = Depends(get_db)):
+    """Комплектность табелей месяца по данным CRM: кто из работающих в месяце не вошёл ни в один табель."""
+    _employer(db, user, employer_id)
+    m = _month(month)
+    r = ht.completeness(db, employer_id, m)
+    staff = ht.expected_staff(db, employer_id, m)
+    last = {}
+    for s in sorted(r["sheets"], key=lambda s: s.created_at):
+        last[s.schedule] = s.sender_id
+    return {"month": m, "staff": [{"employment_id": x.id, "employee_id": x.employee_id,
+                                   "employee": hc.full_name(db.get(HrEmployee, x.employee_id))} for x in staff],
+            "missing": [x.id for x in r["missing"]], "sheets": [{"case_id": s.case_id, "schedule": s.schedule, "label": s.label,
+                                                                 "headcount": len(s.employment_ids or []), "review_status": s.review_status}
+                                                                for s in r["sheets"]],
+            "schedules": ht.SCHEDULES}
+
+
+class DocIn(BaseModel):
+    version: Optional[int] = None
+    kind: str = "other"
+    title: str = Field("", max_length=255)
+
+
+@router.post("/cases/{case_id}/docs")
+def add_report_doc(case_id: str, body: DocIn, user: CurrentUser = Depends(_reader), db: Session = Depends(get_db)):
+    c = hcs.visible_case(db, user, case_id)
+    d = ht.add_doc(db, user, c, body.version, body.kind, body.title)
+    audit(db, user.id, None, "hr_case", c.id, "doc_add", after={"doc_id": d.id, "kind": d.kind})
+    db.commit()
+    return _out(db, user, c)
+
+
+class DocUpd(BaseModel):
+    version: Optional[int] = None
+    state: str
+    remark: str = Field("", max_length=4000)
+    amount: Optional[float] = Field(None, ge=0)
+    received_on: Optional[date] = None
+    file_id: Optional[str] = None
+
+
+@router.post("/docs/{doc_id}")
+def update_report_doc(doc_id: str, body: DocUpd, user: CurrentUser = Depends(_reader), db: Session = Depends(get_db)):
+    from ..models import HrAdvanceDoc, HrAdvanceReport
+    d = db.get(HrAdvanceDoc, doc_id)
+    if d is None:
+        raise HTTPException(404, "Документ не найден")
+    r = db.get(HrAdvanceReport, d.report_id)
+    c = hcs.visible_case(db, user, r.case_id)
+    ht.update_doc(db, user, d, body.version, body.state, body.remark, body.amount, body.received_on, body.file_id)
+    audit(db, user.id, None, "hr_case", c.id, "doc_update", after={"doc_id": d.id, "state": d.state, "amount": body.amount is not None})
+    db.commit()
+    return _out(db, user, c)
+
+
+@router.get("/approvals")
+def my_trip_approvals(user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Мои согласования командировок — руководителю подразделения доступ к делам «Персонала» не нужен."""
+    return ht.my_approvals(db, user)
+
+
+class DecisionIn(BaseModel):
+    version: Optional[int] = None
+    approve: bool
+    comment: str = Field("", max_length=4000)
+
+
+@router.post("/trips/{trip_id}/decision")
+def trip_decision(trip_id: str, body: DecisionIn, idempotency_key: Optional[str] = Header(None), user: CurrentUser = Depends(get_current_user),
+                  db: Session = Depends(get_db)):
+    from ..models import HrTrip
+    t = db.get(HrTrip, trip_id)
+    if t is None or not ht.is_approver(user, t):
+        raise HTTPException(404, "Командировка не найдена")
+    c = ht.decide(db, user, t, body.version, body.approve, body.comment, _idem(user, idempotency_key))
+    audit(db, user.id, None, "hr_case", c.id, "trip_decision", after={"approve": body.approve})
+    db.commit()
+    return {"ok": True, "number": c.number, "step": c.step, "version": c.version}
+
+
 class StepIn(BaseModel):
     version: Optional[int] = None
     ext_no: str = Field("", max_length=64)
@@ -149,15 +292,19 @@ class StepIn(BaseModel):
     result: Optional[str] = None
     handover_to: Optional[str] = None
     eln_no: str = Field("", max_length=64)
+    amount: Optional[float] = Field(None, ge=0)
+    sender_id: Optional[str] = None
 
 
 @router.post("/cases/{case_id}/steps/{code}")
 def complete_step(case_id: str, code: str, body: StepIn, idempotency_key: Optional[str] = Header(None),
                   user: CurrentUser = Depends(_reader), db: Session = Depends(get_db)):
     c = hcs.visible_case(db, user, case_id)
-    data = {k: v for k, v in {"result": body.result, "handover_to": body.handover_to, "eln_no": body.eln_no}.items() if v}
+    data = {k: v for k, v in {"result": body.result, "handover_to": body.handover_to, "eln_no": body.eln_no, "sender_id": body.sender_id}.items() if v}
+    if body.amount is not None:
+        data["amount"] = body.amount
     hcs.complete_step(db, user, c, code, body.version, body.ext_no, body.ext_date, body.comment, data, _idem(user, idempotency_key))
-    audit(db, user.id, None, "hr_case", c.id, "step", after={"step": code})
+    audit(db, user.id, None, "hr_case", c.id, "step", after={"step": code, "amount": body.amount is not None})
     db.commit()
     return _out(db, user, c)
 
@@ -241,6 +388,7 @@ def upload_case_file(case_id: str, step: str = Form(""), file: UploadFile = File
         raise HTTPException(422, "Шаг не найден")
     data = read_limited(file)
     name = safe_filename(file.filename, "file")
+    ht.on_file(db, user, c, step, hashlib.sha256(data).hexdigest())
     f = HrCaseFile(case_id=c.id, step=step, file_name=name[:255], mime=(file.content_type or "")[:128], size=len(data),
                    sha256=hashlib.sha256(data).hexdigest(), uploaded_by=user.id)
     db.add(f)
@@ -581,7 +729,8 @@ def list_settings(user: CurrentUser = Depends(_reader), db: Session = Depends(ge
     names: dict = {}
     rows = [s for s in db.scalars(select(HrSetting).order_by(HrSetting.key, HrSetting.valid_from.desc()))
             if s.employer_id is None or hc.in_scope(sc, s.employer_id)]
-    return {"keys": [{"key": k, "title": v[0], "fields": v[1]} for k, v in hcs.SETTINGS.items()],
+    return {"keys": [{"key": k, "title": v[0], "fields": v[1], "types": {f: t[0] for f, t in hcs.SETTING_TYPES.get(k, {}).items()}}
+                     for k, v in hcs.SETTINGS.items()],
             "items": [_setting_out(db, s, names) for s in rows if s.key in hcs.SETTINGS]}
 
 
