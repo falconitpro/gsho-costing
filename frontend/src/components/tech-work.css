@@ -1,0 +1,21 @@
+.tw {min-width:0;overflow-wrap:anywhere}
+.twform,.twstrip,.twlist{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,256px),1fr));gap:12px;margin:14px 0}
+.twform label {display:grid;align-content:start;gap:6px;min-width:0}
+.twstrip article,.twlist article {border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0;background:white}
+.twstrip article.twprimary {border-top:4px solid var(--ink);background:#f4f8fc}
+.twstrip small,.tw small {color:#48647f;font-size:13px}
+.twstrip progress {display:block;width:100%;height:9px;accent-color:#16775f;margin:6px 0}
+.twstrip h3,.twlist h3 {margin:6px 0}
+.twscroll {overflow:auto;max-height:62vh;border:1px solid var(--line);border-radius:10px}
+.twscroll table {width:100%;border-spacing:0;border-collapse:separate;table-layout:auto;text-align:left}
+.twscroll td,.twscroll th {padding:12px;min-width:185px;max-width:350px;vertical-align:top;border-bottom:1px solid var(--line);white-space:normal;background:white}
+.twscroll th:first-child {position:sticky;left:0;z-index:1;box-shadow:1px 0 var(--line);font-weight:400}
+.twscroll thead th {position:sticky;top:0;background:var(--ink);color:white;z-index:2}
+.twscroll thead th:first-child {z-index:3}
+.twscroll td[data-state="diff"],.tw .twdiff {color:#a62434;background:#fff4f4}
+.twscroll td:is([data-state="review"],[data-state="verify"],[data-state="blocked"]) {color:#744b09;background:#fffaeb}
+.twscroll td:is([data-state="match"],[data-state="fact"]) {color:#11624c;background:#f2faf7}
+.twscroll td[data-state="missing"] {color:#586978;background:#f6f7f9}
+.twscroll summary {font-size:12px;margin-top:6px}
+.bhflow .twlink {padding:2px 0;text-align:left;background:none;border:none;text-decoration:underline;text-underline-offset:3px}
+@media(max-width:600px){.twscroll td,.twscroll th{min-width:138px;padding:8px;font-size:13px}.twscroll th:first-child{max-width:145px}.twstrip{display:flex;overflow-x:auto;scroll-snap-type:x proximity}.twstrip article{min-width:86%;scroll-snap-align:start}}

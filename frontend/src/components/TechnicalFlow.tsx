@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import FactoryMatrix from "./FactoryMatrix";
 import SpecAi from "./SpecAi";
 import FactoryAi from "./FactoryAi";
 import FactoryRequestPreview from "./FactoryRequestPreview";
@@ -12,6 +13,7 @@ import "./technical.css";
 type Card = { maker: string; site: string; country: string; brand: string };
 type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string };
 type Row = {
+  critical?: boolean;
   obligation?: Obligation;
   parts?: string[];
   key: string;
@@ -51,7 +53,7 @@ export type Position = {
   stale: boolean;
   data: Snapshot | null;
 };
-type Overview = {
+export type Overview = {
   register: Register;
   editable: boolean;
   director: boolean;
@@ -95,6 +97,7 @@ type Passport = {
 };
 const phases = ["Сверка", "Требования", "Запрос заводу", "Ответ завода", "Паспорта", "История"];
 const actions: Record<string, string> = {
+  invite:"Добавлен завод", primary:"Основной завод", reserve:"Резервный завод", critical:"Критичность",
   setup: "Новая карта",
   tracking: "Контроль обязательств",
   split: "Разделение условия",
@@ -267,7 +270,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
       {notice && <p className="bhmsg">{notice}</p>}
       {busy && <p role="status">Проверяем данные…</p>}
       <fieldset disabled={busy}>
-        {pos && (
+        {pos && tab !== 6 && (
           <>
             <div className="bhline">
               {phases.map((name, i) => (
@@ -304,16 +307,17 @@ export default function TechnicalFlow({ id }: { id: string }) {
             />
           </>
         )}
-        {!pos && !!rows.length && (
+        {!!rows.length && (
           <div className="bhline">
-            <button disabled={editingRegistry} aria-pressed={!registry} onClick={() => openRegistry(false)}>
-              Техническая сверка
-            </button>
-            <button aria-pressed={registry} onClick={() => openRegistry(true)}>
+            {!pos && <button disabled={editingRegistry} aria-pressed={!registry && tab===0} onClick={() => select()}>Техническая сверка</button>}
+            {pos && tab===6 && <button onClick={()=>select(pos)}>К сверке машины</button>}
+            <button disabled={editingRegistry} aria-pressed={tab===6} onClick={()=>select(pos,6)}>Сравнение заводов</button>
+            <button aria-pressed={registry} onClick={() => {select();openRegistry(true)}}>
               Реестр обязательств · {rows.filter((x) => x.r.obligation).length}
             </button>
           </div>
         )}
+        {tab===6 && list.filter(x=>x.data&&!x.stale).map(x=><FactoryMatrix key={x.id+":"+x.revision} p={x} desk={desk} base={base} run={run} blocked={hasDraft} refresh={load} inspect={name=>{select(x);find(name)}}/>)}
         {!pos && registry && (
           <Obligations
             editing={editing}

@@ -17,7 +17,7 @@ from ..core.roles import Role
 from ..services.tech_tasks import OPEN
 from ..db import get_db
 from ..models import Deal, Factory, Position, ProductionSite, TechnicalRevision as Rev
-from ..services import technical_case as tc
+from ..services import technical_case as tc, tech_compare as compare
 from ..services import tech_intake as ti
 from ..services import tech_obligations as obligations, tech_tasks
 from ..services.deal_service import audit
@@ -40,7 +40,7 @@ class Item(BaseModel):
 
 class Command(BaseModel):
     revision: int
-    action: Literal["setup", "requirements", "draft", "decision", "site", "passport", "confirm", "split"]
+    action: Literal["setup", "requirements", "draft", "decision", "site", "passport", "confirm", "split", "invite", "primary", "reserve", "critical"]
     profile: str = ""
     recipient: str = ""
     manufacturer: str = ""
@@ -83,6 +83,7 @@ def current(db, pos, revision=None, reset=False):
 
 
 def persist(db, deal, pos, s, action, revision, user, commit=True):
+    compare.sync(s)
     db.add(Rev(position_id=pos.id, revision=revision + 1, actor=user.id, author=user.display_name, action=action, snapshot=s))
     audit(db, user.id, deal.id, "tech_case", pos.id, action, after={"revision": revision + 1, "edition": s["edition"]})
     if commit:
@@ -93,7 +94,7 @@ def persist(db, deal, pos, s, action, revision, user, commit=True):
 
 
 def public(s, approved=None):
-    return {**s, "rows": [dict(tc.view(r, approved), parts=ti.split_parts(r),
+    return {**{k:v for k,v in s.items() if k != "rivals"}, "rivals_count":len(s.get("rivals",{})), "rows": [dict(tc.view(r, approved), parts=ti.split_parts(r),
             obligation=obligations.describe(r) if r["requirement"] else None)
             for r in s["rows"].values()], "candidate": tc.candidates(s)}
 
@@ -113,9 +114,12 @@ def proposed_sites(fid: str, db: Session = Depends(get_db), user: CurrentUser = 
         for r, p, d in db.execute(select(Rev, Position, Deal)
                 .join(h, (h.c.position_id == Rev.position_id) & (h.c.last == Rev.revision))
                 .join(Position, Position.id == Rev.position_id).join(Deal, Deal.id == Position.deal_id)
-                .where(Rev.snapshot["manufacturer"].as_string() == fid)):
-            if can_see_deal(user, d) and tc.candidates(r.snapshot) and r.snapshot["base"] == tc.fingerprint(p):
-                pending.append(dict(deal=d.id, number=d.number, model=p.model, values=tc.candidates(r.snapshot)))
+                .where((Rev.snapshot["manufacturer"].as_string() == fid) | Rev.snapshot["rivals"].is_not(None))):
+            if can_see_deal(user, d) and r.snapshot["base"] == tc.fingerprint(p):
+                for target in ["", *r.snapshot.get("rivals", {})]:
+                    bid = compare.project(r.snapshot, target)
+                    if bid["manufacturer"] == fid and tc.candidates(bid):
+                        pending.append(dict(deal=d.id, number=d.number, model=bid["model"], values=tc.candidates(bid)))
     return dict(card=tc.card(db, factory), pending=pending)
 
 
@@ -420,6 +424,8 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
     if body.action == "setup":
         tc.check(not s or body.terms, "Подтвердите создание новой редакции", 409)
         s = tc.setup(db, pos, body, s)
+    elif body.action in ("invite", "primary", "reserve", "critical"):
+        compare.change(db, s, body, user.has(Role.CD, Role.GD))
     elif body.action == "split":
         ti.split(s, body.keys, by)
     elif body.action in ("requirements", "draft"):
@@ -432,7 +438,13 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
                          "Для запоминания выберите поле профиля и название из исходной строки")
                 row["source"]["alias"] = tc.norm(item.name)
     elif body.action == "decision":
-        tc.decide(s, body, by, user.has(Role.CD, Role.GD))
+        if body.recipient and body.recipient != s["recipient"]:
+            tc.check(body.kind == "alternative", "Сначала выберите основной завод")
+            bid = compare.project(s, body.recipient)
+            tc.decide(bid, body, by, user.has(Role.CD, Role.GD))
+            s["rivals"][body.recipient] = dict(compare.pack(bid), requirements=compare.requirements(s))
+        else:
+            tc.decide(s, body, by, user.has(Role.CD, Role.GD))
         if body.kind == "local" and (body.option or body.final):
             tc.check(user.has(Role.CD, Role.GD) and user.can("local_options"), "Выпуск с дооснащением требует КД или ЗГД", 403)
             option = tc.options(pos).get(body.option)
@@ -465,6 +477,8 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
         s["edition"] += 1
     elif body.action == "site":
         tc.check(user.has(Role.GD), "Только ЗГД", 403)
+        root = s
+        s = compare.project(root, body.recipient)
         candidate = tc.candidates(s)
         tc.check(candidate and body.kind in ("approve", "return"), "Нет предложения для проверки")
         if body.kind == "approve":
@@ -478,6 +492,9 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
             for key in ("id.country", "id.site"):
                 s["rows"][key]["decision"] = dict(kind="alternative", by=by, note=body.note)
         s["site_review"] = dict(values=candidate, by=by, kind=body.kind, note=body.note)
+        if root is not s:
+            root["rivals"][body.recipient] = dict(compare.pack(s), requirements=compare.requirements(root))
+            s = root
     return persist(db, deal, pos, s, body.action, body.revision, user)
 
 
@@ -485,6 +502,13 @@ def excel(content, name):
     encoded = quote(re.sub(r'[^\w. -]', '_', name)[:160] + ".xlsx", safe="")
     return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": "attachment; filename*=UTF-8''" + encoded, "Cache-Control": "no-store"})
+
+
+@router.get("/{pid}/comparison")
+def comparison(deal_id: str, pid: str, revision: int, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    pos = position(db, scope(db, deal_id, user)[0], pid)
+    s = current(db, pos, revision).snapshot
+    return compare.columns(db, pos, s, user.can("cost"))
 
 
 @router.get("/{pid}/rfq-preview")
@@ -499,30 +523,33 @@ def rfq_preview(deal_id: str, pid: str, revision: int, db: Session = Depends(get
 
 
 @router.get("/{pid}/rfq")
-def rfq(deal_id: str, pid: str, revision: int, follow: bool = False, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+def rfq(deal_id: str, pid: str, revision: int, follow: bool = False, factory: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     pos = position(db, scope(db, deal_id, user)[0], pid)
-    s = current(db, pos, revision).snapshot
+    s = compare.project(current(db, pos, revision).snapshot, factory)
     label = "Дозапрос" if follow else "Запрос"
     name = f"БХ-{label}-{s['model'][:36]}-{s['recipient_name'][:45]}-R{s['edition']}-раунд-{s['round'] + 1}-{pid[:8]}"
     return excel(tc.rfq(s, pid, follow), name)
 
 
 @router.post("/{pid}/answer")
-def answer(deal_id: str, pid: str, revision: int = Form(...), follow: bool = Form(False), apply: str = Form(""),
+def answer(deal_id: str, pid: str, revision: int = Form(...), follow: bool = Form(False), apply: str = Form(""), factory: str = Form(""),
            file: UploadFile = File(...), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     deal, edit = scope(db, deal_id, user, bool(apply))
     tc.check(edit, "Нет доступа", 403)
     pos = position(db, deal, pid, bool(apply))
-    s = deepcopy(current(db, pos, revision).snapshot)
+    root = deepcopy(current(db, pos, revision).snapshot)
+    s = compare.project(root, factory)
     content = file.file.read(2_000_001)
     tc.check(len(content) <= 2_000_000, "Размер файла не должен превышать 2 МБ", 413)
     changes = tc.inspect(s, pid, follow, content)
-    token = tc.digest([pid, revision, file.filename, follow, tc.sha256(content).hexdigest()])
+    token = tc.digest([pid, revision, factory, file.filename, follow, tc.sha256(content).hexdigest()])
     if not apply:
         return {"changes": changes, "token": token}
     tc.check(token == apply, "Повторите проверку файла", 409)
     tc.apply_answer(s, changes, file.filename, user.display_name)
-    return persist(db, deal, pos, s, "answer", revision, user)
+    if root is not s:
+        root["rivals"][factory] = dict(compare.pack(s), requirements=compare.requirements(root))
+    return persist(db, deal, pos, root, "answer", revision, user)
 
 
 @router.get("/documents/{kind}")
