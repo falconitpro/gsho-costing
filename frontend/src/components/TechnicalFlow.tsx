@@ -7,6 +7,7 @@ import FactoryAi from "./FactoryAi";
 import FactoryRequestPreview from "./FactoryRequestPreview";
 import RequirementQueue from "./RequirementQueue";
 import BriefReview from "./BriefReview";
+import SourceReview, { type SourceRow } from "./SourceReview";
 import EngineeringReview, { type Analysis } from "./EngineeringReview";
 import EngineeringHandbook from "./EngineeringHandbook";
 import FreeAnswer from "./FreeAnswer";
@@ -66,6 +67,7 @@ type Snapshot = {
   round: number;
 };
 export type Position = {
+  preliminary?: SourceRow[] | null;
   intake?: { profile: string; count: number; warnings: { name: string; value: string; reason: string }[] };
   id: string;
   model: string;
@@ -78,6 +80,7 @@ export type Position = {
   data: Snapshot | null;
 };
 export type Overview = {
+  restriction?: string;
   register: Register;
   editable: boolean;
   director: boolean;
@@ -314,6 +317,18 @@ export default function TechnicalFlow({ id }: { id: string }) {
         (pid !== pos?.id || Number(t) !== tab),
     );
   const missing = list.filter((p) => !p.data || p.stale);
+  const target = pos || single;
+  const unavailable = (i: number) => {
+    if (editingRegistry) return "Завершите редактирование реестра обязательств.";
+    if (i === 0) return "";
+    if (i === 5) return target?.revision ? "" : "История появится после создания первой карты.";
+    if ([1, 2, 3, 4].includes(i) && !desk.editable) return desk.restriction || "Доступен только просмотр.";
+    if (i !== 2 && target && (!target.data || target.stale))
+      return "Откройте «Запрос заводу» и соберите актуальную карту.";
+    return "";
+  };
+  const nav = [0, 1, 2, 3, 6, 7, 4, 5].filter((i) => (i >= 6 ? !!rows.length : !!target || i === 0));
+  const reasons = Array.from(new Set(nav.map(unavailable).filter(Boolean)));
   const tasksFor = (p: Position) => {
     const tasks = p.data?.tasks || [];
     if (downloaded[p.id] !== p.revision) return tasks;
@@ -376,7 +391,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                 disabled={editingRegistry || busy}
                 key={p.id}
                 aria-pressed={focus === p.id}
-                onClick={() => select(p, p.data && !p.stale ? tab : 2)}
+                onClick={() => select(p, p.data && !p.stale ? tab : 0)}
               >
                 {i + 1} · {p.model} × {p.qty}
                 {p.data?.candidate.site ? " · ЗГД" : ""}
@@ -386,6 +401,15 @@ export default function TechnicalFlow({ id }: { id: string }) {
         )}
         <button
           disabled={editingRegistry || busy || hasDraft}
+          title={
+            editingRegistry
+              ? "Завершите редактирование реестра"
+              : hasDraft
+                ? "Сохраните или отмените открытый разбор"
+                : busy
+                  ? "Дождитесь окончания операции"
+                  : undefined
+          }
           onClick={() => {
             focusQueue(undefined);
             run(load);
@@ -418,7 +442,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
         />
       )}
       {!list.length && <p>Откройте «Запрос клиента», разберите пакет и подтвердите состав машин.</p>}
-      {missing
+      {(tab === 0 || registry ? [] : missing)
         .filter((p) => !pos || tab !== 2 || p.align)
         .map((p) => (
           <section key={p.id} className="bhstart">
@@ -492,20 +516,20 @@ export default function TechnicalFlow({ id }: { id: string }) {
       {notice && <p className="bhmsg">{notice}</p>}
       {busy && <p role="status">Проверяем данные…</p>}
       <fieldset disabled={busy}>
-        {(!!pos || !!rows.length) && (
+        {!!list.length && (
           <nav className="bhline twnav" aria-label="Техническая работа">
-            {[0, 1, 2, 3, 6, 7, 4, 5].map((i) =>
-              (i >= 6 ? !rows.length : !pos && i !== 0 && !(single?.data && !single.stale)) ? null : (
-                <button
-                  key={phases[i]}
-                  disabled={editingRegistry || (!!pos && (!pos.data || pos.stale) && i !== 2 && i !== 5)}
-                  aria-pressed={!registry && tab === i}
-                  onClick={() => select(i >= 6 ? pos : pos || single, i)}
-                >
-                  {phases[i]}
-                </button>
-              ),
-            )}
+            {nav.map((i) => (
+              <button
+                key={phases[i]}
+                disabled={!!unavailable(i)}
+                title={unavailable(i) || undefined}
+                aria-describedby={unavailable(i) ? "tech-lock-" + reasons.indexOf(unavailable(i)) : undefined}
+                aria-pressed={!registry && tab === i}
+                onClick={() => select(i >= 6 ? pos : pos || single, i)}
+              >
+                {phases[i]}
+              </button>
+            ))}
             {!!rows.length && (
               <button
                 disabled={editingRegistry}
@@ -520,6 +544,35 @@ export default function TechnicalFlow({ id }: { id: string }) {
             )}
           </nav>
         )}
+        {!!reasons.length && (
+          <details className="bhlocks">
+            <summary>Почему недоступны некоторые действия?</summary>
+            {reasons.map((reason, index) => (
+              <p id={"tech-lock-" + index} key={reason}>
+                <b>
+                  {nav
+                    .filter((i) => unavailable(i) === reason)
+                    .map((i) => phases[i])
+                    .join(", ")}
+                  :
+                </b>{" "}
+                {reason}
+              </p>
+            ))}
+          </details>
+        )}
+        {!registry && tab === 0 && !!missing.length && (
+          <SourceReview
+            key={missing.map((p) => p.id).join(",")}
+            mixed={!!rows.length}
+            positions={missing}
+            desk={desk}
+            blocked={hasDraft}
+            prepare={(p) => select(p, 2)}
+            align={(p) => save(p, { action: "align", terms: true })}
+          />
+        )}
+        {!registry && tab === 0 && !missing.length && desk.restriction && <p>{desk.restriction}</p>}
         {saved && (
           <div className="bhmsg">
             Несохранённый разбор · {desk.positions.find((x) => x.id === saved[0])?.model}{" "}
@@ -589,7 +642,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
               })}
           </section>
         )}
-        {pos && tab < 6 && (
+        {pos && tab < 6 && (tab !== 0 || (!!pos.data && !pos.stale)) && (
           <>
             <Panel
               followFirst={followFirst}
@@ -927,6 +980,7 @@ function Decision({
       )}
       <button
         disabled={!kind}
+        title={!kind ? "Сначала выберите решение по строке" : undefined}
         onClick={() =>
           save({
             action: kind === "confirm" ? "confirm" : "decision",
@@ -982,6 +1036,21 @@ function Panel({
   const requiredFields = (Object.keys(titles) as (keyof Card)[]).filter((k) => !card[k]?.trim());
   const [profile, select] = useState(d?.profile || p.intake?.profile || "");
   const [reset, allow] = useState(false);
+  const setupReason = buffers.size
+    ? "Завершите открытый разбор перед сборкой карты."
+    : !profile
+      ? "Выберите исполнение машины."
+      : !to
+        ? "Выберите адресата запроса."
+        : !maker
+          ? "Выберите карточку изготовителя."
+          : waitingCard
+            ? "Дождитесь загрузки карточки или выберите другого изготовителя."
+            : requiredFields.length
+              ? "Заполните реквизиты изготовителя."
+              : d && !reset
+                ? "Для замены карты требуется явное подтверждение. Для просмотра откройте «Сверку»."
+                : "";
   const cacheKey = p.id + ":" + p.revision + ":" + tab;
   const savedElsewhere = [...buffers.keys()].some((k) => k.startsWith(p.id + ":") && k !== cacheKey);
   const [file, setFile] = useState<File | undefined>(() => buffers.get(cacheKey)?.answerFile);
@@ -1103,6 +1172,11 @@ function Panel({
                 <article key={r.key} className="bhmsg">
                   <b>{[r.name, r.unit, r.section].filter(Boolean).join(" · ")}</b>
                   <p>{r.warning}</p>
+                  {r.blocked && (
+                    <small>
+                      Конфликт профиля. Сверьте исполнение с исходной таблицей перед созданием новой редакции.
+                    </small>
+                  )}
                   <details>
                     <summary>Исходная строка{r.source?.file && " · " + r.source.file}</summary>
                     {r.source?.sheet} {r.source?.page && "Стр. " + r.source.page}{" "}
@@ -1147,6 +1221,13 @@ function Panel({
               <button
                 className="bhmain"
                 disabled={savedElsewhere || !items.length || items.some((i) => !i.chosen || !i.value.trim())}
+                title={
+                  savedElsewhere
+                    ? "Завершите другой разбор этой машины"
+                    : !items.length || items.some((i) => !i.chosen || !i.value.trim())
+                      ? "Заполните значения и отметьте «Сверено с ТЗ»"
+                      : undefined
+                }
                 onClick={() =>
                   save({ action: "preflight", items: items.map(({ key, value }) => ({ key, value })) })
                 }
@@ -1238,17 +1319,11 @@ function Panel({
               Новая карта из действующей таблицы. Правки, ответы и визы останутся только в истории.
             </label>
           )}
+          {setupReason && <p role="status">{setupReason}</p>}
           <button
             className="bhmain"
-            disabled={
-              buffers.size > 0 ||
-              !maker ||
-              !profile ||
-              !to ||
-              (!!d && !reset) ||
-              waitingCard ||
-              !!requiredFields.length
-            }
+            disabled={!!setupReason}
+            title={setupReason || undefined}
             onClick={() =>
               save({
                 action: "setup",
@@ -1312,6 +1387,13 @@ function Panel({
         {!!files.length && <p>К разбору: {files.map((f) => f.name).join(", ")}</p>}
         <button
           disabled={(!text.trim() && !files.length) || items.length > 0 || scans.length > 0}
+          title={
+            items.length || scans.length
+              ? "Сначала завершите текущий разбор"
+              : !text.trim() && !files.length
+                ? "Вставьте текст или выберите файл"
+                : undefined
+          }
           onClick={() =>
             run(async () => {
               const result = await api.uploadMany<{
@@ -1475,6 +1557,13 @@ function Panel({
             )}
             <button
               disabled={!!savedElsewhere || !file || !!items.length || !!text || !!scans.length || !!files.length}
+              title={
+                !file
+                  ? "Выберите заполненный Excel завода"
+                  : savedElsewhere || items.length || text || scans.length || files.length
+                    ? "Завершите разбор свободного ответа и других файлов"
+                    : undefined
+              }
               onClick={() =>
                 run(async () => {
                   const result = await loadAnswer();
@@ -1498,6 +1587,11 @@ function Panel({
               <button
                 className="bhmain"
                 disabled={savedElsewhere || !!items.length || !!text || !!scans.length || !!files.length}
+                title={
+                  savedElsewhere || items.length || text || scans.length || files.length
+                    ? "Завершите разбор свободного ответа и других файлов"
+                    : undefined
+                }
                 onClick={() =>
                   run(async () => {
                     await loadAnswer(preview.token);

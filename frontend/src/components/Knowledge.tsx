@@ -169,6 +169,11 @@ export default function Knowledge({ data, rows, labels, error, save }: Props) {
                           <input
                             type="checkbox"
                             disabled={!!picked.keys.length && picked.origin !== p.origin}
+                            title={
+                              picked.keys.length && picked.origin !== p.origin
+                                ? "Снимите выбор в другом паспорте. Смешивать комплектации нельзя."
+                                : undefined
+                            }
                             checked={picked.origin === p.origin && picked.keys.includes(k)}
                             onChange={(e) =>
                               select({

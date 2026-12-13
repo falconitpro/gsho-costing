@@ -1,3 +1,26 @@
+.bhflow .bhsource {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin: 12px 0;
+  padding: 16px;
+  overflow-wrap: anywhere;
+}
+.bhsource h3 {margin:0;}
+.bhsource .bhorigin {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding:10px 0;border-top:1px solid var(--line);}
+.bhsource .bhorigin .bhline {margin:0;}
+.bhsource small,.bhflow .bhlocks {display:block;color:#436888;line-height:1.45;}
+.bhflow .bhlocks {font-size:13px;margin:6px 0;}
+.bhsource .bhraw {display:grid;grid-template-columns:1fr 1.1fr 1.1fr .85fr;gap:14px;padding:12px 10px;border-top:1px solid var(--line);}
+.bhsource .bhraw.head {background:#f4f8fc;}
+.bhsource .mobileLabel {display:none;}
+@media(max-width:760px){
+ .bhflow .bhsource {padding:10px;}
+ .bhsource .bhraw {grid-template-columns:minmax(0,1fr);gap:8px;padding:12px 0;}
+ .bhsource .bhraw.head {display:none;}
+ .bhsource .mobileLabel {display:block;}
+ .bhsource .bhline button {flex:auto;}
+}
 .bhflow .bhbrief {
   min-width: 0;
   padding: 12px 14px;

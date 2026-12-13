@@ -507,6 +507,15 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
                     ) : (
                       <button
                         disabled={invalid || x.skip}
+                        title={
+                          x.skip
+                            ? "Верните строку в разбор"
+                            : duplicate
+                              ? "Сначала устраните повтор поля"
+                              : invalid
+                                ? "Укажите название и значение или выберите поле карты"
+                                : undefined
+                        }
                         aria-pressed={!!ready}
                         onClick={() => update(i, { chosen: !x.chosen })}
                       >
@@ -598,6 +607,17 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
             <button
               className="bhmain"
               disabled={pending || !!sets[0].length || !toSave.length || toSave.length > 500}
+              title={
+                pending
+                  ? "Завершите проверку сканов"
+                  : sets[0].length
+                    ? "Проверьте или пропустите оставшиеся строки"
+                    : !toSave.length
+                      ? "Нет изменений для записи"
+                      : toSave.length > 500
+                        ? "Разделите пакет на части до 500 строк"
+                        : undefined
+              }
               onClick={() => save({ action: "requirements", items: toSave.map((a) => a.x) })}
             >
               Сохранить в карту · {toSave.length}

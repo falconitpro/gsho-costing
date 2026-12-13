@@ -19,7 +19,11 @@ export default function SharedRequirements({
   if (!source || cards.length < 2) return null;
   const fields = source.data!.rows.filter(
     (r) =>
-      r.requirement && !r.blocked && !r.internal && !/^(position|custom|id)\./.test(r.key) && r.key !== "common.model",
+      r.requirement &&
+      !r.blocked &&
+      !r.internal &&
+      !/^(position|custom|id)\./.test(r.key) &&
+      r.key !== "common.model",
   );
   const targets = cards.filter((p) => p.id !== source.id && p.data!.profile === source.data!.profile);
   function label(p: Position) {
@@ -47,7 +51,9 @@ export default function SharedRequirements({
         });
       return { p, entries, keys: entries.filter((e) => !e.reason).map((e) => e.f.key) };
     });
-  const groups = plan.filter((a) => a.keys.length).map(({ p, keys }) => ({ pid: p.id, revision: p.revision, keys }));
+  const groups = plan
+    .filter((a) => a.keys.length)
+    .map(({ p, keys }) => ({ pid: p.id, revision: p.revision, keys }));
   const n = groups.reduce((s, g) => s + g.keys.length, 0);
   return (
     <details className="bhsection bhcommon">
@@ -109,6 +115,9 @@ export default function SharedRequirements({
                   {label(p)}
                 </label>
               ))}
+              {(!selected.length || !machines.length) && (
+                <small>Выберите хотя бы одно требование и машину для переноса.</small>
+              )}
               <button disabled={!selected.length || !machines.length} onClick={() => show(true)}>
                 Проверить перенос
               </button>
@@ -131,6 +140,7 @@ export default function SharedRequirements({
                 <button
                   className="bhmain"
                   disabled={!n}
+                  title={!n ? "Нет пустых совместимых полей. Измените выбор требований или машин." : undefined}
                   onClick={() =>
                     submit(
                       {

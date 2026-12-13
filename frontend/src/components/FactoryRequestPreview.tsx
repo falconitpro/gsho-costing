@@ -87,6 +87,15 @@ export default function FactoryRequestPreview({
   if (!data) return <p>Проверяем состав запроса…</p>;
   const all = data.fields;
   const waiting = all.filter((f) => f.translation);
+  const downloadReason = pending
+    ? "Завершите разбор требований или ответа завода."
+    : blocked
+      ? "Сверьте спорные требования с оригиналом в начале запроса."
+      : waiting.length
+        ? "Завершите проверку переводов."
+        : items.length
+          ? "Сохраните или отмените правки перевода."
+          : "";
   const remaining = all.filter((f) => !f.translation && (!f.zh || f.untranslated));
   const questions = all.filter((f) => f.follow);
   const repeat = data.started && questions.length > 0;
@@ -163,6 +172,13 @@ export default function FactoryRequestPreview({
           {director && waiting.length > 1 && (
             <button
               disabled={pending || !!items.length}
+              title={
+                pending
+                  ? "Завершите разбор по этой машине"
+                  : items.length
+                    ? "Сохраните или отмените изменения перевода"
+                    : undefined
+              }
               onClick={async () => {
                 if (
                   await askConfirm(
@@ -196,6 +212,13 @@ export default function FactoryRequestPreview({
                 <div className="bhline">
                   <button
                     disabled={pending || !!items.length}
+                    title={
+                      pending
+                        ? "Завершите разбор по этой машине"
+                        : items.length
+                          ? "Сохраните или отмените изменения перевода"
+                          : undefined
+                    }
                     onClick={() =>
                       save({ action: "translate_review", kind: "approve", keys: [f.key], terms: true })
                     }
@@ -204,6 +227,13 @@ export default function FactoryRequestPreview({
                   </button>
                   <button
                     disabled={pending || !!items.length}
+                    title={
+                      pending
+                        ? "Завершите разбор по этой машине"
+                        : items.length
+                          ? "Сохраните или отмените изменения перевода"
+                          : undefined
+                    }
                     onClick={() => save({ action: "translate_review", kind: "return", keys: [f.key] })}
                   >
                     На доработку
@@ -233,6 +263,13 @@ export default function FactoryRequestPreview({
                 <button
                   className="bhmain"
                   disabled={pending || !items.length}
+                  title={
+                    pending
+                      ? "Завершите разбор по этой машине"
+                      : !items.length
+                        ? "Введите перевод хотя бы для одной строки"
+                        : undefined
+                  }
                   onClick={async () => {
                     if (
                       director &&
@@ -321,18 +358,21 @@ export default function FactoryRequestPreview({
           </small>
         </div>
       )}
+      {downloadReason && <p role="status">До выгрузки: {downloadReason}</p>}
       <div className="bhline">
         {repeat && (
           <button
             className="bhmain"
-            disabled={pending || blocked || !!waiting.length || !!items.length}
+            disabled={!!downloadReason}
+            title={downloadReason || undefined}
             onClick={() => download(true)}
           >
             Скачать дозапрос · {questions.length}
           </button>
         )}
         <button
-          disabled={pending || blocked || !!waiting.length || !!items.length}
+          disabled={!!downloadReason}
+          title={downloadReason || undefined}
           className={repeat ? "" : "bhmain"}
           onClick={() => download(false)}
         >
