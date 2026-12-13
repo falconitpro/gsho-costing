@@ -40,7 +40,7 @@ class Item(BaseModel):
 
 class Command(BaseModel):
     revision: int
-    action: Literal["setup", "requirements", "draft", "decision", "site", "passport", "confirm", "split", "invite", "primary", "reserve", "critical"]
+    action: Literal["setup", "requirements", "draft", "decision", "site", "passport", "confirm", "split", "invite", "primary", "reserve", "critical", "align"]
     profile: str = ""
     recipient: str = ""
     manufacturer: str = ""
@@ -83,6 +83,7 @@ def current(db, pos, revision=None, reset=False):
 
 
 def persist(db, deal, pos, s, action, revision, user, commit=True):
+    s["requirements_base"] = compare.requirements_base(pos)
     compare.sync(s)
     db.add(Rev(position_id=pos.id, revision=revision + 1, actor=user.id, author=user.display_name, action=action, snapshot=s))
     audit(db, user.id, deal.id, "tech_case", pos.id, action, after={"revision": revision + 1, "edition": s["edition"]})
@@ -169,6 +170,7 @@ def overview(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
         rev = tc.latest(db, pos.id)
         positions.append(dict(id=pos.id, model=pos.model or pos.machine_type, qty=pos.qty, factory=pos.factory_id,
                               revision=rev.revision if rev else 0, stale=bool(rev and rev.snapshot["base"] != tc.fingerprint(pos)),
+                              align=bool(editable and rev and rev.snapshot["base"] != tc.fingerprint(pos) and compare.aligns(pos, rev.snapshot)),
                               options=tc.options(pos) if editable and user.can("local_options") else {},
                               data=public(rev.snapshot, tc.options(pos)) if rev else None))
     return dict(editable=editable, director=user.has(Role.CD, Role.GD), gd=user.has(Role.GD), positions=positions,
@@ -418,10 +420,16 @@ def shared(deal_id: str, body: SharedRequirements, db: Session = Depends(get_db)
 def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     deal, _ = scope(db, deal_id, user, True)
     pos = position(db, deal, pid, True)
-    rev = current(db, pos, body.revision, body.action == "setup")
+    rev = current(db, pos, body.revision, body.action in ("setup", "align"))
     s = deepcopy(rev.snapshot) if rev else None
     by = user.display_name
-    if body.action == "setup":
+    if body.action == "align":
+        tc.check(user.has(Role.CD, Role.GD), "Только КД или ЗГД", 403)
+        tc.check(s and body.terms and s["base"] != tc.fingerprint(pos) and compare.aligns(pos,s),
+                 "Проверьте ТЗ, количество, модель и изготовителя",409)
+        s["base"] = tc.fingerprint(pos)
+        s["model"] = pos.model
+    elif body.action == "setup":
         tc.check(not s or body.terms, "Подтвердите создание новой редакции", 409)
         s = tc.setup(db, pos, body, s)
     elif body.action in ("invite", "primary", "reserve", "critical"):
