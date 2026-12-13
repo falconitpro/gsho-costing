@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { askConfirm } from "./Dialogs";
 import type { Position, Overview, DraftBuffer, Preview } from "./TechnicalFlow";
 import "./tech-work.css";
 
@@ -45,7 +46,17 @@ type Props = {
   inspect: (name: string) => void;
 };
 
-export default function FactoryMatrix({ base, desk, p, blocked, refresh, run, inspect, buffers, markDraft }: Props) {
+export default function FactoryMatrix({
+  base,
+  desk,
+  p,
+  blocked,
+  refresh,
+  run,
+  inspect,
+  buffers,
+  markDraft,
+}: Props) {
   const url = base + "/" + p.id;
   const [bids, set] = useState<Bid[]>([]);
   const [error, fail] = useState("");
@@ -169,6 +180,9 @@ export default function FactoryMatrix({ base, desk, p, blocked, refresh, run, in
         <span>В сверку и документы входит только основной завод. Выбор не меняет закупочную цену.</span>
       </div>
       {blocked && <p className="bhmsg">Завершите разбор или отмените несохранённые изменения.</p>}
+      {p.data?.rows.some((r) => r.warning) && (
+        <p className="bhmsg">Перед выгрузкой проверьте спорные требования в разделе «Запрос заводу».</p>
+      )}
       {edit && (
         <details className="bhsection">
           <summary>Добавить завод к этому ТЗ</summary>
@@ -244,8 +258,8 @@ export default function FactoryMatrix({ base, desk, p, blocked, refresh, run, in
               )}
               <p>
                 Соответствие{" "}
-                <strong>{n.requirements ? Math.round((n.matched * 100) / n.requirements) + "%" : "нет ТЗ"}</strong> ·{" "}
-                {n.matched} из {n.requirements}
+                <strong>{n.requirements ? Math.round((n.matched * 100) / n.requirements) + "%" : "нет ТЗ"}</strong>{" "}
+                · {n.matched} из {n.requirements}
               </p>
               <progress value={n.confirmed} max={n.total} />
               Подтверждено {n.confirmed} из {n.total}
@@ -264,7 +278,9 @@ export default function FactoryMatrix({ base, desk, p, blocked, refresh, run, in
                 <details>
                   <summary>Реквизиты изготовителя</summary>
                   {b.site.maker} · {b.site.country} · {b.site.site}
-                  <button onClick={() => command("site", b.id, { kind: "approve" })}>Подтвердить в карточке</button>
+                  <button onClick={() => command("site", b.id, { kind: "approve" })}>
+                    Подтвердить в карточке
+                  </button>
                 </details>
               )}
               {!blocked && (
@@ -272,8 +288,13 @@ export default function FactoryMatrix({ base, desk, p, blocked, refresh, run, in
                   {[false, true].map((f) => (
                     <button
                       key={String(f)}
-                      disabled={f && !n.clarify}
-                      onClick={() =>
+                      disabled={!!p.data?.rows.some((r) => r.warning) || (f && !n.clarify)}
+                      onClick={async () =>
+                        (!p.data?.untranslated ||
+                          (await askConfirm(
+                            "В полном запросе есть строки без перевода: " + p.data.untranslated + ". Продолжить?",
+                            { title: "Перевод не завершён", ok: "Скачать с пропусками", cancel: "Не скачивать" },
+                          ))) &&
                         run(() =>
                           api.download(url + "/rfq?factory=" + b.id + "&revision=" + p.revision + "&follow=" + f),
                         )
@@ -320,8 +341,8 @@ export default function FactoryMatrix({ base, desk, p, blocked, refresh, run, in
       </div>
       {confirm && !file && (
         <div className="bhsection">
-          <b>Переключить сверку на {bids.find((b) => b.id === confirm)?.name}?</b> Ответы прежнего завода останутся в
-          сравнении. Визы между заводами не переносятся.
+          <b>Переключить сверку на {bids.find((b) => b.id === confirm)?.name}?</b> Ответы прежнего завода останутся
+          в сравнении. Визы между заводами не переносятся.
           <div className="bhline">
             <button className="bhmain" onClick={() => command("primary", confirm, { terms: true })}>
               Подтвердить выбор
@@ -394,11 +415,13 @@ export default function FactoryMatrix({ base, desk, p, blocked, refresh, run, in
           value={query}
           onChange={(e) => find(e.target.value)}
         />
-        {["Все", "Отклонения", "Критичные", "Без подтверждения", "Сверить", "Изменилось", "Противоречия"].map((x) => (
-          <button key={x} aria-pressed={mode === x} onClick={() => filter(x)}>
-            {x}
-          </button>
-        ))}
+        {["Все", "Отклонения", "Критичные", "Без подтверждения", "Сверить", "Изменилось", "Противоречия"].map(
+          (x) => (
+            <button key={x} aria-pressed={mode === x} onClick={() => filter(x)}>
+              {x}
+            </button>
+          ),
+        )}
         <span>Строк: {visible.length}</span>
       </div>
       <div className="twscroll">
