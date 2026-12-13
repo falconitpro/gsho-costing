@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import TechRelease from "./TechRelease";
+import FactoryMatrix from "./FactoryMatrix";
 import SpecAi from "./SpecAi";
 import FactoryAi from "./FactoryAi";
 import FactoryRequestPreview from "./FactoryRequestPreview";
@@ -12,6 +14,7 @@ import "./technical.css";
 type Card = { maker: string; site: string; country: string; brand: string };
 type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string };
 type Row = {
+  critical?: boolean;
   obligation?: Obligation;
   parts?: string[];
   key: string;
@@ -27,7 +30,7 @@ type Row = {
   state: string;
   label: string;
   answer?: Answer;
-  decision?: { kind: string; by: string; note: string };
+  decision?: { final?: string; kind: string; by: string; note: string };
   offer: boolean;
   contract: boolean;
 };
@@ -48,10 +51,11 @@ export type Position = {
   revision: number;
   options: Record<string, { name: string; value: string; parameter: string }>;
   factory: string;
+  align?: boolean;
   stale: boolean;
   data: Snapshot | null;
 };
-type Overview = {
+export type Overview = {
   register: Register;
   editable: boolean;
   director: boolean;
@@ -81,11 +85,21 @@ export type Item = {
   chosen?: boolean;
   skip?: boolean;
 };
-type Preview = {
+export type Preview = {
   token: string;
   changes: { key: string; name: string; previous: string; answer: Answer; state: string }[];
 };
-type DraftBuffer = { items: Item[]; scans: Item[]; report: string; text: string; files: File[] };
+export type DraftBuffer = {
+  target?: string;
+  answerFile?: File;
+  follow?: boolean;
+  preview?: Preview;
+  items: Item[];
+  scans: Item[];
+  report: string;
+  text: string;
+  files: File[];
+};
 type Passport = {
   origin: string;
   model: string;
@@ -95,6 +109,11 @@ type Passport = {
 };
 const phases = ["Сверка", "Требования", "Запрос заводу", "Ответ завода", "Паспорта", "История"];
 const actions: Record<string, string> = {
+  align: "Сверка с расчётом",
+  invite: "Добавлен завод",
+  primary: "Основной завод",
+  reserve: "Резервный завод",
+  critical: "Критичность",
   setup: "Новая карта",
   tracking: "Контроль обязательств",
   split: "Разделение условия",
@@ -138,7 +157,9 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const [search, find] = useState("");
   const [buffers] = useState(() => new Map<string, DraftBuffer>());
   const [hasDraft, markDraft] = useState(false);
-  const [registry, openRegistry] = useState(() => new URLSearchParams(window.location.search).get("register") === "mine");
+  const [registry, openRegistry] = useState(
+    () => new URLSearchParams(window.location.search).get("register") === "mine",
+  );
   const [editingRegistry, editing] = useState(false);
   useUnsaved(hasDraft, "разбор требований и ответов");
   const load = () => api.get<Overview>(base).then(set);
@@ -196,6 +217,15 @@ export default function TechnicalFlow({ id }: { id: string }) {
   };
   const save = (p: Position, body: object) =>
     run(async () => {
+      if (
+        [...buffers.keys()].some(
+          (k) =>
+            k.startsWith(p.id + ":") &&
+            (k !== p.id + ":" + p.revision + ":" + tab ||
+              !["requirements", "draft"].includes((body as { action: string }).action)),
+        )
+      )
+        throw new Error("Завершите другой разбор этой машины перед сохранением.");
       await api.post(base + "/" + p.id, { ...body, revision: p.revision });
       buffers.delete(p.id + ":" + p.revision + ":" + tab);
       markDraft(buffers.size > 0);
@@ -203,7 +233,46 @@ export default function TechnicalFlow({ id }: { id: string }) {
       show(0);
       choose("");
     }, "Версия сохранена");
+  const saved = [...buffers.keys()]
+    .map((k) => k.split(":"))
+    .find(
+      ([pid, v, t]) =>
+        desk.positions.some((x) => x.id === pid && String(x.revision) === v) && (pid !== pos?.id || Number(t) !== tab),
+    );
   const missing = list.filter((p) => !p.data || p.stale);
+  const route = (p: Position) => {
+    const all = p.data?.rows.filter((r) => !r.internal) || [];
+    const pending = all.filter((r) => !r.offer);
+    const disputed = pending.find((r) => ["diff", "review"].includes(r.state) && r.decision?.kind !== "alternative");
+    const first = pending[0];
+    const action = (owner: string, text: string, t: number, name = "") => ({
+      owner,
+      text,
+      go: () => {
+        select(p, t);
+        find(name);
+      },
+    });
+    if (!p.data || p.stale) return action("Менеджер", "Настроить запрос", 2);
+    if (p.data.candidate.site) return action("ЗГД", "Проверить площадку", 0, "");
+    if (!all.some((r) => r.requirement) || all.some((r) => r.blocked))
+      return action("Менеджер", "Проверить требования", 1);
+    if (!all.some((r) => r.answer)) return action("Менеджер", "Подготовить запрос", 2);
+    if (disputed) return action("КД / ЗГД", "Решить: " + disputed.name, 0, disputed.name);
+    if (first) {
+      if (first.decision?.kind === "local") return action("КД / ЗГД", "Проверить дооснащение", 0, first.name);
+      if (first.state === "missing" || first.decision?.kind === "alternative")
+        return action(
+          p.data.recipient_name,
+          "Дозапрос · " +
+            all.filter((r) => r.state === "missing" || r.state === "verify" || r.decision?.kind === "alternative")
+              .length,
+          2,
+        );
+      return action("Менеджер", "Сверить: " + first.name, 0, first.name);
+    }
+    return action("КД / ЗГД", all.every((r) => r.contract) ? "Проверить выпуск" : "КП с отклонениями", 7);
+  };
   const matches = shown.filter((x) => x.r.state === "match" && !x.r.decision);
   const batch = list
     .map((p) => ({
@@ -215,7 +284,11 @@ export default function TechnicalFlow({ id }: { id: string }) {
   return (
     <div className="bhflow" aria-busy={busy}>
       <div className="bhline">
-        <button disabled={editingRegistry || busy} aria-pressed={!pos} onClick={() => select()}>
+        <button
+          disabled={editingRegistry || busy}
+          aria-pressed={!pos}
+          onClick={() => select(undefined, tab >= 6 ? tab : 0)}
+        >
           Вся сделка
         </button>
         {desk.positions.map((p, i) => (
@@ -223,42 +296,55 @@ export default function TechnicalFlow({ id }: { id: string }) {
             disabled={editingRegistry || busy}
             key={p.id}
             aria-pressed={focus === p.id}
-            onClick={() => select(p, p.data && !p.stale ? 0 : 2)}
+            onClick={() => select(p, p.data && !p.stale ? (tab >= 6 ? tab : 0) : 2)}
           >
             {i + 1} · {p.model} × {p.qty}
             {p.data?.candidate.site ? " · ЗГД" : ""}
           </button>
         ))}
-        <button disabled={editingRegistry || busy} onClick={() => run(load)}>
+        <button disabled={editingRegistry || busy || hasDraft} onClick={() => run(load)}>
           Обновить
         </button>
       </div>
-      <div className="bhstats">
-        {[
-          ["Строк заводу", external.length],
-          ["Подтверждено", external.filter((x) => x.r.answer?.confirmed).length],
-          ["Отклонения", rows.filter((x) => x.r.state === "diff").length],
-          ["В предложение", rows.filter((x) => x.r.offer).length],
-          ["В договор", rows.filter((x) => x.r.contract).length],
-        ].map(([n, v]) => (
-          <div key={n} className={n === "Отклонения" && v ? "bhdiff" : ""}>
-            {n}
-            <strong>{v}</strong>
+      {tab === 0 && !registry && (
+        <div className="bhstats">
+          {[
+            ["Строк заводу", external.length],
+            ["Подтверждено", external.filter((x) => x.r.answer?.confirmed).length],
+            ["Отклонения", rows.filter((x) => x.r.state === "diff").length],
+            ["В предложение", rows.filter((x) => x.r.offer).length],
+            ["В договор", rows.filter((x) => x.r.contract).length],
+          ].map(([n, v]) => (
+            <div key={n} className={n === "Отклонения" && v ? "bhdiff" : ""}>
+              {n}
+              <strong>{v}</strong>
+            </div>
+          ))}
+        </div>
+      )}
+      {!list.length && <p>Откройте «Запрос клиента», разберите пакет и подтвердите состав машин.</p>}
+      {missing
+        .filter((p) => !pos || tab !== 2 || p.align)
+        .map((p) => (
+          <div key={p.id} className="bhline">
+            <b>{p.model}</b>
+            {p.stale ? "Исходные данные изменились. Документы заблокированы." : "Карта ещё не создана."}
+            {p.align && desk.director && (
+              <button
+                className="bhmain"
+                disabled={busy || hasDraft}
+                onClick={() => save(p, { action: "align", terms: true })}
+              >
+                Связать с расчётом без сброса ответов
+              </button>
+            )}
+            {desk.editable && !(pos && tab === 2) && (
+              <button disabled={editingRegistry || busy} className="bhmain" onClick={() => select(p, 2)}>
+                Запрос заводу · собрать карту
+              </button>
+            )}
           </div>
         ))}
-      </div>
-      {!list.length && <p>Откройте «Запрос клиента», разберите пакет и подтвердите состав машин.</p>}
-      {missing.map((p) => (
-        <div key={p.id} className="bhline">
-          <b>{p.model}</b>
-          {p.stale ? "Исходные данные изменились. Документы заблокированы." : "Карта ещё не создана."}
-          {desk.editable && (
-            <button disabled={editingRegistry || busy} className="bhmain" onClick={() => select(p, 2)}>
-              Запрос заводу · собрать карту
-            </button>
-          )}
-        </div>
-      ))}
       {err && (
         <p role="alert" className="bhmsg">
           {err}
@@ -267,24 +353,73 @@ export default function TechnicalFlow({ id }: { id: string }) {
       {notice && <p className="bhmsg">{notice}</p>}
       {busy && <p role="status">Проверяем данные…</p>}
       <fieldset disabled={busy}>
-        {pos && (
+        <nav className="bhline twnav" aria-label="Техническая работа">
+          {phases.map((name, i) =>
+            !pos && i !== 0 ? null : (
+              <button
+                key={name}
+                disabled={editingRegistry || (!!pos && (!pos.data || pos.stale) && i !== 2 && i !== 5)}
+                aria-pressed={!registry && tab === i}
+                onClick={() => select(pos, i)}
+              >
+                {name}
+              </button>
+            ),
+          )}
+          {!!rows.length && (
+            <>
+              <button disabled={editingRegistry} aria-pressed={tab === 6} onClick={() => select(pos, 6)}>
+                Сравнение заводов
+              </button>
+              <button disabled={editingRegistry} aria-pressed={tab === 7} onClick={() => select(pos, 7)}>
+                Выпуск документов
+              </button>
+              <button
+                disabled={editingRegistry}
+                aria-pressed={registry}
+                onClick={() => {
+                  select();
+                  openRegistry(true);
+                }}
+              >
+                Реестр обязательств
+              </button>
+            </>
+          )}
+        </nav>
+        {saved && (
+          <div className="bhmsg">
+            Несохранённый разбор · {desk.positions.find((x) => x.id === saved[0])?.model}{" "}
+            <button
+              onClick={() =>
+                select(
+                  desk.positions.find((x) => x.id === saved[0]),
+                  Number(saved[2]),
+                )
+              }
+            >
+              Вернуться к разбору
+            </button>
+          </div>
+        )}
+        {!registry && !search && tab === 0 && !!rows.length && (
+          <div className="twnext">
+            {list
+              .filter((x) => x.data && !x.stale)
+              .map((p) => {
+                const next = route(p);
+                return (
+                  <div key={p.id}>
+                    <b>{p.model}</b>
+                    <span>{next.owner}</span>
+                    <button onClick={next.go}>{next.text}</button>
+                  </div>
+                );
+              })}
+          </div>
+        )}
+        {pos && tab < 6 && (
           <>
-            <div className="bhline">
-              {phases.map((name, i) => (
-                <button
-                  key={name}
-                  disabled={(!pos.data || pos.stale) && i !== 2 && i !== 5}
-                  aria-pressed={tab === i}
-                  onClick={() => {
-                    show(i);
-                    fail("");
-                    tell("");
-                  }}
-                >
-                  {name}
-                </button>
-              ))}
-            </div>
             <Panel
               key={pos.id + ":" + pos.revision + ":" + tab}
               buffers={buffers}
@@ -304,16 +439,40 @@ export default function TechnicalFlow({ id }: { id: string }) {
             />
           </>
         )}
-        {!pos && !!rows.length && (
-          <div className="bhline">
-            <button disabled={editingRegistry} aria-pressed={!registry} onClick={() => openRegistry(false)}>
-              Техническая сверка
-            </button>
-            <button aria-pressed={registry} onClick={() => openRegistry(true)}>
-              Реестр обязательств · {rows.filter((x) => x.r.obligation).length}
-            </button>
-          </div>
+        {tab === 7 && (
+          <TechRelease
+            key={list.map((x) => x.id + ":" + x.revision).join(",")}
+            list={list}
+            pid={pos?.id || ""}
+            base={base}
+            blocked={hasDraft}
+            run={run}
+            inspect={(x, name) => {
+              select(x);
+              find(name);
+            }}
+          />
         )}
+        {tab === 6 &&
+          list
+            .filter((x) => x.data && !x.stale)
+            .map((x) => (
+              <FactoryMatrix
+                key={x.id + ":" + x.revision}
+                p={x}
+                desk={desk}
+                base={base}
+                run={run}
+                blocked={hasDraft && !buffers.has(x.id + ":" + x.revision + ":6")}
+                buffers={buffers}
+                markDraft={markDraft}
+                refresh={load}
+                inspect={(name) => {
+                  select(x);
+                  find(name);
+                }}
+              />
+            ))}
         {!pos && registry && (
           <Obligations
             editing={editing}
@@ -380,17 +539,6 @@ export default function TechnicalFlow({ id }: { id: string }) {
                 </button>
               ))}
             </div>
-            {!pos && (
-              <div className="bhline">
-                {list
-                  .filter((x) => x.data && !x.stale)
-                  .map((x, i) => (
-                    <button key={x.id} onClick={() => select(x, 2)}>
-                      Запрос заводу · {i + 1} · {x.model}
-                    </button>
-                  ))}
-              </div>
-            )}
             <div className="bhline">
               <input
                 type="search"
@@ -410,7 +558,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                   </option>
                 ))}
               </select>
-              {desk.editable && matches.length > 0 && (
+              {desk.editable && !hasDraft && matches.length > 0 && (
                 <button
                   onClick={() =>
                     run(async () => {
@@ -453,13 +601,15 @@ export default function TechnicalFlow({ id }: { id: string }) {
                         <small>{r.answer?.evidence || (r.hint ? "Подсказка: " + r.hint : "")}</small>
                       </td>
                       <td>
-                        <span className={r.state === "diff" ? "bhdiff" : ""}>{stateName[r.state]}</span>
+                        <span data-check={r.state} className={r.state === "diff" ? "bhdiff" : ""}>
+                          {stateName[r.state]}
+                        </span>
                         {r.decision && (
                           <small>
                             {r.label} · {r.decision.by} · {r.decision.note}
                           </small>
                         )}
-                        {desk.editable && (
+                        {desk.editable && !hasDraft && (
                           <Decision
                             key={p.revision}
                             row={r}
@@ -477,24 +627,14 @@ export default function TechnicalFlow({ id }: { id: string }) {
             {!shown.length && <p>По этому фильтру строк нет.</p>}
           </>
         )}
-        {!missing.length && list.length > 0 && (
+        {tab === 7 && !missing.length && list.length > 0 && (
           <details className="bhdocs">
-            <summary>Документы · {pos ? pos.model : "вся сделка"} · Excel / Word</summary>
+            <summary>Отдельные черновики прежнего формата</summary>
             <p>
               Черновики. Неурегулированные отклонения не включаются в договор. Состав и пропуски указаны на каждом
               листе.
             </p>
             <div className="bhline">
-              <button
-                className="bhmain"
-                onClick={() =>
-                  run(() =>
-                    api.download(base + "/documents/packet?fmt=zip" + (pos ? "&pid=" + pos.id : ""), "BH-packet.zip"),
-                  )
-                }
-              >
-                Весь комплект · ZIP
-              </button>
               <select aria-label="Формат" value={format} onChange={(e) => formatSet(e.target.value)}>
                 <option value="xlsx">Excel</option>
                 <option value="docx">Word</option>
@@ -653,10 +793,11 @@ function Panel({
   const [card, fill] = useState<Card>(empty);
   const [profile, select] = useState(d?.profile || "");
   const [reset, allow] = useState(false);
-  const [file, setFile] = useState<File>();
-  const [follow, mode] = useState(false);
-  const [preview, review] = useState<Preview>();
   const cacheKey = p.id + ":" + p.revision + ":" + tab;
+  const savedElsewhere = [...buffers.keys()].some((k) => k.startsWith(p.id + ":") && k !== cacheKey);
+  const [file, setFile] = useState<File | undefined>(() => buffers.get(cacheKey)?.answerFile);
+  const [follow, mode] = useState(() => buffers.get(cacheKey)?.follow || false);
+  const [preview, review] = useState<Preview | undefined>(() => buffers.get(cacheKey)?.preview);
   const [items, draft] = useState<Item[]>(() => buffers.get(cacheKey)?.items || []);
   const [scans, setScans] = useState<Item[]>(() => buffers.get(cacheKey)?.scans || []);
   const [text, paste] = useState(() => buffers.get(cacheKey)?.text || "");
@@ -664,11 +805,11 @@ function Panel({
   const [report, reportSet] = useState(() => buffers.get(cacheKey)?.report || "");
   useEffect(() => {
     if (tab !== 1 && tab !== 3) return;
-    if (items.length || scans.length || text || files.length)
-      buffers.set(cacheKey, { items, scans, report, text, files });
+    if (items.length || scans.length || text || files.length || file)
+      buffers.set(cacheKey, { items, scans, report, text, files, answerFile: file, follow, preview });
     else buffers.delete(cacheKey);
     markDraft(buffers.size > 0);
-  }, [buffers, cacheKey, items, scans, text, files, report, markDraft, tab]);
+  }, [buffers, cacheKey, items, scans, text, files, report, markDraft, tab, file, follow, preview]);
   const [versions, history] = useState<Version[]>([]);
   const [past, read] = useState<Snapshot>();
   const [passports, suggest] = useState<Passport[]>([]);
@@ -754,8 +895,13 @@ function Panel({
     return (
       <div className="bhsection">
         {d && !p.stale && (
-          <FactoryRequestPreview key={url + ":" + p.revision} url={url} revision={p.revision} run={run}
-            pending={[1, 3].some(t => buffers.has(p.id + ":" + p.revision + ":" + t))} />
+          <FactoryRequestPreview
+            key={url + ":" + p.revision}
+            url={url}
+            revision={p.revision}
+            run={run}
+            pending={[1, 3].some((t) => buffers.has(p.id + ":" + p.revision + ":" + t))}
+          />
         )}
         <details open={!d || p.stale}>
           <summary>{d ? "Пересобрать карту" : "Настройка запроса"}</summary>
@@ -807,7 +953,7 @@ function Panel({
           )}
           <button
             className="bhmain"
-            disabled={!maker || !profile || !to || (!!d && !reset)}
+            disabled={buffers.size > 0 || !maker || !profile || !to || (!!d && !reset)}
             onClick={() =>
               save({
                 action: "setup",
@@ -945,7 +1091,8 @@ function Panel({
                   onClick={(e) => {
                     const input = e.currentTarget.parentElement?.previousElementSibling as HTMLTextAreaElement;
                     const quote = input.value.slice(input.selectionStart, input.selectionEnd).trim();
-                    if (quote && items.length < 500) draft([...items, { value: quote, quote, file: scan.file, method: "scan", fromScan: true }]);
+                    if (quote && items.length < 500)
+                      draft([...items, { value: quote, quote, file: scan.file, method: "scan", fromScan: true }]);
                     else reportSet("Сначала выделите фрагмент текста на странице.");
                   }}
                 >
@@ -956,14 +1103,19 @@ function Panel({
               {tab === 1 && !!scan.lines?.length && (
                 <div className="bhscanrows">
                   <strong>Строки с числами · {scan.lines.length}</strong>
-                  <p>Это черновики, не полный перечень. Сверьте с оригиналом также условия без чисел. Ошибочные единицы не исправляются автоматически.</p>
+                  <p>
+                    Это черновики, не полный перечень. Сверьте с оригиналом также условия без чисел. Ошибочные единицы
+                    не исправляются автоматически.
+                  </p>
                   {scan.lines.map((line, n) => {
-                    const added = items.some(x => x.file === line.file && x.quote === line.quote);
+                    const added = items.some((x) => x.file === line.file && x.quote === line.quote);
                     return (
                       <div className="bhline" key={n}>
                         <span>{line.quote}</span>
-                        <button disabled={added || items.length >= 500}
-                          onClick={() => draft([...items, { ...line, fromScan: true }])}>
+                        <button
+                          disabled={added || items.length >= 500}
+                          onClick={() => draft([...items, { ...line, fromScan: true }])}
+                        >
                           {added ? "В очереди" : "На проверку"}
                         </button>
                       </div>
@@ -996,7 +1148,11 @@ function Panel({
                   <summary>
                     Составное условие · {r.name} · {r.parts?.length} частей
                   </summary>
-                  <ol>{r.parts?.map((part, i) => <li key={i}>{part}</li>)}</ol>
+                  <ol>
+                    {r.parts?.map((part, i) => (
+                      <li key={i}>{part}</li>
+                    ))}
+                  </ol>
                   <p>
                     В новой версии каждая строка потребует отдельного ответа. Исходник останется в истории. Проверьте
                     переносы строк до разделения.
@@ -1038,7 +1194,20 @@ function Panel({
                 review(undefined);
               }}
             />
-            <button disabled={!file} onClick={() => run(() => loadAnswer().then(review))}>
+            {file && (
+              <button
+                onClick={() => {
+                  setFile(undefined);
+                  review(undefined);
+                }}
+              >
+                Снять файл · {file.name}
+              </button>
+            )}
+            <button
+              disabled={!!savedElsewhere || !file || !!items.length || !!text || !!scans.length || !!files.length}
+              onClick={() => run(() => loadAnswer().then(review))}
+            >
               Проверить Excel
             </button>
           </div>
@@ -1053,9 +1222,12 @@ function Panel({
               </div>
               <button
                 className="bhmain"
+                disabled={savedElsewhere || !!items.length || !!text || !!scans.length || !!files.length}
                 onClick={() =>
                   run(async () => {
                     await loadAnswer(preview.token);
+                    buffers.delete(cacheKey);
+                    markDraft(buffers.size > 0);
                     await refresh();
                   }, "Ответы сохранены")
                 }
@@ -1109,7 +1281,11 @@ function Panel({
           <div className="bhline">
             <button onClick={() => draft([...items, { value: "" }])}>Добавить строку</button>
             {items.length > 0 && (
-              <button className="bhmain" disabled={!!scans.length} onClick={() => save({ action: "draft", items })}>
+              <button
+                className="bhmain"
+                disabled={!!file || !!scans.length}
+                onClick={() => save({ action: "draft", items })}
+              >
                 Сохранить · {items.length}
               </button>
             )}

@@ -311,6 +311,7 @@ def amend(s, cmd, by):
                        blocked=bool(test["blocking"] or row.get("blocked")) and not internal)
             row.pop("tracking", None)
             row.pop("answer", None)
+            row.pop("previous", None)
             row.pop("decision", None)
         else:
             check(not row.get("internal") and not row.get("blocked"), "Строка не для завода")
@@ -428,6 +429,8 @@ def apply_answer(s, changes, file, by):
     s["round"] += 1
     for item in changes:
         row = s["rows"][item["key"]]
+        if row.get("answer"):
+            row["previous"] = {k:row["answer"].get(k) for k in ("value","confirmed","file","round")}
         row["answer"] = dict(item["answer"], file=file, by=by, round=s["round"], origin="xlsx")
         row.pop("decision", None)
 

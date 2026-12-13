@@ -905,6 +905,8 @@ def _build_kp_file(db: Session, deal: Deal, ver: DealVersion, changes: Optional[
             kv.adjustments = [(n, a / k) for n, a in kv.adjustments]
     tech: dict[str, list[tuple[str, str, str]]] = {}
     tech_by_position = {}
+    from ..services import tech_release, technical_case
+    technical = {}
     images: dict[str, list[tuple[str, str]]] = {}
     attach_files: list[str] = []
     st = adapters.storage()
@@ -914,6 +916,12 @@ def _build_kp_file(db: Session, deal: Deal, ver: DealVersion, changes: Optional[
         if not rows:   # совместимость: опросник RFQ по кодам
             rows = [(f.get("name", ""), f.get("value", ""), f.get("unit", "")) for code, f in sorted((p.tech_params or {}).items())
                     if not code.startswith("_") and 1 <= int(code.split(".")[0]) <= 11 and f.get("value") not in (None, "")]
+        card = technical_case.latest(db, p.id)
+        if card:
+            ready = tech_release.kp_rows(p, card)
+            if ready:
+                rows = ready
+                technical[p.id] = technical_case.digest([p.id,card.revision,p.qty,p.factory_id,ready])
         if title in tech:  # одна модель может поставляться с разным исполнением
             title = f"{title} · позиция {len(tech)+1}"
         tech[title] = rows
@@ -977,6 +985,8 @@ def _build_kp_file(db: Session, deal: Deal, ver: DealVersion, changes: Optional[
                     options.append(dict(n=len(options)+1,name=opt.name,qty=opt.qty,position=name,comment="доукомплектование в РФ"))
             pay = ((changes or {}).get(v.id) or {}).get("client_payments") or v.client_payments or deal.client_payments or s.get("default_client_payment_scheme") or []
             capture[v.id] = snapshot(kv,data.currency,items,params,options,[{**_norm_line(l,i),**{k:l[k] for k in ("runtime_hours","guarantee","guarantee_pct","guarantee_months","fixed_rate") if k in l}} for i,l in enumerate(pay)])
+            if technical:
+                capture[v.id]["technical"] = {k:value for k,value in technical.items() if not v.position_ids or k in v.position_ids}
             capture[v.id]["service_detail"] = service_block if kv.service_line else None
             capture[v.id]["rate"] = _issue_rate(deal, ver, v)
             schedule = ((changes or {}).get(v.id) or {}).get("model_prices") or next((i.get("model_prices") for i in (ver.calc_input or {}).get("variants",[]) if i["id"]==v.id),None) or {}
@@ -1134,6 +1144,9 @@ def reissue_kp(deal_id: str, body: ReissueIn, db: Session = Depends(get_db), use
             raise HTTPException(409, "Файл отличается от принятого клиентом КП.")
         capture = {}
         path = _build_kp_file(db, deal, ver, rev.changes if rev else None, no, capture, workdir=directory, people=body.people)
+        prior = (target.client_offer or {}).get("variants", {})
+        if {k:v["technical"] for k,v in prior.items() if v.get("technical")} != {k:v["technical"] for k,v in capture.items() if v.get("technical")}:
+            raise HTTPException(409, "Техкарта изменилась. Вместо перевыпуска создайте новую редакцию КП.")
         baseline = (target.client_offer or {}).get("variants") or {}
         if baseline and (set(baseline) != set(capture) or any(
             old_row[key] != capture[k].get(key) for k, old_row in baseline.items()

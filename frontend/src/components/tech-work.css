@@ -1,0 +1,233 @@
+.tw {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.twform,
+.twstrip,
+.twlist {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 256px), 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+.twform label {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+}
+.twstrip article,
+.twlist article {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  min-width: 0;
+  background: white;
+}
+.twstrip article.twprimary {
+  border-top: 4px solid var(--ink);
+  background: #f4f8fc;
+}
+.twstrip small,
+.tw small {
+  color: #48647f;
+  font-size: 13px;
+}
+.twstrip progress {
+  display: block;
+  width: 100%;
+  height: 9px;
+  accent-color: #16775f;
+  margin: 6px 0;
+}
+.twstrip h3,
+.twlist h3 {
+  margin: 6px 0;
+}
+.bhflow .twscroll {
+  overflow: auto;
+  max-height: 62vh;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.bhflow .twscroll table {
+  width: 100%;
+  min-width: 0;
+  border-spacing: 0;
+  border-collapse: separate;
+  table-layout: auto;
+  text-align: left;
+}
+.bhflow .twscroll td,
+.bhflow .twscroll th {
+  padding: 12px;
+  min-width: 185px;
+  max-width: 350px;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+  white-space: normal;
+  background: white;
+}
+.bhflow .twscroll tbody th {
+  top: auto;
+}
+.bhflow .twscroll th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  box-shadow: 1px 0 var(--line);
+  font-weight: 400;
+}
+.bhflow .twscroll thead th {
+  position: sticky;
+  top: 0;
+  background: var(--ink);
+  color: white;
+  z-index: 2;
+}
+.bhflow .twscroll thead th:first-child {
+  z-index: 3;
+}
+.bhflow .twscroll td[data-state="diff"],
+.tw .twdiff {
+  color: #a62434;
+  background: #fff4f4;
+}
+.bhflow .twscroll td:is([data-state="review"], [data-state="verify"], [data-state="blocked"]) {
+  color: #744b09;
+  background: #fffaeb;
+}
+.bhflow .twscroll td:is([data-state="match"], [data-state="fact"]) {
+  color: #11624c;
+  background: #f2faf7;
+}
+.bhflow .twscroll td[data-state="missing"] {
+  color: #586978;
+  background: #f6f7f9;
+}
+.bhflow .twscroll summary {
+  font-size: 12px;
+  margin-top: 6px;
+}
+.bhflow .twlink {
+  padding: 2px 0;
+  text-align: left;
+  background: none;
+  border: none;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@media (max-width: 600px) {
+  .bhflow .twscroll td,
+  .bhflow .twscroll th {
+    min-width: 138px;
+    padding: 8px;
+    font-size: 13px;
+  }
+  .bhflow .twscroll th:first-child {
+    max-width: 145px;
+  }
+  .twstrip {
+    display: flex;
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+  }
+  .twstrip article {
+    min-width: 86%;
+    scroll-snap-align: start;
+  }
+}
+
+.twnav {
+  padding-block: 10px;
+  border-block: 1px solid var(--line);
+}
+.twnext {
+  display: grid;
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.twnext > div {
+  background: #f4f8fc;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr);
+  align-items: center;
+  gap: 10px;
+  padding: 9px 14px;
+  overflow-wrap: anywhere;
+}
+.twnext span {
+  font-size: 13px;
+  color: #48647f;
+}
+.twnext button {
+  justify-self: end;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.bhflow [data-check="match"],
+.bhflow [data-check="fact"] {
+  color: #11624c;
+}
+.bhflow [data-check="review"],
+.bhflow [data-check="verify"] {
+  color: #744b09;
+}
+.bhflow [data-check="missing"] {
+  color: #586978;
+}
+@media (max-width: 600px) {
+  .twnext > div {
+    grid-template-columns: 1fr 1fr;
+  }
+  .twnext button {
+    grid-column: 1/-1;
+    justify-self: stretch;
+  }
+  .bhflow .bhline.twnav {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 5px;
+  }
+  .bhflow .twnav button {
+    font-size: 13px;
+    padding: 8px 5px;
+    min-height: 42px;
+  }
+  .card.bhdesk {
+    padding: 10px;
+  }
+  .bhflow .bhstats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .bhflow .bhstats div {
+    padding: 8px;
+    font-size: 11px;
+    overflow-wrap: anywhere;
+  }
+  .bhflow .bhstats strong {
+    font-size: 18px;
+  }
+  .bhflow .bhstats div:last-child {
+    grid-column: span 2;
+  }
+  .bhflow .twnav button:last-child:nth-child(odd) {
+    grid-column: 1/-1;
+  }
+  .bhflow .twscroll td,
+  .bhflow .twscroll th {
+    width: 140px;
+  }
+  .bhflow .twscroll .twlink {
+    overflow-wrap: anywhere;
+  }
+  .bhflow .bhline.twnav button {
+    padding: 7px 4px;
+  }
+  .bhflow .twstrip article {
+    padding: 12px;
+  }
+}

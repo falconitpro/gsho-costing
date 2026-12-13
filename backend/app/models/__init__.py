@@ -14,10 +14,10 @@ from datetime import date, datetime
 from typing import Any, Optional
 
 from sqlalchemy import (
-    JSON, BigInteger, Boolean, CheckConstraint, Date, DateTime, Enum as SAEnum, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func,
+    JSON, LargeBinary, BigInteger, Boolean, CheckConstraint, Date, DateTime, Enum as SAEnum, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func,
 )
 from sqlalchemy import text as sa_text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, BYTEA
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from ..core.workflow import DealStatus
@@ -589,6 +589,19 @@ class Position(TimestampMixin, Base):
     def designation(self) -> str:
         """Обозначение оборудования: торговая марка + модель (SHILI FL-0.5(C))."""
         return designation(self.trademark, self.model)
+
+
+class TechnicalRelease(Base):
+    """Неизменяемый архив фактически выпущенных форм и ссылка на основание."""
+    __tablename__ = "technical_releases"
+    __table_args__ = (UniqueConstraint("deal_id", "stamp", name="uq_technical_release"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    deal_id: Mapped[str] = mapped_column(ForeignKey("deals.id", ondelete="CASCADE"))
+    stamp: Mapped[str] = mapped_column(String(64))
+    author: Mapped[str] = mapped_column(Text)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    info: Mapped[dict] = mapped_column(JSONType)
+    content: Mapped[bytes] = mapped_column(BYTEA().with_variant(LargeBinary(), "sqlite"))
 
 
 class TechnicalRevision(Base):
