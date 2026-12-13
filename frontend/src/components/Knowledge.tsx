@@ -27,6 +27,7 @@ export default function Knowledge({ data, rows, labels, error, save }: Props) {
     models.set(id, [...(models.get(id) || []), p]);
   }
   const readOnly = rows.some((r) => r.answer);
+  const best = data.find((p) => p.same && p.safe?.length);
   return (
     <div className="bhsection">
       <h3>База моделей · {models.size}</h3>
@@ -37,6 +38,54 @@ export default function Knowledge({ data, rows, labels, error, save }: Props) {
             : "До 20 последних доступных карт этого изготовителя и профиля. Завод заново подтверждает каждую характеристику.")}
       </p>
       {readOnly && <small>После первого ответа паспорта доступны только для сравнения.</small>}
+      {data.length > 0 && (
+        <details open className="bhengineering">
+          <summary>Подбор по текущему ТЗ</summary>
+          <p>
+            Сначала та же модель, затем меньше отклонений и больше совпадений. Нет данных не означает соответствие.
+          </p>
+          {data.slice(0, 5).map((p) => (
+            <div key={p.origin} className="bhline">
+              <b>
+                {p.model} · {p.number}
+              </b>
+              <span>
+                Совпало: {p.matches} · отклонений: {p.differences}
+              </span>
+              <button
+                onClick={() => {
+                  search(p.model);
+                  filter("");
+                }}
+              >
+                Показать модель
+              </button>
+            </div>
+          ))}
+          {!readOnly && best && (
+            <details>
+              <summary>
+                Предзаполнить из {best.number} · {best.safe.length} знач.
+              </summary>
+              <p>
+                Только пустые поля той же модели без расхождений в найденных паспортах. Источник один. Ответы и
+                визы не переносятся.
+              </p>
+              {best.safe.map((k) => (
+                <p key={k}>
+                  {byKey.get(k)?.name} · <b>{best.values[k].value}</b>
+                </p>
+              ))}
+              <button
+                className="bhmain"
+                onClick={() => save({ action: "passport", kind: "safe", origin: best.origin, keys: best.safe })}
+              >
+                Подставить как подсказки · {best.safe.length}
+              </button>
+            </details>
+          )}
+        </details>
+      )}
       <div className="bhline">
         <input
           type="search"

@@ -84,7 +84,7 @@ PAIRS = (
 
 
 def eligible(key, row):
-    return not (key.startswith("id.") or row.get("internal") or row.get("blocked"))
+    return not (key.startswith(("id.", "site.")) or row.get("internal") or row.get("blocked"))
 
 
 def learnable(key, row, phrase):

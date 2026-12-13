@@ -29,6 +29,33 @@ def scalar(row, unit, answers):
         return Decimal(m[1].replace(",", ".")) * scale
 
 
+POSITIVE = {
+    "common.width",
+    "common.height",
+    "common.length",
+    "common.turn",
+    "common.payload",
+    "common.gross_mass",
+    "common.curb_mass",
+    "lhd.volume",
+    "truck.volume",
+    "battery.energy",
+    "battery.usable",
+    "battery.voltage",
+    "battery.capacity",
+    "traction.power",
+    "traction.peak",
+    "charger.power",
+    "diesel.power",
+}
+
+
+def domain(key):
+    if key.startswith("efficiency."):
+        return "КПД от 0 до 100 %"
+    return "Значение больше нуля" if key in POSITIVE else ""
+
+
 def checks(rows, answers=False):
     result = {}
     for keys, unit, message in (
@@ -67,4 +94,24 @@ def checks(rows, answers=False):
         if inconsistent:
             for key in keys:
                 result.setdefault(key, (message, keys))
+    for key, row in rows.items():
+        rule = domain(key)
+        if not rule or row.get("internal") or row.get("blocked"):
+            continue
+        answer = row.get("answer") or {}
+        if answers and not answer.get("confirmed"):
+            continue
+        raw = answer.get("value") if answers else row.get("requirement")
+        match = re.fullmatch(
+            r"([−-]?\d{1,12}(?:[.,]\d{1,6})?)\s*(\S*)", str(raw or "").strip()
+        )
+        if not match or (
+            match[2] and match[2].lower() != (row.get("unit") or "").lower()
+        ):
+            continue
+        value = Decimal(match[1].replace(",", ".").replace("−", "-"))
+        if (key in POSITIVE and value <= 0) or (
+            key.startswith("efficiency.") and not 0 <= value <= 100
+        ):
+            result[key] = (rule, (key,))
     return result

@@ -19,6 +19,7 @@ from ..db import get_db
 from ..models import TechnicalRelease, Deal, Factory, Position, ProductionSite, TechnicalRevision as Rev
 from ..services import technical_case as tc, tech_compare as compare
 from ..services import tech_preflight as pre
+from ..services import tech_engineering as eng
 from ..services.tech_consistency import checks as consistency
 from ..services import tech_language as lang
 from ..services import tech_translation as tr
@@ -44,7 +45,7 @@ class Item(BaseModel):
 
 class Command(BaseModel):
     revision: int
-    action: Literal["setup", "requirements", "draft", "decision", "site", "passport", "confirm", "split", "invite", "primary", "reserve", "critical", "align", "preflight", "language", "translate_review"]
+    action: Literal["setup", "requirements", "draft", "decision", "site", "passport", "confirm", "split", "invite", "primary", "reserve", "critical", "align", "preflight", "language", "translate_review", "site_questions"]
     profile: str = ""
     recipient: str = ""
     manufacturer: str = ""
@@ -88,13 +89,14 @@ def current(db, pos, revision=None, reset=False):
 
 def persist(db, deal, pos, s, action, revision, user, commit=True):
     if action in {"setup", "requirements", "split", "preflight"}:
+        eng.extend(s)
         lang.freeze(db,s)
     s["requirements_base"] = compare.requirements_base(pos)
     compare.sync(s)
     db.add(Rev(position_id=pos.id, revision=revision + 1, actor=user.id, author=user.display_name, action=action, snapshot=s))
     audit(db, user.id, deal.id, "tech_case", pos.id, action, after={"revision": revision + 1, "edition": s["edition"]})
     if commit:
-        if action in {"setup", "requirements", "split", "preflight", "language"}:
+        if action in {"setup", "requirements", "split", "preflight", "language", "site_questions"}:
             tech_tasks.sync(db, deal)
         db.commit()
     return {"revision": revision + 1}
@@ -111,6 +113,7 @@ def public(s, approved=None):
             warning=pending.get(r["key"], {}).get("reason"), obligation=obligations.describe(r) if r["requirement"] else None)
             for r in s["rows"].values()], "candidate": tc.candidates(s), "untranslated":missing}
     result["tasks"] = recommend(result["rows"], result["candidate"], missing)
+    result["engineering"] = eng.conclusion(s,result["rows"])
     return result
 
 
@@ -156,7 +159,7 @@ def passports(db, user, s, pid):
         values = {}
         for key, row in old["rows"].items():
             a = row.get("answer", {})
-            if key.startswith(("position.", "custom.", "id.")) or not a.get("confirmed") or key not in s["rows"]:
+            if key.startswith(("position.", "custom.", "id.", "site.")) or not a.get("confirmed") or key not in s["rows"]:
                 continue
             if row["unit"] != s["rows"][key]["unit"]:
                 continue  # Число в паспорте может быть записано без обозначения единицы.
@@ -171,7 +174,7 @@ def passports(db, user, s, pid):
                                 same=old["model"].casefold() == s["model"].casefold()))
         if len(results) == 20:
             break
-    return results
+    return eng.rank(results,s["rows"])
 
 
 def leads(deal):
@@ -195,6 +198,12 @@ def overview(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
                               canReport=deal.status in OPEN, leads=leads(deal) if editable else {}, categories=obligations.CATEGORIES, teams=obligations.TEAMS, stages=obligations.STATES),
                 profiles={k: v[0] for k, v in tc.profiles.PROFILES.items()}, documents=tc.DOCS,
                 factories=[dict(id=f.id, name=f.name) for f in db.scalars(select(Factory).where(Factory.is_active.is_(True)).order_by(Factory.name))] if editable else [])
+
+
+@router.get("/handbook")
+def handbook(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    scope(db,deal_id,user)
+    return eng.handbook()
 
 
 @router.get("/factory/{fid}")
@@ -458,6 +467,15 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
     elif body.action == "setup":
         tc.check(not s or body.terms, "Подтвердите создание новой редакции", 409)
         s = tc.setup(db, pos, body, s)
+    elif body.action == "site_questions":
+        tc.check(body.terms, "Подтвердите новую редакцию запроса")
+        proposal = deepcopy(s)
+        eng.extend(proposal)
+        added = proposal["rows"].keys() - s["rows"].keys()
+        tc.check(added,"Нет новых вопросов по объекту",409)
+        for k in sorted(added):
+            s["rows"][k]=proposal["rows"][k]
+        s["edition"] += 1
     elif body.action in ("invite", "primary", "reserve", "critical"):
         compare.change(db, s, body, user.has(Role.CD, Role.GD))
     elif body.action == "translate_review":
@@ -519,7 +537,8 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
         result = next((x for x in passports(db, user, s, pid) if x["origin"] == body.origin and x["same"]), None)
         tc.check(result, "Паспорт изменился или модель не совпадает", 409)
         tc.check(not any(r.get("answer") for r in s["rows"].values()), "Подсказки доступны только до первого ответа", 409)
-        allowed = {k for k,v in result["values"].items() if v["eligible"]}
+        allowed = set(result["safe"]) if body.kind == "safe" else {k for k,v in result["values"].items() if v["eligible"]}
+        tc.check(body.keys or body.kind != "safe", "Проверьте состав подсказок")
         selected = set(body.keys) if body.keys else allowed
         tc.check(selected and selected <= allowed, "Выберите доступные характеристики")
         for key in selected:
@@ -572,7 +591,7 @@ def rfq_preview(deal_id: str, pid: str, revision: int, db: Session = Depends(get
                 started=any(r.get("answer") or r.get("decision",{}).get("kind")=="alternative" for r in s["rows"].values()),
                 edition=s["edition"], round=s["round"]+1,
                 internal=sum(bool(r.get("internal")) for r in s["rows"].values()),
-                fields=[dict(f, untranslated=bool(lang.RU.search(f["requirement"]) and not f.get("requirement_zh")),
+                fields=[dict(f, **eng.glossary(s["rows"][f["key"]]), untranslated=bool(lang.RU.search(f["requirement"]) and not f.get("requirement_zh")),
                              translation=s["rows"][f["key"]].get("translation"),
                              returned=s["rows"][f["key"]].get("returned_translation"),
                              proposal=tr.propose(f["requirement"]) if not f.get("requirement_zh") else "",
@@ -656,7 +675,16 @@ def release_status(deal_id: str, pid: str = "", db: Session = Depends(get_db), u
             if not pid or any(i["id"]==pid for i in info["items"]):
                 history.append(dict(id=key,at=at,author=author,label=info["kp"]["label"],mode=info["mode"],
                                     models=[i["model"]+" v"+str(i["revision"]) for i in info["items"]]))
-    return dict(**status,history=history,director=user.has(Role.GD,Role.CD) and user.can("tech_params",2))
+    return dict(**status,history=history,canTrace=release_access(deal,user),director=user.has(Role.GD,Role.CD) and user.can("tech_params",2))
+
+
+@router.get("/release/trace")
+def trace(deal_id: str, token: str, pid: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    deal, _ = scope(db,deal_id,user)
+    tc.check(release_access(deal,user), "Внутренняя сверка доступна ответственным за сделку",403)
+    cases,_,info,status = release_state(db,deal,pid)
+    tc.check(status["preview"] and token==status["token"],"Обновите состав комплекта",409)
+    return excel(release.trace(cases,info),"Берг-Хаус Сверка "+deal.number)
 
 
 def archive(data):

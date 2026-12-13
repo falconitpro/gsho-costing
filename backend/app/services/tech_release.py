@@ -157,6 +157,7 @@ def prepare(db, deal, positions):
                 limited=len(limited),
                 first=pending_focus,
                 stamp=stamp,
+                linked=sorted(k for k,v in kp.get("variants",{}).items() if v.get(p.id)==stamp),
             )
         )
     if not positions:
@@ -185,8 +186,53 @@ def prepare(db, deal, positions):
             token=tc.digest(info),
             forms=FORMS,
             preview=bool(cases and len(cases) == len(positions)),
+            variants=sorted(variants),
         ),
     )
+
+
+def trace(cases, info):
+    """Compare CRM projections against a complete KP variant, not arbitrary attachments."""
+    from .tech_engineering import conclusion
+    wb=Workbook()
+    wb.remove(wb.active)
+    for index,(p,rev,data) in enumerate(cases,1):
+        ws=wb.create_sheet(f"Позиция {index}")
+        label=info["kp"].get("label","КП не связано")
+        variants=", ".join(info["variants"])
+        report=conclusion(rev.snapshot,data)
+        reasons={}
+        for issue in report["groups"]:
+            for key in issue["keys"]:
+                reasons.setdefault(key,[]).append(issue["title"]+": "+issue["advice"])
+        headings=[
+            "БЕРГ-ХАУС · ВНУТРЕННЯЯ СВЕРКА · "+info["deal"]+" · "+p.model+f" × {p.qty} · карта v{rev.revision}",
+            label+" · "+("Общий вариант: "+variants if variants else "Нет общего варианта КП. Значения КП не подтверждены."),
+            "Сверка данных CRM, не проверка стороннего файла договора. Договорная колонка показывает допуск в спецификацию."]
+        for n,heading in enumerate(headings,1):
+            tc.put(ws.cell(n,1),heading)
+            ws.merge_cells(start_row=n,start_column=1,end_row=n,end_column=10)
+            ws.row_dimensions[n].height=27
+        ws.append(["Параметр","Ед.","ТЗ клиента","Источник ТЗ","Подтверждено заводом","Основание завода","КП · по версии","Техспецификация","К договору","Риск и действие"])
+        for cell in [ws["A1"],*ws[4]]:
+            cell.fill=PatternFill("solid",fgColor="173654")
+            cell.font=Font(name="Arial",bold=True,color="FFFFFF")
+        for n,r in enumerate(data,5):
+            fact,spec,contract=values(r)
+            source=r.get("source") or {}
+            answer=r.get("answer") or {}
+            cells=[r["name"],r["unit"],r["requirement"]," · ".join(str(source[k]) for k in ("file","sheet","page") if source.get(k)),
+                fact,answer.get("evidence") or answer.get("file"),spec if variants else "Не сверено",spec,contract,
+                " ".join(reasons.get(r["key"],[]))]
+            for j,value in enumerate(cells,1):
+                tc.put(ws.cell(n,j),value)
+            if cells[-1]:
+                ws.cell(n,10).fill=PatternFill("solid",fgColor="FFF2CE")
+        ws.freeze_panes="C5"
+        ws.auto_filter.ref=f"A4:J{ws.max_row}"
+        for j,width in enumerate((38,11,42,26,34,30,34,34,34,52),1):
+            ws.column_dimensions[get_column_letter(j)].width=width
+    return tc.save(wb)
 
 
 def book(cases, kind, label, issued):
