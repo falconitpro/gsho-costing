@@ -17,7 +17,7 @@ from sqlalchemy import (
     JSON, LargeBinary, BigInteger, Boolean, CheckConstraint, Date, DateTime, Enum as SAEnum, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func,
 )
 from sqlalchemy import text as sa_text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, BYTEA
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from ..core.workflow import DealStatus
@@ -601,7 +601,7 @@ class TechnicalRelease(Base):
     author: Mapped[str] = mapped_column(Text)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     info: Mapped[dict] = mapped_column(JSONType)
-    content: Mapped[bytes] = mapped_column(LargeBinary)
+    content: Mapped[bytes] = mapped_column(BYTEA().with_variant(LargeBinary(), "sqlite"))
 
 
 class TechnicalRevision(Base):
