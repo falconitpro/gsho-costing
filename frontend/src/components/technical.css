@@ -179,3 +179,6 @@
 .bhflow .bhhints, .bhflow .bhscanrows { display: grid; gap: 6px; padding: 10px; background: #f5f8fb; border-radius: 8px; overflow-wrap: anywhere; }
 .bhflow .bhhints button { height: auto; text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .bhflow .bhscanrows span { flex: 1 1 210px; min-width: 0; }
+.bhfree .bhrequirement > div {display:grid;align-content:start;gap:8px;min-width:0}
+.bhfree .bhrequirement :is(input:not([type=checkbox]),select){max-width:100%;min-width:0;width:100%}
+.bhfree .bhrequirement p {margin:0;white-space:pre-wrap}

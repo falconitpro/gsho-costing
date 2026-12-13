@@ -32,7 +32,10 @@ def recognize(page):
     import pymupdf
     pix = page.get_pixmap(dpi=210, colorspace=pymupdf.csGRAY, alpha=False)
     image = straighten(Image.frombytes("L", (pix.width, pix.height), pix.samples))
-    return subprocess.run(["tesseract", "stdin", "stdout", "-l", "rus+eng", "--psm", "6"],
+    trained = os.getenv("TESSDATA_PREFIX") or next(
+        (str(p.parent) for p in Path("/usr/share/tesseract-ocr").glob("*/tessdata/rus.traineddata")), "")
+    languages = "rus+eng+chi_sim" if (Path(trained) / "chi_sim.traineddata").exists() else "rus+eng"
+    return subprocess.run(["tesseract", "stdin", "stdout", "-l", languages, "--psm", "6"],
                           input=pgm(image),
                           capture_output=True, check=True, timeout=12).stdout.decode().strip()
 

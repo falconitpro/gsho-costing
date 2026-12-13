@@ -6,6 +6,8 @@ import SpecAi from "./SpecAi";
 import FactoryAi from "./FactoryAi";
 import FactoryRequestPreview from "./FactoryRequestPreview";
 import RequirementQueue from "./RequirementQueue";
+import FreeAnswer from "./FreeAnswer";
+import Knowledge from "./Knowledge";
 import SharedRequirements from "./SharedRequirements";
 import Obligations, { type Register, type Obligation } from "./Obligations";
 import { useUnsaved } from "../unsaved";
@@ -14,6 +16,7 @@ import "./technical.css";
 type Card = { maker: string; site: string; country: string; brand: string };
 type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string };
 type Row = {
+  translation?: unknown;
   warning?: string;
   critical?: boolean;
   obligation?: Obligation;
@@ -70,6 +73,10 @@ export type Overview = {
 };
 type Version = { revision: number; author: string; action: string; at: string };
 export type Item = {
+  comparison?: string;
+  previous?: string;
+  confidence?: "high" | "medium" | "low";
+  explanation?: string;
   lines?: Item[];
   route?: string;
   suggestions?: { key: string; reason: string; measurement?: string }[];
@@ -103,15 +110,20 @@ export type DraftBuffer = {
   text: string;
   files: File[];
 };
-type Passport = {
+export type Passport = {
+  number: string;
   origin: string;
   model: string;
   same: boolean;
   date: string;
-  values: Record<string, { compare: string; value: string }>;
+  values: Record<
+    string,
+    { compare: string; value: string; file: string; prior: string; decision: string; eligible: boolean }
+  >;
 };
 const phases = ["Сверка", "Требования", "Запрос заводу", "Ответ завода", "Паспорта", "История"];
 const actions: Record<string, string> = {
+  translate_review: "Техническая проверка перевода",
   language: "Перевод опросника",
   preflight: "Проверка ТЗ",
   align: "Сверка с расчётом",
@@ -239,7 +251,11 @@ export default function TechnicalFlow({ id }: { id: string }) {
       buffers.delete(p.id + ":" + p.revision + ":" + tab);
       markDraft(buffers.size > 0);
       await load();
-      show(["setup", "preflight", "language"].includes((body as { action: string }).action) ? 2 : 0);
+      show(
+        ["setup", "preflight", "language", "translate_review"].includes((body as { action: string }).action)
+          ? 2
+          : 0,
+      );
       choose("");
     }, "Версия сохранена");
   const saved = [...buffers.keys()]
@@ -267,6 +283,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
     });
     if (!p.data || p.stale) return action("Менеджер", "Настроить запрос", 2);
     const flags = all.filter((r) => r.warning);
+    if (all.some((r) => r.translation)) return action("КД / ЗГД", "Сверить перевод", 2);
     if (flags.length && desk.editable) return action("Менеджер", "Проверить требования · " + flags.length, 2);
     if (p.data.candidate.site) return action("ЗГД", "Проверить площадку", 0, "");
     if (!all.some((r) => r.requirement) || all.some((r) => r.blocked))
@@ -1166,33 +1183,7 @@ function Panel({
         )}
       </div>
     );
-  if (tab === 4)
-    return (
-      <div className="bhsection">
-        {err ||
-          (!passports.length
-            ? "Нет подтверждённых паспортов доступных моделей."
-            : "Данные из доступных сделок. Подтверждение требуется заново.")}
-        {passports.map((x) => (
-          <details key={x.origin}>
-            <summary>
-              {x.model} · {new Date(x.date).toLocaleDateString("ru")} · {Object.keys(x.values).length} параметров ·
-              отклонений {Object.values(x.values).filter((v) => v.compare === "diff").length}
-            </summary>
-            {x.same && (
-              <button onClick={() => save({ action: "passport", origin: x.origin })}>
-                Подставить как подсказки
-              </button>
-            )}
-            {Object.entries(x.values).map(([k, v]) => (
-              <p key={k}>
-                {d.rows.find((r) => r.key === k)?.name} · {v.value} · {stateName[v.compare]}
-              </p>
-            ))}
-          </details>
-        ))}
-      </div>
-    );
+  if (tab === 4) return <Knowledge data={passports} rows={d.rows} labels={stateName} error={err} save={save} />;
   return (
     <div className="bhsection">
       <details open={!items.length && !scans.length}>
@@ -1278,7 +1269,7 @@ function Panel({
                 </button>
                 <button onClick={() => setScans(scans.filter((_, idx) => idx !== i))}>Фрагмент проверен</button>
               </div>
-              {tab === 1 && !!scan.lines?.length && (
+              {!!scan.lines?.length && (
                 <div className="bhscanrows">
                   <strong>Строки с числами · {scan.lines.length}</strong>
                   <p>
@@ -1421,59 +1412,15 @@ function Panel({
           />
         </>
       )}
-      {tab !== 1 && (
-        <>
-          <p>ИИ и ручной ввод создают неподтверждённый черновик. Проверьте оригинал.</p>
-          {items.map((x, i) => {
-            const update = (patch: Partial<Item>) =>
-              draft(items.map((v, j) => (j === i ? { ...v, ...patch } : v)));
-            return (
-              <div key={i} className="bhline">
-                <select
-                  aria-label="Характеристика"
-                  value={x.key || ""}
-                  onChange={(e) => update({ key: e.target.value })}
-                >
-                  <option value="">Выберите параметр</option>
-                  {d.rows
-                    .filter((r) => !r.internal && !r.blocked)
-                    .map((r) => (
-                      <option key={r.key} value={r.key}>
-                        {r.name} · {r.unit}
-                      </option>
-                    ))}
-                </select>
-                {x.quote && <small className="bhfull">{x.quote}</small>}
-                {x.key && items.filter((v) => v.key === x.key).length > 1 && (
-                  <strong>Разные условия · выберите одно</strong>
-                )}
-                <input
-                  placeholder="Значение с единицей"
-                  value={x.value}
-                  onChange={(e) => update({ value: e.target.value })}
-                />
-                <input
-                  placeholder="Источник"
-                  value={x.file || ""}
-                  onChange={(e) => update({ file: e.target.value })}
-                />
-                <button onClick={() => draft(items.filter((_, j) => j !== i))}>Убрать</button>
-              </div>
-            );
-          })}
-          <div className="bhline">
-            <button onClick={() => draft([...items, { value: "" }])}>Добавить строку</button>
-            {items.length > 0 && (
-              <button
-                className="bhmain"
-                disabled={!!file || !!scans.length}
-                onClick={() => save({ action: "draft", items })}
-              >
-                Сохранить · {items.length}
-              </button>
-            )}
-          </div>
-        </>
+      {tab === 3 && (
+        <FreeAnswer
+          rows={d.rows}
+          items={items}
+          draft={draft}
+          save={save}
+          pending={!!file || !!scans.length || savedElsewhere || !!text.trim() || !!files.length}
+          recipient={d.recipient_name}
+        />
       )}
     </div>
   );

@@ -20,6 +20,7 @@ from ..models import TechnicalRelease, Deal, Factory, Position, ProductionSite, 
 from ..services import technical_case as tc, tech_compare as compare
 from ..services import tech_preflight as pre
 from ..services import tech_language as lang
+from ..services import tech_translation as tr
 from ..services import tech_release as release, tech_intake as ti
 from ..services import tech_obligations as obligations, tech_tasks
 from ..services.deal_service import audit
@@ -42,7 +43,7 @@ class Item(BaseModel):
 
 class Command(BaseModel):
     revision: int
-    action: Literal["setup", "requirements", "draft", "decision", "site", "passport", "confirm", "split", "invite", "primary", "reserve", "critical", "align", "preflight", "language"]
+    action: Literal["setup", "requirements", "draft", "decision", "site", "passport", "confirm", "split", "invite", "primary", "reserve", "critical", "align", "preflight", "language", "translate_review"]
     profile: str = ""
     recipient: str = ""
     manufacturer: str = ""
@@ -153,12 +154,14 @@ def passports(db, user, s, pid):
                 continue
             if row["unit"] != s["rows"][key]["unit"]:
                 continue  # Число в паспорте может быть записано без обозначения единицы.
-            if row.get("internal") or row.get("decision", {}).get("kind") in ("reject", "alternative"):
+            if row.get("internal") or row.get("blocked") or s["rows"][key].get("internal") or s["rows"][key].get("blocked"):
                 continue
+            decision = row.get("decision", {}).get("kind", "")
             values[key] = dict(value=a["value"], file=a["file"], evidence=a["evidence"],
+                               prior=tc.status(row), decision=decision, eligible=decision not in ("reject", "alternative","local"),
                                compare=tc.status(dict(s["rows"][key], answer=a)))
         if values:
-            results.append(dict(origin=f"{p.id}:{rev.revision}", model=old["model"], date=rev.at, values=values,
+            results.append(dict(origin=f"{p.id}:{rev.revision}", model=old["model"], date=rev.at, values=values, number=deal.number,
                                 same=old["model"].casefold() == s["model"].casefold()))
         if len(results) == 20:
             break
@@ -217,8 +220,8 @@ def suggestions(deal_id: str, pid: str, db: Session = Depends(get_db), user: Cur
 async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = Form(""), requirements: bool = Form(True),
                  files: list[UploadFile] | None = File(None), db: Session = Depends(get_db),
                  user: CurrentUser = Depends(get_current_user)):
-    from .deal_spec import _run, _save_upload
-    from ..services.client_request import read_segments
+    from .deal_spec import _save_upload
+    from ..services import tech_sources as sources
     deal, edit = scope(db, deal_id, user)
     tc.check(edit, "Недоступно", 403)
     s = current(db, position(db, deal, pid), revision).snapshot
@@ -246,16 +249,12 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
             if comparison:
                 lines.extend(comparison)
                 continue
-            segments, errors, _ = _run(lambda: read_segments(db, user.id, path, name))
+            extracted, errors = await run_in_threadpool(sources.office,path,name,requirements)
             unread.extend(errors)
-            for seg in segments:
-                where = str(seg.get("sheet") or seg.get("page") or "")
-                part = seg["text"].splitlines()
-                if seg.get("sheet") and len(part) >= 300:
-                    unread.append(dict(file=name, reason="Проверьте продолжение листа: предел чтения 300 строк"))
-                lines.extend((f"{name} · {where} · {i}", line) for i, line in enumerate(part, 1))
+            lines.extend(extracted)
     tc.check(len(lines) <= 3000, "Разделите входящий пакет")
-    items = tc.classify(lines, s["rows"])
+    prepared, originals = sources.prepare(lines)
+    items = tc.classify(prepared, s["rows"])
     if requirements:
         snapshots = [s]
         for other in deal.positions:
@@ -275,6 +274,17 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
         for item in items:
             category, _, review = obligations.classify(item["name"], item["value"], item["key"])
             item["topic"] = obligations.CATEGORIES[category] + (" · проверить" if review else "")
+    else:
+        sources.factory(items,s["rows"])
+        from ..services.tech_review import scan_lines
+        remaining = 500
+        for fragment in scans:
+            if remaining <= 0:
+                break
+            fragment["lines"] = scan_lines(fragment, s["rows"])[:remaining]
+            remaining -= len(fragment["lines"])
+            sources.factory(fragment["lines"],s["rows"])
+    sources.annotate(items,originals,s["rows"])
     tc.check(items or unread or scans, "Нет текста для разбора")
     return dict(items=items, total=sum(bool(line.strip()) for _, line in lines), unread=unread, scans=scans)
 
@@ -442,14 +452,22 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
         s = tc.setup(db, pos, body, s)
     elif body.action in ("invite", "primary", "reserve", "critical"):
         compare.change(db, s, body, user.has(Role.CD, Role.GD))
+    elif body.action == "translate_review":
+        tc.check(user.has(Role.CD, Role.GD), "Проверку завершает КД или ЗГД",403)
+        tr.resolve(db,s,body,user)
     elif body.action == "language":
         tc.check(not any(i.remember for i in body.items) or user.has(Role.CD, Role.GD), "Словарь подтверждает КД или ЗГД",403)
-        lang.edit(db,s,body,user)
+        tr.submit(s,body.items,user)
+        if user.has(Role.CD,Role.GD):
+            lang.edit(db,s,body,user)
     elif body.action == "preflight":
         pre.review(s, body.items, by)
     elif body.action == "split":
         ti.split(s, body.keys, by)
     elif body.action in ("requirements", "draft"):
+        if body.action == "draft":
+            tc.check(body.terms or not any(s["rows"].get(i.key,{}).get("answer") or s["rows"].get(i.key,{}).get("decision") for i in body.items),
+                     "Подтвердите замену прежнего ответа и снятие визы",409)
         tc.amend(s, body, by)
         for item in body.items:
             if item.remember:
@@ -493,7 +511,11 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
         result = next((x for x in passports(db, user, s, pid) if x["origin"] == body.origin and x["same"]), None)
         tc.check(result, "Паспорт изменился или модель не совпадает", 409)
         tc.check(not any(r.get("answer") for r in s["rows"].values()), "Подсказки доступны только до первого ответа", 409)
-        for key, entry in result["values"].items():
+        allowed = {k for k,v in result["values"].items() if v["eligible"]}
+        selected = set(body.keys) if body.keys else allowed
+        tc.check(selected and selected <= allowed, "Выберите доступные характеристики")
+        for key in selected:
+            entry = result["values"][key]
             s["rows"][key].update(hint=entry["value"], passport=result["origin"])
         s["edition"] += 1
     elif body.action == "site":
@@ -541,6 +563,9 @@ def rfq_preview(deal_id: str, pid: str, revision: int, db: Session = Depends(get
                 edition=s["edition"], round=s["round"]+1,
                 internal=sum(bool(r.get("internal")) for r in s["rows"].values()),
                 fields=[dict(f, untranslated=bool(lang.RU.search(f["requirement"]) and not f.get("requirement_zh")),
+                             translation=s["rows"][f["key"]].get("translation"),
+                             returned=s["rows"][f["key"]].get("returned_translation"),
+                             proposal=tr.propose(f["requirement"]) if not f.get("requirement_zh") else "",
                              follow=tc.needs_follow_up(s["rows"][f["key"]])) for f in data["fields"]])
 
 

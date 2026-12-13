@@ -188,6 +188,8 @@ def review(s, items, by):
         )
         tc.check(not test["blocking"], "Требование не соответствует профилю")
         r["requirement"] = value
+        r.pop("translation",None)
+        r.pop("returned_translation",None)
         r["corrected_by"] = by
         for field in (
             "answer",

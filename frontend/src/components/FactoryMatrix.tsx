@@ -288,7 +288,7 @@ export default function FactoryMatrix({
                   {[false, true].map((f) => (
                     <button
                       key={String(f)}
-                      disabled={!!p.data?.rows.some((r) => r.warning) || (f && !n.clarify)}
+                      disabled={!!p.data?.rows.some((r) => r.warning || r.translation) || (f && !n.clarify)}
                       onClick={async () =>
                         (!p.data?.untranslated ||
                           (await askConfirm(

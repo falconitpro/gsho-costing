@@ -312,12 +312,17 @@ def amend(s, cmd, by):
             row.pop("tracking", None)
             row.pop("checked", None)
             row.pop("requirement_zh", None)
+            row.pop("translation", None)
+            row.pop("returned_translation", None)
             row.pop("answer", None)
             row.pop("previous", None)
             row.pop("decision", None)
         else:
             check(not row.get("internal") and not row.get("blocked"), "Строка не для завода")
             check(val and item.file.strip(), "Для ответа укажите значение и источник")
+            check(not profiles.supplier_only(item.quote+" "+val),"Статус поставщика заполняет Берг-Хаус")
+            if row.get("answer"):
+                row["previous"] = {k:row["answer"].get(k) for k in ("value","confirmed","file","round")}
             row["answer"] = dict(value=val, confirmed=False, evidence=item.quote, file=item.file, by=by, origin="draft")
             row.pop("decision", None)
         changed = True
@@ -389,6 +394,7 @@ def save(book):
 
 
 def rfq(s, pid, follow):
+    check(not any(r.get("translation") for r in s["rows"].values()),"Перевод ожидает проверки КД или ЗГД",409)
     from .tech_preflight import issues
     pending = issues(s["rows"])
     check(not pending, f"Сначала проверьте спорные требования: {len(pending)}. Откройте «Запрос заводу».", 409)
