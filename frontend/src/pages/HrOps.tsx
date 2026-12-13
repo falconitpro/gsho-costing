@@ -446,7 +446,7 @@ export function Close({ me, employers }: { me: Me; employers: Employer[] }) {
   useEffect(() => { if (employer) load(); }, [employer, month]);
   const act = async (url: string, body: unknown, ok: string) => { setMsg(""); try { setP(await api.postIdem<Period>(url, body, newKey())); notifySaved(() => undefined, ok); } catch (x) { setMsg(err(x)); } };
   const base = `/api/hr/ops/periods/${employer}/${month}`;
-  const confirm = async (code: string) => {
+  const confirmCheck = async (code: string) => {
     const no = await askPrompt("Номер или ссылка на подтверждение во внешней системе (необязательно):", "", { title: "Ручное подтверждение" });
     if (no === null) return;
     act(`${base}/confirm`, { check: code, ext_no: no, ext_date: todayIso() }, "Подтверждено вручную");
@@ -479,7 +479,7 @@ export function Close({ me, employers }: { me: Me; employers: Employer[] }) {
                 <span className="muted">{x.source === "crm" ? "по данным CRM" : x.source === "manual" ? "подтверждается вручную" : ""}</span>
                 {x.source === "manual" && p.state !== "closed" && canClose && (x.confirmed
                   ? <button className="btn ghost" onClick={() => revoke(x.code)}>Отозвать</button>
-                  : <button className="btn secondary" disabled={!x.available} title={x.available ? "" : "Сначала — проверки выше"} onClick={() => confirm(x.code)}>Подтвердить вручную</button>)}
+                  : <button className="btn secondary" disabled={!x.available} title={x.available ? "" : "Сначала — проверки выше"} onClick={() => confirmCheck(x.code)}>Подтвердить вручную</button>)}
               </div>
               {x.confirmed && <div className="pc-sub">подтверждено вручную: {x.confirmed.by}, {new Date(x.confirmed.at).toLocaleString("ru-RU")}{x.confirmed.ext_no ? ` · ${x.confirmed.ext_no}` : ""}</div>}
               {x.items.length > 0 && <ul>{x.items.map((it, j) => <li key={j}>{it.case_id ? <button className="hr-name" onClick={() => goCase(it.case_id!)}>{it.text}</button> : it.text}</li>)}</ul>}
