@@ -38,7 +38,9 @@ type Row = {
   offer: boolean;
   contract: boolean;
 };
+type NextTask = { code: string; title: string; owner: string; reason: string; keys: string[] };
 type Snapshot = {
+  tasks?: NextTask[];
   untranslated?: number;
   rows: Row[];
   profile: string;
@@ -96,6 +98,7 @@ export type Item = {
   skip?: boolean;
 };
 export type Preview = {
+  follow?: boolean;
   token: string;
   changes: { key: string; name: string; previous: string; answer: Answer; state: string }[];
 };
@@ -171,8 +174,14 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const [busy, wait] = useState(false);
   const [downloaded, rememberDownload] = useState<Record<string, number>>({});
   const [filter, choose] = useState("");
+  const [queue, focusQueue] = useState<NextTask>();
+  const [page, turn] = useState(0);
+  const [followFirst, clarify] = useState(false);
   const [format, formatSet] = useState("xlsx");
   const [search, find] = useState("");
+  useEffect(() => {
+    turn(0);
+  }, [filter, search, tab, focus, queue, desk]);
   const [buffers] = useState(() => new Map<string, DraftBuffer>());
   const [hasDraft, markDraft] = useState(false);
   const [registry, openRegistry] = useState(
@@ -209,12 +218,17 @@ export default function TechnicalFlow({ id }: { id: string }) {
     }
   }
   if (!desk) return <p role="status">{err || "Открываем техническую карту…"}</p>;
-  const pos = desk.positions.find((p) => p.id === focus);
+  const single = desk.positions.length === 1 ? desk.positions[0] : undefined;
+  const pos =
+    desk.positions.find((p) => p.id === focus) ||
+    (!registry && tab === 0 && single?.data && !single.stale ? single : undefined);
   const list = pos ? [pos] : desk.positions;
   const rows = list.flatMap((p) => (p.stale ? [] : (p.data?.rows || []).map((r) => ({ p, r }))));
   const external = rows.filter((x) => !x.r.internal);
+  const selectedKeys = queue ? new Map(queue.keys.map((k, i) => [k, i])) : null;
   const shown = rows.filter(
     ({ r }) =>
+      (!selectedKeys || selectedKeys.has(r.key)) &&
       (!filter ||
         r.state === filter ||
         (!!r.requirement &&
@@ -227,7 +241,10 @@ export default function TechnicalFlow({ id }: { id: string }) {
         .toLowerCase()
         .includes(search.trim().toLowerCase()),
   );
+  if (selectedKeys) shown.sort((a, b) => (selectedKeys.get(a.r.key) ?? 0) - (selectedKeys.get(b.r.key) ?? 0));
   const select = (p?: Position, t = 0) => {
+    focusQueue(undefined);
+    clarify(false);
     openRegistry(false);
     pick(p?.id || "");
     show(t);
@@ -248,6 +265,8 @@ export default function TechnicalFlow({ id }: { id: string }) {
       )
         throw new Error("Завершите другой разбор этой машины перед сохранением.");
       await api.post(base + "/" + p.id, { ...body, revision: p.revision });
+      focusQueue(undefined);
+      clarify(false);
       buffers.delete(p.id + ":" + p.revision + ":" + tab);
       markDraft(buffers.size > 0);
       await load();
@@ -266,50 +285,34 @@ export default function TechnicalFlow({ id }: { id: string }) {
         (pid !== pos?.id || Number(t) !== tab),
     );
   const missing = list.filter((p) => !p.data || p.stale);
-  const route = (p: Position) => {
-    const all = p.data?.rows.filter((r) => !r.internal) || [];
-    const pending = all.filter((r) => !r.offer);
-    const disputed = pending.find(
-      (r) => ["diff", "review"].includes(r.state) && r.decision?.kind !== "alternative",
-    );
-    const first = pending[0];
-    const action = (owner: string, text: string, t: number, name = "") => ({
-      owner,
-      text,
-      go: () => {
-        select(p, t);
-        find(name);
+  const tasksFor = (p: Position) => {
+    const tasks = p.data?.tasks || [];
+    if (downloaded[p.id] !== p.revision) return tasks;
+    return [
+      {
+        code: "answer",
+        owner: "Менеджер",
+        title: "Загрузить ответ",
+        reason: "Файл скачан. Отправка и получение письма не подтверждены.",
+        keys: [],
       },
-    });
-    if (!p.data || p.stale) return action("Менеджер", "Настроить запрос", 2);
-    const flags = all.filter((r) => r.warning);
-    if (all.some((r) => r.translation)) return action("КД / ЗГД", "Сверить перевод", 2);
-    if (flags.length && desk.editable) return action("Менеджер", "Проверить требования · " + flags.length, 2);
-    if (p.data.candidate.site) return action("ЗГД", "Проверить площадку", 0, "");
-    if (!all.some((r) => r.requirement) || all.some((r) => r.blocked))
-      return action("Менеджер", "Проверить требования", 1);
-    if (downloaded[p.id] === p.revision) return action("Менеджер", "Загрузить ответ завода", 3);
-    if (!all.some((r) => r.answer))
-      return action(
-        "Менеджер",
-        p.data.untranslated ? "Проверить перевод · " + p.data.untranslated : "Скачать запрос заводу",
-        2,
-      );
-    if (disputed) return action("КД / ЗГД", "Решить: " + disputed.name, 0, disputed.name);
-    if (first) {
-      if (first.decision?.kind === "local") return action("КД / ЗГД", "Проверить дооснащение", 0, first.name);
-      if (first.state === "missing" || first.decision?.kind === "alternative")
-        return action(
-          p.data.recipient_name,
-          "Дозапрос · " +
-            all.filter((r) => r.state === "missing" || r.state === "verify" || r.decision?.kind === "alternative")
-              .length,
-          2,
-        );
-      return action("Менеджер", "Сверить: " + first.name, 0, first.name);
-    }
-    return action("КД / ЗГД", all.every((r) => r.contract) ? "Проверить выпуск" : "КП с отклонениями", 7);
+      ...tasks.filter((t) => !["request", "follow"].includes(t.code)),
+    ];
   };
+  const go = (p: Position, t: NextTask) => {
+    const target =
+      (
+        { requirements: 1, warning: 2, translation: 2, request: 2, follow: 2, answer: 3, release: 7 } as Record<
+          string,
+          number
+        >
+      )[t.code] || 0;
+    select(p, target);
+    clarify(t.code === "follow");
+    if (!target && t.keys.length) focusQueue(t);
+  };
+  const size = 40;
+  const start = Math.min(page, Math.max(0, Math.ceil(shown.length / size) - 1)) * size;
   const matches = shown.filter((x) => x.r.state === "match" && !x.r.decision);
   const batch = list
     .map((p) => ({
@@ -321,25 +324,39 @@ export default function TechnicalFlow({ id }: { id: string }) {
   return (
     <div className="bhflow" aria-busy={busy}>
       <div className="bhline">
+        {single ? (
+          <b>
+            {single.model} × {single.qty}
+          </b>
+        ) : (
+          <>
+            <button
+              disabled={editingRegistry || busy}
+              aria-pressed={!pos}
+              onClick={() => select(undefined, tab >= 6 ? tab : 0)}
+            >
+              Вся сделка
+            </button>
+            {desk.positions.map((p, i) => (
+              <button
+                disabled={editingRegistry || busy}
+                key={p.id}
+                aria-pressed={focus === p.id}
+                onClick={() => select(p, p.data && !p.stale ? (tab >= 6 ? tab : 0) : 2)}
+              >
+                {i + 1} · {p.model} × {p.qty}
+                {p.data?.candidate.site ? " · ЗГД" : ""}
+              </button>
+            ))}
+          </>
+        )}
         <button
-          disabled={editingRegistry || busy}
-          aria-pressed={!pos}
-          onClick={() => select(undefined, tab >= 6 ? tab : 0)}
+          disabled={editingRegistry || busy || hasDraft}
+          onClick={() => {
+            focusQueue(undefined);
+            run(load);
+          }}
         >
-          Вся сделка
-        </button>
-        {desk.positions.map((p, i) => (
-          <button
-            disabled={editingRegistry || busy}
-            key={p.id}
-            aria-pressed={focus === p.id}
-            onClick={() => select(p, p.data && !p.stale ? (tab >= 6 ? tab : 0) : 2)}
-          >
-            {i + 1} · {p.model} × {p.qty}
-            {p.data?.candidate.site ? " · ЗГД" : ""}
-          </button>
-        ))}
-        <button disabled={editingRegistry || busy || hasDraft} onClick={() => run(load)}>
           Обновить
         </button>
       </div>
@@ -434,12 +451,12 @@ export default function TechnicalFlow({ id }: { id: string }) {
         {(!!pos || !!rows.length) && (
           <nav className="bhline twnav" aria-label="Техническая работа">
             {phases.map((name, i) =>
-              !pos && i !== 0 ? null : (
+              !pos && i !== 0 && !(single?.data && !single.stale) ? null : (
                 <button
                   key={name}
                   disabled={editingRegistry || (!!pos && (!pos.data || pos.stale) && i !== 2 && i !== 5)}
                   aria-pressed={!registry && tab === i}
-                  onClick={() => select(pos, i)}
+                  onClick={() => select(pos || single, i)}
                 >
                   {name}
                 </button>
@@ -482,27 +499,50 @@ export default function TechnicalFlow({ id }: { id: string }) {
             </button>
           </div>
         )}
-        {!registry && !search && tab === 0 && !!rows.length && (
-          <div className="twnext">
+        {!registry && !search && !filter && !queue && tab === 0 && desk.editable && !hasDraft && !!rows.length && (
+          <section className="twguide" aria-label="Следующие действия">
             {list
-              .filter((x) => x.data && !x.stale)
+              .filter((p) => p.data && !p.stale)
               .map((p) => {
-                const next = route(p);
+                const [next, ...other] = tasksFor(p);
+                if (!next) return null;
+                const label = (t: NextTask) => t.title + (t.keys.length ? " · " + t.keys.length : "");
                 return (
-                  <div key={p.id}>
-                    <b>{p.model}</b>
-                    <span>{next.owner}</span>
-                    <button className="bhmain" onClick={next.go}>
-                      {next.text}
-                    </button>
-                  </div>
+                  <article key={p.id}>
+                    <div className="twlead">
+                      <div>
+                        <small>
+                          Позиция {desk.positions.indexOf(p) + 1} · {p.model} × {p.qty} · {next.owner}
+                        </small>
+                        <p>{next.reason}</p>
+                      </div>
+                      <button className="bhmain" onClick={() => go(p, next)}>
+                        {label(next)}
+                      </button>
+                    </div>
+                    {!!other.length && (
+                      <details>
+                        <summary>Другие действия · {other.length}</summary>
+                        {other.map((t, i) => (
+                          <div className="twlead" key={i}>
+                            <div>
+                              <small>{t.owner}</small>
+                              <p>{t.reason}</p>
+                            </div>
+                            <button onClick={() => go(p, t)}>{label(t)}</button>
+                          </div>
+                        ))}
+                      </details>
+                    )}
+                  </article>
                 );
               })}
-          </div>
+          </section>
         )}
         {pos && tab < 6 && (
           <>
             <Panel
+              followFirst={followFirst}
               downloaded={() => rememberDownload({ ...downloaded, [pos.id]: pos.revision })}
               key={pos.id + ":" + pos.revision + ":" + tab}
               buffers={buffers}
@@ -595,34 +635,14 @@ export default function TechnicalFlow({ id }: { id: string }) {
                 }
               />
             )}
-            <div className="bhline">
-              <b>Требования клиента в карте · {external.filter((x) => x.r.requirement).length}</b>
-              {(
-                [
-                  ["noRequest", "Вне запроса"],
-                  ["noOffer", "Вне КП"],
-                  ["noContract", "Вне договора"],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  aria-pressed={filter === key}
-                  onClick={() => {
-                    find("");
-                    choose(filter === key ? "" : key);
-                  }}
-                >
-                  {label} ·{" "}
-                  {
-                    external.filter(
-                      ({ r }) =>
-                        r.requirement &&
-                        (key === "noRequest" ? r.blocked : key === "noOffer" ? !r.offer : !r.contract),
-                    ).length
-                  }
-                </button>
-              ))}
-            </div>
+            {queue && (
+              <div className="bhline">
+                <b>
+                  {queue.title} · {shown.length}
+                </b>
+                <button onClick={() => select(pos)}>Все строки</button>
+              </div>
+            )}
             <div className="bhline">
               <input
                 type="search"
@@ -631,22 +651,32 @@ export default function TechnicalFlow({ id }: { id: string }) {
                 value={search}
                 onChange={(e) => find(e.target.value)}
               />
-              <select value={filter} aria-label="Очередь" onChange={(e) => choose(e.target.value)}>
-                <option value="">Все состояния · {rows.length}</option>
-                <option value="noRequest">Требования вне запроса</option>
-                <option value="noOffer">Требования вне КП</option>
-                <option value="noContract">Требования вне договора</option>
-                {Object.entries(stateName).map(([k, v]) => (
-                  <option value={k} key={k}>
-                    {v} · {rows.filter((x) => x.r.state === k).length}
+              {!queue && (
+                <select value={filter} aria-label="Очередь" onChange={(e) => choose(e.target.value)}>
+                  <option value="">Все состояния · {rows.length}</option>
+                  <option value="noRequest">
+                    Требования вне запроса · {external.filter((x) => x.r.requirement && x.r.blocked).length}
                   </option>
-                ))}
-              </select>
+                  <option value="noOffer">
+                    Требования вне КП · {external.filter((x) => x.r.requirement && !x.r.offer).length}
+                  </option>
+                  <option value="noContract">
+                    Требования вне договора · {external.filter((x) => x.r.requirement && !x.r.contract).length}
+                  </option>
+                  {Object.entries(stateName).map(([k, v]) => (
+                    <option value={k} key={k}>
+                      {v} · {rows.filter((x) => x.r.state === k).length}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {!queue && <small>Требований клиента · {external.filter((x) => x.r.requirement).length}</small>}
               {desk.editable && !hasDraft && matches.length > 0 && (
                 <button
                   onClick={() =>
                     run(async () => {
                       await api.post(base + "/batch/accept", batch);
+                      focusQueue(undefined);
                       await load();
                     }, "Принято совпадений: " + matches.length)
                   }
@@ -655,7 +685,23 @@ export default function TechnicalFlow({ id }: { id: string }) {
                 </button>
               )}
             </div>
-            <div className="bhtable">
+            {shown.length > size && (
+              <div className="bhline">
+                <button disabled={!start} onClick={() => turn(start / size - 1)}>
+                  Назад
+                </button>
+                <span>
+                  {start + 1}–{Math.min(start + size, shown.length)} из {shown.length}
+                </span>
+                <button disabled={start + size >= shown.length} onClick={() => turn(start / size + 1)}>
+                  Далее
+                </button>
+                {!!matches.length && desk.editable && !hasDraft && (
+                  <small>Групповое принятие охватывает все страницы по фильтру.</small>
+                )}
+              </div>
+            )}
+            <div className="bhtable" key={[start, queue?.code, filter, search].join(":")}>
               <table>
                 <thead>
                   <tr>
@@ -666,7 +712,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {shown.map(({ p, r }) => (
+                  {shown.slice(start, start + size).map(({ p, r }) => (
                     <tr key={p.id + r.key}>
                       <td>
                         <small>
@@ -848,6 +894,7 @@ function Decision({
 }
 
 type Props = {
+  followFirst: boolean;
   downloaded: () => void;
   buffers: Map<string, DraftBuffer>;
   markDraft: (dirty: boolean) => void;
@@ -860,6 +907,7 @@ type Props = {
   run: (task: () => Promise<unknown>, message?: string) => void;
 };
 function Panel({
+  followFirst,
   downloaded,
   desk,
   p,
@@ -956,6 +1004,7 @@ function Panel({
       revision: String(p.revision),
       apply: token,
       follow: String(follow),
+      detect: String(!token),
     });
   if (tab === 5)
     return (
@@ -1056,6 +1105,7 @@ function Panel({
         )}
         {d && !p.stale && (
           <FactoryRequestPreview
+            followFirst={followFirst}
             downloaded={downloaded}
             key={url + ":" + p.revision}
             url={url}
@@ -1186,7 +1236,7 @@ function Panel({
   if (tab === 4) return <Knowledge data={passports} rows={d.rows} labels={stateName} error={err} save={save} />;
   return (
     <div className="bhsection">
-      <details open={!items.length && !scans.length}>
+      <details open={tab === 1 ? !items.length && !scans.length : !!text || !!files.length}>
         <summary>
           {tab === 1 ? "Вставить письмо или разобрать пакет файлов" : "Сопоставить свободный ответ или переписку"}
         </summary>
@@ -1345,16 +1395,7 @@ function Panel({
       ) : (
         <>
           <div className="bhline">
-            <select
-              value={String(follow)}
-              onChange={(e) => {
-                mode(e.target.value === "true");
-                review(undefined);
-              }}
-            >
-              <option value="false">Основной запрос</option>
-              <option value="true">Дозапрос</option>
-            </select>
+            <b>{preview ? (preview.follow ? "Дозапрос" : "Основной запрос") : "Ответ в опроснике Excel"}</b>
             <input
               type="file"
               accept=".xlsx"
@@ -1375,7 +1416,13 @@ function Panel({
             )}
             <button
               disabled={!!savedElsewhere || !file || !!items.length || !!text || !!scans.length || !!files.length}
-              onClick={() => run(() => loadAnswer().then(review))}
+              onClick={() =>
+                run(async () => {
+                  const result = await loadAnswer();
+                  mode(!!result.follow);
+                  review(result);
+                })
+              }
             >
               Проверить Excel
             </button>
@@ -1405,11 +1452,16 @@ function Panel({
               </button>
             </>
           )}
-          <FactoryAi
-            dealId={id}
-            rows={filtered.map((r) => ({ ...r, current: r.answer?.value || "" }))}
-            onApply={draft}
-          />
+          {!items.length && !file && !scans.length && !text && !files.length && (
+            <details>
+              <summary>Дополнительно: сопоставление с ИИ</summary>
+              <FactoryAi
+                dealId={id}
+                rows={filtered.map((r) => ({ ...r, current: r.answer?.value || "" }))}
+                onApply={draft}
+              />
+            </details>
+          )}
         </>
       )}
       {tab === 3 && (

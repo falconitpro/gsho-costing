@@ -142,6 +142,17 @@ def test_end_to_end(client):  # noqa: F811
     overview = _ok(client.get(url + "/rfq-preview?revision=7", headers=h))
     assert [x["key"] for x in overview["fields"] if x["follow"]] == [
         cell.value for cell in load_workbook(BytesIO(follow.content)).active["A"][2:]]
+    follow_book=load_workbook(BytesIO(follow.content))
+    assert all(r[11].value for r in list(follow_book.active.rows)[2:])
+    follow_book.active["H3"]="2000"
+    follow_book.active["I3"]="Test"
+    follow_book.active["J3"]="Да / 是"
+    test_buf=BytesIO()
+    follow_book.save(test_buf)
+    detected=_ok(client.post(url+"/answer",headers=h,data=dict(revision=7,detect=True),
+                             files={"file":("renamed.xlsx",test_buf.getvalue())}))
+    assert detected["follow"] and len(detected["changes"])==1
+    assert get()["positions"][0]["revision"]==7
     assert client.get(url + "/rfq-preview?revision=2", headers=h).status_code == 409
     pid2 = create()
     url = api + "/" + pid2
