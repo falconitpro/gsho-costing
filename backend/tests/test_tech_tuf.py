@@ -197,3 +197,17 @@ def test_guard_and_language(client):  # noqa: F811
     assert values["Колея"][5] == "не более 2350 мм\n≤ 2350 mm"
     assert values["Пробный узел"][5].endswith("检查 15 %")
     assert all(not any(r[7:10]) for r in values.values())
+    args[0]["remember"] = False
+    submit(4,"language",items=args)
+    assert client.get(url + "/rfq?revision=5", headers=h).status_code == 409
+    review=dict(keys=[item["key"]],kind="approve",terms=True)
+    submit(5,"translate_review",403,**review)
+    submit(5,"translate_review",actor=CD,**review)
+    assert client.get(url + "/rfq?revision=6", headers=h).status_code == 200
+    resp=_ok(client.post(url+"/intake",headers=h,data={"text":"宽度：2350毫米；额定载荷：14吨","revision":6,"requirements":"false"}))
+    assert [r["key"] for r in resp["items"]]==["common.width","common.payload"]
+    submit(6,"draft",items=resp["items"])
+    width=next(r for r in overview()["positions"][0]["data"]["rows"] if r["key"]=="common.width")
+    assert not width["answer"]["confirmed"] and width["answer"]["value"]=="2350 мм"
+    submit(7,"draft",409,items=resp["items"])
+    submit(7,"draft",terms=True,items=resp["items"])

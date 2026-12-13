@@ -77,9 +77,10 @@ def scan_lines(fragment, rows):
     """Оставляем оригинальную цитату с OCR-ошибками, в том числе в единицах."""
     output = []
     for n, original in enumerate(fragment["value"].splitlines(), 1):
-        text = original.strip(" |")
-        if not 5 <= len(text) <= 512 or not re.search(r"[а-яА-ЯёЁ]{3}", text):
+        text = re.sub(r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])", "", original.strip(" |"))
+        if not 5 <= len(text) <= 512 or not re.search(r"[а-яА-ЯёЁa-zA-Z]{3}|[\u3400-\u9fff]{2}", text):
             continue
+        text=text.replace("：",":")
         cells = [part.strip() for part in text.split("|") if part.strip()]
         if len(cells) == 3 and re.search(r"\d", cells[-1]) and len(cells[1]) <= 12:
             name, unit, value = cells
@@ -89,7 +90,7 @@ def scan_lines(fragment, rows):
             if len(parts) != 2:
                 continue
             name, value = parts
-        if not re.search(r"[а-яА-ЯёЁ]{3}", name) or not re.search(r"\d", value) or re.match(r"^(стр\.|лист|раздел|страниц|таблиц|инн|телефон|тел\.|дата)", name, re.I):
+        if not re.search(r"[а-яА-ЯёЁa-zA-Z]{3}|[\u3400-\u9fff]{2}", name) or not re.search(r"\d", value) or re.match(r"^(стр\.|лист|раздел|страниц|таблиц|инн|телефон|тел\.|дата)", name, re.I):
             continue
         where = f'{fragment["file"]} · {fragment["name"]} · строка {n}'
         item = tc.classify([(where, name + " | " + value)], rows)[0]

@@ -226,6 +226,8 @@ def edit(db, s, body, user):
             )
             r["requirement_zh"] = value
         r["translated_by"] = user.display_name
+        r.pop("translation",None)
+        r.pop("returned_translation",None)
         for field in ("answer", "previous", "decision", "tracking"):
             r.pop(field, None)
         for bid in s.get("rivals", {}).values():

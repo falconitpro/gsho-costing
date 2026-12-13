@@ -1,10 +1,14 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { askConfirm } from "./Dialogs";
+import LocalTranslation from "./LocalTranslation";
 import type { Item } from "./TechnicalFlow";
 import "./factory-request.css";
 
 type Field = {
+  proposal?: string;
+  translation?: { author: string; name: string; value: string };
+  returned?: { note: string; name: string; value: string };
   key: string;
   section: string;
   name: string;
@@ -73,6 +77,8 @@ export default function FactoryRequestPreview({
   if (error) return <p role="alert">{error}</p>;
   if (!data) return <p>Проверяем состав запроса…</p>;
   const all = data.fields;
+  const waiting = all.filter((f) => f.translation);
+  const remaining = all.filter((f) => !f.translation && (!f.zh || f.untranslated));
   const questions = all.filter((f) => f.follow);
   const gaps = all.filter((f) => !f.zh || f.untranslated);
   const groups = [all, all.filter((f) => f.requirement), all.filter((f) => f.hint), questions, gaps];
@@ -135,11 +141,72 @@ export default function FactoryRequestPreview({
           Есть незавершённый разбор требований или ответа. Завершите его перед выгрузкой этой позиции.
         </p>
       )}
-      {!!gaps.length && (
+      {!!waiting.length && (
+        <section className="bhmsg">
+          <h3>Техническая проверка перевода · {waiting.length}</h3>
+          <p>
+            До визы КД или ЗГД перевод не применяется. Сверьте смысл, ограничения и единицы. Утверждение снимает
+            прежние ответы по изменённой строке.
+          </p>
+          {director && waiting.length > 1 && (
+            <button
+              disabled={pending || !!items.length}
+              onClick={async () => {
+                if (
+                  await askConfirm(
+                    "Все переводы сверены с оригиналом? Будут сняты прежние ответы и решения по этим строкам у всех заводов.",
+                    { ok: "Утвердить все" },
+                  )
+                )
+                  save({
+                    action: "translate_review",
+                    kind: "approve",
+                    keys: waiting.map((f) => f.key),
+                    terms: true,
+                  });
+              }}
+            >
+              Утвердить все проверенные · {waiting.length}
+            </button>
+          )}
+          {waiting.map((f) => (
+            <div className="bhrfqrow" key={f.key}>
+              <div>
+                <b>{f.name}</b> · {f.unit}
+                <p>{f.requirement}</p>
+              </div>
+              <div>
+                {f.translation?.name || f.zh}
+                <p>{f.translation?.value}</p>
+                <small>{f.translation?.author}</small>
+              </div>
+              {director && (
+                <div className="bhline">
+                  <button
+                    disabled={pending || !!items.length}
+                    onClick={() =>
+                      save({ action: "translate_review", kind: "approve", keys: [f.key], terms: true })
+                    }
+                  >
+                    Сверено · утвердить
+                  </button>
+                  <button
+                    disabled={pending || !!items.length}
+                    onClick={() => save({ action: "translate_review", kind: "return", keys: [f.key] })}
+                  >
+                    На доработку
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+        </section>
+      )}
+      {!!gaps.filter((f) => !f.translation).length && (
         <details id="bh-language" className="bhmsg" open={!blocked && !!items.length}>
           <summary>
-            Не переведено строк: {gaps.length}. Названий: {all.filter((f) => !f.zh).length}, требований:{" "}
-            {all.filter((f) => f.untranslated).length}
+            Не переведено строк: {remaining.length}. Названий: {remaining.filter((f) => !f.zh).length}, требований:{" "}
+            {remaining.filter((f) => f.untranslated).length}
           </summary>
           {blocked ? (
             <p>Сначала проверьте спорные требования.</p>
@@ -149,74 +216,97 @@ export default function FactoryRequestPreview({
                 Сохраните числа, единицы и знаки сравнения. Изменение перевода сбросит ответы и решения по этим
                 строкам у всех заводов.
               </p>
+              <LocalTranslation fields={gaps} items={items} draft={draft} run={run} />
               <div className="bhline">
                 <button
                   className="bhmain"
                   disabled={pending || !items.length}
-                  onClick={() => save({ action: "language", items, terms: items.some((i) => i.remember) })}
+                  onClick={async () => {
+                    if (
+                      director &&
+                      !(await askConfirm(
+                        "Сверены технический смысл, единицы и ограничения всех выбранных строк? Предыдущие ответы по этим строкам будут сняты.",
+                        { ok: "Утвердить перевод" },
+                      ))
+                    )
+                      return;
+                    save({ action: "language", items, terms: items.some((i) => i.remember) });
+                  }}
                 >
-                  Сохранить переводы · {items.length}
+                  {director ? "Утвердить переводы" : "Передать КД / ЗГД"} · {items.length}
                 </button>
                 {!!items.length && <button onClick={() => draft([])}>Сбросить правки</button>}
               </div>
               <div className="bhlang">
-                {gaps.map((f) => {
-                  const i = items.find((x) => x.key === f.key);
-                  return (
-                    <div key={f.key} className="bhrfqrow">
-                      <div>
-                        <b>{f.name}</b>
-                        <small>
-                          {f.section} · {f.unit}
-                        </small>
-                        {f.requirement}
-                      </div>
-                      <div>
-                        {f.zh || (
-                          <>
-                            <input
-                              aria-label={"Название CN: " + f.name}
-                              placeholder="Название на китайском"
-                              maxLength={512}
-                              value={i?.name || ""}
-                              onChange={(e) => update(f.key, { name: e.target.value })}
-                            />
-                            {director && i?.name && (
-                              <label>
-                                <input
-                                  type="checkbox"
-                                  checked={!!i.remember}
-                                  onChange={(e) => update(f.key, { remember: e.target.checked })}
-                                />
-                                В общий словарь
-                              </label>
-                            )}
-                          </>
+                {gaps
+                  .filter((f) => !f.translation)
+                  .map((f) => {
+                    const i = items.find((x) => x.key === f.key);
+                    return (
+                      <div key={f.key} className="bhrfqrow">
+                        <div>
+                          <b>{f.name}</b>
+                          <small>
+                            {f.section} · {f.unit}
+                          </small>
+                          {f.requirement}
+                          {f.returned && (
+                            <p>
+                              На доработку: {f.returned.name} {f.returned.value} {f.returned.note}
+                            </p>
+                          )}
+                          {i?.method === "local" && <small>Локальный черновик · проверьте смысл</small>}
+                        </div>
+                        <div>
+                          {f.zh || (
+                            <>
+                              <input
+                                aria-label={"Название CN: " + f.name}
+                                placeholder="Название на китайском"
+                                maxLength={512}
+                                value={i?.name || ""}
+                                onChange={(e) => update(f.key, { name: e.target.value })}
+                              />
+                              {director && i?.name && (
+                                <label>
+                                  <input
+                                    type="checkbox"
+                                    checked={!!i.remember}
+                                    onChange={(e) => update(f.key, { remember: e.target.checked })}
+                                  />
+                                  В общий словарь
+                                </label>
+                              )}
+                            </>
+                          )}
+                        </div>
+                        {f.untranslated && (
+                          <textarea
+                            aria-label={"Требование CN: " + f.name}
+                            placeholder="Перевод требования"
+                            maxLength={4000}
+                            value={i?.value || ""}
+                            onChange={(e) => update(f.key, { value: e.target.value })}
+                          />
                         )}
                       </div>
-                      {f.untranslated && (
-                        <textarea
-                          aria-label={"Требование CN: " + f.name}
-                          placeholder="Перевод требования"
-                          maxLength={4000}
-                          value={i?.value || ""}
-                          onChange={(e) => update(f.key, { value: e.target.value })}
-                        />
-                      )}
-                    </div>
-                  );
-                })}
+                    );
+                  })}
               </div>
             </>
           )}
         </details>
       )}
       <div className="bhline">
-        <button disabled={pending || blocked || !!items.length} className="bhmain" onClick={() => download(false)}>
+        <button
+          disabled={pending || blocked || !!waiting.length || !!items.length}
+          className="bhmain"
+          onClick={() => download(false)}
+        >
           Скачать запрос RU/CN · {all.length}
         </button>
         <button
-          disabled={pending || blocked || !!items.length || !questions.length}
+          disabled={pending || blocked || !!waiting.length || !!items.length || !questions.length}
           onClick={() => download(true)}
         >
           Только открытые вопросы · {questions.length}

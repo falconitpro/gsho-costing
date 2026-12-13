@@ -21,7 +21,19 @@ type Props = {
   run: (task: () => Promise<unknown>, message?: string) => void;
   pending: boolean;
 };
-const groups = ["К проверке", "Конфликты", "Без поля", "Внутри БХ", "Готово", "Пропущено", "Все", "Похожие поля", "Условия объекта", "Из скана", "Единицы"];
+const groups = [
+  "К проверке",
+  "Конфликты",
+  "Без поля",
+  "Внутри БХ",
+  "Готово",
+  "Пропущено",
+  "Все",
+  "Похожие поля",
+  "Условия объекта",
+  "Из скана",
+  "Единицы",
+];
 const methods: Record<string, string> = {
   exact: "Название",
   dictionary: "Словарь",
@@ -51,7 +63,15 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
     const invalid = !x.value.trim() || (!x.key && !x.name?.trim()) || (!!x.key && !row) || duplicate;
     const ready = !x.skip && !invalid && (same || x.chosen);
     const safe =
-      !x.measurement && !x.skip && !invalid && !replace && !x.internal && !!row && x.method === "exact" && !same;
+      !x.measurement &&
+      (!x.confidence || x.confidence === "high") &&
+      !x.skip &&
+      !invalid &&
+      !replace &&
+      !x.internal &&
+      !!row &&
+      x.method === "exact" &&
+      !same;
     return { x, i, row, same, duplicate, replace, invalid, ready, safe };
   });
   const sets = [
@@ -62,10 +82,10 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
     list.filter((a) => a.ready),
     list.filter((a) => a.x.skip),
     list,
-    list.filter(a => !a.x.skip && !a.ready && !a.x.internal && !!a.x.suggestions?.length),
-    list.filter(a => !a.x.skip && a.x.route?.startsWith("Условия объекта")),
-    list.filter(a => !a.x.skip && a.x.fromScan),
-    list.filter(a => !a.x.skip && !!a.x.measurement),
+    list.filter((a) => !a.x.skip && !a.ready && !a.x.internal && !!a.x.suggestions?.length),
+    list.filter((a) => !a.x.skip && a.x.route?.startsWith("Условия объекта")),
+    list.filter((a) => !a.x.skip && a.x.fromScan),
+    list.filter((a) => !a.x.skip && !!a.x.measurement),
   ];
   const active = sets[group].filter(({ x, row }) =>
     [x.name, x.value, x.file, x.quote, row?.name].join(" ").toLowerCase().includes(query.toLowerCase()),
@@ -85,17 +105,30 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
       !ready &&
       x.name &&
       names.get(clean(x.name)) === 1 &&
-      !x.method && !x.suggestions?.length && !x.route?.startsWith("Условия объекта") &&
+      !x.method &&
+      !x.suggestions?.length &&
+      !x.route?.startsWith("Условия объекта") &&
       x.quote &&
       !/^условие строки|: *условие строки|^тип$|^исполнение$|:$|^объект$/i.test(x.name) &&
       x.name.length >= 6,
   );
   const toSave = sets[4].filter((a) => !a.same);
   const candidates = active
-    .filter((a) => !a.x.key && !a.x.skip && !a.x.internal && !a.x.fromScan && !a.x.route?.startsWith("Условия объекта") && !a.ready && a.x.quote && a.x.method !== "manual")
+    .filter(
+      (a) =>
+        !a.x.key &&
+        !a.x.skip &&
+        !a.x.internal &&
+        !a.x.fromScan &&
+        !a.x.route?.startsWith("Условия объекта") &&
+        !a.ready &&
+        a.x.quote &&
+        a.x.method !== "manual",
+    )
     .slice(0, 100);
   const exact = active.filter((a) => a.safe && !a.ready);
-  const update = (i: number, patch: Partial<Item>) => draft(items.map((v, j) => (i === j ? { ...v, ...patch } : v)));
+  const update = (i: number, patch: Partial<Item>) =>
+    draft(items.map((v, j) => (i === j ? { ...v, ...patch } : v)));
   function openAll() {
     choose(6);
     find("");
@@ -112,6 +145,10 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
         <>
           <div className="bhline">
             <strong>Разбор требований · {items.length}</strong>
+            <span>
+              Точная привязка: {items.filter((x) => x.confidence === "high").length} · проверить соответствие:{" "}
+              {items.filter((x) => x.confidence && x.confidence !== "high").length}
+            </span>
             <span>
               Связано с картой: {list.filter((a) => a.row && !a.x.skip).length} · без изменений:{" "}
               {list.filter((a) => a.same && !a.x.skip).length}
@@ -157,7 +194,9 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
             />
             {!!exact.length && (
               <button
-                onClick={() => draft(items.map((x, i) => (exact.some((a) => a.i === i) ? { ...x, chosen: true } : x)))}
+                onClick={() =>
+                  draft(items.map((x, i) => (exact.some((a) => a.i === i) ? { ...x, chosen: true } : x)))
+                }
               >
                 Принять точные по фильтру · {exact.length}
               </button>
@@ -172,9 +211,13 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
                     });
                     const map = new Map(links.map((l) => [candidates[l.index].i, l.key]));
                     draft(
-                      items.map((x, i) => (map.has(i) ? { ...x, key: map.get(i), chosen: false, method: "ai" } : x)),
+                      items.map((x, i) =>
+                        map.has(i) ? { ...x, key: map.get(i), chosen: false, method: "ai" } : x,
+                      ),
                     );
-                    say("Предложено ИИ: " + links.length + " из " + candidates.length + ". Сверьте перед принятием.");
+                    say(
+                      "Предложено ИИ: " + links.length + " из " + candidates.length + ". Сверьте перед принятием.",
+                    );
                     choose(0);
                     turn(0);
                   })
@@ -199,8 +242,8 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
           )}
           {separate && (
             <p>
-              Сверьте название и значение. Отдельное условие станет новым вопросом заводу. Повторы, строки без ясного
-              названия и ручные правки проверяйте по одной. Отложенные строки остаются в очереди.
+              Сверьте название и значение. Отдельное условие станет новым вопросом заводу. Повторы, строки без
+              ясного названия и ручные правки проверяйте по одной. Отложенные строки остаются в очереди.
             </p>
           )}
           {separate
@@ -213,7 +256,9 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
                   <div>
                     <b>{x.name}</b> · {x.value}
                   </div>
-                  {standalone.some((a) => a.i === i) && <button onClick={() => defer([...later, i])}>Отложить</button>}
+                  {standalone.some((a) => a.i === i) && (
+                    <button onClick={() => defer([...later, i])}>Отложить</button>
+                  )}
                   {later.includes(i) && !ready && (
                     <button onClick={() => defer(later.filter((v) => v !== i))}>Вернуть в пакет</button>
                   )}
@@ -228,7 +273,9 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
                     chosen: false,
                     skip: false,
                     remember: false,
-                    measurement: patch.key ? x.suggestions?.find(s => s.key === patch.key)?.measurement : undefined,
+                    measurement: patch.key
+                      ? x.suggestions?.find((s) => s.key === patch.key)?.measurement
+                      : undefined,
                     suggestions: patch.name !== undefined || patch.value !== undefined ? undefined : x.suggestions,
                   });
                 return (
@@ -239,6 +286,12 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
                         {x.topic && x.method !== "manual" && " · " + x.topic}
                       </small>
                       <div>{x.quote || x.name || "Новое требование"}</div>
+                      {x.confidence && (
+                        <small>
+                          Уверенность: {{ high: "высокая", medium: "средняя", low: "низкая" }[x.confidence]} ·{" "}
+                          {x.explanation}
+                        </small>
+                      )}
                       {row && (
                         <small>
                           В карте: {row.requirement || "не задано"} {row.unit}
@@ -258,13 +311,21 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
                       {!x.internal && !!x.suggestions?.length && (
                         <div className="bhhints">
                           <small>{x.suggestions[0].reason} · выберите и проверьте</small>
-                          {x.suggestions.map(s => {
+                          {x.suggestions.map((s) => {
                             const target = targets.get(s.key);
-                            return target && <button key={s.key} aria-pressed={x.key === s.key}
-                              onClick={() => edit({ key: s.key })}>
-                              {target.name}{target.unit && " · " + target.unit} · {target.section}
-                              {target.requirement && " · уже заполнено"}
-                            </button>;
+                            return (
+                              target && (
+                                <button
+                                  key={s.key}
+                                  aria-pressed={x.key === s.key}
+                                  onClick={() => edit({ key: s.key })}
+                                >
+                                  {target.name}
+                                  {target.unit && " · " + target.unit} · {target.section}
+                                  {target.requirement && " · уже заполнено"}
+                                </button>
+                              )
+                            );
                           })}
                         </div>
                       )}
@@ -281,7 +342,8 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
                           </option>
                         ))}
                       </select>
-                      {x.method === "manual" && !x.fromScan &&
+                      {x.method === "manual" &&
+                        !x.fromScan &&
                         !!row &&
                         !same &&
                         !/^(custom|position|id)\./.test(row.key) &&
@@ -336,21 +398,41 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
                         </button>
                       )}
                       {!x.skip && !x.chosen && !x.key && !x.internal && /[;\n]/.test(x.value) && (
-                        <button onClick={() => {
-                          const parts = x.value.split(/[;\n]/).map(t => t.trim()).filter(Boolean);
-                          if (parts.length < 2 || items.length + parts.length - 1 > 500) {
-                            say("Нужны две непустые части, всего до 500 строк.");
-                            return;
-                          }
-                          const children = parts.map((value, n) => ({
-                            ...x, name: (x.name === x.value ? value : (x.name || "Условие") + " · " + (n+1)).slice(0, 512),
-                            quote: x.quote || x.value, value, suggestions: undefined, route: undefined,
-                            method: "manual", chosen: false, remember: false, measurement: undefined,
-                          }));
-                          draft([...items.slice(0, i), ...children, ...items.slice(i+1)]);
-                          defer([]); find(""); choose(6); turn(Math.floor(i / 8));
-                          say("Разделено: " + parts.length + ". Проверьте части по исходной цитате.");
-                        }}>Разделить по строкам или «;»</button>
+                        <button
+                          onClick={() => {
+                            const parts = x.value
+                              .split(/[;\n]/)
+                              .map((t) => t.trim())
+                              .filter(Boolean);
+                            if (parts.length < 2 || items.length + parts.length - 1 > 500) {
+                              say("Нужны две непустые части, всего до 500 строк.");
+                              return;
+                            }
+                            const children = parts.map((value, n) => ({
+                              ...x,
+                              name: (x.name === x.value ? value : (x.name || "Условие") + " · " + (n + 1)).slice(
+                                0,
+                                512,
+                              ),
+                              quote: x.quote || x.value,
+                              value,
+                              suggestions: undefined,
+                              route: undefined,
+                              method: "manual",
+                              chosen: false,
+                              remember: false,
+                              measurement: undefined,
+                            }));
+                            draft([...items.slice(0, i), ...children, ...items.slice(i + 1)]);
+                            defer([]);
+                            find("");
+                            choose(6);
+                            turn(Math.floor(i / 8));
+                            say("Разделено: " + parts.length + ". Проверьте части по исходной цитате.");
+                          }}
+                        >
+                          Разделить по строкам или «;»
+                        </button>
                       )}
                       <button onClick={() => update(i, { skip: !x.skip, chosen: false })}>
                         {x.skip ? "Вернуть" : "Пропустить"}

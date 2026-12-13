@@ -1,0 +1,251 @@
+import { useState } from "react";
+import { askConfirm } from "./Dialogs";
+import type { Item } from "./TechnicalFlow";
+
+type Target = {
+  key: string;
+  name: string;
+  section: string;
+  unit: string;
+  requirement: string;
+  internal: boolean;
+  blocked: boolean;
+  answer?: { value: string };
+  decision?: unknown;
+};
+type Props = {
+  rows: Target[];
+  items: Item[];
+  draft: (items: Item[]) => void;
+  save: (body: object) => void;
+  pending: boolean;
+  recipient: string;
+};
+export default function FreeAnswer({ rows, items, draft, save, pending, recipient }: Props) {
+  const [group, choose] = useState(0);
+  const [page, turn] = useState(0);
+  const [query, find] = useState("");
+  const targets = new Map(rows.filter((r) => !r.internal && !r.blocked).map((r) => [r.key, r]));
+  const counts = new Map<string, number>();
+  for (const i of items) if (i.key && !i.skip) counts.set(i.key, (counts.get(i.key) || 0) + 1);
+  const all = items.map((x, index) => {
+    const r = targets.get(x.key || "");
+    const conflict = !!x.key && (counts.get(x.key) || 0) > 1;
+    const replace = !!r?.answer || !!r?.decision;
+    const invalid = !r || !x.value.trim() || !x.file?.trim() || conflict || x.internal;
+    const safe =
+      !invalid &&
+      !replace &&
+      !x.fromScan &&
+      !x.key?.startsWith("id.") &&
+      x.key !== "common.model" &&
+      x.method === "exact" &&
+      ["match", "fact"].includes(x.comparison || "") &&
+      !x.measurement;
+    return { x, index, r, conflict, replace, invalid, safe };
+  });
+  const active = all.filter((a) => !a.x.skip);
+  const groups = [
+    all,
+    active.filter((a) => a.invalid || (!a.safe && !a.x.chosen)),
+    active.filter((a) => a.x.comparison === "mismatch"),
+    active.filter((a) => a.replace),
+    all.filter((a) => a.x.skip),
+  ];
+  const shown = groups[group].filter(({ x, r }) =>
+    [x.name, x.quote, x.value, r?.name, x.file].join(" ").toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  const start = Math.min(page, Math.max(0, Math.ceil(shown.length / 10) - 1)) * 10;
+  const update = (idx: number, patch: Partial<Item>) =>
+    draft(items.map((v, i) => (i === idx ? { ...v, ...patch } : v)));
+  const ready = active.filter((a) => !a.invalid && a.x.chosen);
+  const replace = ready.filter((a) => a.replace).length;
+  return (
+    <section className="bhfree">
+      <h3>Свободный ответ · {recipient}</h3>
+      <p>
+        Значения останутся черновиками. Сверьте адресата, модель и источник. Подтверждение завода проверяется
+        отдельно.
+      </p>
+      {!!items.length && (
+        <>
+          <div className="bhline">
+            {["Все", "К проверке", "Возможные отклонения", "Замены", "Пропущено"].map((title, i) => (
+              <button
+                key={i}
+                aria-pressed={group === i}
+                onClick={() => {
+                  choose(i);
+                  turn(0);
+                }}
+              >
+                {title} · {groups[i].length}
+              </button>
+            ))}
+          </div>
+          <div className="bhline">
+            <input
+              type="search"
+              placeholder="Поиск по ответу"
+              value={query}
+              onChange={(e) => {
+                find(e.target.value);
+                turn(0);
+              }}
+            />
+            <button
+              disabled={!active.some((a) => a.safe && !a.x.chosen)}
+              onClick={() => draft(all.map((a) => (a.safe && !a.x.skip ? { ...a.x, chosen: true } : a.x)))}
+            >
+              Отметить точные без замен · {active.filter((a) => a.safe && !a.x.chosen).length}
+            </button>
+            {shown.length > 10 && (
+              <>
+                <button disabled={!start} onClick={() => turn(start / 10 - 1)}>
+                  Назад
+                </button>
+                {start + 1}–{Math.min(start + 10, shown.length)} из {shown.length}
+                <button disabled={start + 10 >= shown.length} onClick={() => turn(start / 10 + 1)}>
+                  Далее
+                </button>
+              </>
+            )}
+          </div>
+          {shown.slice(start, start + 10).map(({ x, index, r, conflict, invalid, replace }) => (
+            <article key={index} className="bhrequirement">
+              <div>
+                <small>
+                  № {index + 1} · {x.file || "Ввод вручную"}
+                </small>
+                <p>{x.quote || x.name}</p>
+                {x.explanation && <small>{x.explanation}</small>}
+                {!x.skip &&
+                  !x.internal &&
+                  !x.key &&
+                  x.suggestions
+                    ?.filter((s) => targets.has(s.key))
+                    .map((s) => (
+                      <button
+                        key={s.key}
+                        title={s.reason}
+                        onClick={() =>
+                          update(index, {
+                            key: s.key,
+                            method: "manual",
+                            comparison: undefined,
+                            chosen: false,
+                            explanation: s.measurement || s.reason,
+                          })
+                        }
+                      >
+                        {targets.get(s.key)?.name}
+                      </button>
+                    ))}
+                {x.internal && <p>Внутренняя строка. Не переносите в ответ.</p>}
+                {conflict && <p>Разные ответы на один параметр. Оставьте один.</p>}
+                {replace && <p>Было: {r?.answer?.value} · прежняя виза будет снята</p>}
+              </div>
+              <div>
+                <select
+                  aria-label="Характеристика"
+                  disabled={x.skip || x.internal}
+                  value={x.key || ""}
+                  onChange={(e) =>
+                    update(index, {
+                      key: e.target.value,
+                      method: "manual",
+                      comparison: undefined,
+                      chosen: false,
+                      explanation: undefined,
+                    })
+                  }
+                >
+                  <option value="">Выберите параметр</option>
+                  {[...targets.values()].map((t) => (
+                    <option key={t.key} value={t.key}>
+                      {t.name} · {t.unit} · {t.section}
+                    </option>
+                  ))}
+                </select>
+                {r && (
+                  <small>
+                    ТЗ: {r.requirement || "не задано"} {r.unit}
+                  </small>
+                )}
+                {x.comparison === "mismatch" && <strong className="bhdiff">Возможное отклонение</strong>}
+                {x.comparison === "match" && <small>По значению совпадает · не подтверждено</small>}
+                <input
+                  disabled={x.skip || x.internal}
+                  placeholder="Значение с единицей"
+                  value={x.value}
+                  onChange={(e) =>
+                    update(index, {
+                      value: e.target.value,
+                      method: "manual",
+                      comparison: undefined,
+                      chosen: false,
+                    })
+                  }
+                />
+                <input
+                  disabled={x.skip}
+                  placeholder="Источник"
+                  value={x.file || ""}
+                  onChange={(e) => update(index, { file: e.target.value, chosen: false })}
+                />
+              </div>
+              <div>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={!!x.chosen && !invalid && !x.skip}
+                    disabled={!!invalid || x.skip}
+                    onChange={(e) => update(index, { chosen: e.target.checked })}
+                  />
+                  В черновик
+                </label>
+                <button onClick={() => update(index, { skip: !x.skip, chosen: false })}>
+                  {x.skip ? "Вернуть" : "Пропустить"}
+                </button>
+                <button onClick={() => draft(items.filter((_, i) => i !== index))}>Убрать</button>
+              </div>
+            </article>
+          ))}
+        </>
+      )}
+      <div className="bhline">
+        <button
+          onClick={() => {
+            choose(0);
+            find("");
+            turn(Math.floor(items.length / 10));
+            draft([...items, { value: "" }]);
+          }}
+        >
+          Добавить строку
+        </button>
+        {!!items.length && (
+          <button
+            className="bhmain"
+            disabled={pending || !ready.length || active.length !== ready.length}
+            onClick={async () => {
+              if (
+                replace &&
+                !(await askConfirm(
+                  "Заменить ответов: " +
+                    replace +
+                    "? Решения по этим строкам будут сняты. Остальные ответы не изменятся.",
+                  { ok: "Заменить" },
+                ))
+              )
+                return;
+              save({ action: "draft", terms: !!replace, items: ready.map((a) => a.x) });
+            }}
+          >
+            Сохранить черновик · {ready.length} из {active.length}
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}

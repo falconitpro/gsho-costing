@@ -148,7 +148,10 @@ def test_end_to_end(client):  # noqa: F811
     act(setup)
     passports = _ok(client.get(url + "/passports", headers=h))
     passport = next(x for x in passports if x["origin"] == pid + ":7")
-    act(dict(action="passport", revision=1, origin=passport["origin"]))
+    assert passport["values"]["common.payload"]["decision"] == "accept"
+    assert "common.width" not in passport["values"]
+    act(dict(action="passport", revision=1, origin=passport["origin"], keys=["id.maker"]),code=422)
+    act(dict(action="passport", revision=1, origin=passport["origin"], keys=["common.payload"]))
     wb = book(2)
     line = next(r for r in wb.active.rows if r[0].value == "common.payload")
     assert line[10].value == "14000 кг" and line[7].value is None and line[9].value is None
