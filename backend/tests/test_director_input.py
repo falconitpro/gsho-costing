@@ -59,9 +59,14 @@ def test_director_input(client, actor):
         assert deal.positions[0].service_calc["input"]["commissioning_rub"] == 300
         deal.status = DealStatus.CLOSED
         db.commit()
-    assert client.put(mount, headers=h, json=body).status_code == 409
-    assert client.post(calc, headers=h, json=params).status_code == 409
-    assert client.post(base + "/logistics/batches", headers=h, json={}).status_code == 409
+    try:
+        assert client.put(mount, headers=h, json=body).status_code == 409
+        assert client.post(calc, headers=h, json=params).status_code == 409
+        assert client.post(base + "/logistics/batches", headers=h, json={}).status_code == 409
+    finally:
+        with SessionLocal() as db:
+            db.get(Deal, did).status = DealStatus.DRAFT
+            db.commit()
 
 
 def test_service_scope_reopens_only_service(client):
