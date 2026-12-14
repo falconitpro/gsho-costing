@@ -266,6 +266,7 @@ export default function DealsList({ me }: { me: Me }) {
       <Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "Сделки" }]} />
       <div className="page-head">
         <h1>Сделки</h1>
+        {canAssign && can(me,"tech_params") && <button className="btn secondary" onClick={()=>nav("/technical-control")}>Контроль техники</button>}
         <div className="tabs" style={{ margin: 0 }}>
           {([["work", "В обработке", counts.work], ["won", "Выигранные и исполнение", counts.won], ["lost", "Проигранные и отменённые", counts.lost], ["archive", "Архив", null]] as const).map(([k, t, n]) => (
             <button key={k} className={block === k ? "active" : ""} onClick={() => setBlock(k)}>{t}{n != null && <span className="badge" style={{ marginLeft: 6 }}>{n}</span>}</button>))}

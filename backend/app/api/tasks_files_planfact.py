@@ -30,7 +30,7 @@ router = APIRouter(prefix="/api", tags=["tasks-files-planfact"])
 
 # ------------------------------------------------------------------ задачи
 
-DECISION_BLOCKS = {"tech_register", "visa", "pricing", "negotiation_review", "catalog_approve"}   # D-303
+DECISION_BLOCKS = {"tech_reply", "tech_register", "visa", "pricing", "negotiation_review", "catalog_approve"}   # D-303
 
 
 @router.get("/tasks/my")
@@ -42,12 +42,12 @@ def my_tasks(db: Session = Depends(get_db), user: CurrentUser = Depends(get_curr
         if t.assignee_id == user.id or t.assignee_id in user.acting_for or (t.assignee_id is None and Role(t.role) in user.roles):
             deal = db.get(Deal, t.deal_id)
             d = serialize(t)
-            if t.block == "tech_register":
+            if t.block == "tech_register" or t.block.startswith("tech_reply:"):
                 from ..services.tech_tasks import link
                 from .common import can_see_deal
                 if not deal or t.assignee_id != user.id or not user.can("tech_params") or not can_see_deal(user, deal):
                     continue
-                d["url"] = link(deal.id)
+                d["url"] = link(deal.id) if t.block == "tech_register" else f"/deals/{deal.id}?tab=technique&machine={t.block.split(':')[1]}"
             d["as_deputy"] = bool(t.assignee_id and t.assignee_id in user.acting_for)
             poss = list(deal.positions) if deal else []
             if t.block.startswith("local_option_install_est:"):
@@ -63,7 +63,7 @@ def my_tasks(db: Session = Depends(get_db), user: CurrentUser = Depends(get_curr
                       "client_name": deal.client.name if deal and deal.client else "", "site": deal.site if deal else "",
                       "equipment": "; ".join(f"{int(p.qty or 1)} × {p.designation}" for p in poss[:3]) + (f" … ещё {len(poss) - 3}" if len(poss) > 3 else ""),
                       "hint": TASK_HINTS.get(t.block.split(":")[0], ""), "tab": TASK_TABS.get(t.block.split(":")[0], "main"),
-                      "can_close": t.block != "tech_register" and (t.assignee_id == user.id or user.has(Role.CD, Role.GD)),
+                      "can_close": t.block != "tech_register" and not t.block.startswith("tech_reply:") and (t.assignee_id == user.id or user.has(Role.CD, Role.GD)),
                       # D-303: согласования и решения закрываются только действием в сделке (виза, цена, решение КД) — галочки нет
                       "closes_in_deal": t.block.split(":")[0] in DECISION_BLOCKS})
             out.append(d)
@@ -84,6 +84,10 @@ TASK_TABS = {"tech_register": "technique", "manager": "main", "logistics": "logi
              "contract": "execution", "stage": "execution", "local_option_quote": "positions", "local_option_install_est": "service", "waiting": "main"}
 
 
+TASK_TABS["tech_reply"] = "technique"
+TASK_HINTS["tech_reply"] = "Отметьте получение ответа или отмену ожидания в «Технике»"
+
+
 class TaskDoneIn(BaseModel):
     comment: str = ""
 
@@ -96,6 +100,8 @@ def task_done(task_id: str, body: TaskDoneIn, db: Session = Depends(get_db), use
         raise HTTPException(404, "Задача не найдена или уже закрыта")
     if not (t.assignee_id == user.id or t.assignee_id in user.acting_for or (t.assignee_id is None and Role(t.role) in user.roles) or user.has(Role.CD, Role.GD)):
         raise HTTPException(403, "Закрыть задачу может исполнитель, КД или ЗГД")
+    if t.block.startswith("tech_reply:"):
+        raise HTTPException(409, "Отметьте получение или отмену запроса в «Технике»")
     if t.block == "tech_register":
         raise HTTPException(409, "Отметьте исполнение в реестре обязательств")
     t.done_at = datetime.now(timezone.utc)

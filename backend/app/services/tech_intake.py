@@ -53,7 +53,7 @@ LEXICON = {
     "battery.life": ("ресурс акб", "число циклов акб"),
 }
 PAIRS = (
-    ("синал заднего хода", "звуковая сигнализация заднего хода"),
+    ("сигнал заднего хода", "звуковая сигнализация заднего хода"),
     ("аварийные выключатели", "кнопки аварийного останова"),
     ("закрытая кабина оператора", "тип кабины"),
     ("сиденье с пневмо", "тип кресла оператора"),
@@ -173,7 +173,9 @@ def proposals(items, rows, learned=None):
                               (label.startswith(name + " ") or name.startswith(label + " ")))
         qualifiers = ("пиков", "максимальн", "номинальн", "внутренн", "внешн", "наружн",
                       "эксплуатационн", "транспортн", "доступн", "снаряженн", "полн")
-        if any(w in name for w in ("мощност", "радиус", "энерги", "масс", "габарит")):
+        if direct in names:
+            candidates = {direct}
+        elif any(w in name for w in ("мощност", "радиус", "энерги", "масс", "габарит")):
             candidates = {k for k in candidates if all((q in name) == (q in names[k]) for q in qualifiers)}
         if len(candidates) == 1:
             item.update(key=candidates.pop(), method="dictionary")

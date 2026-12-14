@@ -1,4 +1,12 @@
 {
+  "common.inner_turn": "Inside turning radius",
+  "common.transport": "Dimensions and mass of the largest shipping unit",
+  "common.docs": "Operating documents and language",
+  "common.maintenance": "Maintenance schedule and intervals",
+  "lhd.suspension": "Bucket suspension type",
+  "truck.density": "Design bulk density of material",
+  "drill.flush": "Drill hole flushing or air purging method",
+  "cable.section": "Power cable type and cross-section",
   "common.length": "Transport length",
   "common.width": "Transport width",
   "common.height": "Transport height",

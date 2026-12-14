@@ -32,6 +32,7 @@ from .common import get_deal_or_404, can_see_deal
 
 router = APIRouter(prefix="/api/deals/{deal_id}/technical", tags=["technical"])
 sites = APIRouter(prefix="/api/technical-sites", tags=["technical"])
+control = APIRouter(prefix="/api/technical-control", tags=["technical"])
 
 
 class Item(BaseModel):
@@ -106,21 +107,23 @@ def persist(db, deal, pos, s, action, revision, user, commit=True):
     return {"revision": revision + 1}
 
 
-def public(s, approved=None):
+def public(s, approved=None, *, compact=False):
     from ..services.tech_next import recommend
     pending = pre.issues(s["rows"])
     cross = consistency(s["rows"], answers=True)
     client_checks = consistency(s["rows"])
-    missing = sum(1 for r in s["rows"].values() if not r.get("internal")
+    missing = 0 if compact else sum(1 for r in s["rows"].values() if not r.get("internal")
                   for name,value in [lang.translate(r)] if not name or (lang.RU.search(r["requirement"]) and not value))
-    result = {**{k:v for k,v in s.items() if k != "rivals"}, "rivals_count":len(s.get("rivals",{})), "rows": [dict(tc.view(r, approved), parts=ti.split_parts(r),
+    result = {**{k:v for k,v in s.items() if k != "rivals"}, "rivals_count":len(s.get("rivals",{})), "rows": [dict(tc.view(r, approved), parts=[] if compact else ti.split_parts(r),
             cross=cross.get(r["key"], (None,))[0],
             clientCheck=client_checks.get(r["key"], (None,))[0],
-            warning=pending.get(r["key"], {}).get("reason"), obligation=obligations.describe(r) if r["requirement"] else None)
+            warning=pending.get(r["key"], {}).get("reason"), obligation=obligations.describe(r) if not compact and r["requirement"] else None)
             for r in s["rows"].values()], "candidate": tc.candidates(s), "untranslated":missing}
     for row in result["rows"]:
         row["quality"] = diagnose(row)
         row["question"] = question(row)
+    if compact:
+        return result
     result["tasks"] = recommend(result["rows"], result["candidate"], missing)
     result["engineering"] = eng.conclusion(s,result["rows"])
     return result
@@ -219,10 +222,15 @@ def overview(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
         "На этой стадии доступен просмотр. Для новой редакции обратитесь к КД или ЗГД. Менять стадию ради сверки не нужно."
         if deal.status not in OPEN else
         "Изменения доступны ответственному менеджеру, КД или ЗГД с правом редактирования. Передайте им замечания.")
+    from ..services.tech_control import events
+    states = events(db, [deal.id])
+    for item in positions:
+        item["dispatch"] = states.get(item["id"])
+        item["canFinish"] = can_finish(user, deal)
     return dict(editable=editable, restriction=restriction, director=user.has(Role.CD, Role.GD), gd=user.has(Role.GD), positions=positions,
                 register=dict(people=tech_tasks.people(db, deal, can_see_deal) if editable else {}, me=user.id,
                               canReport=deal.status in OPEN, leads=leads(deal) if editable else {}, categories=obligations.CATEGORIES, teams=obligations.TEAMS, stages=obligations.STATES),
-                profiles={k: v[0] for k, v in tc.profiles.PROFILES.items()}, documents=tc.DOCS,
+                aliases=eng.search_terms(), profiles={k: v[0] for k, v in tc.profiles.PROFILES.items()}, documents=tc.DOCS,
                 factories=[dict(id=f.id, name=f.name) for f in db.scalars(select(Factory).where(Factory.is_active.is_(True)).order_by(Factory.name))] if editable else [])
 
 
@@ -232,6 +240,44 @@ def handbook(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
     return eng.handbook() + [dict(r, revision=r["at"][:10], aliases=[], units=[],
         rule="Критический" if r["critical"] else "Проверка по ТЗ")
         for r in library.current(db)["fields"] if not r["archived"]]
+
+
+@control.get("")
+def portfolio(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..services.tech_control import report
+    tc.check(user.has(Role.CD, Role.GD) and user.can("tech_params"), "Панель доступна КД и ЗГД", 403)
+    return report(db, user, can_see_deal, heads(), public)
+
+
+class Dispatch(BaseModel):
+    action: Literal["sent", "received", "cancel"]
+    revision: int
+    previous: int = 0
+    day: date
+    due: date | None = None
+    confirmed: bool = False
+
+
+def can_finish(user, deal):
+    from ..core.workflow import OPEN_STATUSES, DealStatus
+    return bool(not deal.archived_at and deal.status in OPEN_STATUSES | {DealStatus.WON, DealStatus.CONTRACT}
+                and user.can("tech_params",2) and (user.has(Role.GD,Role.CD) or
+                user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id)))
+
+
+@router.post("/{pid}/dispatch")
+def dispatch(deal_id: str, pid: str, body: Dispatch, db: Session = Depends(get_db),
+             user: CurrentUser = Depends(get_current_user)):
+    from ..services.tech_control import register
+    db.scalar(select(Deal.id).where(Deal.id==deal_id).with_for_update())
+    deal, editable = scope(db, deal_id, user)
+    tc.check(can_finish(user,deal) and (editable or body.action!="sent"), "Нет доступа к журналу",403)
+    pos = position(db, deal, pid, True)
+    rev = current(db, pos, body.revision, reset=body.action != "sent")
+    tc.check(rev, "Нет карты", 409)
+    result = register(db, user, deal, pos, rev, body)
+    db.commit()
+    return result
 
 
 @router.get("/profile-fields")

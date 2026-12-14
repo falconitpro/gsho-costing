@@ -125,12 +125,12 @@ def _my_tasks(db: Session, user: CurrentUser, today: date) -> list[dict]:
         d = deals.get(t.deal_id) or db.get(Deal, t.deal_id)
         deals[t.deal_id] = d
         url = f"/deals/{t.deal_id}"
-        if t.block == "tech_register":
+        if t.block == "tech_register" or t.block.startswith("tech_reply:"):
             from ..services.tech_tasks import link
             from .common import can_see_deal as visible
             if not d or t.assignee_id != user.id or not user.can("tech_params") or not visible(user, d):
                 continue
-            url = link(t.deal_id)
+            url = link(t.deal_id) if t.block == "tech_register" else f"/deals/{t.deal_id}?tab=technique&machine={t.block.split(':')[1]}"
         days = (t.due - today).days
         out.append({"id": t.id, "url": url, "title": t.title, "due": t.due.isoformat(), "days_left": days, "overdue": days < 0, "deal_id": t.deal_id,
                     "deal_number": d.number if d else "", "client_name": d.client.name if d and d.client else "", "block": t.block.split(":")[0],

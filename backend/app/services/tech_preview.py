@@ -1,9 +1,30 @@
 """Read legacy values without creating rows, a revision, a request or a decision."""
 
+import re
 from . import technical_case as tc
 from .tech_preflight import issues
 from .tech_quality import diagnose, question
 from .tech_bounds import compare
+
+
+def interpret(value, requirement, unit):
+    """Только маршрутизация прежних записей. Не даёт допуска действующей карте."""
+    a,b = tc.norm(value),tc.norm(requirement)
+    if b == "указать количество":
+        if re.fullmatch(r"\d+\s*(?:шт|штук|ед)?", a) and int(re.match(r"\d+",a)[0]) > 0:
+            return "fact","Запрошено количество. Подтвердите число и комплектность."
+        return "unknown","Уточните общее количество и распределение по машине."
+    if a=="соответствует":
+        if b=="да":
+            return "match","Предварительное совпадение. Запросите явное подтверждение наличия."
+        return "unknown","Запросите фактическое значение вместо общей отметки «Соответствует»."
+    if re.fullmatch(r"\d{1,2}\s*[xх×]\s*\d{1,2}",a) and re.sub(r"\s*[xх×]\s*","×",a)==re.sub(r"\s*[xх×]\s*","×",b):
+        return "match","Совпадает обозначение. Подтвердите исполнение."
+    if re.fullmatch(r"тип [a-zа-я]+[a-zа-я0-9 .-]*\d[a-zа-я0-9 .-]*",b) and a==b[4:]:
+        return "match","Сверьте точную маркировку с изготовителем."
+    if a==b and re.fullmatch(r"±\d{1,3}(?:[,.]\d+)?°",a) and unit in ("", "°"):
+        return "match","Проверьте угол в обоих направлениях."
+    return compare(value,requirement,unit)
 
 
 def preview(pos):
@@ -56,7 +77,7 @@ def preview(pos):
         elif not row["requirement"]:
             state = "fact"
         else:
-            result, reason = compare(row["value"], row["requirement"], row["unit"])
+            result, reason = interpret(row["value"], row["requirement"], row["unit"])
             state = {"match": "similar", "mismatch": "diff", "fact":"fact"}.get(result, "review")
             if reason:
                 row["reason"] = reason

@@ -735,6 +735,10 @@ def delete_position(deal_id: str, pos_id: str, db: Session = Depends(get_db), us
         db.scalar(select(Deal.id).where(Deal.id == deal.id).with_for_update())
         audit(db, user.id, deal.id, "position", pos.id, "delete", before=serialize(pos))
         from sqlalchemy import update as _upd
+        from ..models import Task as ReplyTask
+        from ..core.clock import now as reply_now
+        db.execute(_upd(ReplyTask).where(ReplyTask.deal_id==deal.id, ReplyTask.block=="tech_reply:"+pos.id,
+                                        ReplyTask.done_at.is_(None)).values(done_at=reply_now()))
         from ..models import ClientRequestItem
         # D-320: строка запроса клиента (этап 5а) остаётся, связь с удалённой позицией снимается — иначе удаление падало
         db.execute(_upd(ClientRequestItem).where(ClientRequestItem.position_id == pos.id).values(position_id=None))
