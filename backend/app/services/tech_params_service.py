@@ -356,6 +356,10 @@ def rows_follow_position(pos: Position) -> None:
                 r.value_ru = normalize_country(country)
 
 
+def _entry(value):
+    return "" if value is None else str(value).strip()
+
+
 def apply_form_rows(pos: Position, form_rows: list[dict], user_id: Optional[str], skip_empty: bool = False) -> int:
     """Ручной ввод в форме-таблице: значение, требование заказчика и комментарий — в строки таблицы технических
     характеристик по коду (тот же вид и те же данные, что после загрузки файла). Возвращает число изменённых строк."""
@@ -363,9 +367,9 @@ def apply_form_rows(pos: Position, form_rows: list[dict], user_id: Optional[str]
     changed = 0
     for r in pos.tech_param_rows or []:
         f = by_code.get((r.code or "").strip())
-        if f is None or (skip_empty and not any(str(f.get(k) or "").strip() for k in ("value", "requirement", "comment"))):
+        if f is None or (skip_empty and not any(_entry(f.get(k)) for k in ("value", "requirement", "comment"))):
             continue
-        new = {"value_ru": str(f.get("value") or "").strip(), "customer_requirement_ru": str(f.get("requirement") or "").strip(),
+        new = {"value_ru": _entry(f.get("value")), "customer_requirement_ru": _entry(f.get("requirement")),
                "comment_ru": str(f.get("comment") or "").strip()}
         if any(getattr(r, k) != v for k, v in new.items()):
             if r.value_ru != new["value_ru"] and r.translation_status == "machine":
@@ -731,8 +735,8 @@ def apply_custom_rows(db: Session, pos: Position, custom_rows: list[dict], order
     created: list[PositionTechParam] = []
     for i, c in enumerate(custom_rows or []):
         name = str(c.get("name") or "").strip()[:512]
-        data = {"name_ru": name, "unit": str(c.get("unit") or "").strip()[:64], "customer_requirement_ru": str(c.get("requirement") or "").strip(),
-                "value_ru": str(c.get("value") or "").strip(), "comment_ru": str(c.get("comment") or "").strip()}
+        data = {"name_ru": name, "unit": str(c.get("unit") or "").strip()[:64], "customer_requirement_ru": _entry(c.get("requirement")),
+                "value_ru": _entry(c.get("value")), "comment_ru": str(c.get("comment") or "").strip()}
         try:
             sec_no = int(c.get("section_no"))
         except (TypeError, ValueError):

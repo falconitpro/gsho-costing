@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import TechRelease from "./TechRelease";
+import DealQuestions, { type Question } from "./DealQuestions";
 import CardAssembly, { Changes, type RecordOfChanges } from "./CardAssembly";
 import FactoryMatrix from "./FactoryMatrix";
 import SpecAi from "./SpecAi";
@@ -22,6 +23,7 @@ import "./technical.css";
 type Card = { maker: string; site: string; country: string; brand: string };
 type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string };
 type Row = {
+  question?: Question;
   quality?: Finding[];
   clientCheck?: string;
   derived?: string;
@@ -209,6 +211,9 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const [downloaded, rememberDownload] = useState<Record<string, number>>({});
   const [filter, choose] = useState("");
   const [queue, focusQueue] = useState<NextTask>();
+  const batchDialog = useRef<HTMLDialogElement>(null);
+  const questions = useRef<HTMLDivElement>(null);
+  const [sourceNo, pointTo] = useState<number>();
   const [page, turn] = useState(0);
   const [followFirst, clarify] = useState(false);
   const [format, formatSet] = useState("xlsx");
@@ -277,6 +282,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
   );
   if (selectedKeys) shown.sort((a, b) => (selectedKeys.get(a.r.key) ?? 0) - (selectedKeys.get(b.r.key) ?? 0));
   const select = (p?: Position, t = 0) => {
+    pointTo(undefined);
     focusQueue(undefined);
     clarify(false);
     openRegistry(false);
@@ -294,7 +300,9 @@ export default function TechnicalFlow({ id }: { id: string }) {
           (k) =>
             k.startsWith(p.id + ":") &&
             (k !== p.id + ":" + p.revision + ":" + tab ||
-              !["requirements", "draft", "language", "preflight"].includes((body as { action: string }).action)),
+              !["requirements", "draft", "language", "preflight"].includes(
+                (body as { action: string }).action,
+              )),
         )
       )
         throw new Error("Завершите другой разбор этой машины перед сохранением.");
@@ -367,7 +375,8 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const size = 40;
   const start = Math.min(page, Math.max(0, Math.ceil(shown.length / size) - 1)) * size;
   const matches = shown.filter(
-    (x) => x.r.state === "match" && !x.r.decision && !x.r.cross && !x.r.quality?.some((n) => n.field !== "hint"),
+    (x) =>
+      x.r.state === "match" && !x.r.decision && !x.r.cross && !x.r.quality?.some((n) => n.field !== "hint"),
   );
   const batch = list
     .map((p) => ({
@@ -567,6 +576,37 @@ export default function TechnicalFlow({ id }: { id: string }) {
             ))}
           </details>
         )}
+        <div ref={questions} hidden={registry || tab !== 0 || !!queue}>
+          <DealQuestions
+            desk={desk}
+            blocked={hasDraft}
+            open={(p, key, no) => {
+              if (key)
+                go(p, {
+                  code: "dealQuestion",
+                  title: "Вопрос по сделке",
+                  keys: [key],
+                  owner: "",
+                  reason: "Сверьте с оригиналом",
+                });
+              else {
+                select(p, 2);
+                pointTo(no);
+              }
+            }}
+          />
+        </div>
+        {(queue?.code === "dealQuestion" || (tab === 2 && sourceNo !== undefined)) && (
+          <button
+            disabled={hasDraft}
+            onClick={() => {
+              select();
+              requestAnimationFrame(() => questions.current?.scrollIntoView({ block: "center" }));
+            }}
+          >
+            Вернуться к вопросам сделки
+          </button>
+        )}
         {!registry && tab === 0 && !queue && (
           <TechQuality
             key={list.map((p) => p.id).join(",")}
@@ -596,6 +636,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                   </b>
                 )}
                 <CardAssembly
+                  targetKey={queue?.keys.length === 1 ? queue.keys[0] : undefined}
                   url={base + "/" + p.id}
                   model={p.model}
                   revision={p.revision}
@@ -646,52 +687,62 @@ export default function TechnicalFlow({ id }: { id: string }) {
                   }
                 : undefined
             }
-            open={(p, title, keys) => go(p, { code: "inspect", title, keys, owner: "КД / ЗГД", reason: title })}
+            open={(p, title, keys) =>
+              go(p, { code: "inspect", title, keys, owner: "КД / ЗГД", reason: title })
+            }
           />
         )}
-        {!registry && !search && !filter && !queue && tab === 0 && desk.editable && !hasDraft && !!rows.length && (
-          <section className="twguide" aria-label="Следующие действия">
-            {list
-              .filter((p) => p.data && !p.stale)
-              .map((p) => {
-                const [next, ...other] = tasksFor(p);
-                if (!next) return null;
-                const label = (t: NextTask) => t.title + (t.keys.length ? " · " + t.keys.length : "");
-                return (
-                  <article key={p.id}>
-                    <div className="twlead">
-                      <div>
-                        <small>
-                          Позиция {desk.positions.indexOf(p) + 1} · {p.model} × {p.qty} · {next.owner}
-                        </small>
-                        <p>{next.reason}</p>
+        {!registry &&
+          !search &&
+          !filter &&
+          !queue &&
+          tab === 0 &&
+          desk.editable &&
+          !hasDraft &&
+          !!rows.length && (
+            <section className="twguide" aria-label="Следующие действия">
+              {list
+                .filter((p) => p.data && !p.stale)
+                .map((p) => {
+                  const [next, ...other] = tasksFor(p);
+                  if (!next) return null;
+                  const label = (t: NextTask) => t.title + (t.keys.length ? " · " + t.keys.length : "");
+                  return (
+                    <article key={p.id}>
+                      <div className="twlead">
+                        <div>
+                          <small>
+                            Позиция {desk.positions.indexOf(p) + 1} · {p.model} × {p.qty} · {next.owner}
+                          </small>
+                          <p>{next.reason}</p>
+                        </div>
+                        <button className="bhmain" onClick={() => go(p, next)}>
+                          {label(next)}
+                        </button>
                       </div>
-                      <button className="bhmain" onClick={() => go(p, next)}>
-                        {label(next)}
-                      </button>
-                    </div>
-                    {!!other.length && (
-                      <details>
-                        <summary>Другие действия · {other.length}</summary>
-                        {other.map((t, i) => (
-                          <div className="twlead" key={i}>
-                            <div>
-                              <small>{t.owner}</small>
-                              <p>{t.reason}</p>
+                      {!!other.length && (
+                        <details>
+                          <summary>Другие действия · {other.length}</summary>
+                          {other.map((t, i) => (
+                            <div className="twlead" key={i}>
+                              <div>
+                                <small>{t.owner}</small>
+                                <p>{t.reason}</p>
+                              </div>
+                              <button onClick={() => go(p, t)}>{label(t)}</button>
                             </div>
-                            <button onClick={() => go(p, t)}>{label(t)}</button>
-                          </div>
-                        ))}
-                      </details>
-                    )}
-                  </article>
-                );
-              })}
-          </section>
-        )}
+                          ))}
+                        </details>
+                      )}
+                    </article>
+                  );
+                })}
+            </section>
+          )}
         {pos && tab < 6 && (tab !== 0 || (!!pos.data && !pos.stale)) && (
           <>
             <Panel
+              sourceNo={sourceNo}
               followFirst={followFirst}
               downloaded={() => rememberDownload({ ...downloaded, [pos.id]: pos.revision })}
               key={pos.id + ":" + pos.revision + ":" + tab}
@@ -811,7 +862,8 @@ export default function TechnicalFlow({ id }: { id: string }) {
                     Требования вне КП · {external.filter((x) => x.r.requirement && !x.r.offer).length}
                   </option>
                   <option value="noContract">
-                    Требования вне договора · {external.filter((x) => x.r.requirement && !x.r.contract).length}
+                    Требования вне договора ·{" "}
+                    {external.filter((x) => x.r.requirement && !x.r.contract).length}
                   </option>
                   {Object.entries(stateName).map(([k, v]) => (
                     <option value={k} key={k}>
@@ -822,17 +874,60 @@ export default function TechnicalFlow({ id }: { id: string }) {
               )}
               {!queue && <small>Требований клиента · {external.filter((x) => x.r.requirement).length}</small>}
               {desk.editable && !hasDraft && matches.length > 0 && (
-                <button
-                  onClick={() =>
-                    run(async () => {
-                      await api.post(base + "/batch/accept", batch);
-                      focusQueue(undefined);
-                      await load();
-                    }, "Принято совпадений: " + matches.length)
-                  }
-                >
-                  Принять совпадения по фильтру · {matches.length}
-                </button>
+                <>
+                  <button onClick={() => batchDialog.current?.showModal()}>
+                    Принять совпадения по фильтру · {matches.length}
+                  </button>
+                  <dialog ref={batchDialog} className="baDialog" aria-label="Принятие совпадений">
+                    <div className="baLayout">
+                      <div className="baTop">
+                        <h3>Было → Стало · {matches.length}</h3>
+                        <button onClick={() => batchDialog.current?.close()}>Закрыть</button>
+                      </div>
+                      <div className="baScroll baChanges">
+                        <p>
+                          Все страницы фильтра. После принятия строки станут доступны для КП и договора.
+                          Документы не отправляются.
+                        </p>
+                        {matches.map(({ p, r }) => (
+                          <article key={p.id + r.key}>
+                            <div>
+                              <small>
+                                № {desk.positions.indexOf(p) + 1} · {p.model}
+                              </small>
+                              <b>
+                                {r.name} {r.unit}
+                              </b>
+                            </div>
+                            <div>
+                              <small>Было · без решения</small>
+                              {r.requirement || "Нет ограничения"}
+                            </div>
+                            <div>
+                              <small>Стало · соответствие принято</small>
+                              {r.answer?.value}
+                            </div>
+                          </article>
+                        ))}
+                      </div>
+                      <div className="baBottom">
+                        <button
+                          className="bhmain"
+                          onClick={() => {
+                            batchDialog.current?.close();
+                            run(async () => {
+                              await api.post(base + "/batch/accept", batch);
+                              focusQueue(undefined);
+                              await load();
+                            }, "Принято совпадений: " + matches.length);
+                          }}
+                        >
+                          Подтвердить принятие · {matches.length}
+                        </button>
+                      </div>
+                    </div>
+                  </dialog>
+                </>
               )}
             </div>
             {shown.length > size && (
@@ -918,8 +1013,8 @@ export default function TechnicalFlow({ id }: { id: string }) {
           <details className="bhdocs">
             <summary>Отдельные черновики прежнего формата</summary>
             <p>
-              Черновики. Неурегулированные отклонения не включаются в договор. Состав и пропуски указаны на каждом
-              листе.
+              Черновики. Неурегулированные отклонения не включаются в договор. Состав и пропуски указаны на
+              каждом листе.
             </p>
             <div className="bhline">
               <select aria-label="Формат" value={format} onChange={(e) => formatSet(e.target.value)}>
@@ -965,6 +1060,15 @@ function Decision({
   const [final, finish] = useState("");
   const [note, edit] = useState("");
   const [terms, check] = useState(false);
+  const effects: Record<string, string> = {
+    accept: "Соответствие подтверждено · КП и договор",
+    agreed: "Урегулировано с клиентом · КП и договор",
+    offer: "Предложить с отклонением · только КП, не договор",
+    alternative: "Дозапрос · вне КП и договора, без отправки письма",
+    confirm: "Ответ подтверждён по оригиналу · потребуется решение",
+    local: option ? "С дооснащением · КП и договор: " + final : "План дооснащения · без выпуска",
+    reject: "Не выполняем · вне КП и договора",
+  };
   if (r.internal || r.blocked) return null;
   return (
     <details>
@@ -974,6 +1078,8 @@ function Decision({
         value={kind}
         onChange={(e) => {
           set(e.target.value);
+          link("");
+          finish("");
           check(false);
         }}
       >
@@ -1015,7 +1121,11 @@ function Decision({
       )}
       <textarea
         placeholder={
-          kind === "confirm" ? "Документ и страница" : kind === "alternative" ? "Вопрос заводу" : "Комментарий"
+          kind === "confirm"
+            ? "Документ и страница"
+            : kind === "alternative"
+              ? "Вопрос заводу"
+              : "Комментарий"
         }
         value={note}
         onChange={(e) => edit(e.target.value)}
@@ -1030,8 +1140,22 @@ function Decision({
               : "Завод явно подтвердил это значение в оригинале"}
         </label>
       )}
+      {kind && (
+        <div className="dqEffect">
+          <b>Было → Стало</b>
+          <small>
+            Было: {r.decision ? r.label : "Без решения"} ·{" "}
+            {r.contract ? "КП и договор" : r.offer ? "Только КП" : "Без выпуска"}
+          </small>
+          <small>Стало: {effects[kind]}</small>
+        </div>
+      )}
       <button
-        disabled={!kind}
+        disabled={
+          !kind ||
+          (["offer", "agreed", "confirm"].includes(kind) && !terms) ||
+          (["reject", "alternative", "local", "confirm"].includes(kind) && !note.trim())
+        }
         title={!kind ? "Сначала выберите решение по строке" : undefined}
         onClick={() =>
           save({
@@ -1065,6 +1189,7 @@ type Props = {
   run: (task: () => Promise<unknown>, message?: string) => void;
 };
 function Panel({
+  sourceNo,
   followFirst,
   downloaded,
   desk,
@@ -1077,7 +1202,7 @@ function Panel({
   refresh,
   buffers,
   markDraft,
-}: Props & { refresh: () => Promise<void> }) {
+}: Props & { refresh: () => Promise<void>; sourceNo?: number }) {
   const url = base + "/" + p.id,
     d = p.data;
   const [to, send] = useState(d?.recipient || p.factory || "");
@@ -1164,8 +1289,9 @@ function Panel({
     };
   }, [url, tab, base, maker, desk.editable]);
   const filtered =
-    d?.rows.filter((r) => !r.internal && !r.blocked && !r.key.startsWith("id.") && !(tab === 1 && r.derived)) ||
-    [];
+    d?.rows.filter(
+      (r) => !r.internal && !r.blocked && !r.key.startsWith("id.") && !(tab === 1 && r.derived),
+    ) || [];
   const factories = desk.factories.map((f) => (
     <option value={f.id} key={f.id}>
       {f.name}
@@ -1213,8 +1339,8 @@ function Panel({
           <section className="bhrfq">
             <h3>Проверьте перед выгрузкой · {d.rows.filter((r) => r.warning).length}</h3>
             <p>
-              Сверьте с оригиналом. Исправление изменит карту для всех заводов и сбросит ответы и решения по этой
-              строке. Исходное ТЗ останется в истории.
+              Сверьте с оригиналом. Исправление изменит карту для всех заводов и сбросит ответы и решения по
+              этой строке. Исходное ТЗ останется в истории.
             </p>
             {d.rows
               .filter((r) => r.warning)
@@ -1239,7 +1365,10 @@ function Panel({
                       value={items.find((i) => i.key === r.key)?.value ?? r.requirement}
                       maxLength={4000}
                       onChange={(e) =>
-                        draft([...items.filter((i) => i.key !== r.key), { key: r.key, value: e.target.value }])
+                        draft([
+                          ...items.filter((i) => i.key !== r.key),
+                          { key: r.key, value: e.target.value },
+                        ])
                       }
                     />
                     <label>
@@ -1364,10 +1493,16 @@ function Panel({
             <p>Заполните: {requiredFields.map((k) => titles[k]).join(", ")}.</p>
           )}
           {d && (
-            <p>При пересборке из исходной таблицы прежние правки, ответы и визы останутся только в истории.</p>
+            <p>
+              При пересборке из исходной таблицы прежние правки, ответы и визы останутся только в истории.
+            </p>
           )}
           {setupReason && <p role="status">{setupReason}</p>}
+          {sourceNo !== undefined && (
+            <p>Из очереди: строка № {sourceNo}. Предпросмотр откроется на этой строке.</p>
+          )}
           <CardAssembly
+            sourceNo={sourceNo}
             url={url}
             model={p.model}
             revision={p.revision}
@@ -1393,24 +1528,32 @@ function Panel({
         · ТЗ R{d.edition} · Ответы {d.round} · v{p.revision}
         {d.candidate.site && (
           <div className="bhmsg">
-            Изменение площадки · {d.candidate.maker} · {d.candidate.country} · {d.candidate.site} · Требуется ЗГД
+            Изменение площадки · {d.candidate.maker} · {d.candidate.country} · {d.candidate.site} · Требуется
+            ЗГД
             {desk.gd && (
               <div className="bhline">
-                <button onClick={() => save({ action: "site", kind: "approve" })}>Подтвердить в карточке</button>
+                <button onClick={() => save({ action: "site", kind: "approve" })}>
+                  Подтвердить в карточке
+                </button>
                 <input placeholder="Причина возврата" value={reason} onChange={(e) => note(e.target.value)} />
-                <button onClick={() => save({ action: "site", kind: "return", note: reason })}>Вернуть</button>
+                <button onClick={() => save({ action: "site", kind: "return", note: reason })}>
+                  Вернуть
+                </button>
               </div>
             )}
           </div>
         )}
       </div>
     );
-  if (tab === 4) return <Knowledge data={passports} rows={d.rows} labels={stateName} error={err} save={save} />;
+  if (tab === 4)
+    return <Knowledge data={passports} rows={d.rows} labels={stateName} error={err} save={save} />;
   return (
     <div className="bhsection">
       <details open={tab === 1 ? !items.length && !scans.length : !!text || !!files.length}>
         <summary>
-          {tab === 1 ? "Вставить письмо или разобрать пакет файлов" : "Сопоставить свободный ответ или переписку"}
+          {tab === 1
+            ? "Вставить письмо или разобрать пакет файлов"
+            : "Сопоставить свободный ответ или переписку"}
         </summary>
         <textarea
           className="bhfull"
@@ -1479,8 +1622,8 @@ function Panel({
         <details open>
           <summary>Сканы · {scans.length} фрагм. · требуется сверка</summary>
           <p>
-            Выделите текст в поле, чтобы добавить только нужную часть. Сначала проверьте заказчика и модель. После
-            разбора отметьте фрагмент проверенным.
+            Выделите текст в поле, чтобы добавить только нужную часть. Сначала проверьте заказчика и модель.
+            После разбора отметьте фрагмент проверенным.
           </p>
           {scans.map((scan, i) => (
             <details key={scan.file + ":" + i}>
@@ -1491,16 +1634,22 @@ function Panel({
               <div className="bhline">
                 <button
                   onClick={(e) => {
-                    const input = e.currentTarget.parentElement?.previousElementSibling as HTMLTextAreaElement;
+                    const input = e.currentTarget.parentElement
+                      ?.previousElementSibling as HTMLTextAreaElement;
                     const quote = input.value.slice(input.selectionStart, input.selectionEnd).trim();
                     if (quote && items.length < 500)
-                      draft([...items, { value: quote, quote, file: scan.file, method: "scan", fromScan: true }]);
+                      draft([
+                        ...items,
+                        { value: quote, quote, file: scan.file, method: "scan", fromScan: true },
+                      ]);
                     else reportSet("Сначала выделите фрагмент текста на странице.");
                   }}
                 >
                   Добавить выделенное
                 </button>
-                <button onClick={() => setScans(scans.filter((_, idx) => idx !== i))}>Фрагмент проверен</button>
+                <button onClick={() => setScans(scans.filter((_, idx) => idx !== i))}>
+                  Фрагмент проверен
+                </button>
               </div>
               {!!scan.lines?.length && (
                 <div className="bhscanrows">
@@ -1599,7 +1748,9 @@ function Panel({
               </button>
             )}
             <button
-              disabled={!!savedElsewhere || !file || !!items.length || !!text || !!scans.length || !!files.length}
+              disabled={
+                !!savedElsewhere || !file || !!items.length || !!text || !!scans.length || !!files.length
+              }
               title={
                 !file
                   ? "Выберите заполненный Excel завода"
@@ -1623,7 +1774,8 @@ function Panel({
               <div className="bhtable">
                 {preview.changes.map((x) => (
                   <p key={x.key}>
-                    {x.name} · {x.previous || "—"} → {x.answer.value} · {stateName[x.state]} · {x.answer.evidence}
+                    {x.name} · {x.previous || "—"} → {x.answer.value} · {stateName[x.state]} ·{" "}
+                    {x.answer.evidence}
                   </p>
                 ))}
               </div>

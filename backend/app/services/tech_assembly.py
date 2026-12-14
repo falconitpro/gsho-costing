@@ -9,7 +9,7 @@ from . import tech_language as lang
 from . import technical_case as tc
 from .tech_compare import sync
 from .tech_preflight import issues
-from .tech_quality import diagnose
+from .tech_quality import SCALAR, UNITS, diagnose, placeholder
 
 SCALES = (
     {"мм": 1, "см": 10, "м": 1000},
@@ -87,6 +87,10 @@ def editable(row):
     return not any(row.get(k) for k in ("internal", "blocked", "derived"))
 
 
+def repairable(r, key):
+    return editable(r) and key.startswith(("position.", "custom."))
+
+
 def change(s, items, by, fresh):
     changes = []
     seen = set()
@@ -99,15 +103,59 @@ def change(s, items, by, fresh):
             "Строка недоступна или выбрана повторно",
         )
         seen.add((k, field))
-        tc.check(
-            field == "requirement"
-            or (fresh and not k.startswith("id.") and k != "common.model"),
-            "Подсказку можно уточнить только при сборке, реквизиты меняются в настройках",
-        )
         before = r.get(field) or ""
         after = item.value.strip()
+        metadata = field in ("name", "unit")
+        if metadata:
+            tc.check(repairable(r, k), "Поле профиля нельзя изменить")
+            if field == "name":
+                tc.check(
+                    placeholder(before)
+                    and not placeholder(after)
+                    and len(after) <= 512,
+                    "Восстановите название по оригиналу ТЗ",
+                )
+                check = tc.profiles.preview(
+                    s["profile"],
+                    [
+                        {
+                            "id": k,
+                            "name_ru": after,
+                            "section": r.get("section"),
+                            "required": True,
+                            "customer_requirement_ru": r.get("requirement"),
+                        }
+                    ],
+                )
+                tc.check(
+                    not check["excluded"], "Название не соответствует профилю машины"
+                )
+                r["zh"] = ""
+            else:
+                tc.check(
+                    len(after) <= 64
+                    and after not in ("-", "—")
+                    and after[:1] not in ("=", "+", "@", "-")
+                    and not any(c in after for c in "\r\n\t"),
+                    "Проверьте единицу измерения",
+                )
+            for bid in s.get("rivals", {}).values():
+                old = bid["values"].get(k)
+                if old is not None:
+                    bid["values"][k] = {a: v for a, v in old.items() if a == "hint"}
+        else:
+            tc.check(
+                field == "requirement"
+                or (
+                    field == "hint"
+                    and fresh
+                    and not k.startswith("id.")
+                    and k != "common.model"
+                ),
+                "Подсказку можно уточнить только при сборке, реквизиты меняются в настройках",
+            )
         tc.check(
-            before.strip() and after and before != after,
+            (metadata or before.strip()) and after and before != after,
             "Укажите новое значение существующего поля",
         )
         tc.check(
@@ -166,6 +214,14 @@ def propose(db, pos, cmd, prior, user):
     after = proof_counts(s)
     pending = issues(s["rows"])
     sources = {"position." + r["id"]: r for r in raw}
+    codes = {"position." + r.id: r.code for r in pos.tech_param_rows}
+    names = {}
+    if any(placeholder(r["name"]) for r in s["rows"].values()):
+        from .tech_params_service import _general_fields
+
+        for f in _general_fields():
+            if f.get("code") and f.get("name"):
+                names.setdefault(f["code"], set()).add(f["name"])
     used = {}
     lines = []
     for key, r in s["rows"].items():
@@ -176,6 +232,11 @@ def propose(db, pos, cmd, prior, user):
         unit = r["unit"]
         can = editable(r)
         notes = diagnose({**r, "warning": pending.get(key, {}).get("reason")})
+        custom = repairable(r, key)
+        can_name = custom and placeholder(r["name"])
+        candidates = names.get(codes.get(key), set()) if can_name else set()
+        scalar = SCALAR.fullmatch(req.strip()) if len(req) <= 140 else None
+        suffix = scalar[3] if scalar else ""
         line = {
             "key": key,
             "name": r["name"],
@@ -193,6 +254,15 @@ def propose(db, pos, cmd, prior, user):
             "reason": r.get("reason")
             or " ".join(dict.fromkeys(n["reason"] for n in notes)),
             "editable": can and bool(req.strip()),
+            "canName": can_name,
+            "nameProposal": next(iter(candidates)) if len(candidates) == 1 else "",
+            "canUnit": custom,
+            "unitProposal": suffix
+            if custom
+            and unit in ("", "-", "—")
+            and suffix in UNITS
+            and not any(n["group"] == "units" for n in notes)
+            else "",
             "canHint": fresh
             and can
             and bool(hint)

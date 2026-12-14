@@ -12,6 +12,7 @@ const labels = {
   internal: "Внутри БХ",
 };
 export type SourceRow = {
+  question?: import("./DealQuestions").Question;
   quality?: Finding[];
   no: number;
   section: string;
@@ -76,8 +77,8 @@ export default function SourceReview({
         <span>Без записи в сделку</span>
       </div>
       <p>
-        Сравниваем ТЗ с прежней таблицей. Это не подтверждение завода. Строки не попадают в КП или договор из этого
-        просмотра.
+        Сравниваем ТЗ с прежней таблицей. Это не подтверждение завода. Строки не попадают в КП или договор из
+        этого просмотра.
       </p>
       {desk.restriction && <p>{desk.restriction}</p>}
       {positions.map((p) => (
@@ -146,7 +147,9 @@ export default function SourceReview({
                   }}
                 >
                   {k ? labels[k as keyof typeof labels] : "Все"} ·{" "}
-                  <span className={k === "diff" && state !== k ? "bhdiff" : ""}>{k ? count(k) : rows.length}</span>
+                  <span className={k === "diff" && state !== k ? "bhdiff" : ""}>
+                    {k ? count(k) : rows.length}
+                  </span>
                 </button>
               ) : null,
             )}

@@ -2,7 +2,7 @@
 
 from . import technical_case as tc
 from .tech_preflight import issues
-from .tech_quality import diagnose
+from .tech_quality import diagnose, question
 
 
 def preview(pos):
@@ -23,6 +23,7 @@ def preview(pos):
         ref = r.source_ref or {}
         rows[r.id] = {
             "no": r.no,
+            "required": bool(r.required),
             "name": name,
             "section": r.section,
             "unit": r.unit,
@@ -58,4 +59,5 @@ def preview(pos):
                 tc.req_status(row["value"], row["requirement"], row["unit"]), "review"
             )
         row["state"] = state
+        row["question"] = question(row)
     return list(rows.values())

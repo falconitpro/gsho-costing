@@ -3,7 +3,7 @@ import { api } from "../api";
 import { useUnsaved } from "../unsaved";
 import "./card-assembly.css";
 
-type Field = "requirement" | "hint";
+type Field = "requirement" | "hint" | "name" | "unit";
 type Edit = { key: string; field: Field; value: string };
 type Change = Omit<Edit, "value"> & { name: string; before: string; after: string; numbers: number[] };
 type Row = {
@@ -16,6 +16,10 @@ type Row = {
   hint: string;
   editable: boolean;
   canHint: boolean;
+  canName: boolean;
+  canUnit: boolean;
+  nameProposal: string;
+  unitProposal: string;
   reason: string;
   source: string;
   suggestion: string;
@@ -36,7 +40,7 @@ type Plan = RecordOfChanges & {
   warnings: number;
 };
 const routes = { request: "В запрос", internal: "Внутри БХ", blocked: "Конфликт профиля" };
-const fields = { requirement: "Требование", hint: "Подсказка" };
+const fields = { requirement: "Требование", hint: "Подсказка", name: "Название", unit: "Единица измерения" };
 export function Changes({ plan }: { plan: RecordOfChanges }) {
   return (
     <div className="baChanges">
@@ -50,7 +54,7 @@ export function Changes({ plan }: { plan: RecordOfChanges }) {
           </div>
           <div>
             <small>Было</small>
-            {c.before}
+            {c.before || "Не указано"}
           </div>
           <div>
             <small>Стало</small>
@@ -86,6 +90,8 @@ export function Changes({ plan }: { plan: RecordOfChanges }) {
 }
 
 export default function CardAssembly({
+  sourceNo,
+  targetKey,
   url,
   revision,
   config,
@@ -93,6 +99,8 @@ export default function CardAssembly({
   refresh,
   model,
 }: {
+  sourceNo?: number;
+  targetKey?: string;
   url: string;
   revision: number;
   config?: object;
@@ -113,6 +121,7 @@ export default function CardAssembly({
   const [discard, ask] = useState(false);
   const [ack, setAcknowledged] = useState(false);
   const fresh = !!config;
+  const targeted = (r: Row) => (sourceNo !== undefined ? r.numbers.includes(sourceNo) : r.key === targetKey);
   useUnsaved(edits.length, "исправления технической карты");
   const body = { ...config, revision, mode: fresh ? "setup" : "correct" };
   const send = (changes: Edit[]) => api.post<Plan>(url + "/assembly", { ...body, edits: changes });
@@ -149,7 +158,13 @@ export default function CardAssembly({
         dialog.current?.showModal();
         const plan = await send([]);
         set(plan);
-        choose(plan.rows.some((r) => r.reason || r.suggestion) ? "review" : "");
+        choose(
+          plan.rows.some(targeted)
+            ? "target"
+            : plan.rows.some((r) => r.reason || r.suggestion || r.unitProposal)
+              ? "review"
+              : "",
+        );
       } else if (stage === "review") {
         const result = await send(edits);
         review(result);
@@ -176,12 +191,13 @@ export default function CardAssembly({
   };
   const filters: [string, string, (r: Row) => boolean][] = [
     ["", "Все", () => true],
-    ["review", "Проверить", (r) => !!r.reason || !!r.suggestion],
+    ["review", "Проверить", (r) => !!r.reason || !!r.suggestion || !!r.unitProposal],
     ["source", "Из таблицы", (r) => !!r.numbers.length],
     ["internal", "Внутри БХ", (r) => r.route === "internal"],
     ["blocked", "Конфликты", (r) => r.route === "blocked"],
     ["selected", "С правками", (r) => edits.some((e) => e.key === r.key)],
   ];
+  if (rows.some(targeted)) filters.unshift(["target", "Из очереди", targeted]);
   const visible = rows
     .filter(filters.find((x) => x[0] === filter)![2])
     .filter((r) =>
@@ -224,7 +240,9 @@ export default function CardAssembly({
           <div className="baTop">
             <div>
               <h3>{final ? "Было → Стало" : fresh ? "Предпросмотр карты" : "Исправления карты"}</h3>
-              <small>{[...new Set([model, plan?.profile, plan?.recipient].filter(Boolean))].join(" · ")}</small>
+              <small>
+                {[...new Set([model, plan?.profile, plan?.recipient].filter(Boolean))].join(" · ")}
+              </small>
             </div>
             <button disabled={busy} onClick={leave}>
               Закрыть
@@ -237,17 +255,21 @@ export default function CardAssembly({
                   <div className="baStats">
                     <b>В запрос: {counts.filter((r) => r.route === "request").length}</b>
                     <span>Требований: {counts.filter((r) => r.requirement).length}</span>
-                    <span>Подсказок заводу: {counts.filter((r) => r.hint && r.route === "request").length}</span>
+                    <span>
+                      Подсказок заводу: {counts.filter((r) => r.hint && r.route === "request").length}
+                    </span>
                     <span>Внутри БХ: {counts.filter((r) => r.route === "internal").length}</span>
                   </div>
                   <p>
                     {fresh
                       ? "Подсказки не считаются ответами. Заводу нужно подтвердить все характеристики."
-                      : "Правки требований действуют для всех заводов. Ответы по изменённым строкам потребуется получить заново."}{" "}
+                      : "Правки действуют для всех заводов. Ответы по изменённым строкам потребуется получить заново."}{" "}
                     Исходная таблица не изменится. Письмо не отправляется.
                   </p>
                   {counts.some((r) => r.route === "blocked") && (
-                    <p className="bhmsg">Есть конфликт профиля. До его разрешения выгрузка запроса недоступна.</p>
+                    <p className="bhmsg">
+                      Есть конфликт профиля. До его разрешения выгрузка запроса недоступна.
+                    </p>
                   )}
                   {final ? (
                     <>
@@ -263,9 +285,24 @@ export default function CardAssembly({
                           {final.lostDecisions}.
                         </p>
                       )}
-                      {final.warnings > 0 && <p>До выгрузки проверьте спорные требования: {final.warnings}.</p>}
+                      {final.warnings > 0 && (
+                        <p>До выгрузки проверьте спорные требования: {final.warnings}.</p>
+                      )}
                       <h4>Выбрано исправлений: {final.changes.length}</h4>
                       <Changes plan={final} />
+                      {final.changes.some((c) => c.field === "unit") && (
+                        <p className="bhmsg">
+                          Единица поля изменена. Числа в требованиях и подсказках не пересчитываются
+                          автоматически. Сверьте их с оригиналом.
+                        </p>
+                      )}
+                      {final.rows
+                        .filter((r) => r.reason && final.changes.some((c) => c.key === r.key))
+                        .map((r) => (
+                          <p key={r.key} className="bhmsg">
+                            Проверьте после правки: {r.name} · {r.reason}
+                          </p>
+                        ))}
                       <details open={!edits.length}>
                         <summary>Итоговый состав карты · {counts.length}</summary>
                         {counts.map((r) => (
@@ -323,8 +360,8 @@ export default function CardAssembly({
                         )}
                       </div>
                       <small>
-                        Введите проверенное значение, чтобы включить его в пакет. Пустая единица или название не
-                        заполняются по догадке.
+                        Введите проверенное значение, чтобы включить его в пакет. Пустая единица или название
+                        не заполняются по догадке.
                       </small>
                       {!!plan.omitted.length && <Changes plan={plan} />}
                       {!visible.length && <p>Нет строк по этому фильтру.</p>}
@@ -343,23 +380,37 @@ export default function CardAssembly({
                             {r.reason && <p>{r.reason}</p>}
                           </div>
                           <div>
-                            {(["requirement", "hint"] as Field[])
-                              .filter((field) => r[field])
+                            {(["name", "unit", "requirement", "hint"] as Field[])
+                              .filter((field) =>
+                                field === "name" ? r.canName : field === "unit" ? r.canUnit : !!r[field],
+                              )
                               .map((field) => {
                                 const patch = selected(r, field);
+                                const proposal =
+                                  field === "requirement"
+                                    ? r.suggestion
+                                    : field === "name"
+                                      ? r.nameProposal
+                                      : field === "unit"
+                                        ? r.unitProposal
+                                        : "";
                                 return (
                                   <div key={field} className="baPair">
                                     <div>
                                       <small>{fields[field]} · Было</small>
-                                      {r[field]}
+                                      {r[field] || "Не указано"}
                                     </div>
-                                    {(field === "requirement" ? r.editable : r.canHint) && (
+                                    {(field === "requirement"
+                                      ? r.editable
+                                      : field === "hint"
+                                        ? r.canHint
+                                        : true) && (
                                       <div>
                                         <small>Стало</small>
                                         <textarea
                                           aria-label={fields[field] + ": " + r.name}
-                                          rows={2}
-                                          maxLength={4000}
+                                          rows={field === "unit" ? 1 : 2}
+                                          maxLength={field === "name" ? 512 : field === "unit" ? 64 : 4000}
                                           value={patch?.value ?? r[field]}
                                           onChange={(e) => update(r, field, e.target.value)}
                                         />
@@ -368,10 +419,14 @@ export default function CardAssembly({
                                             Отменить правку
                                           </button>
                                         ) : (
-                                          field === "requirement" &&
-                                          r.suggestion && (
-                                            <button onClick={() => update(r, field, r.suggestion)}>
-                                              Применить: {r.suggestion}
+                                          proposal && (
+                                            <button onClick={() => update(r, field, proposal)}>
+                                              {field === "name"
+                                                ? "По коду шаблона"
+                                                : field === "unit"
+                                                  ? "Из текста ТЗ"
+                                                  : "Применить"}
+                                              : {proposal}
                                             </button>
                                           )
                                         )}
