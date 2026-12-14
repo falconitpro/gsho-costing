@@ -1,9 +1,10 @@
 from io import BytesIO
 
 from app.services import tech_composite as c
+from app.services import tech_release as release
 from openpyxl import load_workbook
 
-from tests.test_api_flow import MGR, H, _ok, client  # noqa: F401
+from tests.test_api_flow import CD, GD, MGR, H, _ok, client  # noqa: F401
 from tests.test_tech_matrix import fixture
 
 
@@ -12,6 +13,57 @@ def parts():
         {"name": name, "value": value, "file": f"a.xlsx · Узлы · H{i}"}
         for i, (name, value) in enumerate(zip(c.AXLES, ["A", "F100", "B", "R200"]), 1)
     ]
+
+
+def test_director_authority(client):  # noqa: F811
+    api, url, _, _ = fixture(client)
+
+    def decide(user, revision, key, value, code=200, option=""):
+        r = client.post(
+            url,
+            headers=H(user),
+            json={
+                "action": "decision",
+                "kind": "director",
+                "terms": True,
+                "keys": [key],
+                "revision": revision,
+                "final": value,
+                "option": option,
+            },
+        )
+        assert r.status_code == code, r.text
+
+    decide(MGR, 2, "id.brand", "Brand B", 403)
+    decide(CD, 2, "id.brand", "Brand B")
+    decide(GD, 3, "common.width", "2600 мм", 422)
+    decide(GD, 3, "common.width", "2600 мм", option="deviation")
+    rows = {
+        x["key"]: x
+        for x in _ok(client.get(api, headers=H(MGR)))["positions"][0]["data"]["rows"]
+    }
+    for key in ("id.brand", "common.width"):
+        row = rows[key]
+        assert (
+            not row.get("answer")
+            and row["decision"]["by"]
+            and row["offer"]
+            and not row["contract"]
+        )
+        assert release.ready_for_proposal(
+            row
+        ) and "подтверждения изготовителя" in release.proposal_value(row)
+    assert release.values(rows["common.width"]) == ("", "2600 мм", "")
+    assert "отклонение" in release.proposal_value(rows["common.width"])
+    assert "отклонение" not in release.proposal_value(rows["id.brand"])
+    book = load_workbook(
+        BytesIO(client.get(url + "/rfq?revision=4&follow=true", headers=H(MGR)).content)
+    )
+    assert any(
+        r[0].value == "id.brand" and r[10].value == "Brand B" and not r[7].value
+        for r in list(book.active.rows)[2:]
+    )
+    decide(CD, 3, "id.maker", "Factory", 409)
 
 
 def test_axles():

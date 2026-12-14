@@ -1196,11 +1196,11 @@ export default function TechnicalFlow({ id }: { id: string }) {
                           {r.preliminary?.variants?.map(v=><small key={v.battery+v.value} className={v.result==="mismatch"?"bhdiff":""}>{v.battery} → {v.value} · {v.result==="match"?"в пределах ТЗ":v.result==="mismatch"?"отличие":"проверить"}</small>)}
                         </div>}
                         <span data-check={r.state} className={r.state === "diff" ? "bhdiff" : ""}>
-                          {r.fast ? "Ответ найден · сверить с оригиналом" : stateName[r.state]}
+                          {r.decision?.kind==="director" ? "Ожидается подтверждение завода" : r.fast ? "Ответ найден · сверить с оригиналом" : stateName[r.state]}
                         </span>
                         {r.decision && (
                           <small>
-                            {r.label} · {r.decision.by} · {r.decision.note}
+                            {r.label} · {r.decision.final} · {r.decision.by} · {r.decision.note}
                           </small>
                         )}
                         {desk.editable && !hasDraft && (
@@ -1349,6 +1349,9 @@ function Decision({
   save: (b: object) => void;
 }) {
   const [kind, set] = useState("");
+  const [deviation,markDifference]=useState(false);
+  const canApprove=director && !r.derived && ["missing","verify","review"].includes(r.state) &&
+    (!r.decision || ["alternative","director"].includes(r.decision.kind));
   const [option, link] = useState("");
   const [final, finish] = useState("");
   const [note, edit] = useState("");
@@ -1369,6 +1372,28 @@ function Decision({
   return (
     <details>
       <summary>Решить</summary>
+      {canApprove && <button type="button" className="bhmain" onClick={()=>{
+        set(kind==="director"?"":"director");
+        finish(r.decision?.final||r.answer?.value||r.hint||"");edit("");link("");check(false);markDifference(false);
+      }}>{kind==="director"?"К другим действиям":"Заполнить и утвердить"}</button>}
+      {kind==="director"?<div className="bhmanual">
+        <b>{r.name} · решение КД / ЗГД</b>
+        <small>ТЗ: {r.requirement||"без ограничения"} · Завод: {r.answer?.value||"нет значения"}</small>
+        <label>Значение для КП {r.unit}
+          <textarea rows={2} value={final} maxLength={1000} onChange={e=>{finish(e.target.value);check(false);}}/>
+        </label>
+        {r.hint && r.hint!==final && <button type="button" onClick={()=>{finish(r.hint);check(false);}}>Взять данные БХ: {r.hint}</button>}
+        <label>Основание, если нужно
+          <textarea rows={2} value={note} maxLength={2000} onChange={e=>edit(e.target.value)}/>
+        </label>
+        <label><input type="checkbox" checked={deviation} onChange={e=>{markDifference(e.target.checked);check(false);}}/> Предложить с отклонением</label>
+        <small>Только КП. Значение попадёт в следующий запрос на подтверждение. Не заменяет ответ завода и не допускается в договор.</small>
+        <label><input type="checkbox" checked={terms} onChange={e=>check(e.target.checked)}/> Утверждаю значение для предложения</label>
+        <button type="button" disabled={!terms||!final.trim()||final.length>1000}
+          onClick={()=>save({action:"decision",keys:[r.key],kind:"director",final,terms,note,option:deviation?"deviation":""})}>
+          Утвердить для КП
+        </button>
+      </div>:<>
       {r.fast && !kind && <div className="bhmanual">
         <small>{r.answer?.file} · {r.designation||r.answer?.value}</small>
         <label><input type="checkbox" checked={terms} onChange={e=>check(e.target.checked)}/> В оригинале завод явно указал это значение</label>
@@ -1499,6 +1524,7 @@ function Decision({
       >
         Сохранить
       </button>
+      </>}
       </>}
     </details>
   );

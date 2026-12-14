@@ -333,7 +333,7 @@ def workbook(rows, order, revision):
                 section,
                 r["name"],
                 r.get("unit", ""),
-                offer if ready else a.get("value", ""),
+                offer if ready or r.get("decision",{}).get("kind")=="director" else a.get("value", ""),
                 note,
                 a.get("file", ""),
             ]

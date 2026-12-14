@@ -858,6 +858,8 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
         tc.check(body.note.strip() and body.terms and len(body.keys) == 1, "Подтвердите сверку с оригиналом и укажите источник")
         row = s["rows"].get(body.keys[0], {})
         a = row.get("answer", {})
+        tc.check(row.get("decision",{}).get("kind")!="director" or user.has(Role.CD,Role.GD),
+                 "Для пересмотра решения нужен КД или ЗГД",403)
         tc.check(a.get("value") and not a.get("confirmed") and a.get("confirmation") != "Нет / 否", "Требуется новый ответ")
         a.update(confirmed=True, evidence=body.note, checked_by=by, origin="manual_check")
         row.pop("decision", None)
