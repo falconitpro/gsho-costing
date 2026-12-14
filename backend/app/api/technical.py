@@ -1,6 +1,6 @@
 """Позиционные снимки и общий комплект сделки. Не отправляет документы."""
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Literal
 import tempfile
 from urllib.parse import quote
@@ -192,18 +192,28 @@ def leads(deal):
 @router.get("")
 def overview(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     from ..services.tech_preview import preview
+    from ..services.tech_impact import consequences, pricing
     deal, editable = scope(db, deal_id, user)
     positions = []
+    ids = [p.id for p in deal.positions]
+    h = heads()
+    revisions = {r.position_id: r for r in db.scalars(select(Rev).join(h,
+        (Rev.position_id == h.c.position_id) & (Rev.revision == h.c.last)).where(Rev.position_id.in_(ids)))} if ids else {}
     for pos in deal.positions:
-        rev = tc.latest(db, pos.id)
+        rev = revisions.get(pos.id)
         stale = bool(rev and rev.snapshot["base"] != tc.fingerprint(pos))
+        approved = tc.options(pos) if rev or editable else {}
+        if editable and user.has(Role.CD, Role.GD) and user.can("local_options") and user.can("cost"):
+            pricing(pos, approved)
+        inputs = tc.source(pos)
         positions.append(dict(id=pos.id, model=pos.model or pos.machine_type, qty=pos.qty, factory=pos.factory_id,
-                              intake=pre.summary(pos, tc.source(pos)),
+                              impact=consequences(pos, rev.snapshot, inputs) if stale else [],
+                              intake=pre.summary(pos, inputs),
                               preliminary=preview(pos) if not rev or stale else None,
                               revision=rev.revision if rev else 0, stale=stale,
-                              align=bool(editable and rev and rev.snapshot["base"] != tc.fingerprint(pos) and compare.aligns(pos, rev.snapshot)),
-                              options=tc.options(pos) if editable and user.can("local_options") else {},
-                              data=public(rev.snapshot, tc.options(pos)) if rev else None))
+                              align=bool(editable and stale and compare.aligns(pos, rev.snapshot)),
+                              options=approved if editable and user.can("local_options") else {},
+                              data=public(rev.snapshot, approved) if rev else None))
     restriction = "" if editable else (
         "На этой стадии доступен просмотр. Для новой редакции обратитесь к КД или ЗГД. Менять стадию ради сверки не нужно."
         if deal.status not in OPEN else
@@ -630,6 +640,44 @@ def excel(content, name):
                     headers={"Content-Disposition": "attachment; filename*=UTF-8''" + encoded, "Cache-Control": "no-store"})
 
 
+class QuestionRecord(BaseModel):
+    revision: int
+    recipient: Literal["factory", "client"]
+    lang: Literal["ru", "zh", "en"]
+    due: date | None = None
+
+
+@router.post("/{pid}/question-log")
+def save_question_record(deal_id: str, pid: str, body: QuestionRecord,
+                         db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..services.tech_follow import lines
+    from ..models import AuditLog
+    deal, _ = scope(db, deal_id, user, True)
+    pos = position(db, deal, pid, True)
+    s = current(db, pos, body.revision).snapshot
+    items = list(lines(public(s, tc.options(pos))["rows"], body.recipient))
+    tc.check(items, "Нет вопросов", 409)
+    record = dict(body.model_dump(mode="json"), count=len(items), author=user.display_name,
+                  target=s["recipient_name"] if body.recipient == "factory" else "Клиент",
+                  target_id=s["recipient"] if body.recipient == "factory" else deal.client_id,
+                  checksum=tc.digest(items))
+    last = db.scalar(select(AuditLog).where(AuditLog.deal_id == deal.id, AuditLog.entity == "tech_questions",
+        AuditLog.entity_id == pid, AuditLog.action == body.recipient).order_by(AuditLog.id.desc()).limit(1))
+    if not last or last.after != record:
+        audit(db, user.id, deal.id, "tech_questions", pid, body.recipient, after=record)
+        db.commit()
+    return record
+
+
+@router.get("/question-log")
+def question_log(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..models import AuditLog
+    deal, _ = scope(db, deal_id, user)
+    return [dict(row.after, at=row.at, pid=row.entity_id, id=row.id) for row in db.scalars(
+        select(AuditLog).where(AuditLog.deal_id == deal.id, AuditLog.entity == "tech_questions")
+        .order_by(AuditLog.id.desc()).limit(100))]
+
+
 @router.get("/{pid}/questions/{recipient}")
 def questions(deal_id: str, pid: str, revision: int, recipient: Literal["client", "factory"],
               db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
@@ -703,18 +751,19 @@ def answer(deal_id: str, pid: str, revision: int = Form(...), follow: bool = For
     s = compare.project(root, factory)
     content = file.file.read(2_000_001)
     tc.check(len(content) <= 2_000_000, "Размер файла не должен превышать 2 МБ", 413)
+    summary = {}
     try:
-        changes = tc.inspect(s, pid, follow, content)
+        changes = tc.inspect(s, pid, follow, content, summary)
     except HTTPException as exc:
         if not detect or apply or not str(exc.detail).startswith("Файл не от этого опросника"):
             raise
         if not follow and not any(tc.needs_follow_up(r) for r in s["rows"].values()):
             raise
         follow = not follow
-        changes = tc.inspect(s, pid, follow, content)
+        changes = tc.inspect(s, pid, follow, content, summary)
     token = tc.digest([pid, revision, factory, file.filename, follow, tc.sha256(content).hexdigest()])
     if not apply:
-        return {"changes": changes, "token": token, "follow": follow}
+        return {"changes": changes, "token": token, "follow": follow, "summary": summary}
     tc.check(token == apply, "Повторите проверку файла", 409)
     tc.apply_answer(s, changes, file.filename, user.display_name)
     if root is not s:

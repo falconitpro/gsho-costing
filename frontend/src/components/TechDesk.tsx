@@ -27,7 +27,10 @@ export default function TechDesk({
   const [stage, select] = useState<Stage | "all">("all");
   const [machine, choose] = useState("");
   const [query, search] = useState("");
+  const [classic, switchMode] = useState(false);
+  const [requested, request] = useState(false);
   useEffect(() => {
+    if (!requested) return;
     let active = true;
     api
       .get<Machine[]>("/api/deals/" + id + "/tech-desk")
@@ -40,7 +43,7 @@ export default function TechDesk({
     return () => {
       active = false;
     };
-  }, [id]);
+  }, [id, requested]);
   const legacy = data || [];
   const rows = legacy
     .filter((p) => !machine || machine === p.id)
@@ -56,6 +59,10 @@ export default function TechDesk({
     <section className="card bhdesk">
       <div style={bar}>
         <h2 className="bhheading">Техника</h2>
+        <button className="btn ghost" aria-pressed={classic} onClick={()=>{
+          request(true);
+          switchMode(!classic);
+        }}>{classic ? "Вернуться в рабочее место" : "Прежняя таблица"}</button>
         <button className="btn ghost" onClick={() => go("request")}>
           Запрос клиента
         </button>
@@ -63,11 +70,12 @@ export default function TechDesk({
           Коммерческие условия заводов
         </button>
       </div>
-      <TechnicalFlow id={id} />
+      <div hidden={classic}><TechnicalFlow id={id} /></div>
       {error && <p role="alert">Прежняя таблица: {error}</p>}
-      {data && (
-        <details>
+        <details key={String(classic)} open={classic} onToggle={e=>{if(e.currentTarget.open) request(true)}}>
           <summary>Сравнить с действующей таблицей характеристик</summary>
+          {!data && !error && <p role="status">Загрузка таблицы…</p>}
+          {data && <>
           <p>Совпадение значений не заменяет подтверждение завода. Сводка не меняет данные сделки.</p>
           <div style={bar}>
             <select
@@ -142,8 +150,8 @@ export default function TechDesk({
               </table>
             </div>
           )}
+          </>}
         </details>
-      )}
     </section>
   );
 }

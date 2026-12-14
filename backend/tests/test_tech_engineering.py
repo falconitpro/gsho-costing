@@ -16,6 +16,7 @@ def test_handbook():
     assert "斗容" in bucket["aliases"] and set(bucket["profiles"]) == {
         "lhd-bev",
         "lhd-diesel",
+        "lhd-cable",
     }
     assert not any("truck" in profile for profile in bucket["profiles"])
     assert checks({"efficiency.motor": {"requirement": "102 %", "unit": "%"}})

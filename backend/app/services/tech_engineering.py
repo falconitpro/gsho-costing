@@ -302,6 +302,8 @@ def handbook():
             entry = catalog.setdefault(
                 identity,
                 dict(
+                    code=row["key"],
+                    revision="pilot-1",
                     name=row["name"],
                     zh=row["zh"],
                     section=row["section"],

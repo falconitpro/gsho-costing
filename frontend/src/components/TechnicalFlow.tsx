@@ -54,7 +54,7 @@ type Row = {
   state: string;
   label: string;
   answer?: Answer;
-  decision?: { final?: string; kind: string; by: string; note: string };
+  decision?: { option?: string; final?: string; kind: string; by: string; note: string };
   offer: boolean;
   contract: boolean;
 };
@@ -80,7 +80,11 @@ export type Position = {
   model: string;
   qty: number;
   revision: number;
-  options: Record<string, { name: string; value: string; parameter: string }>;
+  impact?: [string,string|number,string|number,string][];
+  options: Record<string, { name: string; value: string; parameter: string; impact?: {
+    qty:number; perUnit:boolean; purchase:string; currency:string; install:string; lead:number; days:number;
+    installer:string; supplier:string;
+  } }>;
   factory: string;
   align?: boolean;
   stale: boolean;
@@ -124,7 +128,8 @@ export type Item = {
 export type Preview = {
   follow?: boolean;
   token: string;
-  changes: { key: string; name: string; previous: string; answer: Answer; state: string }[];
+  summary?: {total:number; blank:number; retained:number; same:number; added:number; changed:number};
+  changes: { key: string; name: string; previous: string; answer: Answer; state: string; prior:string }[];
 };
 export type DraftBuffer = {
   target?: string;
@@ -151,6 +156,27 @@ export type Passport = {
     { compare: string; value: string; file: string; prior: string; decision: string; eligible: boolean }
   >;
 };
+function OptionImpact({item}:{item: Position["options"][string]}) {
+  const x=item.impact;
+  if (!x) return null;
+  return <div className="bhdeltas"><b>{item.name} · {x.qty} шт. на партию</b>
+    <p>{x.perUnit?"На каждую машину":"На всю позицию"} · закупка {Number(x.purchase).toLocaleString("ru-RU")} {x.currency} · монтаж {Number(x.install).toLocaleString("ru-RU")} RUB</p>
+    <small>{x.supplier} · поставка {x.lead} дн. · {x.installer} · монтаж {x.days} дн.</small>
+  </div>;
+}
+
+function ImpactSummary({list}:{list:Position[]}) {
+  const items=list.filter(p=>!p.stale).flatMap(p=>{
+    const links=new Set(p.data?.rows.filter(r=>r.offer && r.decision?.kind==="local").map(r=>r.decision?.option));
+    return Object.entries(p.options).filter(([id,item])=>links.has(id) && item.impact)
+      .map(([id,item])=><section key={p.id+id}><strong>{p.model} × {p.qty}</strong><OptionImpact item={item}/></section>);
+  });
+  return !items.length ? null : <details className="bhdeltas">
+    <summary>Дооснащение · утверждённые опции: {items.length}</summary>
+    <p>Прямые затраты без выезда. Курсы, налоги, маржу и итоговый срок проверьте в расчёте сделки.</p>
+    {items}
+  </details>;
+}
 const phases = [
   "Сверка",
   "Требования",
@@ -365,7 +391,12 @@ export default function TechnicalFlow({ id }: { id: string }) {
       return "Откройте «Запрос заводу» и соберите актуальную карту.";
     return "";
   };
-  const nav = [0, 1, 2, 3, 6, 7, 4, 5].filter((i) => (i >= 6 ? !!rows.length : !!target || i === 0));
+  const areas = [
+    {name:"Обзор", tabs:[0]}, {name:"Требования", tabs:[1]},
+    {name:"Заводы", tabs:[2,3,6,4]}, {name:"Документы", tabs:[7,5]},
+  ];
+  const active = areas.find(a=>a.tabs.includes(tab)) || areas[0];
+  const nav = active.tabs.filter((i) => (i >= 6 ? !!rows.length : !!target || i === 0));
   const reasons = Array.from(new Set(nav.map(unavailable).filter(Boolean)));
   const tasksFor = (p: Position) => {
     const tasks = p.data?.tasks || [];
@@ -413,6 +444,18 @@ export default function TechnicalFlow({ id }: { id: string }) {
     .filter((g) => g.keys.length);
   return (
     <div className="bhflow" aria-busy={busy}>
+      {!!list.length && <nav className="bhareas" aria-label="Разделы техники">
+        {areas.map(a=>{
+          const first=a.tabs.find(i=> (i>=6 ? rows.length : target || !i) && !unavailable(i));
+          const reason=first===undefined ? (!target ? "Выберите машину" : unavailable(a.tabs[0]) || "Сначала подготовьте карту") : "";
+          return <button key={a.name} aria-pressed={active===a} disabled={busy || first===undefined}
+            title={reason || undefined} onClick={()=>first!==undefined && select(first>=6 || !first ? pos : target, first)}>
+            {a.name}{reason && <small>{reason}</small>}
+          </button>;
+        })}
+      </nav>}
+      {tab===0 && target && desk.editable && !registry && !queue && <button type="button" disabled={busy}
+        onClick={()=>select(target,2)}>Запрос заводу</button>}
       <div className="bhline">
         {single ? (
           <b>
@@ -475,6 +518,12 @@ export default function TechnicalFlow({ id }: { id: string }) {
           ))}
         </div>
       )}
+      {tab===0 && !registry && !queue && <ImpactSummary list={list}/>}
+      {(tab===0 || tab===2) && missing.filter(p=>p.stale).map(p=>
+        <details key={p.id} className="bhdeltas"><summary>{p.model} · Изменения исходных данных · Было → Стало</summary>
+          <p>Сравнение связанных строк ТЗ. Сверьте также исполнение, единицы и адресата. Проверьте необходимость перевыпуска КП и спецификации.</p>
+          {p.impact?.map(([name,was,now,reason],i)=><p key={i}><b>{name}</b> · {was || "нет"} → {now || "нет"} · {reason}</p>)}
+        </details>)}
       {tab === 0 && !registry && !queue && !filter && !search && (
         <EngineeringHandbook
           base={base}
@@ -565,7 +614,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
           </details>}
         {!!list.length && (
           <nav className="bhline twnav" aria-label="Техническая работа">
-            {nav.map((i) => (
+            {nav.filter(i=>i!==1).map((i) => (
               <button
                 key={phases[i]}
                 disabled={!!unavailable(i)}
@@ -577,7 +626,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                 {phases[i]}
               </button>
             ))}
-            {!!rows.length && (
+            {tab===0 && !!rows.length && (
               <button
                 disabled={editingRegistry}
                 aria-pressed={registry}
@@ -628,7 +677,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
             }}
           />
           {desk.editable && !registry && tab === 0 && !queue && !hasDraft &&
-            <QuestionDrafts positions={list} download={path => run(() => api.download(base + path))}/>}
+            <QuestionDrafts base={base} positions={list} download={path => run(() => api.download(base + path))}/>}
         </div>
         {(queue?.code === "dealQuestion" || (tab === 2 && sourceNo !== undefined)) && (
           <button
@@ -1153,6 +1202,7 @@ function Decision({
             ))}
           </select>
           {option && <small>Итог после дооснащения: {final}</small>}
+          {option && options[option]?.impact && <OptionImpact item={options[option]}/>}
         </>
       )}
       <textarea
@@ -1807,10 +1857,11 @@ function Panel({
           </div>
           {preview && (
             <>
+              {preview.summary && <p role="status">Всего: {preview.summary.total} · впервые: {preview.summary.added} · изменено: {preview.summary.changed} · без изменений: {preview.summary.same} · без ответа: {preview.summary.blank} · сохранено прежних вместо пустых: {preview.summary.retained}</p>}
               <div className="bhtable">
                 {preview.changes.map((x) => (
                   <p key={x.key}>
-                    {x.name} · {x.previous || "—"} → {x.answer.value} · {stateName[x.state]} ·{" "}
+                    {x.name} · {x.previous || "—"} → {x.answer.value || x.answer.confirmation} · {x.prior === "diff" && x.state === "match" ? "Отклонение устранено" : stateName[x.state]} ·{" "}
                     {x.answer.evidence}
                   </p>
                 ))}

@@ -1,11 +1,40 @@
 """Оформление не меняет ключи, подпись шаблона и порядок колонок ответа."""
 from math import ceil
+from openpyxl.styles import Protection
+from openpyxl.formatting.rule import FormulaRule
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 
 def format_rfq(book, model, follow):
     ws = book.active
+    ws.protection.sheet = True
+    ws.protection.autoFilter = False
+    ws.protection.formatRows = False
+    for validation in ws.data_validations.dataValidation:
+        validation.showErrorMessage = True
+        validation.error = "Выберите Да или Нет из списка / 请从列表选择是或否"
+    ready = 'AND(LEN(TRIM(H3))>0,LEN(TRIM(I3))>0,J3="Да / 是")'
+    for formula, color in [(ready, "D5F2E5"), ('COUNTA(H3:J3)>0', "FFF1CC")]:
+        ws.conditional_formatting.add(f"H3:J{ws.max_row}", FormulaRule(
+            formula=[formula], stopIfTrue=True, fill=PatternFill("solid", fgColor=color)))
+    last = ws.max_row
+    summary = book.create_sheet("Готовность 进度")
+    summary.column_dimensions["A"].width = 58
+    summary.column_dimensions["B"].width = 20
+    summary.sheet_view.showGridLines = False
+    summary.protection.sheet = True
+    summary.append(["Берг-Хаус · Заполнение / 填写进度", "Строк / 行数"])
+    summary.append(["Всего / 合计", last - 2])
+    summary.append(["Без ответа / 未填写", f"=COUNTBLANK('Опросник'!H3:H{last})"])
+    summary.append(["Подтверждено с основанием / 已确认且有依据",
+                    f"""=COUNTIFS('Опросник'!H3:H{last},"<>",'Опросник'!I3:I{last},"<>",'Опросник'!J3:J{last},"Да / 是")"""])
+    summary.append(["Осталось подтвердить / 待确认", "=B2-B4"])
+    for line in summary:
+        summary.row_dimensions[line[0].row].height = 30
+        for c in line:
+            c.font = Font(name="Arial", bold=True, color="FFFFFF" if c.row == 1 else "173654")
+            c.fill = PatternFill("solid", fgColor="173654" if c.row == 1 else "EDF4FB")
     ws.sheet_view.showGridLines = False
     ws.sheet_view.zoomScale = 85
     ws.column_dimensions["A"].hidden = True
@@ -33,6 +62,8 @@ def format_rfq(book, model, follow):
         lines = 2
         for cell in row:
             col = cell.column
+            if 8 <= col <= 10:
+                cell.protection = Protection(locked=False)
             cell.font = bold if col == 3 else normal
             cell.fill = colors["E5F3FF" if 8 <= col <= 10 else "EEF2F7" if col > 10 else "FFFFFF" if i % 2 else "F8FAFC"]
             cell.alignment = wrap

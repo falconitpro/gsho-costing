@@ -31,6 +31,9 @@ def lines(rows, recipient):
             if kind != "factory" or not tc.needs_follow_up(r):
                 continue
             question = tc.clarification(r)[1]
+            if not (r.get("decision") or {}).get("kind"):
+                question = ("Укажите фактическое значение, документ и страницу в поле «Ответ». "
+                            "请在答复栏中注明实际值、文件及页码。")
             previous = (r.get("answer") or {}).get("value", "")
         yield [r["name"], r["unit"], r["requirement"], previous, question, ""]
 

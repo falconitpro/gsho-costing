@@ -1,3 +1,22 @@
+.bhflow .bhareas {
+  display: grid;
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  gap: 6px;
+  margin-bottom: 14px;
+}
+.bhflow .bhareas button { font-weight: 650; overflow-wrap: anywhere; }
+.bhflow .bhareas small { display: block; font-weight: 400; margin-top: 4px; }
+.bhflow .bhdeltas {
+  margin-block: 12px;
+  padding: 14px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 680px) {
+  .bhflow .bhareas { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
 .bhflow .bhregistry { overflow-wrap: anywhere; }
 .bhflow .bhobligation { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, .8fr); gap: 14px; padding: 16px 8px; border-top: 1px solid var(--line); }
 .bhflow .bhobligation > div { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 7px; }

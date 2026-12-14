@@ -40,6 +40,12 @@ FAMILY = {
 
 
 SECTIONS.update(diesel="Двигатель", exhaust="Выхлоп и вентиляция", trans="Трансмиссия")
+CONFIG = loads(Path(__file__).with_name("tech_modules.json").read_text(encoding="utf-8"))
+for code, (label, family_code, *_) in CONFIG["profiles"].items():
+    PROFILES[code] = (label, family_code)
+for code, (label, *items) in CONFIG["modules"].items():
+    SECTIONS[code] = label
+    FAMILY[code] = items
 
 
 def supplier_only(text: str) -> bool:
@@ -51,17 +57,23 @@ def preview(profile: str, rows: list[dict]) -> dict:
     title, family = PROFILES[profile]
     fields, excluded = [], []
     library = list(DICTIONARY)
-    library += [(f"{family}.{k}", ru, zh, u) for k, ru, zh, u in FAMILY[family]]
     library += [("common.model", "Модель машины", "设备型号", ""), ("battery.swap", "Способ замены АКБ", "电池更换方式", ""),
                 ("charger.scope", "Входит ли станция в поставку машины", "充电站是否包含在供货范围内", "")]
     diesel = profile.endswith("-diesel")
     power = ("diesel", "exhaust", "trans") if diesel else ("traction", "battery", "aux", "efficiency", "charger")
     if diesel:
         library += DIESEL
-    for module in ("common", family, "axles", *power):
+    modules = CONFIG["profiles"].get(profile, [title, family, "axles", *power])[1:]
+    for module in ("common", *modules):
+        library.extend((f"{module}.{k}", ru, zh, u) for k, ru, zh, u in FAMILY.get(module, []))
         for key, ru, zh, unit in library:
             if key.partition(".")[0] == module:
-                if diesel and key == "common.curb_mass":
+                if family in {"station", "device", "pack"} or family == "special":
+                    if module == "common" and key not in {"common.model", "common.ambient"}:
+                        continue
+                    if key == "charger.scope":
+                        continue
+                if "battery" not in modules and key == "common.curb_mass":
                     ru, zh = "Масса машины без груза", "空载整车质量"
                 fields.append(dict(key=key, section=SECTIONS[module], name=ru, zh=zh, unit=unit,
                                    requirement="", required=False))
@@ -79,8 +91,8 @@ def preview(profile: str, rows: list[dict]) -> dict:
             continue
         own, alien = ("ковш", "кузов") if family == "lhd" else ("кузов", "ковш")
         words = ("тяговая акб", "тяговой акб", "зарядная станция", "тяговая батарея", "动力电池", "充电站", "акб тяговая") if diesel else ("дизель", "двс", "выхлоп", "diesel", "柴油", "尾气")
-        conflict = any(word in identity for word in words)
-        conflict |= alien in identity and own not in identity  # «кузов / ковш» относится к обеим машинам
+        conflict = (diesel or profile.endswith("-bev")) and any(word in identity for word in words)
+        conflict |= family in {"lhd", "truck"} and alien in identity and own not in identity
         if r.get("local_ru") or conflict:
             item["origin"] = str(r.get("section") or "")  # раздел в таблице позиции: где искать строку
         if r.get("local_ru"):
