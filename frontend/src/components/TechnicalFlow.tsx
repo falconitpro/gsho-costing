@@ -3,6 +3,7 @@ import { api } from "../api";
 import TechRelease from "./TechRelease";
 import DealQuestions, { type Question } from "./DealQuestions";
 import QuestionDrafts from "./QuestionDrafts";
+import TechnicalGuide from "./TechnicalGuide";
 import CardAssembly, { Changes, type RecordOfChanges } from "./CardAssembly";
 import FactoryMatrix from "./FactoryMatrix";
 import SpecAi from "./SpecAi";
@@ -24,6 +25,7 @@ import "./technical.css";
 type Card = { maker: string; site: string; country: string; brand: string };
 type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string };
 type Row = {
+  previous?: {value?:string; file?:string};
   question?: Question;
   quality?: Finding[];
   clientCheck?: string;
@@ -658,6 +660,9 @@ export default function TechnicalFlow({ id }: { id: string }) {
           </details>
         )}
         <div ref={questions} hidden={registry || tab !== 0 || !!queue}>
+          {tab===0 && !registry && !queue && !!rows.length &&
+            <TechnicalGuide list={list} blocked={hasDraft} open={(p,title,keys)=>
+              go(p,{code:"inspect",title,keys,owner:"",reason:"Сверьте значение и источник перед решением"})}/>}
           <DealQuestions
             desk={desk}
             blocked={hasDraft}

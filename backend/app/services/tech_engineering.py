@@ -1,12 +1,16 @@
 """Rules for one machine. No assumed site limits or inferred factory confirmations."""
 
 import re
+from json import loads
+from pathlib import Path
 from decimal import Decimal
 from collections import defaultdict
 
 from .tech_consistency import checks, domain
 from .tech_intake import LEXICON
 from .tech_phrases import TERMS
+
+ENGLISH = loads(Path(__file__).with_name("tech_terms_en.json").read_text(encoding="utf-8"))
 
 # Name, unit, bilingual question, applicable drive, matching source, comparison direction.
 LIMITS = {
@@ -303,6 +307,7 @@ def handbook():
                 identity,
                 dict(
                     code=row["key"],
+                    en=ENGLISH.get(row["key"], ""),
                     revision="pilot-1",
                     name=row["name"],
                     zh=row["zh"],

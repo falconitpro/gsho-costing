@@ -3,6 +3,7 @@ import { api } from "../api";
 
 type Field = {
   code: string;
+  en: string;
   revision: string;
   units: string[];
   name: string;
@@ -30,7 +31,7 @@ export default function EngineeringHandbook({
   const filtered = (rows || []).filter(
     (r) =>
       (!profile || r.profiles.includes(profile)) &&
-      norm([r.code, r.section, r.name, r.zh, ...r.aliases, r.unit, ...r.units].join(" ")).includes(norm(query)),
+      norm([r.code, r.section, r.name, r.zh, r.en, ...r.aliases, r.unit, ...r.units].join(" ")).includes(norm(query)),
   );
   const [limit, more] = useState(10);
   return (
@@ -84,6 +85,7 @@ export default function EngineeringHandbook({
           </span>
           <span>
             {r.zh}
+            <small>{r.en}</small>
             <small>{r.aliases.join(" · ")}</small>
           </span>
           <span>

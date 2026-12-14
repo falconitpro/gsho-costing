@@ -12,6 +12,7 @@ from tests.test_tech_matrix import fixture
 def test_handbook():
     data = eng.handbook()
     assert len(data) > 60
+    assert all(f["en"] and f["code"] and f["zh"] for f in data)
     bucket = next(f for f in data if f["name"] == "Вместимость ковша")
     assert "斗容" in bucket["aliases"] and set(bucket["profiles"]) == {
         "lhd-bev",
