@@ -110,7 +110,7 @@ def test_confirm_responsible_completeness_flags(client):
     m = _ok(client.post("/api/parts/fleet/machines", headers=H(GD), json={"client_id": cl["id"], "other_manufacturer": "SANY", "other_model": f"SKT90-{T}",
                                                                           "serial": f"CF-{T}", "site": "Карьер"}), 201)
     assert m["warranty"]["client"]["confirmed"] is False and m["completeness"]["level"] == "incomplete"
-    assert "дата поставки" in m["completeness"]["missing"] and "ответственный" in m["completeness"]["missing"]
+    assert "дата поставки" in m["completeness"]["missing"] and "ответственный" not in m["completeness"]["missing"]   # D-328
     flags = _ok(client.get(f"/api/fleet/overview?q=CF-{T}&flag=no_responsible", headers=H(GD)))
     assert [i["id"] for i in flags["items"]] == [m["id"]] and flags["counts"]["unconfirmed"] == 1
 

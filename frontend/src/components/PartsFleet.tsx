@@ -4,6 +4,7 @@ import { can, type Me } from "../types";
 import MachineArt, { machineKind } from "./MachineArt";
 import { DOC_KINDS, LANGS } from "./PositionExtras";
 import { askConfirm } from "./Dialogs";
+import MachineCatalogParts from "./MachineCatalogParts";
 
 // Парк машин клиентов: машины из сделок ГШО и других производителей, наработка, ТО-комплекты, напоминания и заявка на комплект (ТЗ запчастей, раздел 9).
 
@@ -154,7 +155,6 @@ function MachineCard({ m, edit, act, clients, onEdit, onKit }: { m: Machine; edi
   clients?: Ref[]; onEdit: () => void; onKit: () => void }) {
   const [hrs, setHrs] = useState({ on: new Date().toISOString().slice(0, 10), hours: "", comment: "" });
   const [kit, setKit] = useState<{ id?: string; name: string; interval_hours: string; text: string } | null>(null);
-  const [parts, setParts] = useState<{ id: string; article: string; name_ru: string; assembly: string; stock_total: number; status: string; status_title: string; seen_on?: string[] }[] | null>(null);
   const fc = m.forecast;
   const saveKit = () => {
     if (!kit) return;
@@ -205,12 +205,7 @@ function MachineCard({ m, edit, act, clients, onEdit, onKit }: { m: Machine; edi
       <MachineDocs id={m.id} serial={m.serial} edit={edit} />
 
       <h3>Запчасти для этой машины</h3>
-      {parts === null ? <button className="btn ghost" onClick={() => api.get<typeof parts>(`/api/parts/fleet/machines/${m.id}/parts`).then(setParts)}>показать применимые</button>
-        : parts!.length === 0 ? <div className="muted">В каталоге нет запчастей с применимостью к этой модели — её задают в карточке запчасти.</div>
-        : <table><thead><tr><th>Узел</th><th>Артикул</th><th>Наименование</th><th>Применимость</th><th className="num">Свободно</th></tr></thead>
-          <tbody>{parts!.map((p) => <tr key={p.id}><td>{p.assembly}</td><td>{p.article}</td><td>{p.name_ru}</td>
-            <td>{p.status_title}{p.seen_on?.length ? <span className="muted"> — есть на зав. № {p.seen_on.join(", ")}, сверьте</span> : null}</td>
-            <td className="num">{p.stock_total}</td></tr>)}</tbody></table>}
+      <MachineCatalogParts machineId={m.id} auto={false} />
       {(m.requests || []).length > 0 && <p className="muted" style={{ marginTop: 8 }}>Заявки по машине: {(m.requests || []).map((r) => `${r.number} (${fmtDate(r.created_at)})`).join(", ")}</p>}
     </div>
   );

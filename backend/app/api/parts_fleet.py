@@ -696,13 +696,13 @@ def kits_from_deal(deal_id: str, db: Session = Depends(get_db), user: CurrentUse
 # ------------------------------------------------------------------ подбор по машине, напоминания, заявка на комплект
 
 @router.get("/machines/{mid}/parts")
-def machine_parts(mid: str, q: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(_reader)):
+def machine_parts(mid: str, q: str = "", limit: int = 100, offset: int = 0, db: Session = Depends(get_db), user: CurrentUser = Depends(_reader)):
     """Запчасти, применимые к машине (по модели каталога ГШО или модели другого производителя). D-196: со статусом
-    проверки; «не подходит» и номера вне диапазона серийных номеров не показываются."""
+    проверки; «не подходит» и номера вне диапазона серийных номеров не показываются. D-327: постранично."""
     m = _m_or_404(db, mid)
     _man, model = _model_title(db, m)
-    from ..services.applicability import parts_for_machine
-    return parts_for_machine(db, m, model, q)
+    from ..services.applicability import machine_parts_page
+    return machine_parts_page(db, m, model, q, limit, offset)
 
 
 def check_reminders(db: Session, today: Optional[date] = None) -> int:

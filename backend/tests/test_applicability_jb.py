@@ -104,14 +104,17 @@ def test_machine_parts_status_and_serial_range(client):
     cl = _ok(client.get("/api/refs/clients", headers=H(MGR)))[0]
     m = _ok(client.post("/api/parts/fleet/machines", headers=H(MGR), json={"client_id": cl["id"], "other_manufacturer": "Sandvik",
                                                                            "other_model": model, "serial": "SN-1500"}), 201)
-    parts = _ok(client.get(f"/api/parts/fleet/machines/{m['id']}/parts", headers=H(MGR)))
+    page = _ok(client.get(f"/api/parts/fleet/machines/{m['id']}/parts", headers=H(MGR)))
+    parts = page["items"]
+    assert page["total"] == 2 and page["by_status"] == {"confirmed": 1, "unverified": 1}
+    assert [x["article"] for x in _ok(client.get(f"/api/parts/fleet/machines/{m['id']}/parts?limit=1&offset=1", headers=H(MGR)))["items"]] == [f"JB-{t}-UNV"]
     arts = [x["article"] for x in parts]
     assert arts == [f"JB-{t}-OK", f"JB-{t}-UNV"]                       # подтверждённые первыми; «не подходит» и вне диапазона — нет
     assert parts[1]["status_title"] == "Не подтверждено"
     # машина без серийного номера: деталь с диапазоном — с пометкой «проверьте номер»
     m2 = _ok(client.post("/api/parts/fleet/machines", headers=H(MGR), json={"client_id": cl["id"], "other_manufacturer": "Sandvik",
                                                                             "other_model": model}), 201)
-    p2 = {x["article"]: x for x in _ok(client.get(f"/api/parts/fleet/machines/{m2['id']}/parts", headers=H(MGR)))}
+    p2 = {x["article"]: x for x in _ok(client.get(f"/api/parts/fleet/machines/{m2['id']}/parts", headers=H(MGR)))["items"]}
     assert p2[f"JB-{t}-RNG"]["serial_check"] is True and p2[f"JB-{t}-RNG"]["serial_range"] == "SN-2000"
 
     # сервис: запчасти для машины наряда — инженеру, без цен
@@ -126,7 +129,7 @@ def test_machine_parts_status_and_serial_range(client):
     _ok(client.post(f"/api/service/orders/{wo['id']}/events", headers=H(SVC),
                     json={"id": str(uuid.uuid4()), "kind": "assign", "base_version": wo["version"], "payload": {"engineer_id": eng}}))
     op = _ok(client.get(f"/api/service/orders/{wo['id']}/parts", headers=H(ENG)))
-    assert [x["article"] for x in op["items"]] == arts and "sale_price" not in op["items"][0]
+    assert [x["article"] for x in op["items"]] == arts and "sale_price" not in op["items"][0] and op["total"] == 2
 
 
 def test_part_history_jg(client):

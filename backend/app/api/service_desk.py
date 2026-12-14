@@ -781,16 +781,16 @@ def plan(start: Optional[date] = None, days: int = Query(14, ge=1, le=62), user:
 
 
 @router.get("/orders/{order_id}/parts")
-def order_parts(order_id: str, q: str = "", user: CurrentUser = Depends(_orders_reader), db: Session = Depends(get_db)):
+def order_parts(order_id: str, q: str = "", limit: int = 100, offset: int = 0, user: CurrentUser = Depends(_orders_reader), db: Session = Depends(get_db)):
     """J-b (D-196): запчасти для машины наряда — по применимости, со статусом проверки, без цен (видно исполнителю)."""
     wo = _get_order(db, user, order_id)
     m = db.get(ClientMachine, wo.machine_id) if wo.machine_id else None
     if m is None:
-        return {"machine": None, "items": []}
-    from ..services.applicability import parts_for_machine
+        return {"machine": None, "items": [], "total": 0, "offset": 0, "limit": limit, "by_status": {}}
+    from ..services.applicability import machine_parts_page
     from .parts_fleet import _model_title
     _man, model = _model_title(db, m)
-    return {"machine": {"id": m.id, "serial": m.serial}, "items": parts_for_machine(db, m, model, q, limit=200)}
+    return {"machine": {"id": m.id, "serial": m.serial}, **machine_parts_page(db, m, model, q, limit, offset)}
 
 
 # ─────────────── I-3 (D-198): смета, документы ───────────────

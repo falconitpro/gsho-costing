@@ -123,7 +123,7 @@ export default function MachineForm({ initial, clientId, onSaved, onCancel }: { 
             <label>Модель<input value={f.other_model} onChange={(e) => set({ other_model: e.target.value })} /></label></>}
         <label>Заводской (серийный) №<input value={f.serial} onChange={(e) => set({ serial: e.target.value })} /></label>
         <label>Год выпуска<input inputMode="numeric" value={f.year_made} onChange={(e) => set({ year_made: e.target.value })} /></label>
-        <label>Ответственный по машине<select value={f.responsible_id} onChange={(e) => set({ responsible_id: e.target.value })}>
+        <label>Ответственный по машине (необязательно)<select value={f.responsible_id} onChange={(e) => set({ responsible_id: e.target.value })}>
           <option value="">— не назначен —</option>{(meta?.users || []).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></label>
         <label>Состояние<select value={f.op_status} onChange={(e) => set({ op_status: e.target.value })}>
           {Object.entries(meta?.op_statuses || { unknown: "Не указан" }).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
