@@ -68,7 +68,9 @@ type Part = {
   moq: number | null; multiple: number | null; weight_kg: number | null; length_mm: number | null; width_mm: number | null; height_mm: number | null; volume_m3: number | null;
   sale_price: number | null; sale_currency: string; min_price: number | null; min_price_currency: string; photos: string[]; photo_files?: { name: string; ms_image_id?: string }[]; spec_no: string; addendum_no: string;
   cross_refs: Cross[]; applicability: Appl[]; client_prices: ClientPrice[]; stock?: Stock[]; stock_total?: number; source?: string;
+  name_status?: string; name_status_title?: string; name_source?: string; factory_prices?: FactoryPrice[];
 };
+type FactoryPrice = { id: string; manufacturer: string; price: number; currency: string; per_qty: number; unit: string; incoterms: string; place: string; valid_from: string; source: string };
 type Row = { id: string; article: string; name_ru: string; unit: string; part_group: string; manufacturer: string; oem_number: string; status: string;
   stock_total: number; sale_price: number | null; sale_currency: string; has_client_prices: boolean;
   stock_reserved?: number; stock_available?: number; stock_in_transit?: number; below_min_count?: number };
@@ -220,8 +222,8 @@ export default function PartsCatalog({ me, openId }: { me: Me; openId?: string }
   }
   async function save(force = false) {
     if (!cur) return;
-    const { id, stock, stock_total, source, ...rest } = cur;
-    void stock_total; void source;
+    const { id, stock, stock_total, source, name_status, name_status_title, name_source, factory_prices, ...rest } = cur;
+    void stock_total; void source; void name_status; void name_status_title; void name_source; void factory_prices;
     const body = { ...rest, applicability: rest.applicability.map(({ model_title, status_title, verified_by_name, execution_name, verified_by, verified_at, ...a }) => {
       void model_title; void status_title; void verified_by_name; void execution_name; void verified_by; void verified_at; return a; }),
       min_stock: (stock || []).map((s) => ({ warehouse_id: s.warehouse_id, min_qty: s.min_qty })) };
@@ -248,6 +250,10 @@ export default function PartsCatalog({ me, openId }: { me: Me; openId?: string }
           {dups.length > 0 && (
             <div className="alert info">Похожие карточки: {dups.map((d) => <a key={d.id} href="#" style={{ marginRight: 8 }} onClick={(e) => { e.preventDefault(); open(d.id); }}>{d.article} {d.name_ru}{d.manufacturer && ` (${d.manufacturer})`}</a>)}
               <button className="btn ghost" onClick={() => save(true)}>всё равно сохранить новую</button></div>)}
+          {cur.id && cur.name_status && (
+            <div className="alert info" role="status">{cur.name_status_title || "Наименование нужно подтвердить"}: в прайсе завода текст обрезан и достроен при загрузке.
+              {cur.name_source && <> В файле завода: «{cur.name_source}».</>} Исправьте наименование и сохраните карточку или подтвердите как есть.
+              {edit && <button className="btn ghost pc-name-ok" onClick={() => api.post<Part>(`/api/parts/catalog/${cur.id}/confirm-name`, {}).then((r) => { setCur(r); setMsg("Наименование подтверждено"); }).catch((e) => setMsg((e as Error).message))}>Подтвердить наименование</button>}</div>)}
 
           {cur.id && <PartSummary cur={cur} />}
           {<nav className="pc-secnav" aria-label="Разделы карточки">{SECTIONS.map(([id, t]) => <a key={id} href={`#${id}`} onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>{t}</a>)}</nav>}
@@ -323,6 +329,12 @@ export default function PartsCatalog({ me, openId }: { me: Me; openId?: string }
             <label className="f">Цена продажи<div className="row"><input type="number" value={cur.sale_price ?? ""} disabled={!edit} onChange={(e) => set({ sale_price: n(e.target.value) })} />{curSel("sale_currency")}</div></label>
             <label className="f">Минимальная цена продажи<div className="row"><input type="number" value={cur.min_price ?? ""} disabled={!edit} onChange={(e) => set({ min_price: n(e.target.value) })} />{curSel("min_price_currency")}</div></label>
           </div>
+          {(cur.factory_prices || []).length > 0 && <>
+            <h4>Цены производителя (прайс завода)</h4>
+            <table><thead><tr><th>Производитель</th><th className="num">Цена</th><th>За</th><th>Условия</th><th>Действует с</th><th>Источник</th></tr></thead>
+              <tbody>{cur.factory_prices!.map((f) => <tr key={f.id}><td>{f.manufacturer}</td><td className="num">{fmtRub(f.price, 2)} {f.currency}</td>
+                <td>{f.per_qty} {f.unit}</td><td>{f.incoterms} {f.place}</td><td>{fmtDate(f.valid_from)}</td><td className="pc-sub">{f.source}</td></tr>)}</tbody></table>
+            <p className="muted">Справочно: цена завода на дату прайса, без доставки и пошлин; цену продажи не меняет.</p></>}
           <p className="muted">Себестоимость считается модулем по маршруту и курсам ЦБ — её видят КД, ФД и ЗГД.</p>
           {cur.client_prices.map((c, i) => (
             <div key={i} className="row" style={{ marginBottom: 4 }}>
@@ -457,6 +469,7 @@ function ImportPanel({ warehouses, onDone }: { warehouses: { id: string; name: s
         <button className="btn" disabled={!stockFile || busy} onClick={runStock}>Загрузить остатки</button></div>
       <p className="muted">3. Фото: переносятся напрямую из МойСклад по коду товара; повторный запуск докачивает только новые фото.</p>
       <MsPhotos />
+      <FactoryPackage onDone={onDone} />
       {busy && <div className="muted">Обрабатываю файл… 25 000 строк — около минуты.</div>}
       {err && <div className="alert info">{err}</div>}
       {res && (
@@ -471,6 +484,42 @@ function ImportPanel({ warehouses, onDone }: { warehouses: { id: string; name: s
         </div>)}
     </div>
   );
+}
+
+type PkgRes = { dry_run: boolean; client: string; site: string; machines_created: string[]; machines_existing: string[]; parts_created: number;
+  parts_matched: number; parts_matched_list: string[]; parts_conflicts: string[]; names_to_confirm: number; applicability_created: number;
+  applicability_existing: number; applicability_not_loaded: number; applicability_no_part: number; prices_created: number; prices_existing: number;
+  prices_differ: string[]; prices_no_part: number };
+
+/** D-326: согласованная книга «Выгрузка в CRM» по ЗИП производителя — парк клиента, каталог, применимость по серийному №, цены завода. */
+function FactoryPackage({ onDone }: { onDone: () => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [res, setRes] = useState<PkgRes | null>(null);
+  const [err, setErr] = useState("");
+  async function run(dry: boolean) {
+    if (!file) return;
+    if (!dry && !(await askConfirm("Загрузить пакет в CRM? Машины, карточки, применимость и цены будут записаны."))) return;
+    setBusy(true); setErr("");
+    try { setRes(await api.upload<PkgRes>("/api/parts/import/factory-package", file, { dry_run: String(dry) })); if (!dry) onDone(); }
+    catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  }
+  return (<>
+    <p className="muted">4. Пакет ЗИП производителя (книга «Выгрузка в CRM»): машины в парк клиента, новые номера в каталог, применимость по серийному №, цены завода. Сначала «Проверить» — покажет совпадения с каталогом, ничего не записывая.</p>
+    <div className="row"><input type="file" accept=".xlsx" onChange={(e) => setFile(e.target.files?.[0] || null)} />
+      <button className="btn ghost" disabled={!file || busy} onClick={() => run(true)}>Проверить</button>
+      <button className="btn" disabled={!file || busy || !res?.dry_run} onClick={() => run(false)}>Загрузить</button></div>
+    {err && <div className="alert info">{err}</div>}
+    {res && <div className="pc-pkg-res">
+      <div><b>{res.dry_run ? "Проверка — ничего не записано" : "Загружено"}.</b> Клиент: {res.client}, площадка: {res.site}.</div>
+      <div>Машины: новых {res.machines_created.length}{res.machines_existing.length ? `, уже в парке ${res.machines_existing.length} (${res.machines_existing.join(", ")})` : ""}.</div>
+      <div>Каталог: новых карточек {res.parts_created}, найдено в каталоге {res.parts_matched} (карточки не меняются), наименований на подтверждение {res.names_to_confirm}.</div>
+      {res.parts_matched_list.length > 0 && <div className="muted">Найдены: {res.parts_matched_list.join(", ")}{res.parts_matched > res.parts_matched_list.length ? " …" : ""}</div>}
+      {res.parts_conflicts.length > 0 && <div>Несколько карточек с таким номером — пропущены, разберите вручную: {res.parts_conflicts.join(", ")}</div>}
+      <div>Применимость по серийному №: новых {res.applicability_created}, уже есть {res.applicability_existing}; «вероятно по модели» не хранится ({res.applicability_not_loaded}) — подбор показывает такие детали сам.</div>
+      <div>Цены завода: новых {res.prices_created}, уже есть {res.prices_existing}{res.prices_differ.length ? `, отличаются от базы: ${res.prices_differ.join("; ")}` : ""}.</div>
+    </div>}
+  </>);
 }
 
 type PhotoState = { running: boolean; processed?: number; total?: number; with_images?: number; parts_updated?: number; photos_added?: number;

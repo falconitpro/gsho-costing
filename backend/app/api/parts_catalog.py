@@ -19,6 +19,7 @@ from ..models import (
     Client, EquipmentAssembly, EquipmentExecution, EquipmentModel, Factory, User, LegalEntity, Part, PartApplicability, PartClientPrice, PartCrossRef, PartStock, SupplyRoute, Warehouse,
 )
 from ..services import applicability as app_svc
+from ..services import paus_package as paus_pkg
 from ..services.deal_service import audit
 from ..services.suppliers import mark as _mark_supplier
 from ..services.moysklad_import import apply_products, apply_stock, parse_products, parse_stock, read_rows
@@ -208,6 +209,9 @@ def _card(db: Session, p: Part, user: CurrentUser) -> dict:
             row["model_title"] = f"{(f.short_name or f.name) if f else ''} {m.model if m else ''}".strip()
         d["applicability"].append(row)
     d["client_prices"] = [serialize(x) for x in p.prices]
+    d["name_status_title"] = paus_pkg.NAME_STATUSES.get(p.name_status or "", p.name_status or "")
+    # D-326: прайс производителя (EXW) — тем, кто видит цены завода
+    d["factory_prices"] = [serialize(x) for x in p.factory_prices] if user.can("factory_price_history") and not _engineer_only(user) else []
     whs = {w.id: w for w in db.scalars(select(Warehouse)).all()}
     d["stock"] = [{**serialize(s), "warehouse": whs[s.warehouse_id].name if s.warehouse_id in whs else "",
                    "warehouse_kind": whs[s.warehouse_id].kind if s.warehouse_id in whs else "",
@@ -470,7 +474,10 @@ def update_part(pid: str, body: PartIn, db: Session = Depends(get_db), user: Cur
     _validate(body, db)
     p = _part_or_404(db, pid)
     before = _snapshot(db, p)
+    name_before = p.name_ru
     _apply(db, p, body, user)
+    if p.name_status and p.name_ru.strip() != (name_before or "").strip():
+        p.name_status = ""                      # D-326: наименование исправили вручную — считается подтверждённым
     db.flush()
     db.refresh(p)
     _mark_supplier(db, p.supplier_id, "parts")
@@ -924,6 +931,45 @@ def cross_refs_import(file: UploadFile = File(...), dry_run: bool = Form(True), 
               {"file": name, **{k: rep[k] for k in ("rows", "exists", "added", "created")}, "conflicts": len(rep["conflicts"])})
         db.commit()
     return {**rep, "dry_run": dry_run}
+
+
+@router.post("/import/factory-package")
+def factory_package_import(file: UploadFile = File(...), dry_run: bool = Form(True), client_id: Optional[str] = Form(None),
+                           site_id: Optional[str] = Form(None), db: Session = Depends(get_db), user: CurrentUser = Depends(_importer)):
+    """D-326: согласованная книга «Выгрузка в CRM» (ЗИП производителя): парк клиента, каталог, применимость по серийному №,
+    цены завода. Пробный прогон по умолчанию — всё выполняется и откатывается, отчёт показывает, что запишется."""
+    from ..core.files import check_size, safe_filename
+    check_size(file)
+    name = safe_filename(file.filename, "package.xlsx")
+    if not name.lower().endswith((".xlsx", ".xlsm")):
+        raise HTTPException(415, "Нужен файл Excel (.xlsx)")
+    try:
+        data = paus_pkg.parse(file.file.read())
+        rep = paus_pkg.apply(db, data, user.id, client_id or None, site_id or None, dry_run)
+    except paus_pkg.PackageError as e:
+        db.rollback()
+        raise HTTPException(422, str(e)) from e
+    if dry_run:
+        db.rollback()
+    else:
+        audit(db, user.id, None, "part_import", "factory-package", "import", None,
+              {"file": name, "client": rep["client"], "machines": len(rep["machines_created"]), "parts_created": rep["parts_created"],
+               "parts_matched": rep["parts_matched"], "applicability": rep["applicability_created"], "prices": rep["prices_created"],
+               "conflicts": len(rep["parts_conflicts"])})
+        db.commit()
+    return {**rep, "file": name}
+
+
+@router.post("/catalog/{pid}/confirm-name")
+def confirm_name(pid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+    """D-326: наименование, достроенное при загрузке, проверено — снять пометку «нужно подтвердить»."""
+    p = _part_or_404(db, pid)
+    if p.name_status:
+        audit(db, user.id, None, "part", p.id, "confirm_name", {"name_status": p.name_status, "name_ru": p.name_ru}, {"name_status": ""})
+        p.name_status = ""
+        db.commit()
+        db.refresh(p)
+    return _card(db, p, user)
 
 
 # ------------------------------------------------------------------ J-f (D-203): документы детали
