@@ -48,7 +48,7 @@ def serial_in_range(serial: str, frm: str, to: str) -> Optional[bool]:
     return True
 
 
-def parts_for_machine(db, machine, model_text: str, q: str = "", limit: int = 300) -> list[dict]:
+def parts_for_machine(db, machine, model_text: str, q: str = "", limit: Optional[int] = 300) -> list[dict]:
     """Запчасти, применимые к машине: по модели каталога ГШО или модели другого производителя.
     «Не подходит» и номера вне диапазона исключаются; по каждой детали — лучший статус из её связей."""
     from sqlalchemy import or_, select
@@ -61,8 +61,9 @@ def parts_for_machine(db, machine, model_text: str, q: str = "", limit: int = 30
         conds.append(PartApplicability.other_model.ilike(model_text))
     if not conds:
         return []
+    from sqlalchemy.orm import selectinload
     rows = db.execute(select(Part, PartApplicability).join(PartApplicability, PartApplicability.part_id == Part.id)
-                      .where(or_(*conds), Part.status == "active")).all()
+                      .where(or_(*conds), Part.status == "active").options(selectinload(Part.stock))).all()
     # D-326: строки «с = по» (один серийный номер) — данные завода по конкретной машине. Если по этой модели такие строки есть,
     # а номера машины среди них нет (машина неизвестна заводу или номер не указан), детали других номеров той же модели
     # показываются как «вероятно — есть на зав. № …, сверьте». У известных машин чужие детали по-прежнему исключаются.
@@ -97,4 +98,15 @@ def parts_for_machine(db, machine, model_text: str, q: str = "", limit: int = 30
         r["seen_on"] = sorted(seen_on.get(pid, ()), key=_key) if r["status"] == "probable" and pid in seen_on else []
         if r["seen_on"]:
             r["serial_range"] = ", ".join(r["seen_on"])
-    return sorted(best.values(), key=lambda x: (ORDER.get(x["status"], 5), x["assembly"], x["article"]))[:limit]
+    out = sorted(best.values(), key=lambda x: (ORDER.get(x["status"], 5), x["assembly"], x["article"]))
+    return out if limit is None else out[:limit]
+
+
+def machine_parts_page(db, machine, model_text: str, q: str = "", limit: int = 100, offset: int = 0) -> dict:
+    """D-327: постраничный подбор — у машин PAUS по 900–2000 деталей. total — всего найдено, by_status — сколько по статусам."""
+    rows = parts_for_machine(db, machine, model_text, q, limit=None)
+    limit, offset = max(1, min(int(limit or 100), 500)), max(0, int(offset or 0))
+    by: dict[str, int] = {}
+    for r in rows:
+        by[r["status"]] = by.get(r["status"], 0) + 1
+    return {"items": rows[offset:offset + limit], "total": len(rows), "offset": offset, "limit": limit, "by_status": by}

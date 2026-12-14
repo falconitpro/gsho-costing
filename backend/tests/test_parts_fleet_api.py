@@ -67,7 +67,7 @@ def test_fleet_flow(client):
     m = _ok(client.get(f"/api/parts/fleet/machines/{m['id']}", headers=H(MGR)))
     nx = m["forecast"]["next"]
     assert nx["to_hours"] == 1500 and [k["name"] for k in nx["kits"]] == ["ТО-500", "ТО-250"] and nx["due_on"] == (today + timedelta(days=20)).isoformat()
-    assert f"FL-{t}-OIL" in {p["article"] for p in _ok(client.get(f"/api/parts/fleet/machines/{m['id']}/parts", headers=H(MGR)))}
+    assert f"FL-{t}-OIL" in {p["article"] for p in _ok(client.get(f"/api/parts/fleet/machines/{m['id']}/parts", headers=H(MGR)))["items"]}
 
     # напоминание: ТО через 20 дней, порог 30 — одно на машину и ТО
     _ok(client.post("/api/parts/fleet/reminders/run", headers=H(MGR)))

@@ -7,7 +7,7 @@
 - машины вносятся в парк клиента как сторонняя техника (марка, модель, серийный №); машина с тем же серийным № этой марки
   уже есть — не создаётся, попадает в отчёт;
 - деталь ищется по каталожному № (точно или без ведущих нулей); найденная карточка не перезаписывается; несколько кандидатов —
-  конфликт, деталь пропускается целиком; новые карточки — производитель из файла, страна — Германия, источник excel;
+  конфликт, деталь пропускается целиком (архивные не считаются, если действующая одна — D-327); новые карточки — производитель из файла, страна — Германия, источник excel;
   достроенное наименование помечается «нужно подтвердить», исходное наименование завода сохраняется;
 - применимость — только строки «подтверждено, по серийному №»: модель другого производителя, серийный № с = по;
   «вероятно по модели» не хранится — подбор показывает такие детали сам (services.applicability.parts_for_machine);
@@ -174,12 +174,17 @@ def apply(db: Session, data: dict, user_id: Optional[str], client_id: Optional[s
         rep["machines_created"].append(f"{f['make']} {f['model']} № {f['serial']}")
     # --- каталог: все существующие карточки по ключу номера
     index: dict[str, list[str]] = {}
-    for pid, art, oem in db.execute(select(Part.id, Part.article, Part.oem_number)).all():
+    archived: set[str] = set()
+    for pid, art, oem, st in db.execute(select(Part.id, Part.article, Part.oem_number, Part.status)).all():
+        if st == "archive":
+            archived.add(pid)
         for k in {norm_article(art), norm_article(oem) if oem else None} - {None, ""}:
             index.setdefault(k, []).append(pid)
     by_article: dict[str, str] = {}
     for c in data["catalog"]:
         cand = sorted(set(index.get(norm_article(c["article"]), [])))
+        if len(cand) > 1 and len([x for x in cand if x not in archived]) == 1:
+            cand = [x for x in cand if x not in archived]        # D-327: архивный дубль не мешает — берётся действующая карточка
         if len(cand) > 1:
             rep["parts_conflicts"].append(c["article"])
             continue

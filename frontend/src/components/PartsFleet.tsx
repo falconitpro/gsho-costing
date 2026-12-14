@@ -4,6 +4,7 @@ import { can, type Me } from "../types";
 import MachineArt, { machineKind } from "./MachineArt";
 import { DOC_KINDS, LANGS } from "./PositionExtras";
 import { askConfirm } from "./Dialogs";
+import { PARTS_PAGE, PartsPager, type PartsPage } from "./PartsPager";
 
 // Парк машин клиентов: машины из сделок ГШО и других производителей, наработка, ТО-комплекты, напоминания и заявка на комплект (ТЗ запчастей, раздел 9).
 
@@ -150,11 +151,15 @@ export default function PartsFleet({ me, fixedClient }: { me: Me; fixedClient?: 
   );
 }
 
+const APPL_TITLE: Record<string, string> = { confirmed: "подтверждено", replaced: "заменена", probable: "вероятно", unverified: "не подтверждено" };
+
 function MachineCard({ m, edit, act, clients, onEdit, onKit }: { m: Machine; edit: boolean; act: <T>(fn: () => Promise<T>, ok?: string) => Promise<T | undefined>;
   clients?: Ref[]; onEdit: () => void; onKit: () => void }) {
   const [hrs, setHrs] = useState({ on: new Date().toISOString().slice(0, 10), hours: "", comment: "" });
   const [kit, setKit] = useState<{ id?: string; name: string; interval_hours: string; text: string } | null>(null);
-  const [parts, setParts] = useState<{ id: string; article: string; name_ru: string; assembly: string; stock_total: number; status: string; status_title: string; seen_on?: string[] }[] | null>(null);
+  const [parts, setParts] = useState<PartsPage<{ id: string; article: string; name_ru: string; assembly: string; stock_total: number; status: string; status_title: string; seen_on?: string[] }> | null>(null);
+  const [pq, setPq] = useState("");
+  const loadParts = (offset = 0) => api.get<NonNullable<typeof parts>>(`/api/parts/fleet/machines/${m.id}/parts?limit=${PARTS_PAGE}&offset=${offset}${pq.trim() ? `&q=${encodeURIComponent(pq.trim())}` : ""}`).then(setParts);
   const fc = m.forecast;
   const saveKit = () => {
     if (!kit) return;
@@ -205,12 +210,17 @@ function MachineCard({ m, edit, act, clients, onEdit, onKit }: { m: Machine; edi
       <MachineDocs id={m.id} serial={m.serial} edit={edit} />
 
       <h3>Запчасти для этой машины</h3>
-      {parts === null ? <button className="btn ghost" onClick={() => api.get<typeof parts>(`/api/parts/fleet/machines/${m.id}/parts`).then(setParts)}>показать применимые</button>
-        : parts!.length === 0 ? <div className="muted">В каталоге нет запчастей с применимостью к этой модели — её задают в карточке запчасти.</div>
+      {parts === null ? <button className="btn ghost" onClick={() => loadParts(0)}>показать применимые</button> : <>
+        <form className="row" onSubmit={(e) => { e.preventDefault(); loadParts(0); }}>
+          <input type="search" value={pq} onChange={(e) => setPq(e.target.value)} placeholder="Артикул, название, узел" aria-label="Поиск запчасти для машины" />
+          <button className="btn ghost">Найти</button>
+          <span className="muted">Найдено: {parts.total}{parts.by_status && Object.keys(parts.by_status).length > 1 ? ` (${Object.entries(parts.by_status).map(([k, v]) => `${APPL_TITLE[k] || k} — ${v}`).join(", ")})` : ""}</span></form>
+        {parts.items.length === 0 ? <div className="muted">В каталоге нет запчастей с применимостью к этой модели — её задают в карточке запчасти.</div>
         : <table><thead><tr><th>Узел</th><th>Артикул</th><th>Наименование</th><th>Применимость</th><th className="num">Свободно</th></tr></thead>
-          <tbody>{parts!.map((p) => <tr key={p.id}><td>{p.assembly}</td><td>{p.article}</td><td>{p.name_ru}</td>
+          <tbody>{parts.items.map((p) => <tr key={p.id}><td>{p.assembly}</td><td>{p.article}</td><td>{p.name_ru}</td>
             <td>{p.status_title}{p.seen_on?.length ? <span className="muted"> — есть на зав. № {p.seen_on.join(", ")}, сверьте</span> : null}</td>
             <td className="num">{p.stock_total}</td></tr>)}</tbody></table>}
+        <PartsPager total={parts.total} offset={parts.offset} limit={parts.limit} onPage={loadParts} /></>}
       {(m.requests || []).length > 0 && <p className="muted" style={{ marginTop: 8 }}>Заявки по машине: {(m.requests || []).map((r) => `${r.number} (${fmtDate(r.created_at)})`).join(", ")}</p>}
     </div>
   );

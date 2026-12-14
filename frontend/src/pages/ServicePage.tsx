@@ -9,6 +9,7 @@ import { useUnsaved } from "../unsaved";
 import { notifySaved } from "../toast";
 import { DeadlineBadges, OrderContract, contractTitle, rateTitle, useClientContracts, type Deadlines, type Rate, type SContract } from "../components/ServiceContract";
 import ServiceStock from "../components/ServiceStock";
+import { PARTS_PAGE, PartsPager, type PartsPage } from "../components/PartsPager";
 
 /** D-192 (I-1): рабочее место сервиса — наряды, обращения, справочники. Только новый вид.
  *  Наряд меняется только событиями (D-191): каждое действие уходит с номером события и версией наряда,
@@ -745,13 +746,15 @@ function OrderParts({ orderId }: { orderId: string }) {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<OPart[] | null>(null);
-  const load = () => api.get<{ items: OPart[] }>(`/api/service/orders/${orderId}/parts${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`).then((r) => setRows(r.items)).catch(() => setRows([]));
+  const [pg, setPg] = useState({ total: 0, offset: 0, limit: PARTS_PAGE });
+  const load = (offset = 0) => api.get<PartsPage<OPart>>(`/api/service/orders/${orderId}/parts?limit=${PARTS_PAGE}&offset=${offset}${q.trim() ? `&q=${encodeURIComponent(q.trim())}` : ""}`)
+    .then((r) => { setRows(r.items); setPg({ total: r.total ?? r.items.length, offset: r.offset ?? 0, limit: r.limit ?? PARTS_PAGE }); }).catch(() => setRows([]));
   useEffect(() => { if (open) load(); }, [open, orderId]);   // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <>
       <h3>Запчасти для машины</h3>
       {!open ? <button className="btn ghost" onClick={() => setOpen(true)}>Показать применимые запчасти</button> : <>
-        <form className="row sv-search" onSubmit={(e) => { e.preventDefault(); load(); }}>
+        <form className="row sv-search" onSubmit={(e) => { e.preventDefault(); load(0); }}>
           <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Артикул, название, узел" aria-label="Поиск запчасти" />
           <button className="btn ghost">Найти</button></form>
         {!rows ? <Loading /> : rows.length === 0 ? <p className="muted">По применимости ничего не найдено. Проверьте модель машины или добавьте применимость в каталоге.</p> : (
@@ -761,6 +764,7 @@ function OrderParts({ orderId }: { orderId: string }) {
                 {p.serial_check && (p.seen_on?.length ? <> · <span className="sv-req">есть на зав. № {p.seen_on.join(", ")} — сверьте</span></>
                   : <> · <span className="sv-req">проверьте зав. № ({p.serial_range})</span></>)}</div>
               <span className={`badge ${APPL_TONE_S[p.status] || ""}`}>{p.status_title}</span></li>))}</ul>)}
+        {rows && <PartsPager total={pg.total} offset={pg.offset} limit={pg.limit} onPage={load} />}
         <p className="muted sv-photo-note">«Не подтверждено» — связь заведена без проверки: сверьте номер перед заказом.</p>
       </>}
     </>);
