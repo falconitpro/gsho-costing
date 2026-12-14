@@ -5,10 +5,10 @@ import os
 import shutil
 import tempfile
 from datetime import date
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -306,13 +306,33 @@ def add_option(deal_id: str, pos_id: str, body: LocalOptionIn, db: Session = Dep
     return serialize(o)
 
 
+class Installation(BaseModel):
+    installer: Literal["service", "contractor"]
+    install_stage: Literal["during_commissioning", "before_handover"]
+    install_days: int = Field(ge=0, le=36500, strict=True)
+    install_cost_rub: float = Field(ge=0, allow_inf_nan=False)
+    model_config = {"extra": "forbid"}
+
+
+@router.put("/positions/{pos_id}/local-options/{opt_id}/installation")
+def estimate_installation(deal_id: str, pos_id: str, opt_id: str, body: Installation, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from .common import can_fill_calculation
+    if not user.has(Role.SERVICE_HEAD, Role.CD, Role.GD):
+        raise HTTPException(403)
+    deal = get_deal_or_404(db, deal_id, user)
+    if not can_fill_calculation(user, deal):
+        raise HTTPException(409, "Для изменения оценки верните сделку на доработку")
+    return patch_option(deal_id, pos_id, opt_id, {**body.model_dump(), "needs_install": True}, db, user)
+
+
 @router.patch("/positions/{pos_id}/local-options/{opt_id}")
 def patch_option(deal_id: str, pos_id: str, opt_id: str, body: dict, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     deal = get_deal_or_404(db, deal_id, user)
     if not user.can("local_options", 2):
         raise HTTPException(403)
     o = db.get(LocalOption, opt_id)
-    if o is None or o.position_id != pos_id:
+    _pos(db, deal, pos_id)
+    if o is None or o.position_id != pos_id or o.deal_id != deal.id:
         raise HTTPException(404)
     allowed = (set(LocalOptionIn.model_fields) - set(PARAM_FIELDS)) | {"status"}
     if "vat_rate" in body:
@@ -330,7 +350,7 @@ def patch_option(deal_id: str, pos_id: str, opt_id: str, body: dict, db: Session
             r = db.get(PositionTechParam, old_param)
             if r is not None and other is None:
                 r.local_ru = False
-    if any(k in body for k in ("qty", "cost", "install_cost_rub")):
+    if any(k in body for k in ("qty", "cost")):
         o.per_unit = True     # D-089: изменённые количество / стоимость — на 1 машину
     if body.get("status") == "approved" or body.get("approve"):
         if not user.has(Role.CD, Role.GD, Role.PURCHASING):
@@ -343,7 +363,9 @@ def patch_option(deal_id: str, pos_id: str, opt_id: str, body: dict, db: Session
         from datetime import datetime, timezone
         for t in db.scalars(select(Task).where(Task.deal_id == deal.id, Task.block == f"local_option_quote:{o.id}", Task.done_at.is_(None))).all():
             t.done_at = datetime.now(timezone.utc)
-    if ("install_days" in body or "install_cost_rub" in body) and user.has(Role.SERVICE_HEAD):
+    if {"install_days", "install_cost_rub"} <= body.keys() and user.has(Role.SERVICE_HEAD, Role.CD, Role.GD) and (
+        body.keys() <= (set(Installation.model_fields) | {"needs_install"}) or o.install_days or o.install_cost_rub
+    ):
         from datetime import datetime, timezone
         for t in db.scalars(select(Task).where(Task.deal_id == deal.id, Task.block == f"local_option_install_est:{o.id}", Task.done_at.is_(None))).all():
             t.done_at = datetime.now(timezone.utc)

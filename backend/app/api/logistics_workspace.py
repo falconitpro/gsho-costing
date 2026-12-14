@@ -19,6 +19,7 @@ from .. import adapters
 from ..core.auth import CurrentUser, get_current_user, require_roles
 from ..core.files import file_response
 from ..core.roles import Role
+from ..core.workflow import DealStatus
 from ..db import get_db
 from ..models import Attachment, Client, Deal, FeedEntry
 from ..services import logistics_workspace as lw
@@ -28,13 +29,13 @@ from .common import get_deal_or_404
 
 router = APIRouter(prefix="/api/deals/{deal_id}/logistics", tags=["logistics"])
 refs = APIRouter(prefix="/api/refs", tags=["logistics"])
-LOGIST = require_roles(Role.LOGISTICIAN, Role.GD)
+LOGIST = require_roles(Role.LOGISTICIAN, Role.CD, Role.GD)
+LOGIST_ADMIN = require_roles(Role.LOGISTICIAN, Role.GD)
 GD = require_roles(Role.GD)
 CURRENCIES = ("RUB", "CNY", "USD", "EUR")
 
 
 def _editable(deal: Deal) -> None:
-    from ..core.workflow import DealStatus
     if deal.status in (DealStatus.CLOSED, DealStatus.LOST, DealStatus.CANCELLED) or deal.archived_at:
         raise HTTPException(409, "Сделка закрыта")
 
@@ -42,7 +43,8 @@ def _editable(deal: Deal) -> None:
 @router.get("/workspace")
 def workspace(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     deal = get_deal_or_404(db, deal_id, user)
-    return {**lw.workspace(db, deal, user), "can_choose_fields": user.has(Role.GD), "can_edit": user.has(Role.LOGISTICIAN, Role.GD)}
+    return {**lw.workspace(db, deal, user), "can_choose_fields": user.has(Role.GD), "can_send": user.has(Role.LOGISTICIAN, Role.GD),
+            "can_edit": user.has(Role.LOGISTICIAN, Role.CD, Role.GD) and not deal.archived_at and deal.status not in (DealStatus.CLOSED, DealStatus.LOST, DealStatus.CANCELLED)}
 
 
 class AddressesIn(BaseModel):
@@ -148,7 +150,7 @@ class SendIn(BaseModel):
 
 
 @router.post("/request/send")
-def send_request(deal_id: str, body: SendIn, db: Session = Depends(get_db), user: CurrentUser = Depends(LOGIST)):
+def send_request(deal_id: str, body: SendIn, db: Session = Depends(get_db), user: CurrentUser = Depends(LOGIST_ADMIN)):
     """Отправить запрос логистическим компаниям из системы (если почта подключена) или отметить отправку вручную."""
     from ..core.config import get_settings
     deal = get_deal_or_404(db, deal_id, user)
@@ -277,7 +279,7 @@ def logistics_carriers(db: Session = Depends(get_db), user: CurrentUser = Depend
 
 
 @refs.put("/logistics-carriers")
-def set_logistics_carriers(body: list[dict], db: Session = Depends(get_db), user: CurrentUser = Depends(LOGIST)):
+def set_logistics_carriers(body: list[dict], db: Session = Depends(get_db), user: CurrentUser = Depends(LOGIST_ADMIN)):
     try:
         out = lw.set_carriers(db, body, user.id)
     except ValueError as e:

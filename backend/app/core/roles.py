@@ -157,7 +157,7 @@ DEFAULT_MATRIX: dict[Role, dict[str, int]] = {
                    "images": EDIT, "glossary": EDIT, "execution": EDIT, "legal_docs": EDIT, "legal_profiles": EDIT},
     Role.LOGISTICIAN: {"logistics_input": EDIT, "intragroup_chain": EDIT, "local_options": READ, "tech_params": READ, "images": READ, "execution": EDIT, "legal_profiles": READ},
     Role.SERVICE_HEAD: {"service_input": EDIT, "local_options": EDIT, "tech_params": READ, "images": READ, "execution": EDIT, "legal_profiles": READ},
-    Role.CD: {"cost": READ, "price": EDIT, "logistics_input": READ, "service_input": READ, "factory_price_history": EDIT,
+    Role.CD: {"cost": READ, "price": EDIT, "logistics_input": EDIT, "service_input": EDIT, "factory_price_history": EDIT,
               "client_price_history": READ, "finance_analytics": READ, "payment_terms": EDIT, "local_options": EDIT, "tech_params": EDIT, "images": EDIT,
               "kp_images_select": EDIT, "catalog": EDIT, "glossary": EDIT, "factory_offers": EDIT, "cost_files": READ, "intragroup_chain": EDIT,
               "execution": EDIT, "execution_close": EDIT, "settings": READ, "legal_docs": EDIT, "legal_profiles": EDIT},
@@ -329,12 +329,12 @@ def can_edit_block(roles: Iterable[Role], block: str) -> bool:
     if Role.GD in roles or Role.ADMIN in roles and block == "settings":
         return True
     mapping = {
-        "manager": {Role.MANAGER},
-        "logistics": {Role.LOGISTICIAN},
-        "service": {Role.SERVICE_HEAD},
+        "manager": {Role.MANAGER, Role.CD},
+        "logistics": {Role.LOGISTICIAN, Role.CD},
+        "service": {Role.SERVICE_HEAD, Role.CD},
         "pricing": {Role.CD, Role.GD},
         "fd_visa": {Role.FD, Role.GD},
         "settings": {Role.ADMIN, Role.FD},
-        "fact": {Role.LOGISTICIAN, Role.MANAGER, Role.SERVICE_HEAD, Role.FD},
+        "fact": {Role.LOGISTICIAN, Role.MANAGER, Role.SERVICE_HEAD, Role.FD, Role.CD},
     }
     return bool(roles & mapping.get(block, set()))

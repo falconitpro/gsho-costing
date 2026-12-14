@@ -389,7 +389,7 @@ def can_set(user, stage: ExecutionStage) -> bool:
         return user.can("execution_payments", 2)
     if stage.code == "closing":
         return user.can("execution_close", 2)
-    return user.can("execution", 2) and any(Role(r) in user.roles for r in stage.responsible_roles)
+    return user.can("execution", 2) and (user.has(Role.CD) or any(Role(r) in user.roles for r in stage.responsible_roles))
 
 
 def set_actual(db: Session, deal: Deal, stage: ExecutionStage, actual_on: Optional[date], actual_amount: Optional[float], note: str, user) -> None:

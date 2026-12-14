@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { UndoButton, useUndoHistory } from "../undo";
 import { api, fmtRub, designation, ru } from "../api";
+import { Installations } from "../components/DealInput";
 import type { Deal, Me } from "../types";
 
 type Op = { name: string; hours: number; qualification: string; spare_part_rows: number[] };
@@ -13,10 +14,30 @@ type Result = { rows: { month: number; hours_cum: number; regulations: string[];
 
 /** Блок сервисной службы (раздел 6): регламенты по интервалам, нормативы чел·ч, выезды, итог по периодам. */
 export default function ServiceBlock({ deal, me, reload }: { deal: Deal; me: Me; reload: () => void }) {
-  const canEdit = me.roles.some((r) => r.code === "service_head" || r.code === "gd") && ["logistics_calc", "service_calc", "rework"].includes(deal.status);
+  const director = me.roles.some(r => ["cd", "gd"].includes(r.code));
+  const atStage = ["logistics_calc", "service_calc", "rework"].includes(deal.status);
+  const canFill = !deal.archived_at && (director || me.roles.some(r => r.code === "service_head")) && (atStage || (director && ["draft", "calc_ready"].includes(deal.status)));
   const positions = deal.positions || [];
-  const [pid, setPid] = useState(positions[0]?.id || "");
+  const [selected, setPid] = useState(() => {
+    const id = new URLSearchParams(window.location.search).get("option");
+    return positions.find(p => p.local_options?.some(o => o.id === id))?.id || "";
+  });
+  const position = positions.find(p => p.id === selected) || positions.find(p => p.local_options?.some(o => o.needs_install)) || positions[0];
+  const pid = position?.id || "";
+  return <>
+    <div className="card"><label className="f">Позиция<select value={pid} onChange={e => setPid(e.target.value)}>{positions.map(p => <option key={p.id} value={p.id}>{designation(p)} × {p.qty} · опций: {p.local_options?.length || 0}</option>)}</select></label>
+      {!pid && <p>Добавьте машину в разделе «Позиции».</p>}
+      {position && <Installations key={pid} dealId={deal.id} position={position} me={me} reload={reload} editable={canFill} />}
+    </div>
+    {pid && (deal.service_flag ? <Maintenance key={pid} deal={deal} me={me} pid={pid} reload={reload} canFill={canFill} atStage={atStage} /> :
+      <div className="card">ТО до наработки выключено. Монтаж опций учитывается отдельно.</div>)}
+  </>;
+}
+
+function Maintenance({deal, me, pid, reload, canFill, atStage}: {deal: Deal; me: Me; pid: string; reload: () => void; canFill: boolean; atStage: boolean}) {
+  const positions = deal.positions;
   const [d, setD] = useState<Defaults | null>(null);
+  const canEdit = canFill && !!d && d.service_hours !== 0;
   const [regs, setRegs] = useState<Reg[]>([]);
   const [hpm, setHpm] = useState("");
   const [crew, setCrew] = useState(2);
@@ -30,13 +51,18 @@ export default function ServiceBlock({ deal, me, reload }: { deal: Deal; me: Me;
   const [hoursMode, setHoursMode] = useState("deal");   // deal | none | own
   const [ownHours, setOwnHours] = useState("");
   const [hoursReason, setHoursReason] = useState("");
-  const canHours = deal.service_flag && (me.roles.some((r) => ["service_head", "cd", "gd"].includes(r.code))) && ["draft", "logistics_calc", "service_calc", "rework"].includes(deal.status);
+  const canHours = !!d && !deal.archived_at && deal.service_flag && (me.roles.some((r) => ["service_head", "cd", "gd"].includes(r.code))) && ["draft", "logistics_calc", "service_calc", "rework"].includes(deal.status);
   const history = useUndoHistory({ regs, hpm, crew, commissioning, training, warrantyPct },
     (st) => { setRegs(st.regs); setHpm(st.hpm); setCrew(st.crew); setCommissioning(st.commissioning); setTraining(st.training); setWarrantyPct(st.warrantyPct); }, pid);
 
   useEffect(() => {
     if (!pid) return;
     api.get<Defaults>(`/api/deals/${deal.id}/service/positions/${pid}/defaults`).then((x) => {
+      const saved = (positions.find(p => p.id === pid)?.service_calc as {input?: {crew_size: number; commissioning_rub: number; training_rub: number; regulations: Reg[]; hours_per_month: number}})?.input;
+      if (saved) {
+        setCrew(saved.crew_size ?? 2); setCommissioning(saved.commissioning_rub ?? 0); setTraining(saved.training_rub ?? 0);
+        x.regulations = saved.regulations ?? x.regulations; x.hours_per_month = saved.hours_per_month ?? x.hours_per_month;
+      }
       history.accept(); setD(x);
       setHoursMode(x.service_hours == null ? "deal" : x.service_hours === 0 ? "none" : "own"); setOwnHours(x.service_hours ? String(x.service_hours) : ""); setHoursReason(""); setHpm(String(x.hours_per_month)); setWarrantyPct(x.warranty?.overridden ? String(x.warranty.pct) : "");
       setPayMode(x.engineer_pay_mode || "salary"); setHourRate(x.engineer_hour_rate_rub || 0);
@@ -49,7 +75,7 @@ export default function ServiceBlock({ deal, me, reload }: { deal: Deal; me: Me;
 
   async function calc() {
     try {
-      const r = await api.post<Result>(`/api/deals/${deal.id}/service/positions/${pid}/calc`, { regulations: regs, hours_per_month: Number(hpm), crew_size: crew, commissioning_rub: commissioning, training_rub: training, show_in_kp: true,
+      const r = await api.post<Result>(`/api/deals/${deal.id}/service/positions/${pid}/calc`, { regulations: regs, hours_per_month: Number(hpm), crew_size: crew, commissioning_rub: commissioning, training_rub: training, show_in_kp: true, save_regulations_to_catalog: me.roles.some(r => r.code === "service_head"),
         engineer_pay_mode: payMode, engineer_hour_rate_rub: payMode === "hourly" ? hourRate : null,
         warranty_reserve_pct: warrantyPct === "" ? null : Number(warrantyPct.replace(",", ".")) });
       setRes(r); setErr(""); reload();
@@ -82,7 +108,7 @@ export default function ServiceBlock({ deal, me, reload }: { deal: Deal; me: Me;
       </div>}
       <div className="card">
         <div className="row">
-          <label className="f">Позиция<select value={pid} onChange={(e) => setPid(e.target.value)}>{positions.map((p) => <option key={p.id} value={p.id}>{designation(p)} × {p.qty}{p.service_hours === 0 ? " · без сервиса" : p.service_hours ? ` · ${p.service_hours} м·ч` : ""}</option>)}</select></label>
+
           <label className="f">Целевая наработка, м·ч<input value={d?.service_hours === 0 ? "не требуется" : d?.target_hours ?? ""} disabled /></label>
           <label className="f">Интенсивность, м·ч/мес<input type="number" value={hpm} disabled={!canEdit} onChange={(e) => setHpm(e.target.value)} /></label>
           <label className="f">Бригада, чел<input type="number" value={crew} disabled={!canEdit} onChange={(e) => setCrew(Number(e.target.value))} /></label>
@@ -135,7 +161,7 @@ export default function ServiceBlock({ deal, me, reload }: { deal: Deal; me: Me;
           <div className="muted">Выполнений: {Object.entries(res.executions).map(([k, v]) => `${k} × ${v}`).join(", ")}</div>
           <table><thead><tr><th>Месяц</th><th className="num">Наработка</th><th>Регламенты</th><th className="num">Чел·ч</th><th className="num">Работы</th><th className="num">Выезды</th><th className="num">Выезды, RUB</th><th className="num">ЗИП</th></tr></thead>
             <tbody>{res.rows.filter((r) => r.regulations.length).map((r) => <tr key={r.month}><td>{r.month}</td><td className="num">{r.hours_cum}</td><td>{r.regulations.map(ru).join(", ")}</td><td className="num">{r.labour_hours}</td><td className="num">{fmtRub(r.labour_rub)}</td><td className="num">{r.visits}</td><td className="num">{fmtRub(r.visit_rub)}</td><td className="num">{fmtRub(r.spare_parts_fx)}</td></tr>)}</tbody></table>
-          {canEdit && <button className="btn" style={{ marginTop: 8 }} onClick={() => api.post(`/api/deals/${deal.id}/service/complete`).then(reload).catch((e) => setErr(e.message))}>Завершить блок сервиса</button>}
+          {canEdit && atStage && !deal.service_done && <button className="btn" style={{ marginTop: 8 }} onClick={() => api.post(`/api/deals/${deal.id}/service/complete`).then(reload).catch((e) => setErr(e.message))}>Завершить блок сервиса</button>}
         </div>
       )}
     </>

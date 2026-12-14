@@ -50,6 +50,14 @@ def my_tasks(db: Session = Depends(get_db), user: CurrentUser = Depends(get_curr
                 d["url"] = link(deal.id)
             d["as_deputy"] = bool(t.assignee_id and t.assignee_id in user.acting_for)
             poss = list(deal.positions) if deal else []
+            if t.block.startswith("local_option_install_est:"):
+                option_id = t.block.split(":", 1)[1]
+                d["url"] = f"/deals/{t.deal_id}?tab=service&option={option_id}"
+                for p in poss:
+                    option = next((o for o in p.local_option_rows if o.id == option_id), None)
+                    if option:
+                        d["title"] = f"Оценить время и стоимость установки опции «{option.name}» ({p.designation})"
+                        break
             d.update({"deal_number": deal.number if deal else None, "deal_status": deal.status.value if deal else None, "overdue": overdue(t.due, today),
                       "days_left": (t.due - today).days,
                       "client_name": deal.client.name if deal and deal.client else "", "site": deal.site if deal else "",
@@ -70,9 +78,10 @@ def my_tasks(db: Session = Depends(get_db), user: CurrentUser = Depends(get_curr
 TASK_HINTS = {"tech_register": "отметьте исполнение в реестре обязательств", "manager": "заполните данные сделки и отправьте на расчёт", "logistics": "внесите расчёт логистики в сделке", "service": "внесите расчёт сервиса",
               "pricing": "назначьте цену и утвердите", "visa": "поставьте визу или верните на доработку", "gd": "поставьте визу ЗГД",
               "kp": "сформируйте и отправьте КП клиенту", "contract": "отметьте подписание контракта", "stage": "внесите факт или дату этапа",
+              "local_option_install_est": "укажите срок и стоимость монтажа в разделе «Сервис»",
               "local_option_quote": "запросите цену у поставщика опции", "waiting": "уточните у клиента решение по КП и отметьте результат"}
 TASK_TABS = {"tech_register": "technique", "manager": "main", "logistics": "logistics", "service": "service", "pricing": "pricing", "visa": "pricing", "gd": "pricing", "kp": "pricing",
-             "contract": "execution", "stage": "execution", "local_option_quote": "positions", "waiting": "main"}
+             "contract": "execution", "stage": "execution", "local_option_quote": "positions", "local_option_install_est": "service", "waiting": "main"}
 
 
 class TaskDoneIn(BaseModel):
@@ -455,7 +464,7 @@ FACT_ROLES = {
 
 
 def _allowed_items(user: CurrentUser) -> set[str]:
-    if user.has(Role.GD):
+    if user.has(Role.CD, Role.GD):
         return {k for _, k, _ in COST_ITEMS}
     allowed: set[str] = set()
     for r in user.roles:

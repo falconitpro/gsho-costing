@@ -17,12 +17,12 @@ from ..db import get_db
 from ..models import EquipmentModel, Position
 from ..services import settings_service
 from ..services.deal_service import apply_transition, audit, complete_tasks, sla
-from .common import get_deal_or_404
+from .common import can_fill_calculation, get_deal_or_404
 from ..core.clock import today as msk_today
 
 router = APIRouter(prefix="/api/deals/{deal_id}/service", tags=["service"])
-SERVICE = require_roles(Role.SERVICE_HEAD, Role.GD)
-# просмотр исходных данных расчёта сервиса — ещё КД и ФД (вкладка «Сервис» им видна; решение владельца 20.11.2026). Расчёт и завершение — по-прежнему SERVICE.
+SERVICE = require_roles(Role.SERVICE_HEAD, Role.CD, Role.GD)
+# ФД сохраняет просмотр без редактирования.
 SERVICE_READ = require_roles(Role.SERVICE_HEAD, Role.GD, Role.CD, Role.FD)
 
 
@@ -128,7 +128,7 @@ def calc(deal_id: str, pos_id: str, body: ServiceCalcIn, db: Session = Depends(g
     deal = get_deal_or_404(db, deal_id, user)
     if not deal.service_flag:
         raise HTTPException(409, "Флаг «Сервис до наработки» не активен")
-    if deal.status not in (DealStatus.LOGISTICS_CALC, DealStatus.SERVICE_CALC, DealStatus.REWORK):
+    if not can_fill_calculation(user, deal):
         raise HTTPException(409, "Блок сервиса редактируется только на этапе расчёта или доработки")
     pos = db.get(Position, pos_id)
     if pos is None or pos.deal_id != deal.id:
@@ -156,13 +156,13 @@ def calc(deal_id: str, pos_id: str, body: ServiceCalcIn, db: Session = Depends(g
         pos.warranty_reserve_pct = body.warranty_reserve_pct
     pos.service_calc = {**(pos.service_calc or {}), "input": inp.model_dump(mode="json"), "result": res.model_dump(mode="json"),
                         "show_in_kp": body.show_in_kp}
-    if body.save_regulations_to_catalog:
+    if body.save_regulations_to_catalog and user.has(Role.SERVICE_HEAD, Role.GD):
         from ..services.catalog_service import find_model
         cat = find_model(db, pos.factory_id, pos.model, pos.machine_type)
         if cat:
             cat.maintenance_regulations = [r.model_dump() for r in body.regulations]
             cat.default_hours_per_month = inp.hours_per_month
-    if Role.SERVICE_HEAD in user.roles:     # исполнитель сервиса — руководитель сервиса, а не ЗГД, заполнивший блок за него
+    if Role.SERVICE_HEAD in user.roles and not user.has(Role.CD, Role.GD):
         deal.service_head_id = deal.service_head_id or user.id
     audit(db, user.id, deal.id, "position", pos.id, "service_calc", after={"total_rub_part": res.total_rub_part, "total_fx_part": res.total_fx_part.model_dump()})
     db.commit()
@@ -172,6 +172,8 @@ def calc(deal_id: str, pos_id: str, body: ServiceCalcIn, db: Session = Depends(g
 @router.post("/complete")
 def complete(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(SERVICE)):
     deal = get_deal_or_404(db, deal_id, user)
+    if not deal.service_flag or deal.archived_at or deal.status not in (DealStatus.LOGISTICS_CALC, DealStatus.SERVICE_CALC, DealStatus.REWORK):
+        raise HTTPException(409, "Завершить сервис можно на расчёте или доработке с включённым сервисом")
     missing = [p.designation for p in deal.positions if needs_service(p) and not (p.service_calc or {}).get("result")]
     if not any(needs_service(p) for p in deal.positions):
         raise HTTPException(422, "Ни одной позиции с сервисом — снимите флаг «Сервис до наработки»")
