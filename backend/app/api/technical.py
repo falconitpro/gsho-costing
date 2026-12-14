@@ -89,6 +89,8 @@ def current(db, pos, revision=None, reset=False):
 
 
 def persist(db, deal, pos, s, action, revision, user, commit=True):
+    if s.get("assembly", {}).get("revision") != revision + 1:
+        s.pop("assembly", None)
     if action in {"setup", "requirements", "split", "preflight"}:
         eng.extend(s)
         lang.freeze(db,s)
@@ -460,6 +462,41 @@ def shared(deal_id: str, body: SharedRequirements, db: Session = Depends(get_db)
     tech_tasks.sync(db, deal)
     db.commit()
     return dict(copied=sum(len(g.keys) for g in body.targets))
+
+
+class Adjustment(BaseModel):
+    key: str = Field(max_length=128)
+    field: Literal["requirement", "hint"]
+    value: str = Field(min_length=1, max_length=4000)
+
+
+class Assembly(BaseModel):
+    revision: int = Field(ge=0)
+    mode: Literal["setup", "correct"]
+    profile: str = ""
+    recipient: str = ""
+    manufacturer: str = ""
+    details: dict[str, str] = Field(default_factory=dict, max_length=4)
+    edits: list[Adjustment] = Field(default_factory=list, max_length=500)
+    token: str = Field("", max_length=64)
+    terms: bool = False
+
+
+@router.post("/{pid}/assembly")
+def assemble(deal_id: str, pid: str, body: Assembly, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..services.tech_assembly import propose
+    apply = bool(body.token)
+    deal, editable = scope(db, deal_id, user, apply)
+    tc.check(editable, "Для подготовки карты нужны права на изменение", 403)
+    pos = position(db, deal, pid, apply)
+    fresh = body.mode == "setup"
+    rev = current(db, pos, body.revision, fresh)
+    s, plan = propose(db, pos, body, rev.snapshot if rev else None, user)
+    if not apply:
+        return plan
+    tc.check(body.terms and (fresh or body.edits), "Подтвердите проверенные изменения")
+    tc.check(plan["token"] == body.token, "Состав карты изменился. Повторите предпросмотр", 409)
+    return persist(db, deal, pos, s, "setup" if fresh else "preflight", body.revision, user)
 
 
 @router.post("/{pid}")

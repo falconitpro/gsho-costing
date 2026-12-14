@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import TechRelease from "./TechRelease";
+import CardAssembly, { Changes, type RecordOfChanges } from "./CardAssembly";
 import FactoryMatrix from "./FactoryMatrix";
 import SpecAi from "./SpecAi";
 import FactoryAi from "./FactoryAi";
@@ -56,6 +57,7 @@ type Row = {
 };
 type NextTask = { code: string; title: string; owner: string; reason: string; keys: string[] };
 type Snapshot = {
+  assembly?: RecordOfChanges;
   engineering?: Analysis;
   tasks?: NextTask[];
   untranslated?: number;
@@ -581,6 +583,31 @@ export default function TechnicalFlow({ id }: { id: string }) {
             }
           />
         )}
+        {!registry &&
+          tab === 0 &&
+          desk.editable &&
+          list
+            .filter((p) => p.data && !p.stale)
+            .map((p) => (
+              <div className="bhline" key={"correct" + p.id}>
+                {list.length > 1 && (
+                  <b>
+                    № {desk.positions.indexOf(p) + 1} · {p.model}
+                  </b>
+                )}
+                <CardAssembly
+                  url={base + "/" + p.id}
+                  model={p.model}
+                  revision={p.revision}
+                  disabled={hasDraft ? "Завершите текущий разбор" : ""}
+                  refresh={async () => {
+                    await load();
+                    select(p, 0);
+                    tell("Исправления сохранены в истории карты");
+                  }}
+                />
+              </div>
+            ))}
         {!registry && tab === 0 && !!missing.length && (
           <SourceReview
             key={missing.map((p) => p.id).join(",")}
@@ -1060,7 +1087,6 @@ function Panel({
   const waitingCard = !!maker && loadedMaker !== maker;
   const requiredFields = (Object.keys(titles) as (keyof Card)[]).filter((k) => !card[k]?.trim());
   const [profile, select] = useState(d?.profile || p.intake?.profile || "");
-  const [reset, allow] = useState(false);
   const setupReason = buffers.size
     ? "Завершите открытый разбор перед сборкой карты."
     : !profile
@@ -1073,9 +1099,7 @@ function Panel({
             ? "Дождитесь загрузки карточки или выберите другого изготовителя."
             : requiredFields.length
               ? "Заполните реквизиты изготовителя."
-              : d && !reset
-                ? "Для замены карты требуется явное подтверждение. Для просмотра откройте «Сверку»."
-                : "";
+              : "";
   const cacheKey = p.id + ":" + p.revision + ":" + tab;
   const savedElsewhere = [...buffers.keys()].some((k) => k.startsWith(p.id + ":") && k !== cacheKey);
   const [file, setFile] = useState<File | undefined>(() => buffers.get(cacheKey)?.answerFile);
@@ -1168,6 +1192,7 @@ function Panel({
             </button>
           ))}
         </div>
+        {past?.assembly && <Changes plan={past.assembly} />}
         {past && (
           <div className="bhtable">
             {past.rows.map((r) => (
@@ -1339,29 +1364,22 @@ function Panel({
             <p>Заполните: {requiredFields.map((k) => titles[k]).join(", ")}.</p>
           )}
           {d && (
-            <label>
-              <input type="checkbox" checked={reset} onChange={(e) => allow(e.target.checked)} />
-              Новая карта из действующей таблицы. Правки, ответы и визы останутся только в истории.
-            </label>
+            <p>При пересборке из исходной таблицы прежние правки, ответы и визы останутся только в истории.</p>
           )}
           {setupReason && <p role="status">{setupReason}</p>}
-          <button
-            className="bhmain"
-            disabled={!!setupReason}
-            title={setupReason || undefined}
-            onClick={() =>
-              save({
-                action: "setup",
-                profile,
-                recipient: to,
-                manufacturer: maker,
-                details: { maker: card.maker, brand: card.brand, country: card.country, site: card.site },
-                terms: reset,
-              })
-            }
-          >
-            Собрать карту
-          </button>
+          <CardAssembly
+            url={url}
+            model={p.model}
+            revision={p.revision}
+            disabled={setupReason}
+            refresh={refresh}
+            config={{
+              profile,
+              recipient: to,
+              manufacturer: maker,
+              details: { maker: card.maker, brand: card.brand, country: card.country, site: card.site },
+            }}
+          />
         </details>
       </div>
     );

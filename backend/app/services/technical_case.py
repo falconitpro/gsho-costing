@@ -206,14 +206,15 @@ def classify(lines, rows):
     return output
 
 
-def setup(db, pos, cmd, prior):
+def setup(db, pos, cmd, prior, *, inputs=None):
     check(cmd.profile in profiles.PROFILES, "Выберите исполнение")
     f = db.get(Factory, cmd.recipient)
     maker = db.get(Factory, cmd.manufacturer or cmd.recipient)
     check(f and maker and f.is_active and maker.is_active, "Проверьте адресата и изготовителя")
     defaults = card(db, maker)
-    data = profiles.preview(cmd.profile, source(pos))
-    raw = {"position." + x["id"]: x for x in source(pos)}
+    inputs = source(pos) if inputs is None else inputs
+    data = profiles.preview(cmd.profile, inputs)
+    raw = {"position." + x["id"]: x for x in inputs}
     rows = {}
     for field in data["fields"] + data["excluded"]:
         key = field["key"]
