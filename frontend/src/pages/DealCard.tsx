@@ -22,6 +22,7 @@ import { api, ApiError, fmtDate, fmtRub, designation } from "../api";
 import { DELIVERY_START, PRODUCTION_START, STATUS_TITLES, TERM_UNITS, can, type Deal, type Me, type Position } from "../types";
 import ApprovalScreen from "./ApprovalScreen";
 import LogisticsBlock from "./LogisticsBlock";
+import { DirectorFields } from "../components/DealInput";
 import ServiceBlock from "./ServiceBlock";
 import PositionForm from "./PositionForm";
 import Questionnaire from "../components/Questionnaire";
@@ -150,7 +151,8 @@ export default function DealCard({ me }: { me: Me }) {
       <div className="row" style={{ gap: 8 }}><button className="btn" onClick={() => nav("/deals")}>К списку сделок</button><button className="btn ghost" onClick={() => nav("/")}>На рабочее место</button></div>
     </div>);
   const isOwner = has("gd") || (has("manager", "cd") && deal.manager_id === me.id);
-  const editable = isOwner && ["draft", "rework", "approved", "kp_sent"].includes(deal.status);
+  const directorInput = !deal.archived_at && has("cd", "gd") && ["draft", "rework", "logistics_calc", "service_calc", "calc_ready"].includes(deal.status);
+  const editable = directorInput || (!deal.archived_at && isOwner && ["draft", "rework", "approved", "kp_sent"].includes(deal.status));
   const canTech = (isOwner || has("cd")) && can(me, "tech_params", 2) && !POST_WIN.includes(deal.status);
 
   async function preview() {
@@ -213,7 +215,7 @@ export default function DealCard({ me }: { me: Me }) {
 
   const phaseStart: Tab = phase === "sale" ? "main" : "execution";
   // доступные разделы сделки — один список и для строки вкладок, и для обзора (условия показа прежние)
-  const saleTabs = ([["main", true], ["request", true], ["technique", can(me, "tech_params")], ["positions", true], ["offers", true], ["logistics", has("logistician", "cd", "fd", "gd")], ["service", !!deal.service_flag && has("service_head", "cd", "fd", "gd")],
+  const saleTabs = ([["main", true], ["request", true], ["technique", can(me, "tech_params")], ["positions", true], ["offers", true], ["logistics", has("logistician", "cd", "fd", "gd")], ["service", has("cd", "gd") || ((!!deal.service_flag || deal.positions.some(p => p.local_options?.length)) && has("service_head", "fd"))],
     ["pricing", isMgmt], ["catalog", ["kp_sent", ...POST_WIN_STATUSES, "lost"].includes(deal.status) && (isOwner || has("cd"))]] as [Tab, boolean][]).filter((x) => x[1]).map((x) => x[0]);
   const contractTabs = ([["execution", true], ["acceptance", ["contract", "execution", "closed"].includes(deal.status) && has("manager", "service_head", "cd", "gd", "fd", "logistician")],
     ["planfact", true], ["documents", can(me, "legal_docs")], ["legal", can(me, "legal_docs")]] as [Tab, boolean][]).filter((x) => x[1]).map((x) => x[0]);
@@ -332,6 +334,7 @@ export default function DealCard({ me }: { me: Me }) {
         <div className="grid cols-2">
           <div className="card">
             <h2 style={{ marginTop: 0 }}>Шапка</h2>
+            {directorInput && <DirectorFields key={JSON.stringify([deal.contact, deal.site, deal.region, deal.service_flag, deal.target_hours])} deal={deal} reload={load} />}
             <table><tbody>
               <tr><td>Клиент</td><td>{deal.client_name}</td></tr><tr><td>Контактное лицо</td><td>{deal.contact}</td></tr>
               <tr><td>Дата запроса</td><td>{fmtDate(deal.requested_at)}</td></tr>

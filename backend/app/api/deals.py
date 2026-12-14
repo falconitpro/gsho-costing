@@ -414,7 +414,12 @@ def ensure_default_variant(db: Session, deal: Deal) -> None:
 
 
 def _editable_by_manager(deal: Deal, user: CurrentUser) -> None:
-    if user.has(Role.GD):
+    if deal.archived_at:
+        raise HTTPException(409, "Архивная сделка доступна только для просмотра")
+    from .common import can_fill_calculation
+    if user.has(Role.CD, Role.GD) and can_fill_calculation(user, deal):
+        return
+    if user.has(Role.GD) and deal.status in (DealStatus.APPROVED, DealStatus.KP_SENT):
         return
     if not is_deal_owner(user, deal):
         raise HTTPException(403, "Редактировать исходные данные может только менеджер сделки")
@@ -456,14 +461,44 @@ def update_kp_deadline(deal_id: str, body: KpDeadlineIn, db: Session = Depends(g
     return deal_payload(deal, user)
 
 
+def _refresh_service_scope(db, deal, before, user):
+    from ..core.workflow import TaskSpec, TransitionResult, add_business_days, block_completed
+
+    hours_changed = deal.target_hours != before["target_hours"]
+    if hours_changed:
+        for position in deal.positions:
+            if position.service_hours is None and position.service_calc:
+                position.service_calc = {k: v for k, v in position.service_calc.items() if k != "result"}
+    if before["service_flag"] == deal.service_flag and not (hours_changed and deal.service_flag):
+        return
+    was_done = deal.service_done
+    deal.service_done = False
+    if deal.status not in (DealStatus.LOGISTICS_CALC, DealStatus.SERVICE_CALC, DealStatus.CALC_READY):
+        return
+    if not deal.service_flag:
+        complete_tasks(db, deal, block="service")
+        if deal.logistics_done and deal.status != DealStatus.CALC_READY:
+            state = DealState(status=deal.status, service_flag=False, logistics_done=True)
+            apply_transition(db, deal, block_completed(state, "logistics", msk_today(), sla(db)), user.id)
+    elif was_done or not before["service_flag"] or deal.status == DealStatus.CALC_READY:
+        complete_tasks(db, deal, block="service")
+        stage = DealStatus.SERVICE_CALC if deal.logistics_done else DealStatus.LOGISTICS_CALC
+        task = TaskSpec(Role.SERVICE_HEAD, "Расчёт сервиса до наработки", add_business_days(msk_today(), sla(db).service_days), "service")
+        apply_transition(db, deal, TransitionResult(status=stage, tasks=[task], audit="Изменены условия сервиса"), user.id)
+
+
 @router.patch("/{deal_id}")
 def update_deal(deal_id: str, body: DealUpdate, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     deal = get_deal_or_404(db, deal_id, user)
     data = body.model_dump(exclude_none=True)
+    if deal.archived_at:
+        raise HTTPException(409, "Сделка в архиве")
+    if "target_hours" in data and not 100 <= data["target_hours"] <= 100000:
+        raise HTTPException(422, "Наработка должна быть от 100 до 100 000 м·ч")
     if ("client_payments" in data or "bank_guarantee" in data):
         if not user.can("payment_terms", 2):
             raise HTTPException(403, "Условия оплаты и БГ задаёт коммерческий директор")
-    else:
+    if data.keys() - {"client_payments", "bank_guarantee"} or not data:
         _editable_by_manager(deal, user)
     keep_id = data.pop("keep_variant_id", None)
     if data.get("has_alternatives") is False and deal.has_alternatives:
@@ -476,6 +511,8 @@ def update_deal(deal_id: str, body: DealUpdate, db: Session = Depends(get_db), u
     before = serialize(deal)
     for k, v in data.items():
         setattr(deal, k, v)
+    if "service_flag" in data or "target_hours" in data:
+        _refresh_service_scope(db, deal, before, user)
     if "has_alternatives" in data:
         if deal.has_alternatives:
             for v in deal.variants:

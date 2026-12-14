@@ -35,6 +35,14 @@ def serialize(obj, exclude: set[str] | None = None) -> dict[str, Any]:
     return out
 
 
+def can_fill_calculation(user: CurrentUser, deal: Deal) -> bool:
+    if deal.archived_at:
+        return False
+    if deal.status in (DealStatus.LOGISTICS_CALC, DealStatus.SERVICE_CALC, DealStatus.REWORK):
+        return True
+    return user.has(Role.CD, Role.GD) and deal.status in (DealStatus.DRAFT, DealStatus.CALC_READY)
+
+
 def is_deal_owner(user: CurrentUser, deal: Deal) -> bool:
     """Ответственный по сделке: менеджер сделки или КД, заведший сделку на себя."""
     return user.is_manager_of(deal.manager_id) and user.has(Role.MANAGER, Role.CD)

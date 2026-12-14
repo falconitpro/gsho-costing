@@ -21,7 +21,7 @@ from .common import get_deal_or_404, serialize
 from ..core.clock import today as msk_today
 
 router = APIRouter(prefix="/api/deals/{deal_id}/logistics", tags=["logistics"])
-LOGIST = require_roles(Role.LOGISTICIAN, Role.GD)
+LOGIST = require_roles(Role.LOGISTICIAN, Role.CD, Role.GD)
 
 ITEM_CODES = {"domestic_logistics", "export_formalities", "intl_freight", "insurance", "broker_rub", "rf_delivery_rub", "certification_rub"}
 
@@ -65,8 +65,11 @@ class PositionLogisticsIn(BaseModel):
     per_unit: bool = True        # D-087: суммы — на 1 машину (в расчёт — × количество позиции)
 
 
-def _ensure_logistics_stage(deal: Deal) -> None:
-    if deal.status not in (DealStatus.LOGISTICS_CALC, DealStatus.SERVICE_CALC, DealStatus.REWORK):
+def _ensure_logistics_stage(deal: Deal, user: CurrentUser | None = None) -> None:
+    from .common import can_fill_calculation
+    if user and can_fill_calculation(user, deal):
+        return
+    if deal.archived_at or deal.status not in (DealStatus.LOGISTICS_CALC, DealStatus.SERVICE_CALC, DealStatus.REWORK):
         raise HTTPException(409, "Блок логистики редактируется только на этапе расчёта или доработки")
 
 
@@ -102,7 +105,7 @@ def _batch_name(deal: Deal, name: str, own_id: str = "") -> str:
 @router.post("/batches", status_code=201)
 def create_batch(deal_id: str, body: BatchIn, db: Session = Depends(get_db), user: CurrentUser = Depends(LOGIST)):
     deal = get_deal_or_404(db, deal_id, user)
-    _ensure_logistics_stage(deal)
+    _ensure_logistics_stage(deal, user)
     data = body.model_dump()
     pos_ids = data.pop("position_ids")
     data["name"] = _batch_name(deal, (data.get("name") or "").strip())
@@ -114,7 +117,7 @@ def create_batch(deal_id: str, body: BatchIn, db: Session = Depends(get_db), use
         p = db.get(Position, pid)
         if p and p.deal_id == deal.id:
             p.batch_id = b.id
-    if Role.LOGISTICIAN in user.roles:      # исполнитель логистики сделки — логист; ЗГД, заполнивший партию за него, исполнителем не становится
+    if Role.LOGISTICIAN in user.roles and not user.has(Role.CD, Role.GD):
         deal.logistician_id = deal.logistician_id or user.id
     audit(db, user.id, deal.id, "batch", b.id, "create", after=data)
     _finance_sync(db, b, user.id)
@@ -169,7 +172,7 @@ def _check_batch_items(db: Session, deal: Deal, b: Batch, items: dict) -> dict:
 @router.patch("/batches/{batch_id}")
 def update_batch(deal_id: str, batch_id: str, body: BatchIn, db: Session = Depends(get_db), user: CurrentUser = Depends(LOGIST)):
     deal = get_deal_or_404(db, deal_id, user)
-    _ensure_logistics_stage(deal)
+    _ensure_logistics_stage(deal, user)
     b = db.get(Batch, batch_id)
     if b is None or b.deal_id != deal.id:
         raise HTTPException(404)
@@ -195,7 +198,7 @@ def update_batch(deal_id: str, batch_id: str, body: BatchIn, db: Session = Depen
 def delete_batch(deal_id: str, batch_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(LOGIST)):
     """Лишняя партия (например, созданная пустой): позиции становятся нераспределёнными, строки платежей выводятся из итогов."""
     deal = get_deal_or_404(db, deal_id, user)
-    _ensure_logistics_stage(deal)
+    _ensure_logistics_stage(deal, user)
     b = db.get(Batch, batch_id)
     if b is None or b.deal_id != deal.id:
         raise HTTPException(404)
@@ -239,7 +242,7 @@ class CompleteIn(BaseModel):
 def update_position_logistics(deal_id: str, pos_id: str, body: PositionLogisticsIn, db: Session = Depends(get_db),
                               user: CurrentUser = Depends(LOGIST)):
     deal = get_deal_or_404(db, deal_id, user)
-    _ensure_logistics_stage(deal)
+    _ensure_logistics_stage(deal, user)
     pos = db.get(Position, pos_id)
     if pos is None or pos.deal_id != deal.id:
         raise HTTPException(404)

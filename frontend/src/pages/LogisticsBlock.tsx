@@ -14,15 +14,16 @@ type UtilRef = { base_rate_rub: number; coefficient: number | null; rule: { hs_p
 
 /** Блок логиста (раздел 5): партии, статьи по позициям, ТН ВЭД, проверка по истории с комментарием. */
 export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: Me; reload: () => void }) {
-  const hasRole = me.roles.some((r) => r.code === "logistician" || r.code === "gd");
+  const hasRole = me.roles.some((r) => ["logistician", "cd", "gd"].includes(r.code));
   const atStage = ["logistics_calc", "service_calc", "rework"].includes(deal.status);
-  const canEdit = hasRole && atStage;
+  const canEdit = !deal.archived_at && hasRole && (atStage || (me.roles.some(r => ["cd", "gd"].includes(r.code)) && ["draft", "calc_ready"].includes(deal.status)));
+  const canComplete = canEdit && atStage && !deal.logistics_done;
   // почему блок только для чтения — словами, с тем, что сделать (D-072)
   const lockReason = canEdit ? "" : !atStage
     ? deal.status === "draft"
       ? "Сделка ещё в черновике. Блок логистики открывается, когда менеджер нажмёт «Отправить на расчёт» (вкладка «Позиции»): для этого в позициях должны быть заполнены поля «перед расчётом» — по умолчанию завод, модель, количество, цена и валюта."
       : `Сделка на этапе «${STATUS_TITLES[deal.status] || deal.status}» — логистика уже передана дальше. Чтобы поправить, КД или ЗГД возвращает сделку на доработку («Вернуть на доработку»), после этого блок снова открыт.`
-    : "Заполнять логистику могут логист и ЗГД. У вашей учётной записи этих ролей нет — войдите под нужной учётной записью или попросите администратора добавить роль.";
+    : "Заполнять логистику могут логист, КД и ЗГД. У вашей учётной записи этих ролей нет — войдите под нужной учётной записью или попросите администратора добавить роль.";
   const [err, setErr] = useState("");
   // рабочее место логиста (D-073): адреса, выбранные характеристики, запрос перевозчикам, ответы
   const [ws, setWs] = useState<Workspace | null>(null);
@@ -197,7 +198,7 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
     <div className="row" style={{ justifyContent: "space-between", margin: "4px 0 16px", gap: 8, flexWrap: "wrap" }}>
       {step > 1 ? <button className="btn ghost" onClick={() => go(step - 1)}>← {STEPS[step - 2]}</button> : <span />}
       {step < 3 ? <button className="btn secondary" onClick={() => go(step + 1)}>Далее: {STEPS[step]} →</button>
-        : canEdit && !deal.logistics_done ? <button className="btn" onClick={() => complete()}>Отправить далее на расчёт</button> : <span />}
+        : canComplete ? <button className="btn" onClick={() => complete()}>Отправить далее на расчёт</button> : <span />}
     </div>);
   return (
     <>
@@ -207,7 +208,7 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
       <div className="card lb-sum">
         <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
           <span>Статус: <span className="badge accent">{STATUS_TITLES[deal.status] || deal.status}</span> · логистика: {deal.logistics_done ? <span className="badge ok">рассчитана, передана далее</span> : <span className="badge warn">в работе</span>}</span>
-          {canEdit && !deal.logistics_done && <button className="btn" onClick={() => complete()}>Отправить далее на расчёт</button>}
+          {canComplete && <button className="btn" onClick={() => complete()}>Отправить далее на расчёт</button>}
         </div>
         {wizard && <div className="lb-wiz" role="tablist" aria-label="Шаги логистики">
           {STEPS.map((t, i) => (
@@ -381,7 +382,7 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
       {show(3) && stepNav}
       </div>
       {!wizard && ws && <div id="lb-req"><LogistRequests dealId={deal.id} ws={ws} reload={loadWs} onApplyChosen={canEdit ? applyChosen : undefined} /></div>}
-      {canEdit && !wizard && <div className="row"><button className="btn" onClick={() => complete()}>Отправить далее на расчёт</button><span className="muted">несохранённые данные партии и позиций сохранятся; позиции без партии войдут в первую партию</span></div>}
+      {canComplete && !wizard && <div className="row"><button className="btn" onClick={() => complete()}>Отправить далее на расчёт</button><span className="muted">несохранённые данные партии и позиций сохранятся; позиции без партии войдут в первую партию</span></div>}
     </>
   );
 }

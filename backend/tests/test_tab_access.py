@@ -52,8 +52,8 @@ def test_service_defaults_read_for_cd_and_fd(client):
     pid = pos.json()["id"]
     for who in (CD, FD):
         assert client.get(f"/api/deals/{did}/service/positions/{pid}/defaults", headers=H(who)).status_code == 200, who
-        # расчёт и завершение — по-прежнему сервис и ЗГД
-        assert client.post(f"/api/deals/{did}/service/complete", headers=H(who)).status_code == 403, who
+        # КД может заполнять, но не завершать черновик. ФД только читает.
+        assert client.post(f"/api/deals/{did}/service/complete", headers=H(who)).status_code == (409 if who == CD else 403), who
     assert client.get(f"/api/deals/{did}/service/positions/{pid}/defaults", headers=H(MGR)).status_code == 403
 
 

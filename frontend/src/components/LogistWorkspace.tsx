@@ -17,7 +17,7 @@ export type CmpRow = { carrier: string; lines: Record<string, { id: string; amou
   total_rub: number; transit_days: number | null; missing: string[]; complete: boolean; mode: string };
 export type Compare = { services: string[]; rows: CmpRow[]; best: string | null; fastest: string | null; chosen: string; chosen_at: string; waiting: string[];
   chosen_status: string; chosen_comment: string; gd_comment: string; gd_decision_at: string };
-export type Workspace = { fields: WsPos[]; addresses: Adr; carriers: Carrier[]; requests: Req[]; quotes: Quote[]; mail_enabled: boolean; can_choose_fields: boolean; can_edit: boolean;
+export type Workspace = { fields: WsPos[]; addresses: Adr; carriers: Carrier[]; requests: Req[]; quotes: Quote[]; mail_enabled: boolean; can_choose_fields: boolean; can_edit: boolean; can_send?: boolean;
   services: string[]; service_options: { code: string; title: string }[]; compare: Compare };
 
 export const SCOPES: Record<string, string> = { door_to_door: "Завод → пункт поставки (единой ставкой)", intl_freight: "До границы РФ", rf_delivery: "Доставка по РФ",
@@ -164,7 +164,7 @@ export default function LogistRequests({ dealId, ws, reload, onApplyChosen }: { 
               <td>{r.sent_to.join(", ")}</td><td>{fmtDate(r.answer_by)}</td></tr>)}</tbody></table>}
           {cmp.waiting.length > 0 && <p className="lw-sub"><span className="badge warn">ждём ответа</span> {cmp.waiting.join(", ")}</p>}
         </div>
-        {edit && <div className="lw-req-col">
+        {edit && ws.can_send && <div className="lw-req-col">
           <b>Кому — можно сразу нескольким компаниям</b>
           <div className="lw-carriers">{ws.carriers.map((c) => (
             <label key={c.email || c.name} className="lw-opt"><input type="checkbox" disabled={!c.email} checked={to.includes(c.email)} onChange={(e) => setTo(e.target.checked ? [...to, c.email] : to.filter((x) => x !== c.email))} />
