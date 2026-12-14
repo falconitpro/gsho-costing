@@ -196,6 +196,7 @@ def leads(deal):
 @router.get("")
 def overview(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     from ..services.tech_preview import preview
+    from ..services.tech_triage import blueprint
     from ..services.tech_impact import consequences, pricing
     deal, editable = scope(db, deal_id, user)
     positions = []
@@ -210,9 +211,12 @@ def overview(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
         if editable and user.has(Role.CD, Role.GD) and user.can("local_options") and user.can("cost"):
             pricing(pos, approved)
         inputs = tc.source(pos)
+        intake = pre.summary(pos, inputs)
+        if editable and (not rev or stale):
+            intake["draft"] = blueprint(pos, intake, rev.snapshot if rev else None)
         positions.append(dict(id=pos.id, model=pos.model or pos.machine_type, qty=pos.qty, factory=pos.factory_id,
                               impact=consequences(pos, rev.snapshot, inputs) if stale else [],
-                              intake=pre.summary(pos, inputs),
+                              intake=intake,
                               preliminary=preview(pos) if not rev or stale else None,
                               revision=rev.revision if rev else 0, stale=stale,
                               align=bool(editable and stale and compare.aligns(pos, rev.snapshot)),
@@ -247,6 +251,13 @@ def portfolio(db: Session = Depends(get_db), user: CurrentUser = Depends(get_cur
     from ..services.tech_control import report
     tc.check(user.has(Role.CD, Role.GD) and user.can("tech_params"), "Панель доступна КД и ЗГД", 403)
     return report(db, user, can_see_deal, heads(), public)
+
+
+@control.get("/followup")
+def followup_panel(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..services.tech_control import followup
+    tc.check(user.has(Role.CD, Role.GD) and user.can("tech_params"), "Панель доступна КД и ЗГД", 403)
+    return followup(db,user,can_see_deal)
 
 
 class Dispatch(BaseModel):

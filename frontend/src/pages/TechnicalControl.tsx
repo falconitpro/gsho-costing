@@ -4,6 +4,7 @@ import { can, type Me } from "../types";
 import { api } from "../api";
 import { dayLabel, type DispatchEntry } from "../components/DispatchLog";
 import "./technical-control.css";
+import TechnicalFollowup from "./TechnicalFollowup";
 
 type Item = {
   id: string;
@@ -38,10 +39,11 @@ type Item = {
   deviations: number;
   compared: number;
   review: number;
+  causes:Record<string,number>;
   released?: string;
 };
 type Board = { at: string; items: Item[] };
-const tabs = ["Портфель", "Сроки", "Заводы", "Решения и документы"];
+const tabs = ["Портфель", "Сроки", "Заводы", "Решения и документы","Исполнение","Динамика"];
 const waiting = (r: Item) => r.dispatch?.action === "sent";
 const urgent = (r: Item) => r.late || r.replyLate || !!r.overdue;
 const target = (r: Item) => r.dispatch?.factory || r.target;
@@ -118,11 +120,12 @@ export default function TechnicalControl({ me }: { me: Me }) {
     [error, fail] = useState(""),
     [version, refresh] = useState(0);
   const [busy, wait] = useState(true);
+  const extra=["4","5"].includes(params.get("tab")||"");
   const allowed =
     can(me, "tech_params") &&
     me.roles.some((r) => ["cd", "gd"].includes(r.code));
   useEffect(() => {
-    if (!allowed) return;
+    if (!allowed || extra) return;
     let active = true;
     wait(true);
     fail("");
@@ -143,11 +146,11 @@ export default function TechnicalControl({ me }: { me: Me }) {
     return () => {
       active = false;
     };
-  }, [allowed, version]);
+  }, [allowed, version, extra]);
   if (!allowed)
     return <p>Панели доступны КД и ЗГД с правом просмотра техники.</p>;
   const get = (key: string) => params.get(key) || "";
-  const tab = tabs[Number(get("tab"))] ? Number(get("tab")) : 0;
+  const tab = /^[0-5]$/.test(get("tab")) ? Number(get("tab")) : 0;
   const f = filters[Number(get("f"))] ? Number(get("f")) : 0;
   const manager = get("owner"),
     plant = get("plant"),
@@ -170,7 +173,11 @@ export default function TechnicalControl({ me }: { me: Me }) {
         .toLowerCase()
         .includes(q),
   );
-  const pool = base.filter(filters[f][1]);
+  const cause=get("cause");
+  const subset=base.filter(filters[f][1]);
+  const pool = subset.filter(r=>!cause||!!r.causes?.[cause]);
+  const reasons=new Map<string,number>();
+  for(const row of subset)for(const [key,n] of Object.entries(row.causes||{}))reasons.set(key,(reasons.get(key)||0)+n);
   const models = pool.filter((r) => r.pid);
   const sum = (
     key:
@@ -245,7 +252,7 @@ export default function TechnicalControl({ me }: { me: Me }) {
           <h1>Контроль техники</h1>
         </div>
         <div>
-          {data && (
+          {!extra && data && (
             <small>
               На{" "}
               {new Date(data.at).toLocaleString("ru-RU", {
@@ -254,8 +261,8 @@ export default function TechnicalControl({ me }: { me: Me }) {
               МСК
             </small>
           )}
-          <button disabled={busy} onClick={() => refresh(version + 1)}>
-            {busy ? "Обновляем…" : "Обновить"}
+          <button disabled={!extra && busy} onClick={() => refresh(version + 1)}>
+            {!extra && busy ? "Обновляем…" : "Обновить"}
           </button>
         </div>
       </header>
@@ -264,17 +271,18 @@ export default function TechnicalControl({ me }: { me: Me }) {
           <button
             key={t}
             aria-pressed={i === tab}
-            onClick={() => patch({ tab: String(i) })}
+            onClick={() => patch({ tab: String(i),cause:"" })}
           >
             {t}
           </button>
         ))}
       </nav>
-      {error && <p role="alert">{error}</p>}
-      {busy && (
+      {extra && <TechnicalFollowup trends={tab===5} version={version}/>}
+      {!extra && error && <p role="alert">{error}</p>}
+      {!extra && busy && (
         <p role="status">Сверяем действующие карты, сроки и журнал запросов…</p>
       )}
-      {data && (
+      {!extra && data && (
         <>
           <div className="tcFilters">
             <input
@@ -359,6 +367,12 @@ export default function TechnicalControl({ me }: { me: Me }) {
               подтверждение завода.
             </p>
           )}
+          {tab===0 && (!!reasons.size||cause) && <details open={!!cause}><summary>Причины проверки и уточнения по прежним таблицам</summary>
+            <small>Количество строк по причинам. Выбор показывает позиции целиком, включая остальные вопросы.</small>
+            <div className="tcGroups">
+              {Array.from(reasons).sort((a,b)=>b[1]-a[1]).map(([c,n])=><button key={c} aria-pressed={c===cause} onClick={()=>patch({cause:c===cause?"":c})}>{c} · {n}</button>)}
+              {cause&&<button onClick={()=>patch({cause:""})}>Снять отбор: {cause}</button>}
+            </div></details>}
           {tab === 2 && (
             <p>
               Основной адресат последнего отмеченного запроса либо адресат

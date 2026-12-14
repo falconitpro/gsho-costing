@@ -253,7 +253,7 @@ def check_overdue_tasks(db: Session, today: date | None = None) -> int:
             continue
         deal = db.get(Deal, t.deal_id) if t.deal_id else None
         prefix = f"{deal.number}: " if deal else ""
-        text = f"{prefix}просрочена задача «{t.title}» (срок {t.due:%d.%m.%Y})"
+        text = f"{prefix}просрочена задача «{t.display_title}» (срок {t.due:%d.%m.%Y})"
         if t.block == "tech_register" or t.block.startswith("tech_reply:"):
             from .tech_tasks import notice
             from sqlalchemy import update

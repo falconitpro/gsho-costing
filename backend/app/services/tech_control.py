@@ -102,6 +102,7 @@ def summaries(db, ids, heads, project, stamp):
                 continue
             info.update(
                 recipient=s["recipient"],
+                manufacturer=s.get("manufacturer"),
                 recipient_name=s["recipient_name"],
                 edition=s["edition"],
                 site=bool(tc.candidates(s)),
@@ -130,6 +131,25 @@ def events(db, ids):
     return result
 
 
+def reply_title(db, task, pid):
+    pos = db.get(Position, pid)
+    if not pos or pos.deal_id != task.deal_id:
+        return "Техника · проверьте привязку прежнего запроса"
+    event = events(db, [task.deal_id]).get(pid)
+    if not event or event["action"] != "sent":
+        return "Техника · сверьте состояние запроса с журналом"
+    rev = tc.latest(db, pid)
+    s = rev.snapshot if rev else {}
+    if (
+        s.get("base") != tc.fingerprint(pos)
+        or event["edition"] != s.get("edition")
+        or event["recipient"] != s.get("recipient")
+        or event.get("manufacturer", s.get("manufacturer")) != s.get("manufacturer")
+    ):
+        return f"Техника · прежний запрос R{event['edition']} ({event['factory']}). Сверить с текущей позицией {pos.designation}"
+    return f"Техника · проверить ответ: {pos.designation} · {event['factory']} · R{event['edition']}"
+
+
 def register(db, user, deal, pos, rev, cmd):
     old = events(db, [deal.id]).get(pos.id, {})
     tc.check(
@@ -153,6 +173,7 @@ def register(db, user, deal, pos, rev, cmd):
             "due": cmd.due.isoformat(),
             "revision": rev.revision,
             "recipient": s["recipient"],
+            "manufacturer": s.get("manufacturer"),
             "factory": s["recipient_name"],
             "edition": s["edition"],
         }
@@ -211,23 +232,141 @@ def stats(rows, active):
         t = r.get("tracking") or {}
         if t.get("due") and t.get("stage") != "done" and t["due"] < today().isoformat():
             counts["overdue"] += 1
+    groups = Counter(
+        r["category"]
+        for r in rows
+        if r.get("category") and r["state"] in {"review", "clarify"}
+    )
     return {
-        k: counts[k]
-        for k in (
-            "lines",
-            "mine",
-            "factory",
-            "approval",
-            "deviations",
-            "confirmed",
-            "offer",
-            "contract",
-            "options",
-            "overdue",
-            "compared",
-            "review",
-        )
+        "causes": dict(groups),
+        **{
+            k: counts[k]
+            for k in (
+                "lines",
+                "mine",
+                "factory",
+                "approval",
+                "deviations",
+                "confirmed",
+                "offer",
+                "contract",
+                "options",
+                "overdue",
+                "compared",
+                "review",
+            )
+        },
     }
+
+
+def followup(db, user, visible):
+    """Портфель исполнения не входит в итоги открытых продаж."""
+    from ..models import ExecutionStage
+    from ..core.clock import msk_date
+    from collections import defaultdict
+
+    stamp = now()
+    day = stamp.date()
+    deals = {
+        d.id: d
+        for d in db.scalars(
+            select(Deal)
+            .where(
+                Deal.deleted_at.is_(None),
+                Deal.archived_at.is_(None),
+                Deal.status.in_(
+                    OPEN_STATUSES
+                    | {DealStatus.WON, DealStatus.CONTRACT, DealStatus.EXECUTION}
+                ),
+            )
+            .options(selectinload(Deal.client))
+        )
+        if visible(user, d)
+    }
+    contract = [
+        k
+        for k, d in deals.items()
+        if d.status in {DealStatus.WON, DealStatus.CONTRACT, DealStatus.EXECUTION}
+    ]
+    stages = defaultdict(list)
+    for stage in db.scalars(
+        select(ExecutionStage).where(ExecutionStage.deal_id.in_(contract))
+    ):
+        stages[stage.deal_id].append(stage)
+    managers = dict(
+        db.execute(
+            select(User.id, User.display_name).where(
+                User.id.in_({d.manager_id for d in deals.values()})
+            )
+        ).all()
+    )
+    rows = []
+    for did in contract:
+        d = deals[did]
+        pending = [s for s in stages[did] if not s.actual_on]
+        due = sorted(
+            (s.refined_on or s.planned_on, s.title)
+            for s in pending
+            if s.refined_on or s.planned_on
+        )
+        rows.append(
+            dict(
+                id=did,
+                number=d.number,
+                client=d.client.name,
+                manager=managers.get(d.manager_id, ""),
+                status=STATUS_TITLES[d.status],
+                total=len(stages[did]),
+                done=len(stages[did]) - len(pending),
+                late=sum(dt < day for dt, _ in due),
+                undated=len(pending) - len(due),
+                due=due[0][0] if due else None,
+                title=due[0][1] if due else "",
+            )
+        )
+    rows.sort(key=lambda r: (not r["late"], r["due"] or date.max, r["number"]))
+    periods = [
+        dict(
+            start=day - timedelta(days=i * 7 + 6),
+            end=day - timedelta(days=i * 7),
+            sent=0,
+            received=0,
+            cancel=0,
+            revisions=0,
+            release=0,
+            completed=0,
+        )
+        for i in range(4)
+    ]
+
+    def add(dt, kind):
+        if dt and 0 <= (day - dt).days < 28:
+            periods[(day - dt).days // 7][kind] += 1
+
+    for items in stages.values():
+        for s in items:
+            add(s.actual_on, "completed")
+    for at, entity, action, record in db.execute(
+        select(AuditLog.at, AuditLog.entity, AuditLog.action, AuditLog.after).where(
+            AuditLog.deal_id.in_(list(deals)),
+            AuditLog.entity.in_(["tech_case", "tech_dispatch"]),
+            AuditLog.at >= stamp - timedelta(days=28),
+        )
+    ):
+        if entity == "tech_case":
+            add(msk_date(at), "revisions")
+        elif action in {"sent", "received", "cancel"}:
+            dt = (record or {}).get("sent" if action == "sent" else "end")
+            if dt:
+                add(date.fromisoformat(dt), action)
+    for at in db.scalars(
+        select(TechnicalRelease.at).where(
+            TechnicalRelease.deal_id.in_(list(deals)),
+            TechnicalRelease.at >= stamp - timedelta(days=28),
+        )
+    ):
+        add(msk_date(at), "release")
+    return dict(at=stamp, contracts=rows, weeks=periods, scope=len(deals))
 
 
 def report(db, user, visible, heads, project):
@@ -308,6 +447,8 @@ def report(db, user, visible, heads, project):
                 and (
                     not active
                     or event["recipient"] != s["recipient"]
+                    or event.get("manufacturer", s.get("manufacturer"))
+                    != s.get("manufacturer")
                     or event["edition"] != s["edition"]
                 )
             )

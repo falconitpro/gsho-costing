@@ -50,14 +50,10 @@ def my_tasks(db: Session = Depends(get_db), user: CurrentUser = Depends(get_curr
                 d["url"] = link(deal.id) if t.block == "tech_register" else f"/deals/{deal.id}?tab=technique&machine={t.block.split(':')[1]}"
             d["as_deputy"] = bool(t.assignee_id and t.assignee_id in user.acting_for)
             poss = list(deal.positions) if deal else []
+            d["title"] = t.display_title
             if t.block.startswith("local_option_install_est:"):
                 option_id = t.block.split(":", 1)[1]
                 d["url"] = f"/deals/{t.deal_id}?tab=service&option={option_id}"
-                for p in poss:
-                    option = next((o for o in p.local_option_rows if o.id == option_id), None)
-                    if option:
-                        d["title"] = f"Оценить время и стоимость установки опции «{option.name}» ({p.designation})"
-                        break
             d.update({"deal_number": deal.number if deal else None, "deal_status": deal.status.value if deal else None, "overdue": overdue(t.due, today),
                       "days_left": (t.due - today).days,
                       "client_name": deal.client.name if deal and deal.client else "", "site": deal.site if deal else "",
@@ -118,7 +114,7 @@ def board(db: Session = Depends(get_db), user: CurrentUser = Depends(require_rol
     tasks = db.scalars(select(Task).where(Task.done_at.is_(None))).all()
     by_deal: dict[str, list] = {}
     for t in tasks:
-        by_deal.setdefault(t.deal_id, []).append({"title": t.title, "role": t.role, "due": t.due.isoformat(), "overdue": overdue(t.due, today)})
+        by_deal.setdefault(t.deal_id, []).append({"title": t.display_title, "role": t.role, "due": t.due.isoformat(), "overdue": overdue(t.due, today)})
     from ..services.execution_service import status_detail
     columns = {s.value: {"title": STATUS_TITLES[s], "deals": []} for s in DealStatus}
     # задача 9: связанные заявки одного запроса клиента (исходная + дубли) — общий ключ группы и число связанных
@@ -222,7 +218,7 @@ def overdue_report(date_from: Optional[date] = None, date_to: Optional[date] = N
         s["days_max"] = max(s["days_max"], late)
         if not done_on:
             s["open_overdue"] += 1
-        rows.append({"user_id": key, "name": s["name"], "deal_id": t.deal_id, "deal_number": deals.get(t.deal_id, ""), "title": t.title,
+        rows.append({"user_id": key, "name": s["name"], "deal_id": t.deal_id, "deal_number": deals.get(t.deal_id, ""), "title": t.display_title,
                      "role": role_title(t.role), "due": t.due.isoformat(), "done_on": done_on.isoformat() if done_on else None,
                      "days_late": late, "open": not done_on, "notified": bool(t.overdue_notified)})
     out = []

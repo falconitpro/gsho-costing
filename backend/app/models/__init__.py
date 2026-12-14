@@ -1109,6 +1109,31 @@ class Task(TimestampMixin, Base):
     overdue_notified: Mapped[bool] = mapped_column(Boolean, default=False)
     needs_reassignment: Mapped[bool] = mapped_column(Boolean, default=False)   # исполнитель отключён — задачу нужно передать (04 §5.2)
 
+    @property
+    def display_title(self) -> str:
+        """Снимок при создании остаётся в title. Не угадывать опцию по имени."""
+        from sqlalchemy.orm import object_session
+        kind, _, oid = (self.block or "").partition(":")
+        if kind=="tech_reply" and oid and not self.done_at and object_session(self) is not None:
+            from ..services.tech_control import reply_title
+            return reply_title(object_session(self), self, oid)
+        actions = {
+            "local_option_install_est": "Оценить время и стоимость установки опции",
+            "local_option_quote": "Запросить КП поставщиков опции",
+            "local_option_approve": "Утвердить стоимость опции РФ",
+        }
+        if self.done_at or kind not in actions or not oid:
+            return self.title
+        db = object_session(self)
+        if db is None:
+            return self.title
+        option = db.get(LocalOption, oid)
+        if option and option.deal_id == self.deal_id:
+            pos = db.get(Position, option.position_id)
+            if pos and pos.deal_id == self.deal_id:
+                return f"{actions[kind]} «{option.name}» ({pos.designation or pos.machine_type})"
+        return "Проверьте привязку опции к позиции: исходная запись не найдена"
+
     @validates("title")
     def _fit_title(self, _key: str, value: str) -> str:
         """Заголовок задачи — до 255 символов: длинная причина («Повторное утверждение: …», «Доработка: …») обрезается

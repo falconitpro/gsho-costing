@@ -282,6 +282,17 @@ export default function DealCard({ me }: { me: Me }) {
       <div className="dh-box">
         <StageStrip deal={deal} now={deal.now} />
         <NowLine now={deal.now} onGo={(block) => {
+          if (block.startsWith("local_option_install_est:") && saleTabs.includes("service")) {
+            const option=block.split(":")[1];
+            if (!deal.positions.some(p=>p.local_options?.some(o=>o.id===option))) {
+              setErr("Опция не найдена в составе сделки. Проверьте привязку задачи."); return;
+            }
+            setSp({tab:"service",option});
+            setTab("service"); return;
+          }
+          if (block.startsWith("tech_reply:") && can(me,"tech_params")) {
+            setSp({tab:"technique",machine:block.split(":")[1]});setTab("technique");return;
+          }
           if (block.startsWith("pfdev:")) setTab("planfact");
           else if (block.startsWith("stage:")) setTab("execution");
           else if (block === "logistics") setTab("logistics"); else if (block === "service") setTab("service");
@@ -458,7 +469,7 @@ export default function DealCard({ me }: { me: Me }) {
       {tab === "technique" && can(me, "tech_params") && <TechDesk key={deal.id} id={deal.id} go={nvPick} open={openPos} />}
       {tab === "request" && <ClientRequestTab key={me.id} deal={deal} reload={load} />}
       {tab === "logistics" && <LogisticsBlock key={me.id} deal={deal} me={me} reload={load} />}
-      {tab === "service" && <ServiceBlock key={me.id} deal={deal} me={me} reload={load} />}
+      {tab === "service" && <ServiceBlock key={me.id+":"+sp.get("option")} deal={deal} me={me} reload={load} />}
       {tab === "pricing" && <ApprovalScreen key={me.id} deal={deal} me={me} reload={load} />}
       {tab === "execution" && <ExecutionTab key={me.id} deal={deal} me={me} reload={load} />}
       {tab === "acceptance" && <AcceptanceTab dealId={deal.id} />}

@@ -5,6 +5,7 @@ from . import technical_case as tc
 from .tech_preflight import issues
 from .tech_quality import diagnose, question
 from .tech_bounds import compare
+from .tech_triage import explain
 
 
 def interpret(value, requirement, unit):
@@ -66,6 +67,7 @@ def preview(pos):
         if row.pop("internal"):
             state = "internal"
         elif key in flags or row["machine"] or row["quality"]:
+            row["originConflict"] = True
             state = "review"
             row["reason"] = flags.get(key, {}).get("reason") or (
                 "Проверьте машинный перевод"
@@ -78,9 +80,12 @@ def preview(pos):
             state = "fact"
         else:
             result, reason = interpret(row["value"], row["requirement"], row["unit"])
+            if result=="fact" and tc.norm(row["value"]) in {"соответствует","符合","complies","подтверждаем","будет указано"}:
+                result, reason="unknown",""
             state = {"match": "similar", "mismatch": "diff", "fact":"fact"}.get(result, "review")
             if reason:
                 row["reason"] = reason
         row["state"] = state
-        row["question"] = question(row)
+        explain(row)
+        row["question"] = ("factory",row["reason"]) if row["state"]=="clarify" else question(row)
     return list(rows.values())

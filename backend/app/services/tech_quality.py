@@ -148,8 +148,11 @@ def question(row):
         if (row.get("answer") or {}).get("value") and row.get("requirement"):
             from .tech_bounds import compare
             _, explanation = compare(row["answer"]["value"], row["requirement"], row.get("unit",""))
-            if explanation:
-                return ("check", explanation)
+            from .tech_triage import advice
+            route, _, tip = advice(row.get("name",""), row["requirement"], row["answer"]["value"], row.get("unit",""))
+            if route == "clarify":
+                return ("factory", tip)
+            return ("check", explanation or tip)
         return ("check", row.get("reason") or "Сопоставьте формулировки вручную")
     if state in {"match", "fact"} and "key" in row:
         return ("accept", "Ответ подтверждён заводом, решение ещё не принято")
