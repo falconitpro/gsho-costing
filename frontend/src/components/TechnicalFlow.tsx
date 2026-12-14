@@ -281,7 +281,7 @@ const stateName: Record<string, string> = {
   diff: "Отклонение",
   match: "Совпало",
   missing: "Нет ответа",
-  verify: "Нет подтверждения",
+  verify: "Ответы на сверке",
   review: "Проверить",
   internal: "Внутри БХ",
   blocked: "Конфликт профиля",
@@ -1196,7 +1196,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                           {r.preliminary?.variants?.map(v=><small key={v.battery+v.value} className={v.result==="mismatch"?"bhdiff":""}>{v.battery} → {v.value} · {v.result==="match"?"в пределах ТЗ":v.result==="mismatch"?"отличие":"проверить"}</small>)}
                         </div>}
                         <span data-check={r.state} className={r.state === "diff" ? "bhdiff" : ""}>
-                          {stateName[r.state]}
+                          {r.fast ? "Ответ найден · сверить с оригиналом" : stateName[r.state]}
                         </span>
                         {r.decision && (
                           <small>
@@ -1369,6 +1369,11 @@ function Decision({
   return (
     <details>
       <summary>Решить</summary>
+      {r.fast && !kind && <div className="bhmanual">
+        <small>{r.answer?.file} · {r.designation||r.answer?.value}</small>
+        <label><input type="checkbox" checked={terms} onChange={e=>check(e.target.checked)}/> В оригинале завод явно указал это значение</label>
+        <button type="button" disabled={!terms} onClick={()=>save({action:"verify_accept",keys:[r.key],kind:"accept",terms:true})}>Принять в КП и договор</button>
+      </div>}
       {!r.derived && !r.answer?.confirmed && !r.decision && <button type="button" onClick={()=>{set(kind==="manual"?"":"manual");edit("");check(false);link("");finish("");}}>
         {kind==="manual"?"К другим действиям":r.key.startsWith("id.")?"Указать изготовителя и марку вручную":"Указать вручную"}
       </button>}

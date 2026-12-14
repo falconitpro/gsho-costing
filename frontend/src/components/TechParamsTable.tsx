@@ -74,7 +74,24 @@ export default function TechParamsTable({ dealId, position, canEdit, canDelete =
   const edited = () => { revision.current++; setDirty(true); };
   const [retryTick, setRetryTick] = useState(0);
   const history = useUndoHistory({ rows }, (s) => { setRows(s.rows); edited(); }, position.id);
-  const load = () => api.get<{ rows: TechParamRow[]; missing_required: string[] }>(base).then((r) => { history.accept(); setRows(r.rows); setMissing(r.missing_required); setDirty(false); }).catch((e) => setErr(e.message));
+  const requestNo = useRef(0);
+  const [loaded, setLoaded] = useState("");
+  const load = async () => {
+    const request = ++requestNo.current;
+    setLoaded("");
+    setErr("");
+    try {
+      const r = await api.get<{ rows: TechParamRow[]; missing_required: string[] }>(base);
+      if (request !== requestNo.current) return;
+      history.accept();
+      setRows(r.rows);
+      setMissing(r.missing_required);
+      setDirty(false);
+      setLoaded(position.id);
+    } catch (e) {
+      if (request === requestNo.current) setErr((e as Error).message);
+    }
+  };
   useEffect(() => { load(); api.get<Factory[]>("/api/refs/factories").then(setFactories); api.get<string[]>("/api/refs/countries").then(setCountries).catch(() => setCountries([])); api.get<typeof offers>(`/api/deals/${dealId}/offers`).then(setOffers).catch(() => setOffers([])); }, [position.id]);
 
   const upd = (i: number, patch: Partial<TechParamRow>) => { setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch, req_status: "none" } : r))); edited(); };
@@ -160,6 +177,9 @@ export default function TechParamsTable({ dealId, position, canEdit, canDelete =
   }
 
   const sh = preview?.sheets[sheet];
+  if (loaded !== position.id) return err
+    ? <p role="alert">{err} <button onClick={load}>Повторить загрузку</button></p>
+    : <p role="status">Загружаем характеристики…</p>;
   const filled = rows.filter((r) => r.value_ru).length;
   const images = position.images || [];
   const clientSelected = images.filter((im) => reqImages.includes(im.id) && im.source === "client");

@@ -140,6 +140,7 @@ def public(s, approved=None, *, compact=False):
         if not (row["warning"] or row["cross"] or row["clientCheck"] or any(
                 i["field"] != "hint" for i in row["quality"])) and composite.fast(row):
             row["fast"] = True
+            row["question"] = ("check", "Ответ найден. Сверьте с оригиналом перед принятием.")
     result["tasks"] = recommend(result["rows"], result["candidate"], missing)
     result["engineering"] = eng.conclusion(s,result["rows"])
     return result
