@@ -54,13 +54,15 @@ export default function TechnicalGuide({list,blocked,open,source,editable,aliase
         if(!p.data || p.stale) {
           const rows=(p.preliminary||[]).filter(r=>r.state!=="internal" && (
             !t ? matches(r.name,r.section,r.no) : topic===0 ? !!r.requirement || !!r.value : topic===2 ? !!r.requirement :
-            topic===6 ? r.state==="diff" || r.state==="review" : topic===3 ? ["major","assess","minor"].includes(r.question?.[0] || "") : false
+            topic===6 ? ["diff","review","clarify"].includes(r.state) : topic===9 ? r.state==="clarify" : topic===3 ? ["major","assess","minor"].includes(r.question?.[0] || "") : false
           )).sort((a,b)=>Number(b.state==="diff")-Number(a.state==="diff"));
           return <section key={p.id}>
-            <p><b>{list.length>1?"Позиция "+(i+1)+" · ":""}{p.model} × {p.qty} · прежняя таблица</b> · {![0,2,3,6,-1].includes(topic)?"нужна актуальная карта":"строк: "+rows.length}</p>
+            <p><b>{list.length>1?"Позиция "+(i+1)+" · ":""}{p.model} × {p.qty} · прежняя таблица</b> · {![0,2,3,6,9,-1].includes(topic)?"нужна актуальная карта":"строк: "+rows.length}</p>
+            {topic===9 && <small>Ниже только неконкретные записи прежней таблицы. Для полного запроса соберите карту.</small>}
             {rows.slice(0,limit).map((r,i)=><details key={r.no+":"+i}>
               <summary>№ {r.no} · {r.name} · {r.state==="diff"?"Отклонение":r.state==="review"?"Проверить":"Нет подтверждения"}</summary>
               <p>ТЗ: {r.requirement || "не задано"} · В таблице: {r.value || "нет значения"} · {r.unit}</p>
+              {r.evidence && <p>{r.evidence}</p>}
               <small>{r.question?.[1] || r.reason || "Запросите подтверждение завода"} · {r.source || r.section}</small>
               <button disabled={blocked} onClick={()=>source(p,r.no)}>{editable?"К строке конструктора":"К исходной строке"}</button>
             </details>)}

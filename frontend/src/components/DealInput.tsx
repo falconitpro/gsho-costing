@@ -35,11 +35,12 @@ export function DirectorFields({deal, reload}: {deal: Deal; reload: () => void})
 type Props = {dealId: string; position: Position; me: Me; reload: () => void; editable: boolean};
 export function Installations({dealId, position, me, reload, editable}: Props) {
   const [adding, setAdding] = useState(false);
+  const requested=new URLSearchParams(window.location.search).get("option");
   return <>
     <h3>Монтаж опций в России</h3>
     <p className="muted">Монтаж входит в «Доукомплектование в РФ». Не добавляйте его стоимость повторно в ПНР.</p>
     {!position.local_options?.length && <p>У позиции пока нет опций.</p>}
-    {position.local_options?.map(o => <InstallationRow key={JSON.stringify([o.id,o.install_days,o.install_cost_rub,o.installer,o.install_stage,o.needs_install])}
+    {position.local_options?.slice().sort((a,b)=>Number(b.id===requested)-Number(a.id===requested)).map(o => <InstallationRow key={JSON.stringify([o.id,o.install_days,o.install_cost_rub,o.installer,o.install_stage,o.needs_install])}
       option={o} dealId={dealId} editable={editable} reload={reload}/>)}
     {editable && <button className="btn secondary" onClick={() => setAdding(!adding)}>{adding ? "Свернуть опции" : "Добавить опцию"}</button>}
     {editable && adding && <LocalOptionsBlock dealId={dealId} position={position} me={me} onChanged={() => { setAdding(false); reload(); }}/>}
@@ -59,7 +60,7 @@ function InstallationRow({option: o, dealId, editable, reload}: Pick<Props,"deal
   const before = o.needs_install ? [who(o.installer), when(o.install_stage), o.install_days + " дн.", fmtRub(o.install_cost_rub) + " RUB"].join(" · ") : "Монтаж не требуется";
   const after = [who(installer), when(stage), days + " дн.", fmtRub(Number(cost)) + " RUB"].join(" · ");
   return <section>
-    <h4>{o.name} · {o.per_unit ? "на одну машину" : "на всю позицию"}</h4>
+    <h4>{o.name} · {o.per_unit ? "на одну машину" : "на всю позицию"}{new URLSearchParams(window.location.search).get("option")===o.id?" · из задачи":""}</h4>
     {(!editable || !active) && <p>{before}</p>}
     {editable && !active && <button className="btn secondary" onClick={() => setActive(true)}>Указать монтаж</button>}
     {editable && active && <form onChange={() => setMessage("")} onSubmit={async e => {

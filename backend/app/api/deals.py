@@ -184,7 +184,7 @@ def list_deals(status: Optional[str] = None, archived: bool = False, db: Session
         short = [f"{int(p.qty or 1)}×{(p.model or p.machine_type or '').strip()}" for p in poss[:3] if (p.model or p.machine_type)]
         row["equipment_short"] = " · ".join(short) + (f" +{len(poss) - 3}" if len(poss) > 3 else "")
         mt = sorted(my_tasks.get(d.id, []), key=lambda t: (t.due or _date.max))
-        row["my_tasks"] = [{"title": t.title, "due": t.due.isoformat() if t.due else None, "overdue": bool(t.due and t.due < today), "block": t.block} for t in mt]
+        row["my_tasks"] = [{"title": t.display_title, "due": t.due.isoformat() if t.due else None, "overdue": bool(t.due and t.due < today), "block": t.block} for t in mt]
         v = won_variant(d) if d.variants else None
         if fin and v is not None and v.price_rub is not None:
             from ..services.deal_calc import actual_offer
@@ -351,7 +351,7 @@ def _now_block(db: Session, deal: Deal, user: CurrentUser) -> dict:
         return names.get(uid, "")
     tasks = db.scalars(select(Task).where(Task.deal_id == deal.id, Task.done_at.is_(None)).order_by(Task.due)).all()
     t = tasks[0] if tasks else None
-    out: dict[str, Any] = {"task": {"title": t.title, "who": name(t.assignee_id) or role_title(t.role), "due": t.due.isoformat(), "overdue_days": max((today - t.due).days, 0),
+    out: dict[str, Any] = {"task": {"title": t.display_title, "who": name(t.assignee_id) or role_title(t.role), "due": t.due.isoformat(), "overdue_days": max((today - t.due).days, 0),
                                     "block": t.block} if t else None,
                            "open_tasks": len(tasks)}
     if deal.status in (DealStatus.WON, DealStatus.CONTRACT, DealStatus.EXECUTION, DealStatus.CLOSED):

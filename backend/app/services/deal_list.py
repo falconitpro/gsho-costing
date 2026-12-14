@@ -65,7 +65,7 @@ def enrich(db: Session, deals: list[Deal], user: CurrentUser, today: date, stage
                 by_role[key]["count"] += 1
                 continue
             by_role[key] = {"role": key, "role_title": role_title(key) if key else "", "name": names.get(t.assignee_id, "") if t.assignee_id else "",
-                            "due": t.due.isoformat() if t.due else None, "overdue": bool(t.due and t.due < today), "title": t.title, "count": 1}
+                            "due": t.due.isoformat() if t.due else None, "overdue": bool(t.due and t.due < today), "title": t.display_title, "count": 1}
         waiting = sorted(by_role.values(), key=lambda w: (w["due"] or "9999"))
         if d.status == DealStatus.KP_SENT:
             waiting.insert(0, {"role": "client", "role_title": "клиент", "name": d.client.name if d.client else "", "due": d.decision_expected_on.isoformat() if d.decision_expected_on else None,

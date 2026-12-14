@@ -81,7 +81,9 @@ export type Position = {
   dispatch?: DispatchEntry|null;
   canFinish?:boolean;
   preliminary?: SourceRow[] | null;
-  intake?: { profile: string; count: number; warnings: { name: string; value: string; reason: string }[] };
+  intake?: { profile: string; count: number; warnings: { name: string; value: string; reason: string }[];
+    draft?:{source:number;hints:number;parameters:number;external:number;priorAnswers:number;priorDecisions:number;
+      excluded:{name:string;reason:string}[];fields:{name:string;section:string;unit:string;requirement:string}[]} };
   id: string;
   model: string;
   qty: number;

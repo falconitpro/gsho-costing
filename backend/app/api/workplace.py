@@ -132,7 +132,9 @@ def _my_tasks(db: Session, user: CurrentUser, today: date) -> list[dict]:
                 continue
             url = link(t.deal_id) if t.block == "tech_register" else f"/deals/{t.deal_id}?tab=technique&machine={t.block.split(':')[1]}"
         days = (t.due - today).days
-        out.append({"id": t.id, "url": url, "title": t.title, "due": t.due.isoformat(), "days_left": days, "overdue": days < 0, "deal_id": t.deal_id,
+        if t.block.startswith("local_option_install_est:"):
+            url += "?tab=service&option=" + t.block.split(":",1)[1]
+        out.append({"id": t.id, "url": url, "title": t.display_title, "due": t.due.isoformat(), "days_left": days, "overdue": days < 0, "deal_id": t.deal_id,
                     "deal_number": d.number if d else "", "client_name": d.client.name if d and d.client else "", "block": t.block.split(":")[0],
                     "priority": "urgent" if days < 0 else "high" if days <= 1 else "normal", "as_deputy": bool(t.assignee_id and t.assignee_id in user.acting_for)})
     return out

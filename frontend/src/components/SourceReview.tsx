@@ -3,6 +3,7 @@ import type { Overview, Position } from "./TechnicalFlow";
 import type { Finding } from "./TechQuality";
 
 const labels = {
+  clarify: "Уточнить у завода",
   diff: "Отклонение",
   review: "Проверить",
   missing: "Нет значения",
@@ -12,6 +13,8 @@ const labels = {
   internal: "Внутри БХ",
 };
 export type SourceRow = {
+  category?: string;
+  evidence?: string;
   question?: import("./DealQuestions").Question;
   quality?: Finding[];
   no: number;
@@ -53,6 +56,7 @@ export default function SourceReview({
 }) {
   const [query, search] = useState(initialNo===undefined?"":"№"+initialNo);
   const [state, filter] = useState("");
+  const [category, group] = useState("");
   const [page, turn] = useState(0);
   const rows = positions.flatMap((p) =>
     (p.preliminary || []).map((r) => ({ p, r, n: desk.positions.indexOf(p) + 1 })),
@@ -61,7 +65,7 @@ export default function SourceReview({
   const needle = clean(query.trim());
   const visible = rows.filter(
     ({ p, r }) =>
-      (!state || r.state === state) &&
+      (!state || r.state === state) && (!category || r.category===category) &&
       (/^№\s*\d+$/.test(needle) ? r.no===Number(needle.slice(1)) : !needle ||
         clean(
           [r.no, p.model, r.name, r.section, r.unit, r.requirement, r.value, r.source, r.reason].join(" "),
@@ -98,6 +102,7 @@ export default function SourceReview({
               {desk.factories.find((f) => f.id === p.factory)?.name &&
                 " · " + desk.factories.find((f) => f.id === p.factory)?.name}
             </small>
+            {p.intake?.draft && <AutoDraft position={p}/>}
           </div>
           {desk.editable && (
             <div className="bhline">
@@ -147,6 +152,7 @@ export default function SourceReview({
                   aria-pressed={state === k}
                   onClick={() => {
                     filter(k);
+                    group("");
                     turn(0);
                   }}
                 >
@@ -158,6 +164,13 @@ export default function SourceReview({
               ) : null,
             )}
           </div>
+          {rows.some(({r})=>r.category) && <div className="bhline">
+            <label>Причина проверки <select value={category} onChange={e=>{group(e.target.value);filter("");turn(0)}}>
+              <option value="">Все причины</option>
+              {[...new Set(rows.map(({r})=>r.category).filter(Boolean))].map(c=><option key={c} value={c}>{c} · {rows.filter(({r})=>r.category===c).length}</option>)}
+            </select></label>
+            {category && <small>Поиск применяется внутри выбранной причины</small>}
+          </div>}
           <div className="bhline" aria-live="polite">
             <b>
               {visible.length
@@ -171,10 +184,11 @@ export default function SourceReview({
             </b>
             {current > 0 && <button onClick={() => turn(current - 1)}>Назад</button>}
             {current < last && <button onClick={() => turn(current + 1)}>Далее</button>}
-            {(query || state) && (
+            {(query || state || category) && (
               <button
                 onClick={() => {
                   search("");
+                  group("");
                   filter("");
                   turn(0);
                 }}
@@ -213,6 +227,8 @@ export default function SourceReview({
               </div>
               <div>
                 <b className={r.state === "diff" ? "bhdiff" : ""}>{labels[r.state]}</b>
+                {r.category && <small>{r.category}</small>}
+                {r.evidence && <small>{r.evidence}</small>}
                 {r.reason && <small>{r.reason}</small>}
               </div>
             </article>
@@ -232,4 +248,28 @@ export default function SourceReview({
       {body}
     </section>
   );
+}
+
+function AutoDraft({position:p}:{position:Position}){
+  const [open,show]=useState(false);
+  const draft=p.intake?.draft;
+  if(!draft)return null;
+  return <details onToggle={e=>show(e.currentTarget.open)}>
+    <summary>Черновик карты · Было → Стало</summary>
+    {open && <>
+      <p>Было: {draft.source} исходных строк, значений в таблице: {draft.hints}. Подтверждения не переносятся.</p>
+      {!p.intake?.profile?<><p>Исполнение неоднозначно. Выберите профиль в настройке запроса. Система не подставляет тип привода по догадке.</p>
+        <details><summary>Основа без профиля · {draft.external} строк</summary>
+          {draft.fields.map((r,i)=><p key={i}>{r.section} · {r.name} {r.unit} · {r.requirement||"Запросить значение"}</p>)}
+        </details></>:<>
+        <p>Стало до объединения: из позиции {draft.external}, базовых полей профиля {draft.parameters}, вне запроса {draft.excluded.length}.</p>
+        <details><summary>Состав до проверки изготовителя</summary>
+          {draft.fields.map((r,i)=><p key={i}>{r.section} · {r.name} {r.unit} · {r.requirement||"Запросить значение"}</p>)}
+        </details>
+        {draft.excluded.map((x,i)=><p key={i}>{x.name}: {x.reason}</p>)}
+      </>}
+      {p.stale && <p>При пересборке только в истории останутся ответы: {draft.priorAnswers}, решения: {draft.priorDecisions}.</p>}
+      <small>Без записи. Итоговый состав с реквизитами и дополнительными полями проверьте в «Предпросмотре карты».</small>
+    </>}
+  </details>
 }

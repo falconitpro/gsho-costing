@@ -18,15 +18,15 @@ export default function ServiceBlock({ deal, me, reload }: { deal: Deal; me: Me;
   const atStage = ["logistics_calc", "service_calc", "rework"].includes(deal.status);
   const canFill = !deal.archived_at && (director || me.roles.some(r => r.code === "service_head")) && (atStage || (director && ["draft", "calc_ready"].includes(deal.status)));
   const positions = deal.positions || [];
-  const [selected, setPid] = useState(() => {
-    const id = new URLSearchParams(window.location.search).get("option");
-    return positions.find(p => p.local_options?.some(o => o.id === id))?.id || "";
-  });
-  const position = positions.find(p => p.id === selected) || positions.find(p => p.local_options?.some(o => o.needs_install)) || positions[0];
+  const requested = new URLSearchParams(window.location.search).get("option");
+  const [selected, setPid] = useState(() => positions.find(p => p.local_options?.some(o => o.id === requested))?.id || "");
+  const broken = requested && !positions.some(p=>p.local_options?.some(o=>o.id===requested));
+  const position = positions.find(p => p.id === selected) || (broken?undefined:positions.find(p => p.local_options?.some(o => o.needs_install)) || positions[0]);
   const pid = position?.id || "";
   return <>
-    <div className="card"><label className="f">Позиция<select value={pid} onChange={e => setPid(e.target.value)}>{positions.map(p => <option key={p.id} value={p.id}>{designation(p)} × {p.qty} · опций: {p.local_options?.length || 0}</option>)}</select></label>
-      {!pid && <p>Добавьте машину в разделе «Позиции».</p>}
+    <div className="card"><label className="f">Позиция<select value={pid} onChange={e => setPid(e.target.value)}>{broken&&<option value="">Выберите позицию вручную</option>}{positions.map(p => <option key={p.id} value={p.id}>{designation(p)} × {p.qty} · опций: {p.local_options?.length || 0}</option>)}</select></label>
+      {broken && <p role="alert">Опция из задачи не найдена. Сверьте состав сделки перед вводом данных.</p>}
+      {!positions.length && <p>Добавьте машину в разделе «Позиции».</p>}
       {position && <Installations key={pid} dealId={deal.id} position={position} me={me} reload={reload} editable={canFill} />}
     </div>
     {pid && (deal.service_flag ? <Maintenance key={pid} deal={deal} me={me} pid={pid} reload={reload} canFill={canFill} atStage={atStage} /> :
