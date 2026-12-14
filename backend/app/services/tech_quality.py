@@ -110,10 +110,18 @@ def question(row):
     ]
     if state == "blocked":
         return ("source", "Параметр не соответствует профилю машины")
+    if row.get("cross") or row.get("clientCheck"):
+        return ("source", row.get("cross") or row["clientCheck"])
     if notes:
         return ("source", notes[0]["reason"])
     if state == "diff":
         name = norm(row["name"])
+        context = next((advice for pattern, advice in (
+            ("ширин|высот|длин|радиус|габарит", "Сверьте габарит с клетью, проходом и запасом для манёвра."),
+            ("грузоподъем|ковш|кузов", "Сверьте объём, плотность груза и допустимую нагрузку."),
+            ("масса|вес", "Проверьте ограничения подъёма и перевозки."),
+            ("акб|батаре|энерги|напряжени|заряд", "Проверьте совместимость зарядки и длительность смены."),
+        ) if re.search(pattern, name)), "")
         hard = (
             row.get("critical")
             or row.get("required")
@@ -122,8 +130,8 @@ def question(row):
                 name + " " + norm(row.get("requirement")),
             )
         )
-        if hard:
-            return ("major", "Критичный параметр или обязательное условие ТЗ")
+        if hard or context:
+            return ("major", context or "Критичный параметр или обязательное условие ТЗ")
         if name in {"цвет", "цвет окраски", "цвет машины", "цвет кабины"}:
             return (
                 "minor",
@@ -180,6 +188,15 @@ def diagnose(row, preview=False):
             raw = (raw or {}).get("value")
         text = " ".join(str("" if raw is None else raw).split())
         if not text or len(text) > 512:
+            continue
+        if target and re.search(r"(?<=\d)[ОOоoIlІ](?=\d)|\d[.,]{2,}\d", text):
+            add("source", field, "Возможная ошибка распознавания числа.", "Сверьте символ и разделитель с оригиналом.")
+            continue
+        if target and text in UNITS:
+            add("source", field, "Вместо значения указана единица.", "Проверьте смещение соседних столбцов.")
+            continue
+        if text.startswith("=") and re.search(r"[A-Za-z]+\d+|\(", text):
+            add("source", field, "Вместо результата получена формула.", "Сверьте вычисленное значение в оригинале.")
             continue
         if text.lower() in {
             "#н/д",

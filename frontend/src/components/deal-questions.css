@@ -13,3 +13,8 @@
 @media(max-width:540px){.dq article{grid-template-columns:minmax(0,1fr);gap:6px;}.bhflow .dq{padding:10px;}}
 .bhflow .dqEffect {background:#f0f6fc;color:#17334f;border-left:3px solid #436888;padding:8px;margin:8px 0;overflow-wrap:anywhere;}
 .bhflow .dqEffect small {display:block;margin-top:4px;}
+.dqLanes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr));gap:8px;margin:10px 0 14px}
+.bhflow .dqLanes button{display:grid;text-align:left;gap:6px;white-space:normal;background:white;color:#17334f;border:1px solid var(--line);padding:12px}
+.bhflow .dqLanes strong{font-size:24px;font-variant-numeric:tabular-nums}
+.bhflow .dqLanes button:is(:hover,[aria-pressed=true]){background:#17334f;color:white}
+@media(max-width:540px){.dqLanes{grid-template-columns:repeat(2,minmax(0,1fr))}.bhflow .dqLanes button{padding:8px;font-size:13px}}
