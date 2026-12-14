@@ -286,7 +286,7 @@ class FactoryPriceHistory(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     factory_id: Mapped[str] = mapped_column(ForeignKey("factories.id"), index=True)
     model: Mapped[str] = mapped_column(String(255), index=True)
-    machine_type: Mapped[str] = mapped_column(String(255), default="", server_default="")   # D-270: наименование машины — история по модели и наименованию
+    machine_type: Mapped[str] = mapped_column(String(255), default="", server_default="")   # D-326: наименование машины — история по модели и наименованию
     execution_id: Mapped[Optional[str]] = mapped_column(String(36))
     configuration: Mapped[str] = mapped_column(Text, default="")
     unit_price: Mapped[float] = mapped_column(Money)
@@ -314,7 +314,7 @@ class ClientPriceHistory(Base):
     factory_id: Mapped[Optional[str]] = mapped_column(String(36))
     factory_name: Mapped[str] = mapped_column(String(255), default="")
     model: Mapped[str] = mapped_column(String(255), default="")
-    machine_type: Mapped[str] = mapped_column(String(255), default="", server_default="")   # D-270
+    machine_type: Mapped[str] = mapped_column(String(255), default="", server_default="")   # D-326
     execution_id: Mapped[Optional[str]] = mapped_column(String(36))
     qty: Mapped[int] = mapped_column(Integer, default=1)
     unit_price_rub: Mapped[Optional[float]] = mapped_column(Money)
@@ -2123,12 +2123,16 @@ class Part(TimestampMixin, Base):
     ms_id: Mapped[Optional[str]] = mapped_column(String(36), unique=True)   # UUID МойСклад
     ms_code: Mapped[str] = mapped_column(String(64), default="")
     source: Mapped[str] = mapped_column(String(16), default="manual")    # manual | moysklad | excel
+    # D-326: наименование из прайса завода было обрезано и достроено при загрузке — «нужно подтвердить» (needs_check)
+    name_status: Mapped[str] = mapped_column(String(24), default="")
+    name_source: Mapped[str] = mapped_column(String(512), default="")   # наименование как в файле завода
     created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
     cross_refs: Mapped[list["PartCrossRef"]] = relationship(cascade="all, delete-orphan", order_by="PartCrossRef.kind",
                                                            foreign_keys="PartCrossRef.part_id")
     applicability: Mapped[list["PartApplicability"]] = relationship(cascade="all, delete-orphan")
     prices: Mapped[list["PartClientPrice"]] = relationship(cascade="all, delete-orphan")
     stock: Mapped[list["PartStock"]] = relationship(cascade="all, delete-orphan")
+    factory_prices: Mapped[list["PartFactoryPrice"]] = relationship(cascade="all, delete-orphan", order_by="PartFactoryPrice.valid_from.desc()")
 
 
 class PartCrossRef(Base):
@@ -2185,6 +2189,26 @@ class PartClientPrice(Base):
     currency: Mapped[str] = mapped_column(String(3), default="EUR")
     valid_from: Mapped[Optional[date]] = mapped_column(Date)
     valid_to: Mapped[Optional[date]] = mapped_column(Date)
+
+
+class PartFactoryPrice(Base):
+    """D-326: цена производителя (прайс завода) на дату: EXW, валюта, цена за per_qty единиц. Только справочно — не цена продажи."""
+    __tablename__ = "part_factory_prices"
+    __table_args__ = (UniqueConstraint("part_id", "manufacturer", "valid_from", "source_ref", name="uq_part_factory_price"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    part_id: Mapped[str] = mapped_column(ForeignKey("parts.id", ondelete="CASCADE"), index=True)
+    manufacturer: Mapped[str] = mapped_column(String(255), default="")
+    price: Mapped[float] = mapped_column(Money)
+    currency: Mapped[str] = mapped_column(String(3), default="EUR")
+    per_qty: Mapped[float] = mapped_column(Float, default=1)
+    unit: Mapped[str] = mapped_column(String(16), default="шт")
+    incoterms: Mapped[str] = mapped_column(String(8), default="EXW")
+    place: Mapped[str] = mapped_column(String(128), default="")
+    valid_from: Mapped[date] = mapped_column(Date)
+    source: Mapped[str] = mapped_column(String(255), default="")        # файл прайса
+    source_ref: Mapped[str] = mapped_column(String(128), default="")    # прайс / клиент, для которого выдан
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class PartStock(Base):

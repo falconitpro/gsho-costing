@@ -3758,3 +3758,7 @@ a.wt-row-main { text-decoration: none; }
 .hr-ts-staff { margin: var(--space-2, 8px) 0; }
 .hr-check { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
 .hr-amt { width: 110px; }
+
+/* D-326: пакет ЗИП производителя, пометка наименования */
+.pc-pkg-res { margin-top: 6px; font-size: 13px; }
+.pc-name-ok { margin-left: 8px; }

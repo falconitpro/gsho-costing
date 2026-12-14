@@ -63,20 +63,38 @@ def parts_for_machine(db, machine, model_text: str, q: str = "", limit: int = 30
         return []
     rows = db.execute(select(Part, PartApplicability).join(PartApplicability, PartApplicability.part_id == Part.id)
                       .where(or_(*conds), Part.status == "active")).all()
+    # D-326: строки «с = по» (один серийный номер) — данные завода по конкретной машине. Если по этой модели такие строки есть,
+    # а номера машины среди них нет (машина неизвестна заводу или номер не указан), детали других номеров той же модели
+    # показываются как «вероятно — есть на зав. № …, сверьте». У известных машин чужие детали по-прежнему исключаются.
+    point = lambda a: bool(a.serial_from) and _key(a.serial_from) == _key(a.serial_to)   # noqa: E731
+    mkey = _key(machine.serial) if (machine.serial or "").strip() else None
+    known = mkey is not None and any(point(a) and _key(a.serial_from) == mkey for _p, a in rows)
     best: dict[str, dict] = {}
+    seen_on: dict[str, set] = {}
     for p, a in rows:
         if a.status == "not_applicable":
             continue
         rng = serial_in_range(machine.serial, a.serial_from, a.serial_to)
+        status = a.status
+        if point(a) and not known:
+            if mkey is not None and _key(a.serial_from) == mkey:
+                pass
+            else:
+                rng, status = None, ("probable" if a.status in ("confirmed", "replaced") else a.status)
+                seen_on.setdefault(p.id, set()).add(a.serial_from)
         if rng is False:
             continue
         if q and q.lower() not in f"{p.article} {p.name_ru} {a.assembly}".lower():
             continue
-        row = {"id": p.id, "article": p.article, "name_ru": p.name_ru, "assembly": a.assembly, "status": a.status,
-               "status_title": STATUSES.get(a.status, a.status), "serial_check": rng is None and bool(a.serial_from or a.serial_to),
-               "serial_range": " — ".join(x for x in (a.serial_from, a.serial_to) if x),
+        row = {"id": p.id, "article": p.article, "name_ru": p.name_ru, "assembly": a.assembly, "status": status,
+               "status_title": STATUSES.get(status, status), "serial_check": rng is None and bool(a.serial_from or a.serial_to),
+               "serial_range": " — ".join(x for x in (a.serial_from, a.serial_to) if x) if not point(a) else a.serial_from,
                "stock_total": sum((s.qty or 0) - (s.reserved or 0) for s in p.stock)}
         cur = best.get(p.id)
-        if cur is None or ORDER.get(a.status, 5) < ORDER.get(cur["status"], 5):
+        if cur is None or ORDER.get(status, 5) < ORDER.get(cur["status"], 5):
             best[p.id] = row
+    for pid, r in best.items():
+        r["seen_on"] = sorted(seen_on.get(pid, ()), key=_key) if r["status"] == "probable" and pid in seen_on else []
+        if r["seen_on"]:
+            r["serial_range"] = ", ".join(r["seen_on"])
     return sorted(best.values(), key=lambda x: (ORDER.get(x["status"], 5), x["assembly"], x["article"]))[:limit]

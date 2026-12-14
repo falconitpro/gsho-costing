@@ -738,7 +738,7 @@ function PermitsTab({ me, engOnly }: { me: Me; engOnly: boolean }) {
 
 
 /* D-196 (J-b): запчасти для машины наряда — по применимости, со статусом проверки, без цен */
-type OPart = { id: string; article: string; name_ru: string; assembly: string; status: string; status_title: string; serial_check: boolean; serial_range: string; stock_total: number };
+type OPart = { id: string; article: string; name_ru: string; assembly: string; status: string; status_title: string; serial_check: boolean; serial_range: string; seen_on?: string[]; stock_total: number };
 const APPL_TONE_S: Record<string, string> = { confirmed: "ok", probable: "info", unverified: "warn", replaced: "" };
 
 function OrderParts({ orderId }: { orderId: string }) {
@@ -758,7 +758,8 @@ function OrderParts({ orderId }: { orderId: string }) {
           <ul className="sv-parts">{rows.map((p) => (
             <li key={p.id}><div><b className="pc-mono">{p.article}</b> {p.name_ru}</div>
               <div className="pc-sub">{p.assembly || "узел не указан"} · доступно {p.stock_total}
-                {p.serial_check && <> · <span className="sv-req">проверьте зав. № ({p.serial_range})</span></>}</div>
+                {p.serial_check && (p.seen_on?.length ? <> · <span className="sv-req">есть на зав. № {p.seen_on.join(", ")} — сверьте</span></>
+                  : <> · <span className="sv-req">проверьте зав. № ({p.serial_range})</span></>)}</div>
               <span className={`badge ${APPL_TONE_S[p.status] || ""}`}>{p.status_title}</span></li>))}</ul>)}
         <p className="muted sv-photo-note">«Не подтверждено» — связь заведена без проверки: сверьте номер перед заказом.</p>
       </>}
