@@ -5,6 +5,7 @@ import DealQuestions, { type Question } from "./DealQuestions";
 import QuestionDrafts from "./QuestionDrafts";
 import TechnicalGuide from "./TechnicalGuide";
 import ProfileFields from "./ProfileFields";
+import DispatchLog, {type DispatchEntry} from "./DispatchLog";
 import CardAssembly, { Changes, type RecordOfChanges } from "./CardAssembly";
 import FactoryMatrix from "./FactoryMatrix";
 import SpecAi from "./SpecAi";
@@ -77,6 +78,8 @@ type Snapshot = {
   round: number;
 };
 export type Position = {
+  dispatch?: DispatchEntry|null;
+  canFinish?:boolean;
   preliminary?: SourceRow[] | null;
   intake?: { profile: string; count: number; warnings: { name: string; value: string; reason: string }[] };
   id: string;
@@ -94,6 +97,7 @@ export type Position = {
   data: Snapshot | null;
 };
 export type Overview = {
+  aliases?:string[][];
   restriction?: string;
   register: Register;
   editable: boolean;
@@ -255,7 +259,7 @@ const stateName: Record<string, string> = {
 export default function TechnicalFlow({ id }: { id: string }) {
   const base = "/api/deals/" + id + "/technical";
   const [desk, set] = useState<Overview>();
-  const [focus, pick] = useState("");
+  const [focus, pick] = useState(()=>new URLSearchParams(window.location.search).get("machine") || "");
   const [tab, show] = useState(0);
   const [libraryVersion,refreshLibrary]=useState(0);
   const [err, fail] = useState("");
@@ -291,7 +295,11 @@ export default function TechnicalFlow({ id }: { id: string }) {
     api
       .get<Overview>(base)
       .then((d) => {
-        if (alive) set(d);
+        if (alive) {
+          const requested=new URLSearchParams(window.location.search).get("machine");
+          pick(d.positions.find(p=>p.id===requested)?.id || "");
+          set(d);
+        }
       })
       .catch((e) => {
         if (alive) fail(errorText(e));
@@ -480,8 +488,6 @@ export default function TechnicalFlow({ id }: { id: string }) {
           </button>;
         })}
       </nav>}
-      {tab===0 && target && desk.editable && !registry && !queue && <button type="button" disabled={busy}
-        onClick={()=>select(target,2)}>Запрос заводу</button>}
       <div className="bhline">
         {single ? (
           <b>
@@ -528,6 +534,21 @@ export default function TechnicalFlow({ id }: { id: string }) {
           Обновить
         </button>
       </div>
+      {tab===0 && !registry && !queue && list.length>0 && <section className="bhstart">
+        <div>
+          <small>Актуальные карты: {list.length-missing.length} из {list.length} · {list.filter(x=>x.dispatch?.action==="sent").length} ждут ответа по журналу</small>
+          <h3>{hasDraft?"Завершите открытый разбор":missing.length?
+            (missing.some(p=>p.stale)?"Сверьте новую редакцию ТЗ":"Сверьте требования перед запросом"):
+            target?.dispatch?.action==="sent"?"Проверьте ответ завода":target?.data?.tasks?.[0]?.title || "Проверьте готовность по позициям"}</h3>
+          <small>{!target?"Выберите машину для работы с её запросом.":!desk.editable?desk.restriction:
+            missing.length?"Данные прежней таблицы не подтверждены заводом.":target.data?.tasks?.[0]?.reason || "Итоговая проверка в «Документах»."}</small>
+        </div>
+        {target && desk.editable && <button type="button" className="bhmain" disabled={busy || hasDraft}
+          onClick={()=>select(target,2)}>Запрос заводу</button>}
+      </section>}
+      {target && !registry && !queue && [0,2,3].includes(tab) && (target.data || target.dispatch) &&
+        <DispatchLog key={target.id+":"+target.revision+":"+target.dispatch?.id} p={target} base={base}
+          editable={!!target.canFinish && (desk.editable || target.dispatch?.action==="sent")} blocked={busy || hasDraft} reload={load}/>}
       {tab === 0 && !registry && !!external.length && (
         <div className="bhstats">
           {[
@@ -688,11 +709,12 @@ export default function TechnicalFlow({ id }: { id: string }) {
         )}
         <div ref={questions} hidden={registry || tab !== 0 || !!queue}>
           {tab===0 && !registry && !queue && !!list.length &&
-            <TechnicalGuide list={list} blocked={hasDraft} editable={desk.editable}
+            <TechnicalGuide list={list} aliases={desk.aliases || []} blocked={hasDraft} editable={desk.editable}
               source={(p,no)=>{fromMachine.current=pos?.id || "";select(p,desk.editable?2:1);pointTo(no)}}
               open={(p,title,keys)=>
               go(p,{code:"inspect",title,keys,owner:"",reason:"Сверьте значение и источник перед решением"})}/>}
           <DealQuestions
+            key={queue || sourceNo!==undefined ? fromMachine.current : pos?.id || ""}
             focus={queue || tab!==0 ? fromMachine.current : pos?.id}
             desk={desk}
             blocked={hasDraft}

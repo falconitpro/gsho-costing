@@ -47,6 +47,17 @@ for code, (label, *items) in CONFIG["modules"].items():
     SECTIONS[code] = label
     FAMILY[code] = items
 
+# Только для новых сборок. Открытые опросники проверяются по сохранённому снимку.
+FAMILY["common"] = [*FAMILY.get("common", []),
+    ("inner_turn", "Внутренний радиус поворота", "内转弯半径", "мм"),
+    ("transport", "Габариты и масса крупнейшего транспортного места", "最大运输件的尺寸和质量", ""),
+    ("docs", "Эксплуатационные документы и язык поставки", "操作维护文件及其语言", ""),
+    ("maintenance", "Регламент и интервалы обслуживания", "维护保养要求及周期", "")]
+FAMILY["lhd"].append(("suspension", "Тип подвески ковша", "铲斗悬挂型式", ""))
+FAMILY["truck"].append(("density", "Расчётная насыпная плотность материала", "设计物料堆积密度", "т/м³"))
+FAMILY["drill"].append(("flush", "Способ промывки или продувки шпура", "炮孔冲洗或吹扫方式", ""))
+FAMILY["cable"].append(("section", "Тип и сечение питающего кабеля", "供电电缆类型及截面积", ""))
+
 
 def supplier_only(text: str) -> bool:
     label = " ".join(text.casefold().split())
@@ -69,7 +80,7 @@ def preview(profile: str, rows: list[dict]) -> dict:
         for key, ru, zh, unit in library:
             if key.partition(".")[0] == module:
                 if family in {"station", "device", "pack"} or family == "special":
-                    if module == "common" and key not in {"common.model", "common.ambient"}:
+                    if module == "common" and key not in {"common.model", "common.ambient", "common.docs", "common.maintenance", "common.transport"}:
                         continue
                     if key == "charger.scope":
                         continue

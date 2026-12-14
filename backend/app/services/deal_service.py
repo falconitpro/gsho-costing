@@ -238,7 +238,7 @@ def _task_notifications(session: Session, flush_context, instances) -> None:
     for obj in list(session.new):
         if isinstance(obj, Task) and not getattr(obj, "_notified", False):
             obj._notified = True
-            if obj.block != "tech_register":  # сводный реестр сам создаёт только внутреннее уведомление
+            if obj.block != "tech_register" and not (obj.block or "").startswith("tech_reply:"):
                 notify_new_task(session, obj)
 
 
@@ -254,7 +254,7 @@ def check_overdue_tasks(db: Session, today: date | None = None) -> int:
         deal = db.get(Deal, t.deal_id) if t.deal_id else None
         prefix = f"{deal.number}: " if deal else ""
         text = f"{prefix}просрочена задача «{t.title}» (срок {t.due:%d.%m.%Y})"
-        if t.block == "tech_register":
+        if t.block == "tech_register" or t.block.startswith("tech_reply:"):
             from .tech_tasks import notice
             from sqlalchemy import update
             claimed = db.scalar(update(Task).where(Task.id == t.id, Task.done_at.is_(None),

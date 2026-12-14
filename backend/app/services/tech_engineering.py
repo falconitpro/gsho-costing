@@ -296,6 +296,10 @@ def glossary(row):
     )
 
 
+def search_terms():
+    return [list(dict.fromkeys((r["name"],r["zh"],r["en"],*r["aliases"]))) for r in handbook()]
+
+
 def handbook():
     from .tech_profiles import PROFILES, preview
 

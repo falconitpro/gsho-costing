@@ -4,6 +4,7 @@ import re
 from decimal import Decimal
 
 UNITS = {
+    "мм": {"мм":1,"mm":1,"миллиметр":1,"毫米":1,"м":1000,"m":1000,"см":10,"cm":10},
     "т": {"т": 1000, "кг": 1, "kg": 1, "t": 1000, "吨": 1000},
     "кВт": {"квт": 1, "kw": 1, "千瓦": 1},
     "кВт·ч": {"квт·ч": 1, "квтч": 1, "kwh": 1},
@@ -34,6 +35,8 @@ POSITIVE = {
     "common.height",
     "common.length",
     "common.turn",
+    "common.inner_turn",
+    "truck.density",
     "common.payload",
     "common.gross_mass",
     "common.curb_mass",
@@ -59,6 +62,7 @@ def domain(key):
 def checks(rows, answers=False):
     result = {}
     for keys, unit, message in (
+        (("common.inner_turn","common.turn"),"мм","Внутренний радиус больше наружного. Проверьте точки измерения и исполнение."),
         (
             ("battery.usable", "battery.energy"),
             "кВт·ч",

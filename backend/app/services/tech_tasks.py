@@ -37,8 +37,12 @@ def people(db, deal, visible):
 
 
 def notice(db, task, text, event="tech_register"):
+    url = link(task.deal_id)
+    if task.block.startswith("tech_reply:"):
+        url = f"/deals/{task.deal_id}?tab=technique&machine={task.block.split(':')[1]}"
+        event = "tech_reply_late"
     db.add(NotificationLog(user_id=task.assignee_id, deal_id=task.deal_id, channel="app", status="sent",
-                           event=event, popup=True, text=text, link=link(task.deal_id)))
+                           event=event, popup=True, text=text, link=url))
 
 
 def clear_notices(db, did, uid):

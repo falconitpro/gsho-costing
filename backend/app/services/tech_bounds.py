@@ -38,6 +38,11 @@ def compare(value, requirement, unit=""):
     if not a or not b or max(len(a),len(b))>512 or max(sum(c.isdigit() for c in s) for s in (a,b))>24:
         return "unknown",""
     unit=(unit or "").strip()
+    # Только полные эквиваленты. Не стираем отличия между < и ≤.
+    def canonical(s):
+        return re.sub(r"^(не ниже|не меньше|не выше|не больше|at least|at most|不小于|不大于|≧|≦|=>|=<)\s*(?=[+\-]?\d)",
+                      lambda m: ">=" if m[1].lower() in ("не ниже","не меньше","at least","不小于","≧","=>") else "<=",s,flags=re.I)
+    a,b=canonical(a),canonical(b)
     if unit:
         for raw in (a,b):
             form=BOUND.fullmatch(raw) or SPAN.fullmatch(raw)

@@ -1,0 +1,191 @@
+.tcBoard {
+  color: #17334f;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.tcBoard header,
+.tcBoard header > div:last-child,
+.tcBoard nav,
+.tcFilters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.tcBoard header {
+  justify-content: space-between;
+  margin: 12px 0;
+}
+.tcBoard h1,
+.tcBoard h2 {
+  margin: 4px 0;
+}
+.tcBoard h2 {
+  font-size: 19px;
+}
+.tcBoard a {
+  color: #17334f;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-weight: 600;
+}
+.tcBoard small {
+  display: block;
+  color: #436888;
+  font-size: 13px;
+}
+.tcBoard button,
+.tcBoard input,
+.tcBoard select {
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: white;
+  color: #17334f;
+  font: inherit;
+  padding: 9px 13px;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+}
+.tcBoard button:not(:disabled),
+.tcBoard summary {
+  cursor: pointer;
+}
+.tcBoard button:disabled {
+  opacity: 0.55;
+}
+.tcBoard button:not(:disabled):hover,
+.tcBoard button[aria-pressed="true"] {
+  background: #17334f;
+  color: white;
+}
+.tcBoard button:hover small {
+  color: inherit;
+}
+.tcBoard nav {
+  border-bottom: 1px solid var(--line);
+  padding: 8px 0 14px;
+}
+.tcFilters {
+  margin: 18px 0 12px;
+}
+.tcFilters input,
+.tcFilters select {
+  flex: 1 1 165px;
+}
+.tcFilters input {
+  flex-grow: 1.6;
+}
+.tcKPIs,
+.tcSummary,
+.tcGroups,
+.tcList article {
+  display: grid;
+  gap: 12px;
+  align-items: stretch;
+}
+.tcKPIs {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  margin-bottom: 8px;
+}
+.tcKPIs button,
+.tcGroups button {
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.tcKPIs strong {
+  font-size: 26px;
+  font-weight: 650;
+}
+.tcSummary,
+.tcList article {
+  grid-template-columns: 1.35fr 1fr 1fr 0.85fr;
+}
+.tcSummary,
+.tcList,
+.tcBoard details {
+  padding: 16px 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: white;
+  margin: 16px 0;
+}
+.tcSummary {
+  background: #f5f9fd;
+}
+.tcSummary b {
+  font-size: 18px;
+}
+.tcGroups {
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  padding-top: 10px;
+  max-height: 325px;
+  overflow: auto;
+}
+.tcBoard summary {
+  font-weight: 600;
+}
+.tcList article {
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+  align-items: center;
+}
+.tcList article > div {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+.tcMeter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.tcMeter progress {
+  width: 92px;
+  max-width: 100%;
+  height: 9px;
+  accent-color: #436888;
+}
+.tcDiff {
+  color: #a82632;
+}
+@media (max-width: 1150px) {
+  .tcKPIs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .tcList article,
+  .tcSummary {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+@media (max-width: 650px) {
+  .tcKPIs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tcList article {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tcBoard nav button {
+    flex: 1 1 42%;
+  }
+  .tcBoard button,
+  .tcBoard select {
+    padding: 8px;
+  }
+  .tcBoard details,
+  .tcList,
+  .tcSummary {
+    padding: 12px;
+  }
+  .tcBoard h1 {
+    font-size: 24px;
+  }
+}

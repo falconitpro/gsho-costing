@@ -16,6 +16,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, usePa
 import { api, setDevUser } from "./api";
 import type { Me } from "./types";
 import DealsList from "./pages/DealsList";
+import TechnicalControl from "./pages/TechnicalControl";
 import WorkplacePage from "./pages/WorkplacePage";
 import DealCard from "./pages/DealCard";
 import NegotiationPage from "./pages/NegotiationPage";
@@ -180,6 +181,7 @@ export default function App() {
             <Route path="/login" element={<AfterLogin />} />
             <Route path="/" element={<WorkplacePage me={me} />} />
             <Route path="/deals" element={<DealsList me={me} />} />
+            <Route path="/technical-control" element={<TechnicalControl me={me} />} />
             <Route path="/deals/parts/:id" element={<PartsRequestRoute me={me} />} />
             <Route path="/deals/:id" element={<DealCard me={me} />} />
             <Route path="/deals/:id/negotiation" element={<NegotiationPage me={me} />} />

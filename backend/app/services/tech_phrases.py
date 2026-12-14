@@ -42,6 +42,18 @@ TERMS = {
     ),
     "battery.voltage": ("rated battery voltage", "电池包额定电压"),
     "traction.peak": ("peak traction motor power", "单台电机峰值功率"),
+    "traction.power": ("rated traction motor power", "牵引电机额定功率"),
+    "common.turn": ("outside turning radius", "outer turning radius", "外转弯半径", "最小外转弯半径", "радиус поворота наружный"),
+    "common.inner_turn": ("inside turning radius", "inner turning radius", "内转弯半径", "внутренний радиус поворота", "радиус поворота внутренний"),
+    "common.gross_mass": ("gross vehicle mass", "满载质量", "масса машины с грузом"),
+    "common.curb_mass": ("unladen mass", "空载整车质量", "масса машины без груза"),
+    "battery.capacity": ("rated battery capacity in ah", "电池额定容量", "емкость акб в а·ч"),
+    "charger.interface": ("charging connector type", "充电接口类型"),
+    "diesel.power": ("rated diesel engine power", "柴油机额定功率"),
+    "lhd.breakout": ("bucket breakout force", "铲斗掘起力"),
+    "lhd.suspension": ("bucket suspension type", "铲斗悬挂型式", "тип подвески ковша"),
+    "drill.depth": ("drilling depth", "钻孔深度"),
+    "drill.diameter": ("borehole diameter", "钻孔直径"),
 }
 EXACT = {term: key for key, terms in TERMS.items() for term in terms}
 
