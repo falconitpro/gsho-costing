@@ -9,6 +9,7 @@ from . import technical_case as tc
 
 HEADERS = {
     "name": (
+        "technical parameter", "parameter name", "技术参数", "参数项目", "наименование показателя",
         "параметр",
         "показатель",
         "наименование",
@@ -33,6 +34,7 @@ HEADERS = {
         "units",
     ),
     "customer": (
+        "required value", "customer specification", "客户技术要求", "要求值", "требуемое значение",
         "тз",
         "требования тз",
         "требование",
@@ -48,6 +50,7 @@ HEADERS = {
         "技术要求",
     ),
     "factory": (
+        "offered value", "supplier's offer", "工厂答复", "厂家提供值", "实际参数", "ответ изготовителя",
         "ответ",
         "ответ завода",
         "ответ поставщика",
@@ -71,6 +74,13 @@ HEADERS = {
 
 def role(value):
     name = re.sub(r"[.\s]+", " ", tc.norm(value)).strip()
+    parts = re.split(r"\s*[/／]\s*|\s*\n\s*", value.strip())
+    if len(parts) > 1:
+        roles = {next((k for k, v in HEADERS.items() if tc.norm(p) in v), "") for p in parts}
+        if len(roles) == 1 and "" not in roles:
+            return roles.pop()
+        if len(roles - {""}) > 1:
+            return "ambiguous"
     return next((k for k, v in HEADERS.items() if name in v), "")
 
 
@@ -94,6 +104,10 @@ def table(rows, label, requirements):
                 }
             ]
         kinds = [role(c) for c in cells]
+        if "ambiguous" in kinds and any(k in kinds for k in ("name","customer","factory","unit","both")):
+            errors.append({"file": where, "reason": "В одном заголовке разные роли. Разделите столбцы."})
+            mapping = False
+            continue
         if "name" in kinds and any(
             k in kinds for k in ("customer", "factory", "both", "unit")
         ):
@@ -171,6 +185,7 @@ def table(rows, label, requirements):
 
 def office(path, name, requirements):
     from docx import Document
+    from .legacy_word import WordError, document
     from .client_request import _eml_text
 
     lines, errors = [], []
@@ -182,13 +197,19 @@ def office(path, name, requirements):
 
     try:
         ext = name.lower().rsplit(".", 1)[-1]
-        if ext == "docx":
-            doc = Document(path)
-            lines.extend(
-                (f"{name} · абз. {i}", p.text)
-                for i, p in enumerate(doc.paragraphs, 1)
-                if p.text.strip()
-            )
+        if ext in ("doc", "docx"):
+            doc = document(path) if ext == "doc" else Document(path)
+            for i, p in enumerate(doc.paragraphs, 1):
+                where = f"{name} · абз. {i}"
+                if not p.text.strip():
+                    continue
+                if ext == "doc" and re.search(
+                    r"(?:параметр|характеристика|参数).{0,36}(?:тз|требовани|客户要求).{0,32}(?:ответ|предложение|工厂回复)",
+                    tc.norm(p.text),
+                ):
+                    errors.append({"file": where, "reason": "Не разделены столбцы ТЗ и ответа в DOC. Сверьте таблицу с оригиналом."})
+                    continue
+                lines.append((where, p.text))
             for n, t in enumerate(doc.tables, 1):
                 add(([cell.text for cell in row.cells] for row in t.rows), f"табл. {n}")
         elif ext in {"txt", "eml"}:
@@ -244,6 +265,8 @@ def office(path, name, requirements):
                 book.close()
         else:
             return [], [{"file": name, "reason": "Пересохраните в XLSX или CSV"}]
+    except WordError as exc:
+        return [], [{"file": name, "reason": str(exc)}]
     except tc.HTTPException:
         raise
     except Exception:
@@ -280,6 +303,11 @@ def prepare(lines):
             continue
         tc.check(len(raw) <= 4000, "Строка превышает 4000 знаков. Разделите текст.")
         parts = enumerated(raw)
+        if len(parts) == 1 and " | " not in raw:
+            # Несколько независимых характеристик в абзаце письма.
+            segments = re.split(r"(?<=[а-яА-Яa-zA-Z³%])\.\s+|。\s*", raw.rstrip("。"))
+            if len(segments) > 1 and all(extract(s) for s in segments):
+                parts = segments
         for i, part in enumerate(parts, 1):
             where = label + (f" · часть {i}" if len(parts) > 1 else "")
             phrase = re.sub(r"^(?:[•▪●]\s*|\d+(?:\.\d+)*[.)]\s+)", "", part.strip())
@@ -337,7 +365,8 @@ def factory(items, rows):
     from .tech_language import translate
     from .tech_intake import proposals, measurement
     from .tech_review import review
-    from .offers_service import req_status
+    from .tech_bounds import compare
+    from .tech_triage import incomplete
 
     names = defaultdict(set)
     for key, row in rows.items():
@@ -399,9 +428,11 @@ def factory(items, rows):
             item["key"] = ""
             continue
         val = item["value"]
-        m = re.fullmatch(r"([+−-]?[\d., ]+)\s*(mm|kg|t|kW|m|毫米|公斤|吨|千瓦|米)", val)
+        m = re.fullmatch(r"([+−-]?[\d., ]+)\s*(mm|kg|t|kW|m|毫米|公斤|吨|千瓦|米|千克|立方米|千瓦时|伏|安培|m³|kWh)", val)
         if m:
             unit = {
+                "千克": "кг", "立方米": "м³", "千瓦时": "кВт·ч", "伏": "В",
+                "安培": "А", "m³": "м³", "kWh": "кВт·ч",
                 "mm": "мм",
                 "kg": "кг",
                 "t": "т",
@@ -416,9 +447,13 @@ def factory(items, rows):
             val = m[1].strip() + " " + unit
             item["value"] = val
         item["measurement"] = measurement(val, r["unit"])
-        item["comparison"] = (
-            req_status(val, r["requirement"], r["unit"]) if r["requirement"] else "fact"
-        )
+        gap = incomplete(r["requirement"], val)
+        if tc.norm(val) in {"соответствует","符合","满足","complies","tbd","—","-","нет данных"}:
+            gap = ("Нет значения", "Запросите конкретное значение или описание исполнения.")
+        if gap:
+            item.update(comparison="unknown", measurement=gap[1], clarification=gap[1])
+        else:
+            item["comparison"] = compare(val, r["requirement"], r["unit"])[0] if r["requirement"] else "fact"
         item["previous"] = r.get("answer", {}).get("value", "")
         if item["previous"] or r.get("decision"):
             item["route"] = "Заменит предыдущий ответ и снимет визу"

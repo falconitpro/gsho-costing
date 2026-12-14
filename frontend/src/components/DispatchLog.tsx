@@ -2,7 +2,12 @@ import { useState } from "react";
 import { api } from "../api";
 import type { Position } from "./TechnicalFlow";
 
+export const causes: Record<string,string> = {
+  factory: "Ждали завод", client: "Ждали клиента", scope: "Изменение ТЗ",
+  internal: "Внутреннее согласование", other: "Другая причина",
+};
 export type DispatchEntry = {
+  cause?: string;
   id: number;
   action: "sent" | "received" | "cancel";
   factory: string;
@@ -37,6 +42,8 @@ export default function DispatchLog({
   const [day, setDay] = useState(today),
     [due, setDue] = useState("");
   const [action, setAction] = useState(pending ? "received" : "sent");
+  const [cause, setCause] = useState("");
+  const explain = pending && (action === "cancel" || day > old.due);
   const [ok, setConfirmed] = useState(false),
     [busy, wait] = useState(false),
     [message, tell] = useState("");
@@ -55,6 +62,7 @@ export default function DispatchLog({
         revision: p.revision,
         previous: old?.id || 0,
         confirmed: ok,
+        cause: explain ? cause : "",
         action,
         day,
         due: pending ? null : due,
@@ -76,6 +84,7 @@ export default function DispatchLog({
         <p>
           {old.factory} · ТЗ R{old.edition} · отправка {dayLabel(old.sent)} ·
           отметка: {old.author}
+          {old.cause && " · " + causes[old.cause]}
         </p>
       )}
       {old &&
@@ -102,6 +111,7 @@ export default function DispatchLog({
                 value={action}
                 onChange={(e) => {
                   setAction(e.target.value);
+                  setCause("");
                   setConfirmed(false);
                 }}
               >
@@ -122,6 +132,7 @@ export default function DispatchLog({
                 value={day}
                 onChange={(e) => {
                   setDay(e.target.value);
+                  setCause("");
                   setConfirmed(false);
                 }}
               />
@@ -140,6 +151,12 @@ export default function DispatchLog({
                 />
               </label>
             )}
+            {explain && <label>Причина задержки или отмены
+              <select value={cause} onChange={e=>{setCause(e.target.value);setConfirmed(false)}}>
+                <option value="">Не указана (необязательно)</option>
+                {Object.entries(causes).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+              </select>
+            </label>}
           </div>
           <label>
             <input

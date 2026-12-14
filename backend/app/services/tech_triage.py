@@ -4,6 +4,18 @@ import re
 from .technical_case import norm
 
 
+def incomplete(req, value):
+    a, b = norm(value), norm(req)
+    if a in {"n/a", "n.a", "不适用", "не применимо", "неприменимо"}:
+        return "Применимость", "Почему пункт неприменим? Укажите вариант исполнения."
+    if re.fullmatch(r"ука(?:зать|жите)(?: (?:значение|количество|тип|марку|модель))?|待定|待确认|请填写|tbc", a):
+        return "Вместо ответа инструкция", "Запросите фактическое значение вместо инструкции."
+    if a in {"да", "есть", "yes", "是", "有", "подтверждено", "符合"} and re.search(r"указать.{0,20}количество|数量", b):
+        return "Нет количества", "Укажите количество на одну машину и распределение по местам установки."
+    if a in {"подтверждено", "符合要求", "满足要求", "待提供"} and b not in {"да", "есть"}:
+        return "Нет конкретного ответа", "Запросите исполнение и значения по каждому условию."
+
+
 def advice(name, req, value, unit):
     a, b = norm(value), norm(req)
     if not a or not b:
@@ -143,6 +155,16 @@ def evidence(req, value):
 
 
 def explain(row):
+    if row["state"] in {"review", "fact", "similar"} and not (
+        row["machine"] or row["quality"] or row.get("originConflict")
+    ):
+        gap = incomplete(row["requirement"], row["value"])
+        if gap:
+            negative = re.search(r"запрещ|не допуска|исключить|отсутств|^(нет|no|否)$", norm(row["requirement"]))
+            row.update(state="review" if negative else "clarify", category=gap[0], reason=gap[1])
+            if negative:
+                row.update(category="Запрет или исключение", reason="Сверьте отрицательное условие с источником.")
+            return
     if row["state"] == "review":
         if row["machine"] or row["quality"] or row.get("originConflict"):
             row["category"] = "Источник и перевод"
@@ -182,7 +204,14 @@ def blueprint(pos, intake, previous):
     )
     excluded = data["excluded"] if data else []
     prior = (previous or {}).get("rows", {})
+    from .tech_engineering import limits, LIMITS
+    lookup = {r["id"]: r for r in raw}
+    conditions = limits({r["key"]: dict(r, section=lookup.get(r["key"].removeprefix("position."), {}).get("section") or r["section"])
+                         for r in lines}, profile) if profile else {}
     return {
+        "conditions": [{"label": LIMITS[k][0], "question": LIMITS[k][2],
+                        "values": [f"{value} {unit}".strip() for _, value, unit in sources]}
+                       for k, sources in conditions.items()],
         "source": len(raw),
         "hints": sum(bool(r.get("value")) for r in raw),
         "parameters": sum(not r["key"].startswith("position.") for r in lines),

@@ -45,7 +45,7 @@ export default function FactoryAi({ dealId, rows, onApply }: {
           {files.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}</select>}
         {files && files.length > 0 && <button type="button" className="btn ghost" disabled={busy || !withReq.length} onClick={() => run()}>{busy ? "Сверяю…" : res ? "Сверить заново" : "Сверить"}</button>}
         <button type="button" className="btn ghost" disabled={busy || !withReq.length} onClick={() => upRef.current?.click()}>{files && files.length ? "Другой файл…" : "Загрузить ответ завода…"}</button>
-        <input ref={upRef} type="file" hidden accept=".pdf,.docx,.xlsx,.xls,.csv,.eml,.jpg,.jpeg,.png,.tif,.tiff" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void run(f); }} />
+        <input ref={upRef} type="file" hidden accept=".pdf,.doc,.docx,.xlsx,.xls,.csv,.eml,.jpg,.jpeg,.png,.tif,.tiff" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void run(f); }} />
         <span className="muted cr-hint">{withReq.length ? "ИИ предлагает значение завода и статус по каждому требованию. Проверку и решение делаете вы: в форму попадут только отмеченные строки, сохраняете вы." : "Сначала заполните столбец «Требование клиента»."}</span>
       </div>
       {err && <div className="alert error">{err}</div>}

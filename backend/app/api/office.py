@@ -1058,7 +1058,7 @@ async def ai_prefill(file: UploadFile = File(...), db: Session = Depends(get_db)
         if len(text) < 40:
             imgs = oa.scan_images(d)
             if not imgs:
-                raise HTTPException(409, "Файл не читается: нужен PDF, фото, .eml или .docx")
+                raise HTTPException(409, "Файл не читается: нужен PDF, фото, .eml или Word (.doc, .docx)")
             text, pages = oa.ocr(gw.llm_for(db, user.id, "office_ocr"), imgs), len(imgs)
             if len(text.strip()) < 40:
                 raise HTTPException(409, "Скан не распознан — заполните поля вручную")

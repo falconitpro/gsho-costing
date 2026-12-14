@@ -650,10 +650,8 @@ async def ai_file(file: UploadFile = File(...), db: Session = Depends(get_db), u
         raise HTTPException(403, "Заявки на запчасти заводят менеджеры, закупки, КД и ЗГД")
     name = safe_filename(file.filename, "zayavka").replace("/", "-")[:200] or "zayavka"
     ext = os.path.splitext(name)[1].lower()
-    if ext == ".doc":
-        raise HTTPException(422, "Старый формат Word (.doc) — сохраните файл как .docx или PDF")
     if not ds.is_spec(name):
-        raise HTTPException(422, "Файл заявки: Word (.docx), PDF, Excel, CSV, письмо .eml, скан или фото")
+        raise HTTPException(422, "Файл заявки: Word (.doc, .docx), PDF, Excel, CSV, письмо .eml, скан или фото")
     d = tempfile.mkdtemp()
     path = os.path.join(d, name)
     try:

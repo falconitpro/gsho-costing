@@ -52,7 +52,7 @@ export default function SpecAi({ dealId, rows, auto, onApply }: {
           {files.map((f) => <option key={f.id} value={f.id}>{f.name} · {CAT[f.category] || f.category}</option>)}</select>}
         {files && files.length > 0 && <button type="button" className="btn ghost" disabled={busy || !rows.length} onClick={() => run()}>{busy ? "Читаю ТЗ…" : res ? "Распознать заново" : "Заполнить из ТЗ"}</button>}
         <button type="button" className="btn ghost" disabled={busy} onClick={() => upRef.current?.click()}>{files && files.length ? "Другой файл…" : "Загрузить ТЗ…"}</button>
-        <input ref={upRef} type="file" hidden accept=".pdf,.docx,.xlsx,.xls,.csv,.jpg,.jpeg,.png,.tif,.tiff" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void run(f); }} />
+        <input ref={upRef} type="file" hidden accept=".pdf,.doc,.docx,.xlsx,.xls,.csv,.jpg,.jpeg,.png,.tif,.tiff" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void run(f); }} />
         <span className="muted cr-hint">ИИ переносит требования из ТЗ в столбец «Требование клиента»; в форму попадёт только отмеченное, сохраняете вы.</span>
       </div>
       {err && <div className="alert error">{err}</div>}

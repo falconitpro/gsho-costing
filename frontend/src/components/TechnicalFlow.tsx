@@ -83,6 +83,7 @@ export type Position = {
   preliminary?: SourceRow[] | null;
   intake?: { profile: string; count: number; warnings: { name: string; value: string; reason: string }[];
     draft?:{source:number;hints:number;parameters:number;external:number;priorAnswers:number;priorDecisions:number;
+      conditions?:{label:string;question:string;values:string[]}[];
       excluded:{name:string;reason:string}[];fields:{name:string;section:string;unit:string;requirement:string}[]} };
   id: string;
   model: string;
@@ -113,6 +114,7 @@ export type Overview = {
 type Version = { revision: number; author: string; action: string; at: string };
 export type Item = {
   comparison?: string;
+  clarification?: string;
   previous?: string;
   confidence?: "high" | "medium" | "low";
   explanation?: string;
@@ -152,6 +154,9 @@ export type DraftBuffer = {
   files: File[];
 };
 export type Passport = {
+  compatible?: boolean;
+  brand?: string;
+  conflicts?: string[];
   safe: string[];
   matches: number;
   differences: number;
@@ -1705,6 +1710,7 @@ function Panel({
             ? "Вставить письмо или разобрать пакет файлов"
             : "Сопоставить свободный ответ или переписку"}
         </summary>
+        <p>Word (.doc и .docx), Excel, CSV, PDF, сканы, текст или письмо EML. До 10 файлов по 8 МБ. Разбор локальный, без отправки и сохранения.</p>
         <textarea
           className="bhfull"
           rows={4}
@@ -1715,6 +1721,7 @@ function Panel({
         <input
           type="file"
           multiple
+          accept=".doc,.docx,.xlsx,.xlsm,.xls,.csv,.txt,.pdf,.eml,.jpg,.jpeg,.png,.tif,.tiff,.webp"
           onChange={(e) => {
             attach(Array.from(e.target.files || []));
             e.target.value = "";

@@ -51,6 +51,7 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
     active.filter((a) => a.x.comparison === "mismatch"),
     active.filter((a) => a.replace),
     all.filter((a) => a.x.skip),
+    active.filter(a=>a.x.clarification),
   ];
   const shown = groups[group].filter(({ x, r }) =>
     [x.name, x.quote, x.value, r?.name, x.file].join(" ").toLowerCase().includes(query.trim().toLowerCase()),
@@ -70,7 +71,7 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
       {!!items.length && (
         <>
           <div className="bhline">
-            {["Все", "К проверке", "Возможные отклонения", "Замены", "Пропущено"].map((title, i) => (
+            {["Все", "К проверке", "Возможные отклонения", "Замены", "Пропущено", "Дозапрос"].map((title, i) => (
               <button
                 key={i}
                 aria-pressed={group === i}
@@ -123,7 +124,7 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
                   № {index + 1} · {x.file || "Ввод вручную"}
                 </small>
                 <p>{x.quote || x.name}</p>
-                {x.explanation && <small>{x.explanation}</small>}
+                {x.clarification ? <small>Заводу: {x.clarification}</small> : x.explanation && <small>{x.explanation}</small>}
                 {!x.skip &&
                   !x.internal &&
                   !x.key &&
@@ -186,6 +187,8 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
                   onChange={(e) =>
                     update(index, {
                       value: e.target.value,
+                      clarification: undefined,
+                      explanation: undefined,
                       method: "manual",
                       comparison: undefined,
                       chosen: false,

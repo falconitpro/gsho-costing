@@ -31,9 +31,10 @@ FIELD_TITLES = {
 def file_text(path: str) -> str:
     ext = os.path.splitext(path)[1].lower()
     try:
-        if ext == ".docx":
+        if ext in (".doc", ".docx"):
             from docx import Document
-            d = Document(path)
+            from .legacy_word import document
+            d = document(path) if ext == ".doc" else Document(path)
             parts = [p.text for p in d.paragraphs]
             for t in d.tables:
                 for row in t.rows:

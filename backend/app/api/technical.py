@@ -155,6 +155,7 @@ def proposed_sites(fid: str, db: Session = Depends(get_db), user: CurrentUser = 
 
 def passports(db, user, s, pid):
     h = heads()
+    current_position = db.get(Position, pid)
     results = []
     query = (select(Rev, Position, Deal).join(h, (h.c.position_id == Rev.position_id) & (h.c.last == Rev.revision))
              .join(Position, Position.id == Rev.position_id).join(Deal, Deal.id == Position.deal_id)
@@ -182,7 +183,10 @@ def passports(db, user, s, pid):
                                prior=tc.status(row), decision=decision, eligible=decision not in ("reject", "alternative","local"),
                                compare=tc.status(dict(s["rows"][key], answer=a)))
         if values:
+            compatible = (p.execution_id == current_position.execution_id and
+                          tc.norm(p.trademark or "") == tc.norm(current_position.trademark or ""))
             results.append(dict(origin=f"{p.id}:{rev.revision}", model=old["model"], date=rev.at, values=values, number=deal.number,
+                                compatible=compatible, brand=p.trademark or "",
                                 same=old["model"].casefold() == s["model"].casefold()))
         if len(results) == 20:
             break
@@ -261,6 +265,7 @@ def followup_panel(db: Session = Depends(get_db), user: CurrentUser = Depends(ge
 
 
 class Dispatch(BaseModel):
+    cause: Literal["", "factory", "client", "scope", "internal", "other"] = ""
     action: Literal["sent", "received", "cancel"]
     revision: int
     previous: int = 0
@@ -697,6 +702,7 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
     elif body.action == "passport":
         result = next((x for x in passports(db, user, s, pid) if x["origin"] == body.origin and x["same"]), None)
         tc.check(result, "Паспорт изменился или модель не совпадает", 409)
+        tc.check(result["compatible"], "Другая марка или исполнение. Паспорт доступен только для сравнения.", 409)
         tc.check(not any(r.get("answer") for r in s["rows"].values()), "Подсказки доступны только до первого ответа", 409)
         allowed = set(result["safe"]) if body.kind == "safe" else {k for k,v in result["values"].items() if v["eligible"]}
         tc.check(body.keys or body.kind != "safe", "Проверьте состав подсказок")

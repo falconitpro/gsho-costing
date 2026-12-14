@@ -52,6 +52,10 @@ export default function Knowledge({ data, rows, labels, error, save }: Props) {
               <span>
                 Совпало: {p.matches} · отклонений: {p.differences}
               </span>
+              {p.same && p.compatible===false && <small>Другая марка или исполнение · только сравнение</small>}
+              {!!p.conflicts?.length && <button onClick={()=>{search(p.model); filter("var")}}>
+                Разные значения · {p.conflicts.length}
+              </button>}
               <button
                 onClick={() => {
                   search(p.model);
@@ -73,7 +77,7 @@ export default function Knowledge({ data, rows, labels, error, save }: Props) {
               </p>
               {best.safe.map((k) => (
                 <p key={k}>
-                  {byKey.get(k)?.name} · <b>{best.values[k].value}</b>
+                  {byKey.get(k)?.name} · пусто → <b>{best.values[k].value}</b> · {best.values[k].file}
                 </p>
               ))}
               <button
@@ -154,7 +158,7 @@ export default function Knowledge({ data, rows, labels, error, save }: Props) {
                   {entries.map(({ p, v }) => (
                     <article className="bhrequirement" key={p.origin}>
                       <div>
-                        {p.number} · {new Date(p.date).toLocaleDateString("ru")}
+                        {p.number} · {p.brand} · {new Date(p.date).toLocaleDateString("ru")}
                         <small>{v.file}</small>
                       </div>
                       <div>
@@ -164,7 +168,7 @@ export default function Knowledge({ data, rows, labels, error, save }: Props) {
                         </small>
                         Сейчас: {labels[v.compare]}
                       </div>
-                      {p.same && !readOnly && v.eligible && (
+                      {p.same && p.compatible!==false && !readOnly && v.eligible && (
                         <label>
                           <input
                             type="checkbox"

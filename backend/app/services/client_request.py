@@ -94,7 +94,7 @@ def read_segments(db, user_id: Optional[str], path: str, name: str) -> tuple[lis
         return segs, unread, info
     if ext == ".eml":
         t = _eml_text(path)
-    elif ext in (".docx", ".txt"):
+    elif ext in (".doc", ".docx", ".txt"):
         t = file_text(path)
     else:   # фото и прочее — распознаванием
         t, _ = read_text(db, user_id, path)

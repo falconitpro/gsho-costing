@@ -28,7 +28,11 @@ TERMS = {
         "просвет под машиной",
     ),
     "lhd.volume": ("bucket capacity", "斗容", "铲斗容量", "ковш вместимостью"),
-    "truck.volume": ("body capacity", "车厢容积"),
+    "truck.volume": ("body capacity", "车厢容积", "车斗容积", "dump body volume", "геометрический объем кузова без шапки"),
+    "charger.duration": ("充电时间", "charging duration", "время полной зарядки акб"),
+    "charger.power": ("额定充电功率", "rated charging power", "номинальная мощность зарядной станции"),
+    "trans.model": ("变速箱型号", "transmission model", "марка и модель кпп"),
+    "diesel.fuel": ("每小时燃油消耗量", "hourly fuel consumption"),
     "battery.energy": (
         "rated battery energy",
         "battery energy",

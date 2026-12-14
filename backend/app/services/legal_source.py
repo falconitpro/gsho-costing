@@ -13,7 +13,7 @@ from typing import Callable, Optional
 
 from .legal_rules import CLAUSE_RE
 
-SOURCE_EXT = (".docx", ".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp")
+SOURCE_EXT = (".doc", ".docx", ".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp")
 END = re.compile(r"[.;:!?»)]\s*$")
 
 
@@ -47,6 +47,16 @@ def to_docx(path: str, out_path: str, ocr: Optional[Callable[[list[tuple[str, by
     Возвращает {"path", "method": "text"|"ocr", "pages", "paragraphs"}."""
     from docx import Document
     from .contract_recognize import file_text, page_images, OCR_MAX_PAGES
+    if str(path).lower().endswith(".doc"):
+        from .legacy_word import convert
+        from pathlib import Path
+        from io import BytesIO
+        data = convert(path)
+        doc = Document(BytesIO(data))
+        if not (any(p.text.strip() for p in doc.paragraphs) or doc.tables):
+            raise ValueError("В DOC нет текста. Загрузите скан отдельно.")
+        Path(out_path).write_bytes(data)
+        return {"path": out_path, "method": "word", "pages": 0, "paragraphs": len(doc.paragraphs)}
     text, method, pages = file_text(path), "text", 0
     if len(text.strip()) < 200:
         imgs = page_images(path, OCR_MAX_PAGES)

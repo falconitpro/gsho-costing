@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
-import { dayLabel } from "../components/DispatchLog";
+import { causes, dayLabel } from "../components/DispatchLog";
 
 type Contract = {
   id: string;
@@ -29,11 +29,36 @@ type Week = Record<keyof typeof metrics, number> & {
   end: string;
 };
 type Report = {
+  efficiency?: {
+    preparation: number|null; prepared: number; response:number|null; replies:number;
+    late:number; waiting:number; repeat:number; edits:Record<string,number>; reasons:Record<string,number>;
+    factories:{name:string;count:number;median:number}[];
+  };
   at: string;
   contracts: Contract[];
   weeks: Week[];
   scope: number;
 };
+function Efficiency({v}:{v:NonNullable<Report["efficiency"]>}) {
+  const days=(n:number|null)=>n===null?"Нет данных":n.toLocaleString("ru-RU")+" дн.";
+  const edits:Record<string,string>={requirements:"Требования",decision:"Решения",draft:"Черновики",confirm:"Сверка",split:"Разделение",passport:"Подсказки",undo_decision:"Отмена решения"};
+  return <section>
+    <h3>От карты до ответа · 28 дней</h3>
+    <div className="tcSummary">
+      <div><small>До первой отправки · {v.prepared}</small><b>{days(v.preparation)}</b></div>
+      <div><small>До ответа · {v.replies}</small><b>{days(v.response)}</b></div>
+      <div><small>Повторных отправок</small><b>{v.repeat}</b></div>
+      <div><small>Ручных операций</small><b>{Object.values(v.edits).reduce((n,i)=>n+i,0)}</b></div>
+    </div>
+    <p>Ответили позже срока: {v.late} · ещё ждём после срока: {v.waiting}</p>
+    <details><summary>По заводам, причинам и операциям</summary>
+      {v.factories.map((f,i)=><p key={i}>{f.name} · ответов: {f.count} · медиана: {days(f.median)}</p>)}
+      <p>Задержки и отмены: {Object.entries(v.reasons).map(([k,n])=>(causes[k]||"Без причины")+": "+n).join(" · ")||"нет отметок"}</p>
+      <p>{Object.entries(v.edits).map(([k,n])=>edits[k]+": "+n).join(" · ")||"Нет ручных операций в журнале"}</p>
+      <small>Медианы в календарных днях, не трудозатраты. От создания карты до первой отправки нужны обе отметки в периоде. Ответы учтены по дате получения. Повтор — та же позиция и адресат внутри периода. Ожидания — по отправкам периода. Операция — сохранение по одной позиции, не число кликов или строк.</small>
+    </details>
+  </section>
+}
 export default function TechnicalFollowup({
   trends,
   version,
@@ -90,6 +115,7 @@ export default function TechnicalFollowup({
           включает сегодня. Считаем события, а не уникальные сделки. Ноль в
           журнале не доказывает отсутствие писем.
         </p>
+        {data.efficiency && <Efficiency v={data.efficiency}/>}
         {(Object.keys(metrics) as (keyof typeof metrics)[]).map((k) => {
           const delta = data.weeks[0][k] - data.weeks[1][k];
           return (
