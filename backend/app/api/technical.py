@@ -20,6 +20,7 @@ from ..models import TechnicalRelease, Deal, Factory, Position, ProductionSite, 
 from ..services import technical_case as tc, tech_compare as compare
 from ..services.tech_quality import batch_risks, diagnose, question
 from ..services import tech_preflight as pre
+from ..services import tech_composite as composite
 from ..services import tech_engineering as eng
 from ..services import tech_library as library
 from ..services.tech_consistency import checks as consistency
@@ -50,7 +51,7 @@ class Item(BaseModel):
 
 class Command(BaseModel):
     revision: int
-    action: Literal["setup", "requirements", "draft", "decision", "undo_decision", "site", "passport", "confirm", "split", "invite", "primary", "reserve", "critical", "align", "preflight", "language", "translate_review", "site_questions"]
+    action: Literal["setup", "requirements", "draft", "decision", "undo_decision", "site", "passport", "confirm", "split", "invite", "primary", "reserve", "critical", "align", "preflight", "language", "translate_review", "site_questions", "manual_hint", "verify_accept"]
     profile: str = ""
     recipient: str = ""
     manufacturer: str = ""
@@ -126,6 +127,19 @@ def public(s, approved=None, *, compact=False):
         row["question"] = question(row)
     if compact:
         return result
+    incomplete = {}
+    result["composites"] = composite.stored(s, incomplete)
+    for row in result["rows"]:
+        if row.get("internal") or row.get("blocked"):
+            continue
+        designation = composite.designation(row)
+        if row["key"] in incomplete:
+            row["missingParts"] = incomplete[row["key"]]
+        if designation:
+            row["designation"] = designation
+        if not (row["warning"] or row["cross"] or row["clientCheck"] or any(
+                i["field"] != "hint" for i in row["quality"])) and composite.fast(row):
+            row["fast"] = True
     result["tasks"] = recommend(result["rows"], result["candidate"], missing)
     result["engineering"] = eng.conclusion(s,result["rows"])
     return result
@@ -505,6 +519,8 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
         related(items,s["rows"])
     tc.check(items or unread or scans, "Нет текста для разбора")
     identity = None if requirements else tech_reply.checks(items, s["rows"], s["model"], s["profile"])
+    if identity and not identity.get("warning"):
+        items.extend(composite.collect(items,s["rows"]))
     return dict(items=items, total=sum(bool(line.strip()) for _, line in lines), unread=unread, scans=scans, identity=identity)
 
 
@@ -783,6 +799,13 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
         tr.submit(s,body.items,user)
         if user.has(Role.CD,Role.GD):
             lang.edit(db,s,body,user)
+    elif body.action == "verify_accept":
+        tc.check(body.kind=="accept" and not body.recipient and not body.note and not body.option and not body.final,
+                 "Для сверки доступны только совпадения")
+        composite.verify(s,body,by)
+    elif body.action == "manual_hint":
+        tc.check(not body.recipient or body.recipient == s["recipient"], "Выберите основной завод", 409)
+        tc.manual_hint(s, body.items, by)
     elif body.action == "preflight":
         pre.review(s, body.items, by)
     elif body.action == "split":
@@ -849,6 +872,7 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
         for key in selected:
             entry = result["values"][key]
             s["rows"][key].update(hint=entry["value"], passport=result["origin"])
+            s["rows"][key].pop("manual_by", None)
         s["edition"] += 1
     elif body.action == "site":
         tc.check(user.has(Role.GD), "Только ЗГД", 403)

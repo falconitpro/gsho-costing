@@ -297,6 +297,31 @@ def candidates(s):
     return {} if s.get("site_review", {}).get("values") == values else values
 
 
+def manual_hint(s, items, by):
+    """Наши значения для столбца K. Не заменяют ответ, решение или карточку завода."""
+    keys = {i.key for i in items}
+    check(0 < len(items) == len(keys) <= 4, "Выберите поля без повторов")
+    check(len(keys) == 1 or keys <= {"id." + k for k in IDENTITY}, "Вместе меняются только реквизиты")
+    changes = []
+    for item in items:
+        row = s["rows"].get(item.key)
+        check(row and not any(row.get(k) for k in ("internal", "blocked", "derived")), "Поле недоступно")
+        check(not row.get("decision") and not (row.get("answer") or {}).get("confirmed"),
+              "Нельзя заменить данные после решения или подтверждения", 409)
+        value = item.value.strip()
+        check(value and len(value) <= 1500 and not profiles.supplier_only(value)
+              and not office_only(value) and not any(ord(c) < 32 and c not in "\n\r\t" for c in value),
+              "Укажите значение для завода без внутренних сведений, до 1500 знаков")
+        if value != row.get("hint") or not row.get("manual_by"):
+            changes.append((row, value))
+    check(changes, "Нет изменений")
+    if any(row.get("hint") != value for row, value in changes):
+        s["edition"] += 1
+    for row, value in changes:
+        row.update(hint=value, manual_by=by)
+        row.pop("passport", None)
+
+
 def amend(s, cmd, by):
     rows = s["rows"]
     check(cmd.items and len({i.key for i in cmd.items if i.key}) == sum(bool(i.key) for i in cmd.items), "Пустой набор или повтор ключа")

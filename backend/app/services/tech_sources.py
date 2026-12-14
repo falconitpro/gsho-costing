@@ -628,6 +628,8 @@ def factory(items, rows):
             val = m[1].strip() + " " + unit
             item["value"] = val
         item["measurement"] = measurement(val, r["unit"])
+        if not r["unit"] and tc.norm(item["name"]).startswith(("модель ", "обозначение ")) and re.fullmatch(r"[\w.-]+",val):
+            item["measurement"] = ""
         gap = incomplete(r["requirement"], val)
         if tc.norm(val) in {"соответствует","符合","满足","complies","tbd","—","-","/","нет данных"}:
             gap = ("Нет значения", "Запросите конкретное значение или описание исполнения.")

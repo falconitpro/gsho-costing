@@ -29,6 +29,9 @@ import "./technical.css";
 type Card = { maker: string; site: string; country: string; brand: string };
 type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string };
 type Row = {
+  fast?: boolean;
+  designation?: string;
+  missingParts?: string;
   preliminary?: {result:string; reason:string; variants?:{battery:string;value:string;result:string}[]};
   previous?: {value?:string; file?:string};
   question?: Question;
@@ -47,6 +50,7 @@ type Row = {
   section: string;
   requirement: string;
   hint: string;
+  manual_by?: string;
   internal: boolean;
   blocked: boolean;
   original: string;
@@ -67,6 +71,8 @@ type Row = {
 };
 type NextTask = { code: string; title: string; owner: string; reason: string; keys: string[] };
 type Snapshot = {
+  composites?: Item[];
+  site_base?: Partial<Card>;
   supplemental?: Item[];
   assembly?: RecordOfChanges;
   engineering?: Analysis;
@@ -252,6 +258,8 @@ const actions: Record<string, string> = {
   split: "Разделение условия",
   requirements: "Редакция ТЗ",
   draft: "Черновик ответа",
+  manual_hint: "Данные Берг-Хаус для проверки заводом",
+  verify_accept: "Сверено и принято",
   decision: "Решение",
   undo_decision: "Отмена решения",
   answer: "Ответ Excel",
@@ -610,6 +618,8 @@ export default function TechnicalFlow({ id }: { id: string }) {
         <button disabled={busy || hasDraft} onClick={()=>select(pos,7)}>Спецификация · в предложение {external.filter(x=>x.r.offer).length}</button>
         <small>Предварительная сверка не подтверждает ответ и не разрешает выпуск.</small>
       </section>}
+      {tab===0 && desk.editable && !registry && !queue && list.map(p=>p.data && !p.stale &&
+        <QuickReview key={p.id+":"+p.revision} position={p} disabled={busy||hasDraft} save={body=>save(p,body)}/>)}
       {(tab===0 || tab===7) && target?.data && !target.stale && desk.editable && !registry && !queue &&
         <TechAiActions key={target.id+":"+target.revision} base={base} position={target} run={run} blocked={busy || hasDraft} />}
       {tab===0 && !registry && !queue && <ImpactSummary list={list} base={base}/>}
@@ -1172,10 +1182,12 @@ export default function TechnicalFlow({ id }: { id: string }) {
                         {r.source?.quote && <details><summary>Исходный текст</summary>{r.source.quote}</details>}
                       </td>
                       <td>
-                        {r.answer?.value || "—"}
+                        {r.designation ? <><b>{r.designation}</b><details><summary>Исходные строки</summary>{r.answer?.value}</details></> : r.answer?.value || "—"}
                         {r.answer?.file && <small>{r.answer.file}</small>}
                         {r.cross && <small className="twcheck">Сверить: {r.cross}</small>}
-                        <small>{r.answer?.evidence || (r.hint ? "Подсказка: " + r.hint : "")}</small>
+                        {r.answer?.evidence && <small>{r.answer.evidence}</small>}
+                        {r.missingParts && <small>{r.missingParts}</small>}
+                        {r.hint && <small>{r.manual_by ? "Указано БХ · "+r.manual_by : "Наши данные"}: {r.hint}</small>}
                       </td>
                       <td>
                         {possible(r) && <strong className="bhdiff">Возможное отклонение {r.preliminary?.reason}</strong>}
@@ -1194,6 +1206,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                         {desk.editable && !hasDraft && (
                           <Decision
                             key={p.revision}
+                            data={p.data!}
                             adviceUrl={base+"/"+p.id+"/ai-row"}
                             revision={p.revision}
                             impactUrl={base+"/"+p.id+"/option-impact/"}
@@ -1247,7 +1260,77 @@ export default function TechnicalFlow({ id }: { id: string }) {
   );
 }
 
+function QuickReview({position:p,disabled,save}:{position:Position;disabled:boolean;save:(body:object)=>void}) {
+  const [selected,pick]=useState<string[]>([]);
+  const [stage,mode]=useState<"draft"|"verify">("draft");
+  const proposals=p.data?.composites||[];
+  const eligible=p.data?.rows.filter(r=>r.fast)||[];
+  if(!eligible.length&&!proposals.length)return null;
+  const verify=stage==="verify"||!proposals.length;
+  const candidates=verify?eligible:proposals;
+  const rows=new Map(p.data?.rows.map(r=>[r.key,r]));
+  return <details className="bhdeltas">
+    <summary>{p.model} · Собрано из нескольких строк: {proposals.length} · Можно сверить и принять: {eligible.length}</summary>
+    {!!proposals.length && !!eligible.length && <div className="bhline">
+      <button disabled={disabled} aria-pressed={!verify} onClick={()=>{mode("draft");pick([]);}}>Собранные ответы</button>
+      <button disabled={disabled} aria-pressed={verify} onClick={()=>{mode("verify");pick([]);}}>Сверка с оригиналом</button>
+    </div>}
+    <p>{verify?"Отметьте только значения, которые завод прямо подтвердил в оригинале. Принятые значения попадут в КП и договор.":"Из уже сохранённых данных. Сверьте состав ответа. Запись только в пустые поля, без подтверждения."}</p>
+    {candidates.map(x=>{
+      const r=rows.get(x.key!);
+      if(!r)return null;
+      const part=verify?undefined:proposals.find(a=>a.key===r.key);
+      return <div className="bhmanual" key={r.key}>
+        <label><input type="checkbox" checked={selected.includes(r.key)} disabled={disabled}
+          onChange={e=>pick(e.target.checked?[...selected,r.key]:selected.filter(k=>k!==r.key))}/>
+          <b>{r.name}</b> · {r.requirement||"Без ограничения"} → {part?.value||r.designation||r.answer?.value}</label>
+        <small>{part?.file||r.answer?.file}</small>
+        {part?.explanation && <small>{part.explanation}</small>}
+        <small>{part?.quote||r.answer?.evidence||r.answer?.value}</small>
+      </div>;
+    })}
+    {selected.length>100 && <small>Выберите не более 100 строк за один раз.</small>}
+    <button type="button" disabled={disabled||!selected.length||selected.length>100}
+      onClick={()=>save(verify?{action:"verify_accept",kind:"accept",keys:selected,terms:true}:
+        {action:"draft",items:proposals.filter(a=>selected.includes(a.key!))})}>
+      {verify?"Сверил с оригиналом и принимаю":"Внести в черновик"} · {selected.length}
+    </button>
+  </details>;
+}
+
+function ManualFields({row,data,save}:{row:Row;data:Snapshot;save:(b:object)=>void}) {
+  const identity=row.key.startsWith("id.");
+  const fields=identity ? data.rows.filter(r=>r.key.startsWith("id.")) : [row];
+  const [values,change]=useState<Record<string,string>>({});
+  const [checked,check]=useState(false);
+  const locked=(r:Row)=>!!(r.internal||r.blocked||r.derived||r.answer?.confirmed||r.decision);
+  const items=fields.filter(r=>!locked(r)).map(r=>({key:r.key,value:(values[r.key]??r.hint??"").trim()}))
+    .filter(i=>{const r=fields.find(a=>a.key===i.key)!;return i.value!==(r.hint||"")||(!r.manual_by && (i.key===row.key||i.key in values));});
+  useUnsaved(Object.keys(values).length>0,"данные для проверки заводом");
+  const put=(key:string,value:string)=>{change({...values,[key]:value});check(false);};
+  return <div className="bhmanual">
+    <b>{identity?"Реквизиты изготовителя":"Значение Берг-Хаус"}</b>
+    <small>В запросе завод увидит эти данные для подтверждения или исправления. Ответ, ТЗ и справочник не меняются.</small>
+    {fields.map(r=>{
+      const base=identity?data.site_base?.[r.key.slice(3) as keyof Card]:undefined;
+      return <div key={r.key}>
+        <label>{r.name}{r.unit?" · "+r.unit:""}
+          <textarea rows={2} disabled={locked(r)} maxLength={1500} value={values[r.key]??r.hint??""} onChange={e=>put(r.key,e.target.value)}/>
+        </label>
+        {locked(r)?<small>Недоступно после подтверждения или решения</small>:<>
+          {base && base!==(values[r.key]??r.hint) && <button type="button" onClick={()=>put(r.key,base)}>Из карточки: {base}</button>}
+          {r.answer?.value && <small>Ответ завода: {r.answer.value}</small>}
+        </>}
+      </div>;
+    })}
+    <label><input type="checkbox" checked={checked} onChange={e=>check(e.target.checked)}/> Сохранить для этой позиции. При изменении значений потребуется новая выгрузка запроса.</label>
+    <button type="button" disabled={!checked||!items.length||items.some(i=>!i.value||i.value.length>1500)}
+      onClick={()=>save({action:"manual_hint",items})}>Сохранить наши данные</button>
+  </div>;
+}
+
 function Decision({
+  data,
   adviceUrl,
   revision,
   row: r,
@@ -1258,6 +1341,7 @@ function Decision({
 }: {
   row: Row;
   adviceUrl: string;
+  data: Snapshot;
   revision: number;
   impactUrl: string;
   options: Position["options"];
@@ -1285,6 +1369,10 @@ function Decision({
   return (
     <details>
       <summary>Решить</summary>
+      {!r.derived && !r.answer?.confirmed && !r.decision && <button type="button" onClick={()=>{set(kind==="manual"?"":"manual");edit("");check(false);link("");finish("");}}>
+        {kind==="manual"?"К другим действиям":r.key.startsWith("id.")?"Указать изготовителя и марку вручную":"Указать вручную"}
+      </button>}
+      {kind==="manual"?<ManualFields row={r} data={data} save={save}/>:<>
       <button type="button" disabled={loading} onClick={async()=>{
         setError("");start(true);
         try {setSuggestions(await api.post(adviceUrl,{key:r.key,revision}));}
@@ -1317,6 +1405,7 @@ function Decision({
         }}
       >
         <option value="">Выберите</option>
+        {!r.derived && !r.answer?.confirmed && !r.decision && <option value="manual">Указать вручную</option>}
         {(r.state === "match" || r.state === "fact" || (director && r.state === "review")) && (
           <option value="accept">Подтвердить соответствие</option>
         )}
@@ -1330,7 +1419,7 @@ function Decision({
           </>
         )}
         <option value="alternative">Дозапрос</option>
-        <option value="local">Дооснащение в РФ</option>
+        {!r.key.startsWith("id.") && <option value="local">Дооснащение в РФ</option>}
         <option value="reject">Не выполняем</option>
       </select>
       {kind === "local" && director && (
@@ -1405,6 +1494,7 @@ function Decision({
       >
         Сохранить
       </button>
+      </>}
     </details>
   );
 }

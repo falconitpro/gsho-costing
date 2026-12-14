@@ -201,3 +201,6 @@
 .bhfree .bhrequirement > div {display:grid;align-content:start;gap:8px;min-width:0}
 .bhfree .bhrequirement :is(input:not([type=checkbox]),select){max-width:100%;min-width:0;width:100%}
 .bhfree .bhrequirement p {margin:0;white-space:pre-wrap}
+.bhflow .bhmanual { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.bhflow .bhmanual textarea { display: block; width: 100%; box-sizing: border-box; margin: 4px 0; }
+.bhflow .bhmanual button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }

@@ -82,6 +82,7 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
     active.filter(a=>a.x.method==="ai"),
     active.filter(a=>a.x.chosen && !a.invalid),
     active.filter(a=>a.x.method==="related"),
+    active.filter(a=>a.x.method==="composite"),
   ];
   const shown = groups[group].filter(({ x, r }) =>
     [x.name, x.quote, x.value, x.note, x.original, r?.name, x.file].join(" ").toLowerCase().includes(query.trim().toLowerCase()),
@@ -134,7 +135,7 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
           </div>
           {feedback && <p role="status">{feedback}</p>}
           <div className="bhline">
-            {["Все", "К проверке", "Возможные отклонения", "Замены", "Пропущено", "Дозапрос", "Без привязки", "Комментарии", "Дополнительно от завода", "Точные","Предложения ИИ","К записи","Связи с ТЗ"].map((title, i) => (
+            {["Все", "К проверке", "Возможные отклонения", "Замены", "Пропущено", "Дозапрос", "Без привязки", "Комментарии", "Дополнительно от завода", "Точные","Предложения ИИ","К записи","Связи с ТЗ","Собрано из нескольких строк"].map((title, i) => (
               <button
                 key={i}
                 aria-pressed={group === i}
