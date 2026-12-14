@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import TechRelease from "./TechRelease";
 import DealQuestions, { type Question } from "./DealQuestions";
+import QuestionDrafts from "./QuestionDrafts";
+import TechnicalGuide from "./TechnicalGuide";
 import CardAssembly, { Changes, type RecordOfChanges } from "./CardAssembly";
 import FactoryMatrix from "./FactoryMatrix";
 import SpecAi from "./SpecAi";
@@ -23,6 +25,7 @@ import "./technical.css";
 type Card = { maker: string; site: string; country: string; brand: string };
 type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string };
 type Row = {
+  previous?: {value?:string; file?:string};
   question?: Question;
   quality?: Finding[];
   clientCheck?: string;
@@ -53,7 +56,7 @@ type Row = {
   state: string;
   label: string;
   answer?: Answer;
-  decision?: { final?: string; kind: string; by: string; note: string };
+  decision?: { option?: string; final?: string; kind: string; by: string; note: string };
   offer: boolean;
   contract: boolean;
 };
@@ -79,7 +82,11 @@ export type Position = {
   model: string;
   qty: number;
   revision: number;
-  options: Record<string, { name: string; value: string; parameter: string }>;
+  impact?: [string,string|number,string|number,string][];
+  options: Record<string, { name: string; value: string; parameter: string; impact?: {
+    qty:number; perUnit:boolean; purchase:string; currency:string; install:string; lead:number; days:number;
+    installer:string; supplier:string;
+  } }>;
   factory: string;
   align?: boolean;
   stale: boolean;
@@ -123,7 +130,8 @@ export type Item = {
 export type Preview = {
   follow?: boolean;
   token: string;
-  changes: { key: string; name: string; previous: string; answer: Answer; state: string }[];
+  summary?: {total:number; blank:number; retained:number; same:number; added:number; changed:number};
+  changes: { key: string; name: string; previous: string; answer: Answer; state: string; prior:string }[];
 };
 export type DraftBuffer = {
   target?: string;
@@ -150,6 +158,27 @@ export type Passport = {
     { compare: string; value: string; file: string; prior: string; decision: string; eligible: boolean }
   >;
 };
+function OptionImpact({item}:{item: Position["options"][string]}) {
+  const x=item.impact;
+  if (!x) return null;
+  return <div className="bhdeltas"><b>{item.name} · {x.qty} шт. на партию</b>
+    <p>{x.perUnit?"На каждую машину":"На всю позицию"} · закупка {Number(x.purchase).toLocaleString("ru-RU")} {x.currency} · монтаж {Number(x.install).toLocaleString("ru-RU")} RUB</p>
+    <small>{x.supplier} · поставка {x.lead} дн. · {x.installer} · монтаж {x.days} дн.</small>
+  </div>;
+}
+
+function ImpactSummary({list}:{list:Position[]}) {
+  const items=list.filter(p=>!p.stale).flatMap(p=>{
+    const links=new Set(p.data?.rows.filter(r=>r.offer && r.decision?.kind==="local").map(r=>r.decision?.option));
+    return Object.entries(p.options).filter(([id,item])=>links.has(id) && item.impact)
+      .map(([id,item])=><section key={p.id+id}><strong>{p.model} × {p.qty}</strong><OptionImpact item={item}/></section>);
+  });
+  return !items.length ? null : <details className="bhdeltas">
+    <summary>Дооснащение · утверждённые опции: {items.length}</summary>
+    <p>Прямые затраты без выезда. Курсы, налоги, маржу и итоговый срок проверьте в расчёте сделки.</p>
+    {items}
+  </details>;
+}
 const phases = [
   "Сверка",
   "Требования",
@@ -175,6 +204,7 @@ const actions: Record<string, string> = {
   requirements: "Редакция ТЗ",
   draft: "Черновик ответа",
   decision: "Решение",
+  undo_decision: "Отмена решения",
   answer: "Ответ Excel",
   site: "Площадка",
   passport: "Данные паспорта",
@@ -211,6 +241,9 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const [downloaded, rememberDownload] = useState<Record<string, number>>({});
   const [filter, choose] = useState("");
   const [queue, focusQueue] = useState<NextTask>();
+  const [undo, setUndo] = useState<{pid:string; revision:number; key:string; name:string; prior:string}>();
+  const [sequential, advance] = useState(true);
+  const saving = useRef(false);
   const batchDialog = useRef<HTMLDialogElement>(null);
   const questions = useRef<HTMLDivElement>(null);
   const [sourceNo, pointTo] = useState<number>();
@@ -244,6 +277,8 @@ export default function TechnicalFlow({ id }: { id: string }) {
     };
   }, [base]);
   async function run(task: () => Promise<unknown>, message = "") {
+    if (saving.current) return;
+    saving.current = true;
     fail("");
     tell("");
     wait(true);
@@ -253,6 +288,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
     } catch (e) {
       fail(errorText(e));
     } finally {
+      saving.current = false;
       wait(false);
     }
   }
@@ -306,12 +342,30 @@ export default function TechnicalFlow({ id }: { id: string }) {
         )
       )
         throw new Error("Завершите другой разбор этой машины перед сохранением.");
+      const cmd = body as { action: string; keys?: string[]; recipient?:string };
+      const editRow = cmd.action === "decision" && !cmd.recipient && cmd.keys?.length === 1
+        ? p.data?.rows.find(r => r.key === cmd.keys?.[0]) : undefined;
       await api.post(base + "/" + p.id, { ...body, revision: p.revision });
+      setUndo(editRow ? {pid:p.id, revision:p.revision+1, key:editRow.key, name:editRow.name,
+        prior:editRow.decision ? editRow.label : "Без решения"} : undefined);
       focusQueue(undefined);
       clarify(false);
       buffers.delete(p.id + ":" + p.revision + ":" + tab);
       markDraft(buffers.size > 0);
-      await load();
+      const updated = await api.get<Overview>(base);
+      set(updated);
+      if (sequential && editRow && queue?.code === "dealQuestion" && editRow.question) {
+        const group = editRow.question[0];
+        const pending = updated.positions.flatMap(x => x.stale ? [] : (x.data?.rows || [])
+          .filter(r => r.question?.[0] === group && !(x.id === p.id && r.key === editRow.key))
+          .map(r => ({x, r})));
+        const next = pending.find(t => t.x.id === p.id) || pending[0];
+        if (next) {
+          pick(next.x.id);
+          focusQueue({...queue, keys:[next.r.key], title:next.r.name});
+          find("");
+        }
+      }
       show(
         ["setup", "preflight", "language", "translate_review", "site_questions"].includes(
           (body as { action: string }).action,
@@ -339,7 +393,12 @@ export default function TechnicalFlow({ id }: { id: string }) {
       return "Откройте «Запрос заводу» и соберите актуальную карту.";
     return "";
   };
-  const nav = [0, 1, 2, 3, 6, 7, 4, 5].filter((i) => (i >= 6 ? !!rows.length : !!target || i === 0));
+  const areas = [
+    {name:"Обзор", tabs:[0]}, {name:"Требования", tabs:[1]},
+    {name:"Заводы", tabs:[2,3,6,4]}, {name:"Документы", tabs:[7,5]},
+  ];
+  const active = areas.find(a=>a.tabs.includes(tab)) || areas[0];
+  const nav = active.tabs.filter((i) => (i >= 6 ? !!rows.length : !!target || i === 0));
   const reasons = Array.from(new Set(nav.map(unavailable).filter(Boolean)));
   const tasksFor = (p: Position) => {
     const tasks = p.data?.tasks || [];
@@ -387,6 +446,18 @@ export default function TechnicalFlow({ id }: { id: string }) {
     .filter((g) => g.keys.length);
   return (
     <div className="bhflow" aria-busy={busy}>
+      {!!list.length && <nav className="bhareas" aria-label="Разделы техники">
+        {areas.map(a=>{
+          const first=a.tabs.find(i=> (i>=6 ? rows.length : target || !i) && !unavailable(i));
+          const reason=first===undefined ? (!target ? "Выберите машину" : unavailable(a.tabs[0]) || "Сначала подготовьте карту") : "";
+          return <button key={a.name} aria-pressed={active===a} disabled={busy || first===undefined}
+            title={reason || undefined} onClick={()=>first!==undefined && select(first>=6 || !first ? pos : target, first)}>
+            {a.name}{reason && <small>{reason}</small>}
+          </button>;
+        })}
+      </nav>}
+      {tab===0 && target && desk.editable && !registry && !queue && <button type="button" disabled={busy}
+        onClick={()=>select(target,2)}>Запрос заводу</button>}
       <div className="bhline">
         {single ? (
           <b>
@@ -449,6 +520,12 @@ export default function TechnicalFlow({ id }: { id: string }) {
           ))}
         </div>
       )}
+      {tab===0 && !registry && !queue && <ImpactSummary list={list}/>}
+      {(tab===0 || tab===2) && missing.filter(p=>p.stale).map(p=>
+        <details key={p.id} className="bhdeltas"><summary>{p.model} · Изменения исходных данных · Было → Стало</summary>
+          <p>Сравнение связанных строк ТЗ. Сверьте также исполнение, единицы и адресата. Проверьте необходимость перевыпуска КП и спецификации.</p>
+          {p.impact?.map(([name,was,now,reason],i)=><p key={i}><b>{name}</b> · {was || "нет"} → {now || "нет"} · {reason}</p>)}
+        </details>)}
       {tab === 0 && !registry && !queue && !filter && !search && (
         <EngineeringHandbook
           base={base}
@@ -531,9 +608,15 @@ export default function TechnicalFlow({ id }: { id: string }) {
       {notice && <p className="bhmsg">{notice}</p>}
       {busy && <p role="status">Проверяем данные…</p>}
       <fieldset disabled={busy}>
+        {undo && desk.editable && !hasDraft && desk.positions.some(p => p.id === undo.pid && p.revision === undo.revision) &&
+          <details className="dqEffect">
+            <summary>Отменить последнее решение: {undo.name}</summary>
+            <p>Вернуть «{undo.prior}» в новой версии. Выпущенные файлы не изменятся.</p>
+            <button onClick={() => save(desk.positions.find(p => p.id === undo.pid)!, {action:"undo_decision", terms:true, keys:[undo.key]})}>Вернуть прежнее решение</button>
+          </details>}
         {!!list.length && (
           <nav className="bhline twnav" aria-label="Техническая работа">
-            {nav.map((i) => (
+            {nav.filter(i=>i!==1).map((i) => (
               <button
                 key={phases[i]}
                 disabled={!!unavailable(i)}
@@ -545,7 +628,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                 {phases[i]}
               </button>
             ))}
-            {!!rows.length && (
+            {tab===0 && !!rows.length && (
               <button
                 disabled={editingRegistry}
                 aria-pressed={registry}
@@ -577,6 +660,9 @@ export default function TechnicalFlow({ id }: { id: string }) {
           </details>
         )}
         <div ref={questions} hidden={registry || tab !== 0 || !!queue}>
+          {tab===0 && !registry && !queue && !!rows.length &&
+            <TechnicalGuide list={list} blocked={hasDraft} open={(p,title,keys)=>
+              go(p,{code:"inspect",title,keys,owner:"",reason:"Сверьте значение и источник перед решением"})}/>}
           <DealQuestions
             desk={desk}
             blocked={hasDraft}
@@ -595,6 +681,8 @@ export default function TechnicalFlow({ id }: { id: string }) {
               }
             }}
           />
+          {desk.editable && !registry && tab === 0 && !queue && !hasDraft &&
+            <QuestionDrafts base={base} positions={list} download={path => run(() => api.download(base + path))}/>}
         </div>
         {(queue?.code === "dealQuestion" || (tab === 2 && sourceNo !== undefined)) && (
           <button
@@ -838,6 +926,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
             )}
             {queue && (
               <div className="bhline">
+                {queue.code === "dealQuestion" && <label><input type="checkbox" checked={sequential} onChange={e => advance(e.target.checked)}/> После сохранения открыть следующий вопрос группы</label>}
                 <b>
                   {queue.title} · {shown.length}
                 </b>
@@ -974,8 +1063,9 @@ export default function TechnicalFlow({ id }: { id: string }) {
                       <td>
                         {r.requirement || "Не задано"}
                         <small>
-                          {r.source?.file} {r.source?.page}
+                          {r.source?.file} {r.source?.sheet} {r.source?.page}
                         </small>
+                        {r.source?.quote && <details><summary>Исходный текст</summary>{r.source.quote}</details>}
                       </td>
                       <td>
                         {r.answer?.value || "—"}
@@ -1117,6 +1207,7 @@ function Decision({
             ))}
           </select>
           {option && <small>Итог после дооснащения: {final}</small>}
+          {option && options[option]?.impact && <OptionImpact item={options[option]}/>}
         </>
       )}
       <textarea
@@ -1771,10 +1862,11 @@ function Panel({
           </div>
           {preview && (
             <>
+              {preview.summary && <p role="status">Всего: {preview.summary.total} · впервые: {preview.summary.added} · изменено: {preview.summary.changed} · без изменений: {preview.summary.same} · без ответа: {preview.summary.blank} · сохранено прежних вместо пустых: {preview.summary.retained}</p>}
               <div className="bhtable">
                 {preview.changes.map((x) => (
                   <p key={x.key}>
-                    {x.name} · {x.previous || "—"} → {x.answer.value} · {stateName[x.state]} ·{" "}
+                    {x.name} · {x.previous || "—"} → {x.answer.value || x.answer.confirmation} · {x.prior === "diff" && x.state === "match" ? "Отклонение устранено" : stateName[x.state]} ·{" "}
                     {x.answer.evidence}
                   </p>
                 ))}

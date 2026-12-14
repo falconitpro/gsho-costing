@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import type { Overview, Position } from "./TechnicalFlow";
 import "./deal-questions.css";
 
@@ -10,8 +10,17 @@ const labels = {
   check: "Сопоставить",
   factory: "Уточнить у завода",
   accept: "Принять решение",
+  done: "Решение сохранено",
 };
 type Group = keyof typeof labels;
+const lanes = {
+  mine: "Моё решение",
+  factory: "Подтверждение завода",
+  director: "На согласование",
+  auto: "Сверено и обработано",
+};
+type Lane = keyof typeof lanes;
+const route: Record<Group, Lane> = {source:"mine", check:"mine", accept:"mine", major:"director", minor:"director", assess:"director", factory:"factory", done:"auto"};
 export type Question = [Group, string] | null;
 type Entry = {
   p: Position;
@@ -27,7 +36,7 @@ type Entry = {
   source: string;
   preliminary: boolean;
 };
-export default function DealQuestions({
+function DealQuestions({
   desk,
   blocked,
   open,
@@ -41,6 +50,9 @@ export default function DealQuestions({
   const [page, turn] = useState(0);
   const [position, pick] = useState("");
   const [expanded, expand] = useState(false);
+  const [lane, setLane] = useState<Lane | "">("");
+  const totals = {mine:0, factory:0, director:0, auto:0};
+  let requirements = 0;
   const groups = new Map<string, Entry[]>();
   const counts = new Map<Group, number>();
   const needle = query.trim().toLocaleLowerCase().replace(/ё/g, "е");
@@ -48,8 +60,13 @@ export default function DealQuestions({
   desk.positions.forEach((p, i) => {
     if (position && position !== p.id) return;
     for (const r of p.preliminary ?? (p.stale ? [] : (p.data?.rows ?? []))) {
-      if (!r.question) continue;
-      const [kind, reason] = r.question;
+      if (r.state === "internal") continue;
+      if (r.requirement) requirements++;
+      const [kind, reason] = r.question ?? ("no" in r
+        ? ["factory", r.state === "similar" ? "Запись совпала. Требуется новое подтверждение завода" : "Значение из прежней таблицы нужно подтвердить"] as const
+        : ["done", r.label] as const);
+      totals[route[kind]]++;
+      if (lane && route[kind] !== lane) continue;
       const value = "value" in r ? r.value : r.answer?.value || "";
       const source =
         typeof r.source === "string"
@@ -97,16 +114,36 @@ export default function DealQuestions({
       groups.set(id, entries);
     }
   });
-  if (!total && !query && !position && !group) return null;
+  if (!total && !query && !position && !group && !lane) return null;
+  const next: Lane = totals.mine ? "mine" : totals.director ? "director" : totals.factory ? "factory" : "auto";
+  function filterBy(value: Lane | "") {
+    setLane(value); choose(""); turn(0); find(""); expand(true);
+  }
   const kinds = Object.keys(labels) as Group[];
   const items = [...groups.values()].sort(([a], [b]) => kinds.indexOf(a.group) - kinds.indexOf(b.group));
   const last = Math.max(0, Math.ceil(items.length / 6) - 1),
     current = Math.min(page, last);
   return (
-    <section className="dq" aria-label="Вопросы по всей сделке">
+    <section className="dq" aria-label="Вопросы по всей сделке" onKeyDown={e => {
+      if (expanded && e.altKey && ["ArrowRight","ArrowLeft"].includes(e.key)) {
+        e.preventDefault();
+        turn(Math.max(0, Math.min(last, current + (e.key === "ArrowRight" ? 1 : -1))));
+      }
+    }}>
+      <small>{position ? "Выбранная машина" : "Вся сделка"} · требований клиента: {requirements}</small>
+      <div className="dqLanes">
+        {(Object.keys(lanes) as Lane[]).map(k => <button key={k} aria-pressed={expanded && lane === k}
+          onClick={() => filterBy(k)}><strong>{totals[k]}</strong>{lanes[k]}</button>)}
+      </div>
+      {!expanded && <div className="bhline">
+        <button className="bhmain" onClick={() => filterBy(next)}>{{
+          mine:"Разобрать мои вопросы", factory:"Проверить состав запроса", director:"Проверить отклонения", auto:"Посмотреть решения"
+        }[next]}</button>
+        <small>Подтверждение завода не означает отправку запроса. Решение по отклонениям принимают КД или ЗГД.</small>
+      </div>}
       <button type="button" className="dqHead" aria-expanded={expanded} onClick={() => expand(!expanded)}>
         <strong>
-          Вопросы по всей сделке · {total}
+          {lane ? lanes[lane] : "Все строки"} · {total}
           {query || position ? " по фильтру" : ""}
         </strong>
         <span>{expanded ? "Свернуть" : "Разобрать вопросы"}</span>
@@ -153,11 +190,12 @@ export default function DealQuestions({
                 ))}
               </select>
             )}
-            {(query || position || group) && (
+            {(query || position || group || lane) && (
               <button
                 onClick={() => {
                   find("");
                   pick("");
+                  setLane("");
                   choose("");
                   turn(0);
                 }}
@@ -254,7 +292,7 @@ export default function DealQuestions({
               <button disabled={!current} onClick={() => turn(current - 1)}>
                 Назад
               </button>{" "}
-              {current + 1} из {last + 1}{" "}
+              {current + 1} из {last + 1} · Alt + ← / →{" "}
               <button disabled={current === last} onClick={() => turn(current + 1)}>
                 Далее
               </button>
@@ -265,3 +303,5 @@ export default function DealQuestions({
     </section>
   );
 }
+
+export default memo(DealQuestions);

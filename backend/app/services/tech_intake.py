@@ -152,6 +152,14 @@ def proposals(items, rows, learned=None):
             if len(known) == 1 and next(iter(known)) in names:
                 item.update(key=next(iter(known)), method="learned")
             continue
+        family = next((group for group in EQUIVALENTS if name in group), None)
+        compatible = [k for k, label in names.items() if family and label in family]
+        if compatible:
+            if len(compatible) == 1:
+                item.update(key=compatible[0], method="dictionary")
+            else:
+                item["conflict"] = True
+            continue
         candidates = {k for k, terms in LEXICON.items() if k in names and any(t in name for t in terms)}
         direct = EXACT.get(re.sub(r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])", "", name))
         if direct in names:
@@ -163,6 +171,10 @@ def proposals(items, rows, learned=None):
         if len(name) >= 15:
             candidates.update(k for k, label in names.items() if len(label) >= 15 and
                               (label.startswith(name + " ") or name.startswith(label + " ")))
+        qualifiers = ("пиков", "максимальн", "номинальн", "внутренн", "внешн", "наружн",
+                      "эксплуатационн", "транспортн", "доступн", "снаряженн", "полн")
+        if any(w in name for w in ("мощност", "радиус", "энерги", "масс", "габарит")):
+            candidates = {k for k in candidates if all((q in name) == (q in names[k]) for q in qualifiers)}
         if len(candidates) == 1:
             item.update(key=candidates.pop(), method="dictionary")
             if tc.norm(item["value"]) in ("да", "нет", "соответствует", "предусмотреть", "наличие") or (
@@ -178,6 +190,14 @@ def proposals(items, rows, learned=None):
             if hint:
                 i["measurement"] = hint
     return items
+
+
+EQUIVALENTS = (
+    {"полезная нагрузка", "номинальная грузоподъемность", "грузоподъемность", "rated load", "额定载荷"},
+    {"ширина машины", "габаритная ширина", "overall width", "整机宽度"},
+    {"клиренс", "дорожный просвет", "ground clearance", "离地间隙"},
+    {"тяговая батарея", "тяговая аккумуляторная батарея", "traction battery", "动力电池"},
+)
 
 
 def ai_links(llm, items, rows):

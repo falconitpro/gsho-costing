@@ -319,8 +319,11 @@ def amend(s, cmd, by):
             row.pop("requirement_zh", None)
             row.pop("translation", None)
             row.pop("returned_translation", None)
-            row.pop("answer", None)
-            row.pop("previous", None)
+            prior = row.pop("answer", None)
+            if prior and not internal:
+                row["previous"] = {k: prior.get(k) for k in ("value", "confirmed", "file", "round")}
+            else:
+                row.pop("previous", None)
             row.pop("decision", None)
         else:
             check(not row.get("internal") and not row.get("blocked"), "Строка не для завода")
@@ -452,7 +455,7 @@ def rfq(s, pid, follow):
     return save(book)
 
 
-def inspect(s, pid, follow, content):
+def inspect(s, pid, follow, content, summary=None):
     data = questionnaire(s, follow)
     try:
         result = profiles.review(content, data, pid)
@@ -473,16 +476,28 @@ def inspect(s, pid, follow, content):
     except Exception as exc:
         raise HTTPException(422, "Не удалось прочитать ответ Excel") from exc
     changes = []
+    counts = dict(total=len(result["rows"]), blank=0, retained=0, same=0, added=0, changed=0)
     for r in result["rows"]:
-        if not (r["value"] or r["confirmation"]):
+        row = s["rows"][r["key"]]
+        old = row.get("answer") or {}
+        if not r["value"] and old.get("value"):
+            check(r["confirmation"] != "Нет / 否",
+                  r["name"] + ": завод отозвал подтверждение без замены. Уточните значение перед загрузкой.", 409)
+            counts["retained"] += 1
+            continue
+        if not r["value"] and r["confirmation"] != "Нет / 否":
+            counts["blank"] += 1
             continue
         check(len(r["value"]) <= 4000 and len(r["evidence"]) <= 4000, "Слишком длинное значение")
-        old = s["rows"][r["key"]].get("answer", {})
         a = {k: r[k] for k in ("value", "evidence", "confirmed", "confirmation")}
         if all(old.get(k) == v for k, v in a.items()):
+            counts["same"] += 1
             continue
+        counts["changed" if old else "added"] += 1
         changes.append(dict(key=r["key"], name=r["name"], previous=old.get("value", ""),
-                            answer=a, state=status(dict(s["rows"][r["key"]], answer=a))))
+                            prior=status(row), answer=a, state=status(dict(row, answer=a))))
+    if summary is not None:
+        summary.update(counts)
     check(changes, "Нет новых ответов")
     return changes
 

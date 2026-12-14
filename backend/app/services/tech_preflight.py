@@ -16,6 +16,16 @@ def suggest(text):
     truck = re.search(r"самосвал|\btruck\b", text)
     bev = re.search(r"\bакб\b|аккумуляторн|\bbev\b|тягов.{0,5} батаре", text)
     diesel = re.search(r"дизел|\bdiesel\b", text)
+    if lhd and not truck and not (diesel or bev) and "кабельн" in text:
+        return "lhd-cable"
+    if not (lhd or truck):
+        if "персонал" in text and bool(diesel) != bool(bev):
+            return "personnel-diesel" if diesel else "personnel-bev"
+        matches = [code for term, code in (
+            ("проходческ", "drill-face"), ("очистн", "drill-long"), ("анкерн", "drill-bolt"),
+        ) if term in text and "буров" in text]
+        if len(matches) == 1:
+            return matches[0]
     if bool(lhd) == bool(truck) or bool(bev) == bool(diesel):
         return ""
     return ("lhd" if lhd else "truck") + ("-bev" if bev else "-diesel")
