@@ -214,6 +214,8 @@ def setup(db, pos, cmd, prior, *, inputs=None):
     defaults = card(db, maker)
     inputs = source(pos) if inputs is None else inputs
     data = profiles.preview(cmd.profile, inputs)
+    from .tech_library import additions
+    data["fields"].extend(additions(db, cmd.profile, inputs))
     raw = {"position." + x["id"]: x for x in inputs}
     rows = {}
     for field in data["fields"] + data["excluded"]:
@@ -258,7 +260,9 @@ def status(row):
         if row["key"].startswith("id.") or row["key"] == "common.model":
             return "review" if norm(a["value"]) != norm(row.get("hint", "")) else "match"
         return "fact"
-    return {"match": "match", "mismatch": "diff"}.get(req_status(a["value"], row["requirement"], row["unit"]), "review")
+    from .tech_bounds import compare
+    result, _ = compare(a["value"], row["requirement"], row["unit"])
+    return {"match": "match", "mismatch": "diff", "fact":"fact"}.get(result, "review")
 
 
 def options(pos):

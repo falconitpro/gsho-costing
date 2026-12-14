@@ -38,10 +38,12 @@ type Entry = {
 };
 function DealQuestions({
   desk,
+  focus,
   blocked,
   open,
 }: {
   desk: Overview;
+  focus?: string;
   blocked: boolean;
   open: (p: Position, key?: string, no?: number) => void;
 }) {
@@ -58,12 +60,12 @@ function DealQuestions({
   const needle = query.trim().toLocaleLowerCase().replace(/ё/g, "е");
   let total = 0;
   desk.positions.forEach((p, i) => {
-    if (position && position !== p.id) return;
+    if ((focus || position) && (focus || position) !== p.id) return;
     for (const r of p.preliminary ?? (p.stale ? [] : (p.data?.rows ?? []))) {
       if (r.state === "internal") continue;
       if (r.requirement) requirements++;
       const [kind, reason] = r.question ?? ("no" in r
-        ? ["factory", r.state === "similar" ? "Запись совпала. Требуется новое подтверждение завода" : "Значение из прежней таблицы нужно подтвердить"] as const
+        ? ["factory", r.reason || (r.state === "similar" ? "Запись совпала. Требуется новое подтверждение завода" : "Значение из прежней таблицы нужно подтвердить")] as const
         : ["done", r.label] as const);
       totals[route[kind]]++;
       if (lane && route[kind] !== lane) continue;
@@ -130,7 +132,7 @@ function DealQuestions({
         turn(Math.max(0, Math.min(last, current + (e.key === "ArrowRight" ? 1 : -1))));
       }
     }}>
-      <small>{position ? "Выбранная машина" : "Вся сделка"} · требований клиента: {requirements}</small>
+      <small>{focus || position ? "Выбранная машина" : "Вся сделка"} · требований заводу: {requirements} · без внутренних строк БХ</small>
       <div className="dqLanes">
         {(Object.keys(lanes) as Lane[]).map(k => <button key={k} aria-pressed={expanded && lane === k}
           onClick={() => filterBy(k)}><strong>{totals[k]}</strong>{lanes[k]}</button>)}
@@ -173,7 +175,7 @@ function DealQuestions({
                 turn(0);
               }}
             />
-            {desk.positions.length > 1 && (
+            {!focus && desk.positions.length > 1 && (
               <select
                 aria-label="Машина в очереди"
                 value={position}

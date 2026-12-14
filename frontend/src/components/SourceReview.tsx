@@ -7,7 +7,7 @@ const labels = {
   review: "Проверить",
   missing: "Нет значения",
   similar: "Совпадает по записи",
-  fact: "Нет требования",
+  fact: "Без заданного предела",
   empty: "Не заполнено",
   internal: "Внутри БХ",
 };
@@ -35,6 +35,7 @@ const origin: Record<string, string> = {
 const clean = (x: string) => x.toLowerCase().replace(/ё/g, "е");
 
 export default function SourceReview({
+  initialNo,
   desk,
   positions,
   prepare,
@@ -43,13 +44,14 @@ export default function SourceReview({
   mixed,
 }: {
   desk: Overview;
+  initialNo?: number;
   positions: Position[];
   prepare: (p: Position) => void;
   align: (p: Position) => void;
   blocked: boolean;
   mixed: boolean;
 }) {
-  const [query, search] = useState("");
+  const [query, search] = useState(initialNo===undefined?"":"№"+initialNo);
   const [state, filter] = useState("");
   const [page, turn] = useState(0);
   const rows = positions.flatMap((p) =>
@@ -60,7 +62,7 @@ export default function SourceReview({
   const visible = rows.filter(
     ({ p, r }) =>
       (!state || r.state === state) &&
-      (!needle ||
+      (/^№\s*\d+$/.test(needle) ? r.no===Number(needle.slice(1)) : !needle ||
         clean(
           [r.no, p.model, r.name, r.section, r.unit, r.requirement, r.value, r.source, r.reason].join(" "),
         ).includes(needle)),
@@ -72,7 +74,8 @@ export default function SourceReview({
   const body = (
     <>
       <div className="bhline">
-        <b>Требований: {rows.filter(({ r }) => !!r.requirement).length}</b>
+        <b>Требований заводу: {rows.filter(({ r }) => !!r.requirement && r.state!=="internal").length}</b>
+        <span>Внутри БХ: {rows.filter(({r})=>!!r.requirement && r.state==="internal").length}</span>
         <span>Значений из таблицы: {rows.filter(({ r }) => !!r.value).length}</span>
         <span>Без записи в сделку</span>
       </div>
@@ -90,7 +93,7 @@ export default function SourceReview({
             </b>
             <small>
               {p.stale ? "Исходные данные изменились. Прежняя карта осталась в истории. " : ""}
-              {p.intake?.count || 0} требований
+              {p.intake?.count || 0} требований всего, включая внутренние
               {p.intake?.profile && " · " + desk.profiles[p.intake.profile]}
               {desk.factories.find((f) => f.id === p.factory)?.name &&
                 " · " + desk.factories.find((f) => f.id === p.factory)?.name}
@@ -130,6 +133,7 @@ export default function SourceReview({
               type="search"
               placeholder="№, параметр или значение"
               aria-label="Поиск по исходным строкам"
+              autoFocus={initialNo!==undefined}
               value={query}
               onChange={(e) => {
                 search(e.target.value);
