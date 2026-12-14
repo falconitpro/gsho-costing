@@ -113,6 +113,10 @@ export type Overview = {
 };
 type Version = { revision: number; author: string; action: string; at: string };
 export type Item = {
+  original?: string;
+  note?: string;
+  chineseOnly?: boolean;
+  sameNumber?: boolean;
   comparison?: string;
   clarification?: string;
   previous?: string;
@@ -1452,6 +1456,37 @@ function Panel({
       {f.name}
     </option>
   ));
+  const parseInput = async (input: File[], prefix = "") => {
+    const result = await api.uploadMany<{
+      items: Item[];
+      total: number;
+      scans: Item[];
+      unread: { file: string; reason: string; page?: number }[];
+    }>(url + "/intake", input, {
+      text,
+      revision: String(p.revision),
+      requirements: String(tab === 1),
+    });
+    draft(result.items);
+    setScans(result.scans);
+    if (result.items.length || result.scans.length) {
+      paste("");
+      attach([]);
+    }
+    reportSet(
+      prefix + "Непустых строк: " +
+        result.total +
+        " · после объединения повторов: " +
+        result.items.length +
+        " · замечаний: " +
+        result.unread.length +
+        " " +
+        result.unread
+          .map((x) => x.file + (x.page ? " · стр. " + x.page : "") + ": " + x.reason)
+          .join("; "),
+    );
+    return result.items.length > 0 || result.scans.length > 0;
+  };
   const loadAnswer = (token = "") =>
     api.upload<Preview>(url + "/answer", file || null, {
       revision: String(p.revision),
@@ -1708,7 +1743,7 @@ function Panel({
         <summary>
           {tab === 1
             ? "Вставить письмо или разобрать пакет файлов"
-            : "Сопоставить свободный ответ или переписку"}
+            : "Другой бланк завода, свободный ответ или переписка"}
         </summary>
         <p>Word (.doc и .docx), Excel, CSV, PDF, сканы, текст или письмо EML. До 10 файлов по 8 МБ. Разбор локальный, без отправки и сохранения.</p>
         <textarea
@@ -1739,34 +1774,7 @@ function Panel({
           }
           onClick={() =>
             run(async () => {
-              const result = await api.uploadMany<{
-                items: Item[];
-                total: number;
-                scans: Item[];
-                unread: { file: string; reason: string; page?: number }[];
-              }>(url + "/intake", files, {
-                text,
-                revision: String(p.revision),
-                requirements: String(tab === 1),
-              });
-              draft(result.items);
-              setScans(result.scans);
-              if (result.items.length || result.scans.length) {
-                paste("");
-                attach([]);
-              }
-              reportSet(
-                "Непустых строк: " +
-                  result.total +
-                  " · после объединения повторов: " +
-                  result.items.length +
-                  " · непрочитано: " +
-                  result.unread.length +
-                  " " +
-                  result.unread
-                    .map((x) => x.file + (x.page ? " · стр. " + x.page : "") + ": " + x.reason)
-                    .join("; "),
-              );
+              await parseInput(files);
             })
           }
         >
@@ -1892,6 +1900,7 @@ function Panel({
               onChange={(e) => {
                 setFile(e.target.files?.[0]);
                 review(undefined);
+                e.target.value = "";
               }}
             />
             {file && (
@@ -1917,9 +1926,17 @@ function Panel({
               }
               onClick={() =>
                 run(async () => {
-                  const result = await loadAnswer();
-                  mode(!!result.follow);
-                  review(result);
+                  try {
+                    const result = await loadAnswer();
+                    mode(!!result.follow);
+                    review(result);
+                  } catch (e) {
+                    if (!file || !errorText(e).startsWith("Файл не от этого опросника")) throw e;
+                    if (await parseInput([file], "Бланк не совпал. Сверьте модель и позицию. Ответы не подтверждены. ")) {
+                      setFile(undefined);
+                      review(undefined);
+                    }
+                  }
                 })
               }
             >

@@ -84,11 +84,35 @@ def role(value):
     return next((k for k, v in HEADERS.items() if name in v), "")
 
 
-def table(rows, label, requirements):
+def _bilingual(cells):
+    # Две локализации одного поля, не два разных предложения.
+    def tag(value):
+        compact = re.sub(r"[.\s()（）/／]", "", value.casefold())
+        return {
+            "параметр": "ru", "参数": "cn", "едизм单位": "unit", "ед单位": "unit",
+            "значениерус数值俄文": "answer", "значениекит数值中文": "original",
+            "значениерус": "answer", "значениекит": "original",
+            "требованиязаказчика客户要求": "req", "требованиязаказчикакит客户要求中文": "req_cn",
+            "комментарийдокумент备注文件编号": "note",
+        }.get(compact)
+    tags = [tag(c) for c in cells]
+    if not {"ru", "cn", "answer", "original"}.issubset(tags):
+        return None
+    if any(tags.count(t) > 1 for t in set(tags) if t) or any(
+        not t and role(c) in ("factory", "both", "customer", "ambiguous", "unit", "name")
+        for c, t in zip(cells, tags)
+    ):
+        return {}
+    return {t: i for i, t in enumerate(tags) if t}
+
+
+def table(rows, label, requirements, details=None):
     """Не переносить соседний столбец при пустом ответе или неоднозначном заголовке."""
     lines, errors = [], []
     target = "customer" if requirements else "factory"
     mapping = None
+    layout = None
+    blanks = 0
     section = ""
     for n, raw in enumerate(rows, 1):
         tc.check(n <= 3000, "Разделите таблицу на части до 3000 строк")
@@ -96,14 +120,54 @@ def table(rows, label, requirements):
         if not any(cells):
             continue
         where = f"{label} · {n}"
-        if n <= 2 and ("Ключ / 编码" in cells or "Подтверждаю / 确认" in cells):
+        if "Ключ / 编码" in cells or "Подтверждаю / 确认" in cells or (n == 1 and "Пилот / 试用版" in cells):
             return [], [
                 {
                     "file": label,
                     "reason": "Фирменный опросник: загрузите файл через основной или повторный запрос с проверкой версии.",
                 }
             ]
-        kinds = [role(c) for c in cells]
+        if "参数" in cells and any(c.casefold() == "параметр" for c in cells):
+            layout = _bilingual(cells)
+            if layout is not None:
+                if not mapping and n <= 15:
+                    lines.clear()
+                mapping = False
+                section = ""
+                if not layout or (requirements and "req" not in layout):
+                    errors.append({"file": where, "reason": "Неоднозначные столбцы или нет требований заказчика"})
+                    layout = None
+                continue
+        if layout:
+            def get(tag):
+                idx = layout.get(tag, len(cells))
+                return cells[idx] if idx < len(cells) else ""
+
+            if sum(bool(c) for c in cells) == 1 and cells[0] and 0 not in layout.values():
+                section = cells[0][:100]
+                continue
+            primary, secondary = ("req", "req_cn") if requirements else ("answer", "original")
+            selected = primary if get(primary) else secondary
+            title = "ru" if get("ru") else "cn"
+            key, value = get(title), get(selected)
+            note = "" if requirements else get("note")
+            if not value:
+                if note:
+                    errors.append({"file": where, "reason": "Только комментарий: " + note[:500]})
+                elif key:
+                    blanks += 1
+                continue
+            if not key:
+                errors.append({"file": where, "reason": "Значение без названия параметра: " + value[:300]})
+                continue
+            i, j = layout[title], layout[selected]
+            unit = get("unit").split(" / ")[0].strip()
+            if unit in ("указать", "Да/Нет", "дата"):
+                unit = ""
+            mapping = (i, j, None)
+            kinds = []
+        else:
+            kinds = [role(c) for c in cells]
         if "ambiguous" in kinds and any(k in kinds for k in ("name","customer","factory","unit","both")):
             errors.append({"file": where, "reason": "В одном заголовке разные роли. Разделите столбцы."})
             mapping = False
@@ -147,7 +211,8 @@ def table(rows, label, requirements):
         i, j, u = mapping
         key = cells[i] if i < len(cells) else ""
         value = cells[j] if j < len(cells) else ""
-        unit = cells[u] if u is not None and u < len(cells) else ""
+        if not layout:
+            unit = cells[u] if u is not None and u < len(cells) else ""
         if not value:
             if key and sum(bool(c) for c in cells) == 1:
                 section = key[:120]
@@ -174,16 +239,22 @@ def table(rows, label, requirements):
         ):
             value += " " + unit
         address = f"{get_column_letter(i + 1)}{n} → {get_column_letter(j + 1)}{n}"
-        lines.append(
-            (
-                f"{label} · {address}" + (" · " + section if section else ""),
-                key + " | " + value,
-            )
-        )
+        origin = f"{label} · {address}" + (" · " + section if section else "")
+        if layout and details is not None:
+            original = get(secondary) if selected == primary else ""
+            tc.check(len(original) + len(note) + len(key) + len(value) <= 3900,
+                     f"{where}: сократите текст и комментарий до 3900 знаков")
+            tc.check(origin not in details, "Совпадают имена файлов и адреса строк. Разберите файлы отдельно.")
+            details[origin] = dict(original=original, note=note, chineseOnly=selected == secondary,
+                                   sameNumber=bool(re.fullmatch(r"[+−-]?\d+(?:[.,]\d+)?", original)
+                                                   and original == get(primary)))
+        lines.append((origin, key + " | " + value))
+    if blanks:
+        errors.append({"file": label, "reason": f"Пустых значений: {blanks} (не перенесены)"})
     return lines, errors
 
 
-def office(path, name, requirements):
+def office(path, name, requirements, details=None):
     from docx import Document
     from .legacy_word import WordError, document
     from .client_request import _eml_text
@@ -191,7 +262,7 @@ def office(path, name, requirements):
     lines, errors = [], []
 
     def add(rows, title):
-        a, b = table(rows, name + " · " + title, requirements)
+        a, b = table(rows, name + " · " + title, requirements, details)
         lines.extend(a)
         errors.extend(b)
 
@@ -387,7 +458,7 @@ def factory(items, rows):
             "载重量",
         ),
         "common.model": ("model", "型号", "设备型号", "модель машины"),
-        "id.maker": ("manufacturer", "制造商", "изготовитель"),
+        "id.maker": ("manufacturer", "制造商", "изготовитель", "завод-изготовитель (полное наименование)"),
         "id.brand": ("brand", "品牌", "бренд", "торговая марка"),
         "id.country": ("country of origin", "生产国", "страна производства"),
         "id.site": ("factory address", "生产地址", "адрес завода"),
@@ -399,6 +470,14 @@ def factory(items, rows):
         ):
             for label in aliases:
                 names[label].add(target)
+    tentative = {
+        "длина (транспортное положение)": "common.length",
+        "ширина": "common.width", "высота": "common.height",
+        "дорожный просвет (клиренс)": "common.clearance",
+        "радиус поворота внешний": "common.turn", "радиус поворота внутренний": "common.inner_turn",
+        "полная масса": "common.gross_mass", "снаряженная масса": "common.curb_mass",
+        "грузоподъемность": "common.payload", "тип машины": "common.model",
+    }
     proposals(items, rows)
     review(items, rows)
     for item in items:
@@ -423,6 +502,8 @@ def factory(items, rows):
             continue
         if choices:
             item.update(key=next(iter(choices)), method="exact")
+        elif tentative.get(name) in rows and not item.get("key"):
+            item.update(key=tentative[name], method="suggestion")
         r = rows.get(item["key"])
         if not r or r.get("internal") or r.get("blocked"):
             item["key"] = ""

@@ -368,6 +368,7 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
     tc.check(len(files or []) <= 10 and len(text) <= 150000, "Слишком большой пакет")
     lines = [(f"Текст · {i}", line) for i, line in enumerate(text.splitlines(), 1)]
     unread = []
+    details = {}
     scans = []
     from starlette.concurrency import run_in_threadpool
     from ..services.tech_scan import local_file
@@ -389,12 +390,14 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
             if comparison:
                 lines.extend(comparison)
                 continue
-            extracted, errors = await run_in_threadpool(sources.office,path,name,requirements)
+            extracted, errors = await run_in_threadpool(sources.office,path,name,requirements,details)
             unread.extend(errors)
             lines.extend(extracted)
     tc.check(len(lines) <= 3000, "Разделите входящий пакет")
     prepared, originals = sources.prepare(lines)
     items = tc.classify(prepared, s["rows"])
+    for item in items:
+        item.update(details.get(item["file"], {}))
     if requirements:
         snapshots = [s]
         for other in deal.positions:

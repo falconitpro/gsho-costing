@@ -37,6 +37,9 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
       !invalid &&
       !replace &&
       !x.fromScan &&
+      !x.note &&
+      !x.chineseOnly &&
+      (!x.original || x.sameNumber || x.value === x.original) &&
       !x.key?.startsWith("id.") &&
       x.key !== "common.model" &&
       x.method === "exact" &&
@@ -52,9 +55,11 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
     active.filter((a) => a.replace),
     all.filter((a) => a.x.skip),
     active.filter(a=>a.x.clarification),
+    active.filter(a=>!a.r),
+    active.filter(a=>!!a.x.note),
   ];
   const shown = groups[group].filter(({ x, r }) =>
-    [x.name, x.quote, x.value, r?.name, x.file].join(" ").toLowerCase().includes(query.trim().toLowerCase()),
+    [x.name, x.quote, x.value, x.note, x.original, r?.name, x.file].join(" ").toLowerCase().includes(query.trim().toLowerCase()),
   );
   const start = Math.min(page, Math.max(0, Math.ceil(shown.length / 10) - 1)) * 10;
   const update = (idx: number, patch: Partial<Item>) =>
@@ -71,7 +76,7 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
       {!!items.length && (
         <>
           <div className="bhline">
-            {["Все", "К проверке", "Возможные отклонения", "Замены", "Пропущено", "Дозапрос"].map((title, i) => (
+            {["Все", "К проверке", "Возможные отклонения", "Замены", "Пропущено", "Дозапрос", "Без привязки", "Комментарии"].map((title, i) => (
               <button
                 key={i}
                 aria-pressed={group === i}
@@ -124,6 +129,9 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
                   № {index + 1} · {x.file || "Ввод вручную"}
                 </small>
                 <p>{x.quote || x.name}</p>
+                {x.original && <p>Оригинал: <span lang="zh">{x.original}</span></p>}
+                {x.chineseOnly && <p>Нет русского значения. Проверьте перевод.</p>}
+                {x.note && <p><b>Комментарий завода:</b> {x.note}</p>}
                 {x.clarification ? <small>Заводу: {x.clarification}</small> : x.explanation && <small>{x.explanation}</small>}
                 {!x.skip &&
                   !x.internal &&
@@ -242,15 +250,19 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
         {!!items.length && (
           <button
             className="bhmain"
-            disabled={pending || !ready.length || active.length !== ready.length}
+            disabled={pending || !ready.length}
             title={
               pending
                 ? "Завершите проверку файлов или другой разбор"
-                : !ready.length || active.length !== ready.length
-                  ? "Примите или пропустите оставшиеся строки"
+                : !ready.length
+                  ? "Отметьте строки для черновика"
                   : undefined
             }
             onClick={async () => {
+              if (active.length !== ready.length && !(await askConfirm(
+                `Сохранить только выбранные строки: ${ready.length}? Остальные (${active.length - ready.length}) не попадут в карту. Для возврата к ним потребуется снова разобрать исходный файл.`,
+                { ok: "Сохранить выбранные" },
+              ))) return;
               if (
                 replace &&
                 !(await askConfirm(
@@ -261,7 +273,9 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
                 ))
               )
                 return;
-              save({ action: "draft", terms: !!replace, items: ready.map((a) => a.x) });
+              save({ action: "draft", terms: !!replace, items: ready.map(({x}) => ({
+                ...x, quote: [x.quote, x.original && "Оригинал: " + x.original, x.note && "Комментарий завода: " + x.note].filter(Boolean).join("\n"),
+              })) });
             }}
           >
             Сохранить черновик · {ready.length} из {active.length}
