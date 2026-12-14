@@ -18,7 +18,7 @@ from ..services.tech_tasks import OPEN
 from ..db import get_db
 from ..models import TechnicalRelease, Deal, Factory, Position, ProductionSite, TechnicalRevision as Rev
 from ..services import technical_case as tc, tech_compare as compare
-from ..services.tech_quality import batch_risks, diagnose
+from ..services.tech_quality import batch_risks, diagnose, question
 from ..services import tech_preflight as pre
 from ..services import tech_engineering as eng
 from ..services.tech_consistency import checks as consistency
@@ -119,6 +119,7 @@ def public(s, approved=None):
             for r in s["rows"].values()], "candidate": tc.candidates(s), "untranslated":missing}
     for row in result["rows"]:
         row["quality"] = diagnose(row)
+        row["question"] = question(row)
     result["tasks"] = recommend(result["rows"], result["candidate"], missing)
     result["engineering"] = eng.conclusion(s,result["rows"])
     return result
@@ -466,7 +467,7 @@ def shared(deal_id: str, body: SharedRequirements, db: Session = Depends(get_db)
 
 class Adjustment(BaseModel):
     key: str = Field(max_length=128)
-    field: Literal["requirement", "hint"]
+    field: Literal["requirement", "hint", "name", "unit"]
     value: str = Field(min_length=1, max_length=4000)
 
 

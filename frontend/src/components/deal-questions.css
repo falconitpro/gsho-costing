@@ -1,0 +1,15 @@
+.bhflow .dq {margin:12px 0;padding:14px 18px;border:1px solid var(--line);border-radius:12px;background:#f5f9fd;overflow-wrap:anywhere;}
+.bhflow .dq button.dqHead {display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;width:100%;background:transparent;color:#17334f;padding:4px 0 8px;border:0;text-align:left;}
+.dqHead strong {font-size:17px;}
+.dqHead span {text-decoration:underline;text-underline-offset:3px;}
+.bhflow .dq small {display:block;font-size:13px;line-height:1.55;color:#436888;}
+.bhflow .dq small.bhdiff {color:#a82632;}
+.dq article {display:grid;grid-template-columns:minmax(0,1.25fr) repeat(3,minmax(0,1fr));gap:14px;border-top:1px solid var(--line);padding:14px 0;line-height:1.45;}
+.dq article b,.dq article span {display:block;margin:3px 0;}
+.bhflow .dq article button.dqLink {display:block;width:100%;text-align:left;white-space:normal;overflow-wrap:anywhere;padding:6px 9px;margin:4px 0;}
+.bhflow .dq .dqLink:hover small {color:inherit;}
+.bhflow .dq input,.bhflow .dq select {max-width:100%;min-width:0;}
+@media(max-width:850px){.dq article{grid-template-columns:repeat(2,minmax(0,1fr));}}
+@media(max-width:540px){.dq article{grid-template-columns:minmax(0,1fr);gap:6px;}.bhflow .dq{padding:10px;}}
+.bhflow .dqEffect {background:#f0f6fc;color:#17334f;border-left:3px solid #436888;padding:8px;margin:8px 0;overflow-wrap:anywhere;}
+.bhflow .dqEffect small {display:block;margin-top:4px;}

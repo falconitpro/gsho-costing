@@ -214,7 +214,8 @@ def build_items(raw: dict, segs: list[dict], machine_types: list[str]) -> tuple[
         for r in it.get("requirements") or []:
             if not isinstance(r, dict):
                 continue
-            name, val = str(r.get("name") or "").strip()[:200], str(r.get("requirement") or "").strip()[:500]
+            requirement = r.get("requirement")
+            name, val = str(r.get("name") or "").strip()[:200], str("" if requirement is None else requirement).strip()[:500]
             k = _key(name)
             if not name or not val or k in seen:
                 continue

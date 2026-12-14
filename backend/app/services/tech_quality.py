@@ -37,6 +37,15 @@ NAMES = {
     "момент": "крутящий момент|максимальный крутящий момент",
 }
 EXPECTED = {n: kind for kind, names in NAMES.items() for n in names.split("|")}
+EXPECTED.update(
+    {
+        "радиус поворота внутренний": "длина",
+        "радиус поворота внешний": "длина",
+        "внутренний радиус поворота": "длина",
+        "внешний радиус поворота": "длина",
+        "масса зарядной станции": "масса",
+    }
+)
 IDENTITY = {
     "бренд",
     "марка",
@@ -75,6 +84,64 @@ def batch_risks(rows, keys):
     }
 
 
+def placeholder(name):
+    return norm(name).strip(" :") in {"", "без названия", "-", "—"} or bool(
+        re.fullmatch(
+            r"(?:(?:условие(?: строки)?|параметр|строка)\s*№?\s*)?\d+(?:\.\d+)*\.?",
+            norm(name),
+        )
+    )
+
+
+def question(row):
+    """One next action per row. Never changes approval or release eligibility."""
+    state = row["state"]
+    decision = (row.get("decision") or {}).get("kind")
+    if state == "internal" or decision == "reject" or row.get("offer"):
+        return None
+    if decision == "alternative":
+        return ("factory", "Запрошен другой вариант исполнения")
+    if decision == "local" and not row.get("offer"):
+        return ("check", "Проверьте согласование дооснащения")
+    notes = [
+        n
+        for n in row.get("quality", [])
+        if n["field"] != "hint" or not row.get("answer")
+    ]
+    if state == "blocked":
+        return ("source", "Параметр не соответствует профилю машины")
+    if notes:
+        return ("source", notes[0]["reason"])
+    if state == "diff":
+        name = norm(row["name"])
+        hard = (
+            row.get("critical")
+            or row.get("required")
+            or re.search(
+                r"обязательн|не допуска|строго|безопасн|тормоз|защит|габарит|грузоподъем|радиус|ропс|rops|fops",
+                name + " " + norm(row.get("requirement")),
+            )
+        )
+        if hard:
+            return ("major", "Критичный параметр или обязательное условие ТЗ")
+        if name in {"цвет", "цвет окраски", "цвет машины", "цвет кабины"}:
+            return (
+                "minor",
+                "Различие в оформлении. Проверьте требования к окраске и маркировке",
+            )
+        return ("assess", "Сравните влияние на эксплуатацию и условия закупки")
+    if state in {"missing", "verify", "empty"}:
+        return (
+            "factory",
+            "Нужно подтверждение завода" if state == "verify" else "Запросить значение",
+        )
+    if state == "review":
+        return ("check", row.get("reason") or "Сопоставьте формулировки вручную")
+    if state in {"match", "fact"} and "key" in row:
+        return ("accept", "Ответ подтверждён заводом, решение ещё не принято")
+    return None
+
+
 def diagnose(row, preview=False):
     if row.get("internal") or row.get("state") == "internal":
         return []
@@ -99,11 +166,11 @@ def diagnose(row, preview=False):
             f"Для поля ожидается {expected}, задана единица «{unit}» ({kind}).",
             "Сверьте заголовок столбца и единицу поля.",
         )
-    if name in {"", "без названия"}:
+    if placeholder(name):
         add(
             "source",
             "name",
-            "Нет названия параметра.",
+            "Нет названия параметра или вместо него указан номер.",
             "Найдите заголовок строки в оригинале.",
         )
     fields = ["requirement", "value"] if preview else ["requirement", "hint", "answer"]
@@ -111,7 +178,7 @@ def diagnose(row, preview=False):
         raw = row.get(field)
         if field == "answer":
             raw = (raw or {}).get("value")
-        text = " ".join(str(raw or "").split())
+        text = " ".join(str("" if raw is None else raw).split())
         if not text or len(text) > 512:
             continue
         if text.lower() in {
