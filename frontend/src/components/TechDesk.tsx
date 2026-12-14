@@ -27,7 +27,6 @@ export default function TechDesk({
   const [stage, select] = useState<Stage | "all">("all");
   const [machine, choose] = useState("");
   const [query, search] = useState("");
-  const [classic, switchMode] = useState(false);
   const [requested, request] = useState(false);
   useEffect(() => {
     if (!requested) return;
@@ -59,10 +58,6 @@ export default function TechDesk({
     <section className="card bhdesk">
       <div style={bar}>
         <h2 className="bhheading">Техника</h2>
-        <button className="btn ghost" aria-pressed={classic} onClick={()=>{
-          request(true);
-          switchMode(!classic);
-        }}>{classic ? "Вернуться в рабочее место" : "Прежняя таблица"}</button>
         <button className="btn ghost" onClick={() => go("request")}>
           Запрос клиента
         </button>
@@ -70,10 +65,10 @@ export default function TechDesk({
           Коммерческие условия заводов
         </button>
       </div>
-      <div hidden={classic}><TechnicalFlow id={id} /></div>
+      <TechnicalFlow id={id} />
       {error && <p role="alert">Прежняя таблица: {error}</p>}
-        <details key={String(classic)} open={classic} onToggle={e=>{if(e.currentTarget.open) request(true)}}>
-          <summary>Сравнить с действующей таблицей характеристик</summary>
+        <details onToggle={e=>{if(e.currentTarget.open) request(true)}}>
+          <summary>Архив характеристик · только просмотр</summary>
           {!data && !error && <p role="status">Загрузка таблицы…</p>}
           {data && <>
           <p>Совпадение значений не заменяет подтверждение завода. Сводка не меняет данные сделки.</p>
@@ -102,7 +97,7 @@ export default function TechDesk({
             />
             {machine && (
               <button className="btn ghost" onClick={() => jump(machine)}>
-                Открыть характеристики
+                Состав позиции
               </button>
             )}
           </div>

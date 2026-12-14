@@ -46,10 +46,14 @@ def conflicts(pos, rev, data):
         issues.append("Основной завод отличается от расчёта")
     if tc.candidates(s):
         issues.append("ЗГД: проверить площадку")
-    model = s["rows"]["common.model"].get("answer", {}).get("value", "")
+    def proposed(key):
+        row=s["rows"][key]
+        decision=row.get("decision",{})
+        return decision["final"] if decision.get("kind")=="director" else row.get("answer",{}).get("value","")
+    model = proposed("common.model")
     if model and tc.norm(model) not in (tc.norm(pos.model), tc.norm(pos.designation)):
         issues.append("Модель отличается от расчёта")
-    brand = s["rows"]["id.brand"].get("answer", {}).get("value", "")
+    brand = proposed("id.brand")
     if pos.trademark and brand and tc.norm(brand) != tc.norm(pos.trademark):
         issues.append("Торговая марка отличается от расчёта")
     if not any(r["requirement"] for r in data):
@@ -57,12 +61,26 @@ def conflicts(pos, rev, data):
     return issues
 
 
+def ready_for_proposal(r):
+    return r["offer"] and bool(values(r)[0] or (r.get("decision",{}).get("kind")=="director" and values(r)[1]))
+
+
+def proposal_value(r):
+    decision=r.get("decision",{})
+    text=values(r)[1]
+    if decision.get("kind")=="director":
+        text+=" (требует подтверждения изготовителя)"
+    if decision.get("kind")=="offer" or decision.get("deviation"):
+        text+=" (отклонение)"
+    return text
+
+
 def kp_rows(pos, rev):
     data = rows(pos, rev)
-    if conflicts(pos, rev, data) or not all(r["offer"] and values(r)[0] for r in data):
+    if conflicts(pos, rev, data) or not all(ready_for_proposal(r) for r in data):
         return []
     return [
-        (r["name"], values(r)[1] + (" (отклонение)" if r["decision"]["kind"] == "offer" else ""), r["unit"])
+        (r["name"], proposal_value(r), r["unit"])
         for r in data
     ]
 
@@ -132,7 +150,7 @@ def prepare(db, deal, positions):
         data = rows(p, rev)
         cases.append((p, rev, data))
         issues = conflicts(p, rev, data)
-        pending = [r for r in data if not r["offer"] or not values(r)[0]]
+        pending = [r for r in data if not ready_for_proposal(r)]
         limited = [r for r in data if r["offer"] and not r["contract"]]
         if pending:
             issues.append(f"Без подтверждения или решения: {len(pending)}")
@@ -272,7 +290,8 @@ def book(cases, kind, label, issued):
         for r in data:
             fact, offer, contract = values(r)
             local = r.get("decision", {}).get("kind") == "local"
-            delta = r["state"] == "diff" or r.get("decision", {}).get("kind") in ("offer", "agreed")
+            manual=r.get("decision",{}).get("kind")=="director"
+            delta = r["state"] == "diff" or r.get("decision", {}).get("kind") in ("offer", "agreed") or r.get("decision",{}).get("deviation")
             if kind == "delta" and not delta or kind == "match" and not r["requirement"]:
                 continue
             if kind not in CLIENT and not contract or kind in CLIENT and not offer:
@@ -288,6 +307,8 @@ def book(cases, kind, label, issued):
                 if r["state"] == "match"
                 else "Принято по сверке"
             )
+            if manual:
+                note="Требует подтверждения изготовителя" + (" · отклонение" if delta else "")
             if kind in ("match", "delta"):
                 cells = [r["requirement"], offer, note]
             elif factory:
@@ -297,7 +318,7 @@ def book(cases, kind, label, issued):
             elif kind == "supply":
                 cells = [fact, contract, "Завод + РФ" if local else "Завод"]
             else:
-                cells = [r["section"], offer if kind == "spec" else contract, note if delta or local else ""]
+                cells = [r["section"], offer if kind == "spec" else contract, note if delta or local or manual else ""]
             title = r["name"] + (" / " + r.get("zh", "") if factory and r.get("zh") else "")
             ws.append([ws.max_row - 2, title, r["unit"], *cells])
             if delta and kind in CLIENT:

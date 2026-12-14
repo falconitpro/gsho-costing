@@ -277,13 +277,20 @@ def options(pos):
 
 
 def view(row, approved=None):
+    from .tech_matching import preview
     state = status(row)
     decision = row.get("decision", {}).get("kind")
+    if decision == "director":
+        d = row["decision"]
+        ready = bool(d.get("final") and d.get("terms") and state not in ("blocked","internal"))
+        return dict(row, preliminary=preview(row), state=state,
+                    label="Утверждено БХ · только КП" + (" · отклонение" if d.get("deviation") else ""),
+                    offer=ready, contract=False)
     ready = state in ("match", "fact", "review", "diff") and decision in ("accept", "offer", "agreed")
     if decision == "local":
         d = row["decision"]
         ready = bool(d.get("final") and d.get("stamp") and (approved or {}).get(d.get("option"), {}).get("stamp") == d["stamp"])
-    return dict(row, state=state, label=TITLES.get(decision or state), offer=bool(ready),
+    return dict(row, preliminary=preview(row), state=state, label=TITLES.get(decision or state), offer=bool(ready),
                 contract=bool(ready and decision != "offer"))
 
 
@@ -294,6 +301,31 @@ def candidates(s):
     if not any(values[k] != s["site_base"][k] for k in ("site", "country")):
         return {}
     return {} if s.get("site_review", {}).get("values") == values else values
+
+
+def manual_hint(s, items, by):
+    """Наши значения для столбца K. Не заменяют ответ, решение или карточку завода."""
+    keys = {i.key for i in items}
+    check(0 < len(items) == len(keys) <= 4, "Выберите поля без повторов")
+    check(len(keys) == 1 or keys <= {"id." + k for k in IDENTITY}, "Вместе меняются только реквизиты")
+    changes = []
+    for item in items:
+        row = s["rows"].get(item.key)
+        check(row and not any(row.get(k) for k in ("internal", "blocked", "derived")), "Поле недоступно")
+        check(not row.get("decision") and not (row.get("answer") or {}).get("confirmed"),
+              "Нельзя заменить данные после решения или подтверждения", 409)
+        value = item.value.strip()
+        check(value and len(value) <= 1500 and not profiles.supplier_only(value)
+              and not office_only(value) and not any(ord(c) < 32 and c not in "\n\r\t" for c in value),
+              "Укажите значение для завода без внутренних сведений, до 1500 знаков")
+        if value != row.get("hint") or not row.get("manual_by"):
+            changes.append((row, value))
+    check(changes, "Нет изменений")
+    if any(row.get("hint") != value for row, value in changes):
+        s["edition"] += 1
+    for row, value in changes:
+        row.update(hint=value, manual_by=by)
+        row.pop("passport", None)
 
 
 def amend(s, cmd, by):
@@ -311,6 +343,10 @@ def amend(s, cmd, by):
         val = item.value.strip()
         if not item.key:
             check(item.name.strip() and cmd.action == "requirements", "Нужно название нового требования")
+            if any(k.startswith("custom.") and r.get("name") == item.name and r.get("requirement") == val
+                   and r.get("source", {}).get("file") == item.file and r["source"].get("quote") == (item.quote or val)
+                   and bool(r.get("internal")) == bool(item.internal) for k,r in rows.items()):
+                continue
             rows[key] = dict(key=key, section="Особые требования", name=item.name, zh="", unit=item.unit,
                              required=True, original=item.quote or val, requirement="", source={}, hint="")
         check(key in rows, "Нет такой характеристики")
@@ -351,6 +387,32 @@ def amend(s, cmd, by):
 
 def decide(s, cmd, by, manager):
     check(cmd.keys and len(set(cmd.keys)) == len(cmd.keys), "Выберите строки без повторов")
+    if cmd.kind == "director":
+        check(manager,"Только КД или ЗГД",403)
+        check(len(cmd.keys)==1 and cmd.terms and cmd.option in ("","deviation"),"Подтвердите решение по одной строке")
+        row = s["rows"].get(cmd.keys[0])
+        check(row and not row.get("derived") and status(row) in ("missing","verify","review"),
+              "Выберите неуточнённую характеристику")
+        check((row.get("decision") or {}).get("kind") in (None,"alternative","director"),
+              "Строка уже согласована",409)
+        value=cmd.final.strip()
+        from .tech_composite import usable
+        check(value and not profiles.supplier_only(value) and not office_only(value)
+              and (usable(value) or norm(value) in {"есть","нет","да"})
+              and not any(ord(c)<32 and c not in "\n\r\t" for c in value),
+              "Укажите конкретное значение без служебных сведений")
+        from .tech_matching import preview
+        result=preview(dict(row,answer={"value":value})) or {}
+        check(result.get("result")!="variants","Выберите одно исполнение")
+        actual = row.get("answer") or {}
+        deviation=cmd.option=="deviation"
+        check(deviation or (result.get("result")!="mismatch" and actual.get("confirmation")!="Нет / 否"
+              and (not actual.get("value") or norm(actual["value"])==norm(value))),
+              "Есть расхождение с ТЗ или ответом завода. Отметьте отклонение либо исправьте значение.")
+        row["decision"]=dict(kind="director", by=by, final=value, terms=True, deviation=deviation,
+                             note=cmd.note.strip(), at=datetime.now(timezone.utc).isoformat())
+        s["edition"]+=1
+        return
     if cmd.kind == "accept" and len(cmd.keys) > 1:
         from .tech_quality import batch_risks
         check(not batch_risks(s["rows"], cmd.keys),
@@ -371,7 +433,7 @@ def decide(s, cmd, by, manager):
             check(cmd.note.strip(), "Укажите причину или состав дооснащения")
         elif kind == "alternative":
             check(cmd.note.strip() and not profiles.supplier_only(cmd.note), "Укажите вопрос заводу без внутренних данных")
-        if row.get("decision", {}).get("kind") in ("agreed", "offer") and not manager:
+        if row.get("decision", {}).get("kind") in ("agreed", "offer", "director") and not manager:
             check(False, "Пересмотр визы доступен КД или ЗГД", 403)
         row["decision"] = dict(kind=kind, by=by, note=cmd.note, terms=cmd.terms, at=datetime.now(timezone.utc).isoformat())
 
@@ -379,14 +441,16 @@ def decide(s, cmd, by, manager):
 def needs_follow_up(row):
     kind = (row.get("decision") or {}).get("kind")
     return not row.get("internal") and not row.get("blocked") and (
-        kind == "alternative" or (not kind and status(row) in ("missing", "verify")))
+        kind in ("alternative","director") or (not kind and status(row) in ("missing", "verify")))
 
 
-def clarification(row):
+def clarification(row, prior=False):
     """Не цитируем переписку, внутренние визы и источники."""
     if not needs_follow_up(row):
         return "", ""
     d = row.get("decision", {})
+    if d.get("kind") == "director":
+        return "Значение БХ", "Подтвердите или исправьте значение K. Внесите ответ в H. / 请核对或更正 K 列预填值，在 H 列填写实际值。"
     if d.get("kind") == "alternative":
         check(not profiles.supplier_only(d["note"]), "Уберите статус поставщика из вопроса")
         return "Вопрос менеджера", d["note"]
@@ -399,12 +463,20 @@ def clarification(row):
         if row.get("unit"):
             return "Нет значения", "Укажите фактическое значение в единицах столбца E. / 请按 E 列单位填写实际参数。"
         return "Нет значения", "Укажите фактическое исполнение и соответствие требованию. / 请说明实际配置及是否符合要求。"
+    from .tech_matching import preview
+    check_result = {} if prior else (preview(row) or {})
+    if check_result.get("result") == "variants":
+        return "Варианты АКБ", "Разделите исполнения: для каждой АКБ укажите ёмкость, нагрузку и время работы. / 请按电池配置分别注明容量、载重和续航时间。"
+    if check_result.get("result") == "mismatch":
+        if row.get("key")=="common.clearance":
+            return "Проверить просвет", "Укажите минимальный просвет с полной нагрузкой и точку замера на чертеже. Возможна ли комплектация по ТЗ? / 请注明满载最小离地间隙及图纸测量点，能否满足要求？"
+        return "Проверить отличие", "Подтвердите гарантированное значение и предложите исполнение в пределах ТЗ. / 请确认保证值并提供符合要求的配置。"
     if not a.get("evidence"):
         return "Нет источника", "Повторите значение, укажите основание в I и подтвердите в J. / 请重填实际值，在 I 列注明依据并在 J 列确认。"
     return "Нет подтверждения", "Укажите значение и источник повторно, подтвердите в J. / 请重新填写实际值及依据，并在 J 列确认。"
 
 
-def questionnaire(s, follow, legacy=False, previous=False):
+def questionnaire(s, follow, legacy=False, previous=False, prior=False):
     from .tech_language import translate
     fields = []
     for r in s["rows"].values():
@@ -420,8 +492,10 @@ def questionnaire(s, follow, legacy=False, previous=False):
             if translated:
                 field["requirement_zh"] = translated
         field.update(required=True, hint=r.get("hint", ""), question=decision.get("note", "") if decision.get("kind") == "alternative" else "")
+        if decision.get("kind")=="director":
+            field["hint"]=decision["final"]
         if follow and not legacy and not previous:
-            field["question"] = clarification(r)[1]
+            field["question"] = clarification(r, prior=prior)[1]
         fields.append(field)
     check(fields, "Нет открытых вопросов", 409)
     return dict(title=profiles.PROFILES[s["profile"]][0], profile=s["profile"],
@@ -472,7 +546,7 @@ def inspect(s, pid, follow, content, summary=None):
     except ValueError as exc:
         if not str(exc).startswith("Файл не от этого опросника"):
             raise HTTPException(422, str(exc)) from exc
-        for variant in ([{"previous": True}, {"legacy": True}] if follow else [{"legacy": True}]):
+        for variant in ([{"prior": True}, {"previous": True}, {"legacy": True}] if follow else [{"legacy": True}]):
             try:
                 result = profiles.review(content, questionnaire(s, follow, **variant), pid)
                 break
@@ -539,7 +613,7 @@ def document(cases, kind, number, as_book=False):
             r = view(row, approved)
             if kind != "internal" and r.get("internal"):
                 continue
-            if kind == "register" and r["state"] != "diff" and r.get("decision", {}).get("kind") not in ("offer", "agreed", "local", "reject"):
+            if kind == "register" and not r.get("decision",{}).get("deviation") and r["state"] != "diff" and r.get("decision", {}).get("kind") not in ("offer", "agreed", "local", "reject"):
                 continue
             local = r.get("decision", {}).get("kind") == "local"
             if local and kind == "factory":
@@ -555,6 +629,10 @@ def document(cases, kind, number, as_book=False):
                 note = "Отклонение · предложено без согласия клиента"
             name = r["name"] + ("\n" + r["zh"] if kind == "factory" else "")
             value = r.get("answer", {}).get("value", "")
+            if r.get("decision",{}).get("kind")=="director":
+                value=r["decision"]["final"]
+                if kind=="offer":
+                    note="Требует подтверждения изготовителя" + (" · отклонение" if r["decision"].get("deviation") else "")
             if local and kind in ("offer", "contract"):
                 value, note = r["decision"]["final"], "С учётом дооснащения"
             ws.append([count, name, r["unit"], r["requirement"], value, note])

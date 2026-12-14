@@ -662,11 +662,20 @@ async def s10_claims_penalties(browser):
 
 
 async def tech_row_inflight(browser):
-    """Менеджер: допечатать новую строку после записи в БД, пока ответ автосохранения задержан."""
+    """Менеджер видит новый ввод, ЗГД может допечатать строку в резервном во время записи."""
     did, _, positions = new_deal("Автосохранение ТХ", [{"model": "TEST", "qty": 1, "unit_price": 100}])
     path = f"/api/deals/{did}/positions/{positions[0]['id']}/tech-params"
     saved, release = asyncio.Event(), asyncio.Event()
-    ctx = await browser.new_context(extra_http_headers={"X-Dev-User": MGR})
+    manager = await browser.new_context(extra_http_headers={"X-Dev-User": MGR})
+    try:
+        view = await manager.new_page()
+        await view.goto(f"{FE}/deals/{did}?tab=positions", wait_until="networkidle")
+        await view.get_by_text("Требования и ответы → Техника").wait_for()
+        assert not await view.get_by_text("Строка в конец").count()
+        assert not await view.get_by_text("Резервный ввод", exact=False).count()
+    finally:
+        await manager.close()
+    ctx = await browser.new_context(extra_http_headers={"X-Dev-User": GD})
     page = await ctx.new_page()
 
     async def delayed(route):
@@ -681,6 +690,7 @@ async def tech_row_inflight(browser):
     try:
         await page.route("**" + path, delayed)
         await page.goto(f"{FE}/deals/{did}?tab=positions", wait_until="networkidle")
+        await page.get_by_label("Резервный ввод", exact=False).check()
         await page.locator("button").filter(has_text="Строка в конец").press("Enter")
         name = page.locator("input[data-tp-no]").last
         await name.fill("Проверка автосохранения")

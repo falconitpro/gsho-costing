@@ -207,6 +207,10 @@ def review(s, items, by):
             ],
         )
         tc.check(not test["blocking"], "Требование не соответствует профилю")
+        from .tech_matching import convert
+        prior = r.get("answer") or {}
+        keep_draft = (prior.get("origin")=="draft" and not prior.get("confirmed") and not r.get("decision")
+                      and convert(r["requirement"].strip(),r.get("unit"))==value)
         r["requirement"] = value
         r.pop("translation", None)
         r.pop("returned_translation", None)
@@ -220,6 +224,8 @@ def review(s, items, by):
             "requirement_zh",
         ):
             r.pop(field, None)
+        if keep_draft:
+            r["answer"] = prior
         changed = True
     if changed:
         s["edition"] += 1

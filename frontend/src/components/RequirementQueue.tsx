@@ -153,6 +153,11 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
     )
     .slice(0, 100);
   const exact = active.filter((a) => a.safe && !a.ready);
+  const structured = new Set(active.filter(({x,invalid,replace,ready})=>
+    !invalid && !replace && !ready && !x.skip && !x.internal && !x.fromScan && !x.measurement &&
+    !!x.file?.includes("табл.") && !!x.quote?.includes(" | ") && !x.route?.startsWith("Условия объекта") &&
+    (x.method==="limit" || (!x.key && !x.suggestions?.length && !x.name?.startsWith("Условие строки") && x.name!==x.value))
+  ).map(a=>a.i));
   const terms = visible.filter(
     ({ x, row, ready, invalid, replace, i }) =>
       row &&
@@ -272,6 +277,10 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
                 {previewTerms ? "Вернуться к строкам" : "Сверить словарь · " + terms.length}
               </button>
             )}
+            {!previewTerms && !!structured.size && <button onClick={()=>{
+              draft(items.map((x,i)=>structured.has(i)?{...x,chosen:true}:x));choose(4);turn(0);find("");
+              say("Сверьте выбранные строки. До сохранения карта не изменится.");
+            }}>В предпросмотр без замен · {structured.size}</button>}
             {!previewTerms && !!exact.length && (
               <button
                 onClick={() =>
@@ -310,7 +319,7 @@ export default function RequirementQueue({ rows, items, draft, revision, url, sa
           {feedback && <p role="status">{feedback}</p>}
           {!previewTerms && !!candidates.length && (
             <small>
-              ИИ получает выбранные по фильтру строки и названия параметров через настройки CRM. Значения не
+              ИИ получает названия, разделы и единицы через шлюз CRM. Значения не
               меняет. Точные совпадения принимаются только в пустые поля.
             </small>
           )}

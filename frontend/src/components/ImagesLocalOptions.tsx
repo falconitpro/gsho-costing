@@ -179,7 +179,7 @@ export function OffersBlock({ dealId, position, me, onChanged }: { dealId: strin
     try { await api.post(`/api/deals/${dealId}/offers/${offerId}/chain`, { route_id: routeId || null }); setMsg("Цепочка изменена"); load(); onChanged(); }
     catch (e) { setMsg((e as Error).message); }
   }
-  if (!cmp || cmp.offers.length === 0) return <div className="muted">Запросов заводам по этой позиции ещё нет — отправьте запрос из таблицы технических характеристик (можно нескольким заводам).</div>;
+  if (!cmp || cmp.offers.length === 0) return <div className="muted">Коммерческих предложений пока нет. Для технического запроса откройте «Техника → Заводы».</div>;
   const color: Record<string, string> = { match: "#ededed", mismatch: "#ffe3e3", empty: "#f4f4f4", unknown: "" };
   async function select() {
     try {
@@ -311,7 +311,7 @@ function MirrorHead({ dealId, offerId, m, price, currency, me, onChanged }: { de
               <button className="btn" style={{ padding: "2px 8px" }} disabled={!f.unit_price || f.note.trim().length < 3} onClick={() => saveTransfer()}>Зафиксировать</button>
               {m.transfer_price != null && <button className="btn ghost" style={{ padding: "2px 8px" }} onClick={() => saveTransfer(true)}>Снять</button>}</>}
           </div>
-          {form === "answer" && <div className="muted">Параметры ответа поставщика — импортом файла на вкладке «Технические характеристики» (выбрать «ответ: {m.end_supplier}»).</div>}
+          {form === "answer" && <div className="muted">Технические параметры: «Техника» → выберите позицию и проверьте завод перед загрузкой ответа. Коммерческие условия заполните здесь.</div>}
         </div>)}
     </div>
   );
