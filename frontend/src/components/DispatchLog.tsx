@@ -37,7 +37,7 @@ export default function DispatchLog({
   const [day, setDay] = useState(today),
     [due, setDue] = useState("");
   const [action, setAction] = useState(pending ? "received" : "sent");
-  const [ok, confirm] = useState(false),
+  const [ok, setConfirmed] = useState(false),
     [busy, wait] = useState(false),
     [message, tell] = useState("");
   const title = pending
@@ -102,7 +102,7 @@ export default function DispatchLog({
                 value={action}
                 onChange={(e) => {
                   setAction(e.target.value);
-                  confirm(false);
+                  setConfirmed(false);
                 }}
               >
                 <option value="received">Получен ответ</option>
@@ -122,7 +122,7 @@ export default function DispatchLog({
                 value={day}
                 onChange={(e) => {
                   setDay(e.target.value);
-                  confirm(false);
+                  setConfirmed(false);
                 }}
               />
             </label>
@@ -135,7 +135,7 @@ export default function DispatchLog({
                   value={due}
                   onChange={(e) => {
                     setDue(e.target.value);
-                    confirm(false);
+                    setConfirmed(false);
                   }}
                 />
               </label>
@@ -145,7 +145,7 @@ export default function DispatchLog({
             <input
               type="checkbox"
               checked={ok}
-              onChange={(e) => confirm(e.target.checked)}
+              onChange={(e) => setConfirmed(e.target.checked)}
             />
             {pending
               ? action === "cancel"
