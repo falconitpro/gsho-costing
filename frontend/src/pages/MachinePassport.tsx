@@ -7,6 +7,7 @@ import AiPanel from "../components/fleet/AiPanel";
 import { ErrorState, Loading } from "../components/States";
 import MachineForm, { type MachineData } from "../components/fleet/MachineForm";
 import { MachineDocs } from "../components/PartsFleet";
+import MachineCatalogParts from "../components/MachineCatalogParts";
 import { warrantyText } from "./FleetPage";
 import type { Me } from "../types";
 
@@ -32,7 +33,7 @@ type Comp = { id: string; name: string; position: string; part_number: string; s
   installed_hours: number | null; removed_on: string | null; removed_hours: number | null; removal_reason: string; replaced_by_id: string | null; comment: string };
 
 const TABS = [["passport", "Паспорт"], ["delivery", "Поставка и приёмка"], ["warranty", "Гарантия и претензии"], ["service", "ТО и ремонты"],
-  ["letters", "Переписка"], ["parts", "Узлы и компоненты"], ["docs", "Документы и файлы"], ["history", "Полная хронология"]] as const;
+  ["letters", "Переписка"], ["parts", "Узлы и компоненты"], ["catalog", "Запчасти по каталогу"], ["docs", "Документы и файлы"], ["history", "Полная хронология"]] as const;
 type Tab = typeof TABS[number][0];
 // какие записи показывает вкладка и какую запись предлагать по умолчанию
 const TAB_KINDS: Record<string, string[]> = {
@@ -191,7 +192,7 @@ export default function MachinePassport({ me }: { me: Me }) {
               <div className="mp-meta">
                 <span>Состояние: <b>{p.op_status_title}</b></span>
                 <span>Гарантия: <b className={"fl-war " + w.state}>{warrantyText(w)}</b>{!w.confirmed && <span className="mp-unc"> · не сверена</span>}</span>
-                <span>Ответственный: {p.responsible_name ? <b>{p.responsible_name}</b> : <span className="mp-unc">не назначен</span>}</span>
+                {p.responsible_name && <span>Ответственный: <b>{p.responsible_name}</b></span>}
               </div>
               {p.light.reasons.length > 0 && <div className={"fl-why " + p.light.tone}>{p.light.reasons.join(" · ")}</div>}
             </div>
@@ -247,7 +248,7 @@ export default function MachinePassport({ me }: { me: Me }) {
           <section className={"card mp-cmp " + p.completeness.level}>
             <h3>Полнота карточки: {p.completeness.title}</h3>
             {p.completeness.missing.length ? <div className="mp-miss">До следующего уровня не хватает: {p.completeness.missing.join(", ")}</div> : <div className="mp-ok">Карточка заполнена полностью</div>}
-            <div className="mf-hint">Базовая — модель, номер, клиент, площадка, дата поставки, ответственный; рабочая — плюс сверенная гарантия, состояние и моточасы; полная — плюс история и документы.</div>
+            <div className="mf-hint">Базовая — модель, номер, клиент, площадка, дата поставки; рабочая — плюс сверенная гарантия, состояние и моточасы; полная — плюс история и документы.</div>
           </section>
         </div>)}
 
@@ -402,6 +403,13 @@ export default function MachinePassport({ me }: { me: Me }) {
           <h3 className="mp-h3">Замены узлов в истории</h3>
           <Feed items={of("parts")} empty="Замен узлов не было." />
         </>)}
+
+      {tab === "catalog" && (
+        <div className="card">
+          <p className="muted">Детали из каталога запчастей, применимые к этой машине: по модели и серийному № {p.serial || "(не указан)"}. Детали других номеров той же модели не показываются;
+            если номера машины нет в данных завода — они идут как «вероятно» с номерами машин, на которых есть.</p>
+          <MachineCatalogParts machineId={p.id} />
+        </div>)}
 
       {tab === "docs" && (
         <>

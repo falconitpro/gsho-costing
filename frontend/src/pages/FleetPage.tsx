@@ -96,7 +96,6 @@ export default function FleetPage({ me }: { me: Me }) {
         {tile("ТО просрочено", c.to_overdue, false, () => only("red", "", ""))}
         {tile("с открытыми случаями", c.open_cases, false, () => only("red", "", ""))}
         {tile("гарантия не сверена", c.unconfirmed, flag === "unconfirmed", () => only("", "", flag === "unconfirmed" ? "" : "unconfirmed"), c.unconfirmed ? "yellow" : "")}
-        {tile("нет ответственного", c.no_responsible, flag === "no_responsible", () => only("", "", flag === "no_responsible" ? "" : "no_responsible"), c.no_responsible ? "yellow" : "")}
         {tile("неполная карточка", c.incomplete, flag === "incomplete", () => only("", "", flag === "incomplete" ? "" : "incomplete"), c.incomplete ? "yellow" : "")}
         {c.no_start > 0 && tile("без даты начала гарантии", c.no_start, war === "unknown", () => only("", war === "unknown" ? "" : "unknown", ""), "yellow")}
       </div>
@@ -120,7 +119,7 @@ export default function FleetPage({ me }: { me: Me }) {
                 <b>{m.manufacturer} {m.model}</b>{m.serial ? <span className="fl-sn"> № {m.serial}</span> : <span className="fl-sn muted"> без заводского №</span>}
                 <span className="fl-sub">{m.client_name}{m.site_name && ` · ${m.site_name}`}{m.deal_number && ` · сделка ${m.deal_number}`}</span>
                 <span className="fl-sub">{m.op_status !== "unknown" && <span className={"fl-op " + m.op_status}>{m.op_status_title}</span>}
-                  {m.responsible_name ? <> отв.: {m.responsible_name}</> : <span className="fl-warn"> ответственный не назначен</span>}
+                  {m.responsible_name ? <> отв.: {m.responsible_name}</> : null}
                   <span className={"fl-cmp " + m.completeness.level} title={m.completeness.missing.length ? `Не хватает: ${m.completeness.missing.join(", ")}` : "Карточка заполнена"}> · карточка {m.completeness.title}</span></span>
                 {m.light.reasons.length > 0 && <span className={"fl-why " + m.light.tone}>{m.light.reasons.join(" · ")}</span>}
               </span>

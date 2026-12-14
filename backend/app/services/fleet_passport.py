@@ -66,7 +66,7 @@ def _one(start: Optional[date], basis: str, months: Optional[int], hours_limit: 
 def completeness(m: ClientMachine, has_hours: bool, has_history: bool) -> dict:
     """Полнота карточки (предложение «Парк техники» v1, п. 8.2): базовый → рабочий → полный уровень и чего не хватает до следующего."""
     base = [("модель", bool(m.equipment_model_id or m.other_model_id or (m.model or "").strip())), ("заводской №", bool((m.serial or "").strip())), ("клиент", bool(m.client_id)),
-            ("площадка", bool(m.site_id or (m.site or "").strip())), ("дата поставки", bool(m.delivered_on)), ("ответственный", bool(m.responsible_id))]
+            ("площадка", bool(m.site_id or (m.site or "").strip())), ("дата поставки", bool(m.delivered_on))]   # D-328: ответственный — по желанию, на полноту не влияет
     work = [("гарантия сверена с договором", bool(m.warranty_confirmed)), ("статус эксплуатации", (m.op_status or "unknown") != "unknown"),
             ("моточасы", has_hours)]
     full = [("история / документы", has_history), ("завод-изготовитель", bool(m.factory_id or m.equipment_model_id))]
