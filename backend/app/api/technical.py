@@ -46,7 +46,7 @@ class Item(BaseModel):
 
 class Command(BaseModel):
     revision: int
-    action: Literal["setup", "requirements", "draft", "decision", "site", "passport", "confirm", "split", "invite", "primary", "reserve", "critical", "align", "preflight", "language", "translate_review", "site_questions"]
+    action: Literal["setup", "requirements", "draft", "decision", "undo_decision", "site", "passport", "confirm", "split", "invite", "primary", "reserve", "critical", "align", "preflight", "language", "translate_review", "site_questions"]
     profile: str = ""
     recipient: str = ""
     manufacturer: str = ""
@@ -551,6 +551,13 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
                          and tc.norm(item.quote).startswith(tc.norm(item.name)) and row["source"].get("quote") == item.quote,
                          "Для запоминания выберите поле профиля и название из исходной строки")
                 row["source"]["alias"] = tc.norm(item.name)
+    elif body.action == "undo_decision":
+        tc.check(rev and rev.action == "decision" and body.terms, "Отменить можно только последнее решение", 409)
+        tc.check(rev.actor == user.id or user.has(Role.CD, Role.GD), "Только автор решения, КД или ЗГД", 403)
+        previous = db.get(Rev, (pid, rev.revision - 1))
+        tc.check(previous and previous.snapshot["series"] == s["series"], "Нет предыдущей версии", 409)
+        from ..services.tech_follow import restore
+        restore(s, previous.snapshot, body.keys)
     elif body.action == "decision":
         if body.recipient and body.recipient != s["recipient"]:
             tc.check(body.kind == "alternative", "Сначала выберите основной завод")
@@ -621,6 +628,18 @@ def excel(content, name):
     encoded = quote(re.sub(r'[^\w. -]', '_', name)[:160] + ".xlsx", safe="")
     return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": "attachment; filename*=UTF-8''" + encoded, "Cache-Control": "no-store"})
+
+
+@router.get("/{pid}/questions/{recipient}")
+def questions(deal_id: str, pid: str, revision: int, recipient: Literal["client", "factory"],
+              db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..services.tech_follow import workbook
+    deal, editable = scope(db, deal_id, user)
+    tc.check(editable, "Только для участников подготовки", 403)
+    pos = position(db, deal, pid)
+    s = current(db, pos, revision).snapshot
+    data = workbook(public(s, tc.options(pos))["rows"], recipient, pos.model, revision)
+    return excel(data, f"{pos.model} — уточнения {recipient} v{revision}")
 
 
 @router.get("/{pid}/comparison")

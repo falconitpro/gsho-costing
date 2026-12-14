@@ -124,7 +124,12 @@ function DealQuestions({
   const last = Math.max(0, Math.ceil(items.length / 6) - 1),
     current = Math.min(page, last);
   return (
-    <section className="dq" aria-label="Вопросы по всей сделке">
+    <section className="dq" aria-label="Вопросы по всей сделке" onKeyDown={e => {
+      if (expanded && e.altKey && ["ArrowRight","ArrowLeft"].includes(e.key)) {
+        e.preventDefault();
+        turn(Math.max(0, Math.min(last, current + (e.key === "ArrowRight" ? 1 : -1))));
+      }
+    }}>
       <small>{position ? "Выбранная машина" : "Вся сделка"} · требований клиента: {requirements}</small>
       <div className="dqLanes">
         {(Object.keys(lanes) as Lane[]).map(k => <button key={k} aria-pressed={expanded && lane === k}
@@ -287,7 +292,7 @@ function DealQuestions({
               <button disabled={!current} onClick={() => turn(current - 1)}>
                 Назад
               </button>{" "}
-              {current + 1} из {last + 1}{" "}
+              {current + 1} из {last + 1} · Alt + ← / →{" "}
               <button disabled={current === last} onClick={() => turn(current + 1)}>
                 Далее
               </button>

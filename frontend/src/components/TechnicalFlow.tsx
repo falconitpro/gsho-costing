@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import TechRelease from "./TechRelease";
 import DealQuestions, { type Question } from "./DealQuestions";
+import QuestionDrafts from "./QuestionDrafts";
 import CardAssembly, { Changes, type RecordOfChanges } from "./CardAssembly";
 import FactoryMatrix from "./FactoryMatrix";
 import SpecAi from "./SpecAi";
@@ -175,6 +176,7 @@ const actions: Record<string, string> = {
   requirements: "Редакция ТЗ",
   draft: "Черновик ответа",
   decision: "Решение",
+  undo_decision: "Отмена решения",
   answer: "Ответ Excel",
   site: "Площадка",
   passport: "Данные паспорта",
@@ -211,6 +213,9 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const [downloaded, rememberDownload] = useState<Record<string, number>>({});
   const [filter, choose] = useState("");
   const [queue, focusQueue] = useState<NextTask>();
+  const [undo, setUndo] = useState<{pid:string; revision:number; key:string; name:string; prior:string}>();
+  const [sequential, advance] = useState(true);
+  const saving = useRef(false);
   const batchDialog = useRef<HTMLDialogElement>(null);
   const questions = useRef<HTMLDivElement>(null);
   const [sourceNo, pointTo] = useState<number>();
@@ -244,6 +249,8 @@ export default function TechnicalFlow({ id }: { id: string }) {
     };
   }, [base]);
   async function run(task: () => Promise<unknown>, message = "") {
+    if (saving.current) return;
+    saving.current = true;
     fail("");
     tell("");
     wait(true);
@@ -253,6 +260,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
     } catch (e) {
       fail(errorText(e));
     } finally {
+      saving.current = false;
       wait(false);
     }
   }
@@ -306,12 +314,30 @@ export default function TechnicalFlow({ id }: { id: string }) {
         )
       )
         throw new Error("Завершите другой разбор этой машины перед сохранением.");
+      const cmd = body as { action: string; keys?: string[]; recipient?:string };
+      const editRow = cmd.action === "decision" && !cmd.recipient && cmd.keys?.length === 1
+        ? p.data?.rows.find(r => r.key === cmd.keys?.[0]) : undefined;
       await api.post(base + "/" + p.id, { ...body, revision: p.revision });
+      setUndo(editRow ? {pid:p.id, revision:p.revision+1, key:editRow.key, name:editRow.name,
+        prior:editRow.decision ? editRow.label : "Без решения"} : undefined);
       focusQueue(undefined);
       clarify(false);
       buffers.delete(p.id + ":" + p.revision + ":" + tab);
       markDraft(buffers.size > 0);
-      await load();
+      const updated = await api.get<Overview>(base);
+      set(updated);
+      if (sequential && editRow && queue?.code === "dealQuestion" && editRow.question) {
+        const group = editRow.question[0];
+        const pending = updated.positions.flatMap(x => x.stale ? [] : (x.data?.rows || [])
+          .filter(r => r.question?.[0] === group && !(x.id === p.id && r.key === editRow.key))
+          .map(r => ({x, r})));
+        const next = pending.find(t => t.x.id === p.id) || pending[0];
+        if (next) {
+          pick(next.x.id);
+          focusQueue({...queue, keys:[next.r.key], title:next.r.name});
+          find("");
+        }
+      }
       show(
         ["setup", "preflight", "language", "translate_review", "site_questions"].includes(
           (body as { action: string }).action,
@@ -531,6 +557,12 @@ export default function TechnicalFlow({ id }: { id: string }) {
       {notice && <p className="bhmsg">{notice}</p>}
       {busy && <p role="status">Проверяем данные…</p>}
       <fieldset disabled={busy}>
+        {undo && desk.editable && !hasDraft && desk.positions.some(p => p.id === undo.pid && p.revision === undo.revision) &&
+          <details className="dqEffect">
+            <summary>Отменить последнее решение: {undo.name}</summary>
+            <p>Вернуть «{undo.prior}» в новой версии. Выпущенные файлы не изменятся.</p>
+            <button onClick={() => save(desk.positions.find(p => p.id === undo.pid)!, {action:"undo_decision", terms:true, keys:[undo.key]})}>Вернуть прежнее решение</button>
+          </details>}
         {!!list.length && (
           <nav className="bhline twnav" aria-label="Техническая работа">
             {nav.map((i) => (
@@ -595,6 +627,8 @@ export default function TechnicalFlow({ id }: { id: string }) {
               }
             }}
           />
+          {desk.editable && !registry && tab === 0 && !queue && !hasDraft &&
+            <QuestionDrafts positions={list} download={path => run(() => api.download(base + path))}/>}
         </div>
         {(queue?.code === "dealQuestion" || (tab === 2 && sourceNo !== undefined)) && (
           <button
@@ -838,6 +872,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
             )}
             {queue && (
               <div className="bhline">
+                {queue.code === "dealQuestion" && <label><input type="checkbox" checked={sequential} onChange={e => advance(e.target.checked)}/> После сохранения открыть следующий вопрос группы</label>}
                 <b>
                   {queue.title} · {shown.length}
                 </b>
@@ -974,8 +1009,9 @@ export default function TechnicalFlow({ id }: { id: string }) {
                       <td>
                         {r.requirement || "Не задано"}
                         <small>
-                          {r.source?.file} {r.source?.page}
+                          {r.source?.file} {r.source?.sheet} {r.source?.page}
                         </small>
+                        {r.source?.quote && <details><summary>Исходный текст</summary>{r.source.quote}</details>}
                       </td>
                       <td>
                         {r.answer?.value || "—"}
