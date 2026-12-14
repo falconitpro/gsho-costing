@@ -111,7 +111,7 @@ export default function CardAssembly({
   const [filter, choose] = useState("");
   const [page, turn] = useState(0);
   const [discard, ask] = useState(false);
-  const [ack, confirm] = useState(false);
+  const [ack, setAcknowledged] = useState(false);
   const fresh = !!config;
   useUnsaved(edits.length, "исправления технической карты");
   const body = { ...config, revision, mode: fresh ? "setup" : "correct" };
@@ -130,7 +130,7 @@ export default function CardAssembly({
     set(undefined);
     ask(false);
     fail("");
-    confirm(false);
+    setAcknowledged(false);
     reset();
   };
   const leave = () => {
@@ -143,7 +143,7 @@ export default function CardAssembly({
     wait(true);
     fail("");
     ask(false);
-    confirm(false);
+    setAcknowledged(false);
     try {
       if (stage === "open") {
         dialog.current?.showModal();
@@ -415,7 +415,7 @@ export default function CardAssembly({
                 <button
                   onClick={() => {
                     review(undefined);
-                    confirm(false);
+                    setAcknowledged(false);
                     fail("");
                     scrollTop();
                   }}
@@ -423,8 +423,8 @@ export default function CardAssembly({
                   Вернуться к правкам
                 </button>
                 <label>
-                  <input type="checkbox" checked={ack} onChange={(e) => confirm(e.target.checked)} /> Проверил
-                  состав и последствия
+                  <input type="checkbox" checked={ack} onChange={(e) => setAcknowledged(e.target.checked)} />{" "}
+                  Проверил состав и последствия
                 </label>
                 <button className="bhmain" disabled={!ack} onClick={() => request("save")}>
                   {fresh ? "Собрать карту" : "Сохранить редакцию"}
