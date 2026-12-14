@@ -301,6 +301,12 @@ def amend(s, cmd, by):
     check(cmd.items and len({i.key for i in cmd.items if i.key}) == sum(bool(i.key) for i in cmd.items), "Пустой набор или повтор ключа")
     changed = False
     for item in cmd.items:
+        if getattr(item, "supplemental", False):
+            from .tech_reply import additional
+            check(cmd.action == "draft", "Дополнения доступны только для черновика ответа")
+            additional(s, item, by)
+            changed = True
+            continue
         key = item.key or "custom." + str(uuid4())
         val = item.value.strip()
         if not item.key:

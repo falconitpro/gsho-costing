@@ -9,6 +9,8 @@ from . import technical_case as tc
 
 HEADERS = {
     "name": (
+        "название", "описание параметра", "технические параметры", "характеристики", "параметры",
+        "feature", "property", "technical data", "specification item", "技术指标", "名称", "指标名称",
         "technical parameter", "parameter name", "技术参数", "参数项目", "наименование показателя",
         "параметр",
         "показатель",
@@ -50,6 +52,9 @@ HEADERS = {
         "技术要求",
     ),
     "factory": (
+        "данные поставщика", "предложение завода", "предложение", "по факту", "данные завода",
+        "ответ производителя", "завод", "ответ участника", "manufacturer value", "supplier answer",
+        "actual", "factory value", "reply", "response", "proposal", "供方响应", "响应值", "厂家参数", "回复",
         "offered value", "supplier's offer", "工厂答复", "厂家提供值", "实际参数", "ответ изготовителя",
         "ответ",
         "ответ завода",
@@ -68,7 +73,7 @@ HEADERS = {
         "厂家回复",
         "供应商答复",
     ),
-    "both": ("значение", "значение параметра", "value", "数值", "参数值"),
+    "both": ("значение", "значения", "значение параметра", "value", "values", "数值", "参数值"),
 }
 
 
@@ -111,6 +116,7 @@ def table(rows, label, requirements, details=None):
     lines, errors = [], []
     target = "customer" if requirements else "factory"
     mapping = None
+    note_index = None
     layout = None
     blanks = 0
     section = ""
@@ -124,7 +130,7 @@ def table(rows, label, requirements, details=None):
             return [], [
                 {
                     "file": label,
-                    "reason": "Фирменный опросник: загрузите файл через основной или повторный запрос с проверкой версии.",
+                    "reason": "Наш опросник. Проверьте позицию и редакцию, загрузите его отдельно. Исходник можно принять без переноса значений.",
                 }
             ]
         if "参数" in cells and any(c.casefold() == "параметр" for c in cells):
@@ -172,10 +178,17 @@ def table(rows, label, requirements, details=None):
             errors.append({"file": where, "reason": "В одном заголовке разные роли. Разделите столбцы."})
             mapping = False
             continue
+        if not requirements and kinds.count("name") == 2 and "参数" in cells and "Параметр" in cells:
+            kinds[cells.index("参数")] = ""
         if "name" in kinds and any(
             k in kinds for k in ("customer", "factory", "both", "unit")
         ):
+            if mapping is None and n <= 15 and not requirements:
+                lines.clear()
             pick = target if target in kinds else "both"
+            note_index = next((idx for idx, c in enumerate(cells) if tc.norm(c) in {
+                "примечание", "комментарий", "комментарий завода", "notes", "note", "comments", "comment",
+                "remarks", "remark", "备注", "примечание / 备注", "комментарий / 备注"}), None)
             if (
                 kinds.count("name") != 1
                 or kinds.count(pick) != 1
@@ -201,6 +214,17 @@ def table(rows, label, requirements, details=None):
             continue
         if not mapping:
             content = [c for c in cells if c]
+            if not requirements and len(content)==2 and details is not None:
+                details[where] = dict(inferred=True)
+            if not requirements and len(content) in (3, 4):
+                parts = content[1:] if re.fullmatch(r"\d+(?:\.\d+)*[.)]?", content[0]) else content
+                if len(parts) == 2 or (len(parts) == 3 and re.fullmatch(
+                    r"мм|mm|м|m|кг|kg|т|t|квт|kw|квт·ч|kwh|м³|m³|%|°|шт|毫米|千克|吨", parts[1], re.I
+                ) and re.fullmatch(r"[+−-]?[\d., ]+", parts[2])):
+                    lines.append((where, parts[0] + " | " + parts[-1] + (" " + parts[1] if len(parts) == 3 else "")))
+                    if details is not None:
+                        details[where] = dict(inferred=True)
+                    continue
             if len(content) > 2:
                 lines.append(
                     (where, "Условие строки " + str(n) + " | " + " / ".join(content))
@@ -228,6 +252,9 @@ def table(rows, label, requirements, details=None):
             continue
         if not key:
             key = f"Условие строки {n}"
+        if section and not requirements and tc.norm(key) in ("модель", "model", "型号", "марка", "тип", "производитель"):
+            if not re.search(r"общие данные|общие характеристики|general (data|information)|总体参数", section, re.I):
+                key = section.split(" / ")[0] + ": " + key
         if section and re.search(
             r"выработ|клети|тоннел|габариты груза", tc.norm(section)
         ):
@@ -240,6 +267,9 @@ def table(rows, label, requirements, details=None):
             value += " " + unit
         address = f"{get_column_letter(i + 1)}{n} → {get_column_letter(j + 1)}{n}"
         origin = f"{label} · {address}" + (" · " + section if section else "")
+        if not layout and not requirements and details is not None and note_index is not None and note_index < len(cells):
+            tc.check(len(key)+len(value)+len(cells[note_index]) <= 3900, f"{where}: слишком длинный комментарий")
+            details[origin] = dict(note=cells[note_index])
         if layout and details is not None:
             original = get(secondary) if selected == primary else ""
             tc.check(len(original) + len(note) + len(key) + len(value) <= 3900,
@@ -313,6 +343,20 @@ def office(path, name, requirements, details=None):
             except csv.Error:
                 dialect = csv.excel_tab if "\t" in text else csv.excel
             add(csv.reader(text.splitlines(), dialect), "CSV")
+        elif ext == "xls":
+            import xlrd
+            with xlrd.open_workbook(path, on_demand=True) as book:
+                for sheet in book.sheets():
+                    if sheet.visibility:
+                        errors.append(dict(file=name, reason="Пропущен скрытый лист " + sheet.name))
+                        continue
+                    tc.check(sheet.nrows <= 3000 and sheet.ncols <= 256, "Разделите таблицу XLS")
+                    def values(row):
+                        return [None if c.ctype == xlrd.XL_CELL_ERROR else
+                                xlrd.xldate_as_datetime(c.value, book.datemode).isoformat() if c.ctype == xlrd.XL_CELL_DATE else
+                                int(c.value) if c.ctype == xlrd.XL_CELL_NUMBER and c.value.is_integer() else c.value
+                                for c in row]
+                    add((values(sheet.row(i)) for i in range(sheet.nrows)), sheet.name)
         elif ext in ("xlsx", "xlsm"):
             from openpyxl import load_workbook
 
@@ -357,9 +401,10 @@ def office(path, name, requirements, details=None):
     return lines, errors
 
 
-def prepare(lines):
+def prepare(lines, reply=False):
     """Разделять перечисления только при наличии самостоятельных пар имя:значение."""
     from .tech_phrases import enumerated, extract
+    from .tech_reply import sentence
     clean = []
     originals = {}
     for label, text in lines:
@@ -382,6 +427,8 @@ def prepare(lines):
         for i, part in enumerate(parts, 1):
             where = label + (f" · часть {i}" if len(parts) > 1 else "")
             phrase = re.sub(r"^(?:[•▪●]\s*|\d+(?:\.\d+)*[.)]\s+)", "", part.strip())
+            if reply:
+                phrase = sentence(phrase)
             pair = extract(phrase) if "|" not in phrase else None
             if pair:
                 phrase = ": ".join(pair)
@@ -484,6 +531,9 @@ def factory(items, rows):
         name = re.sub(
             r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])", "", tc.norm(item["name"])
         )
+        if re.search(r": (?:модель|model|型号|тип|марка|производитель)$", name):
+            item.update(key="", route="Проверьте модель или марку именно этого узла", method="component")
+            continue
         if name == tc.norm(item["value"]):
             item.update(key="", route="Не найдено отдельное значение")
             continue
@@ -491,7 +541,9 @@ def factory(items, rows):
             item["key"] = ""
             continue
         choices = names.get(name, set())
-        if len(choices) > 1:
+        if item.get("templateKey") in rows:
+            item.update(key=item["templateKey"], method="partial")
+        elif len(choices) > 1:
             item.update(
                 key="",
                 route="Несколько полей с таким названием",
@@ -500,7 +552,9 @@ def factory(items, rows):
                 ],
             )
             continue
-        if choices:
+        if item.get("method") == "partial":
+            item["route"] = "Проверьте изменённый бланк"
+        elif choices:
             item.update(key=next(iter(choices)), method="exact")
         elif tentative.get(name) in rows and not item.get("key"):
             item.update(key=tentative[name], method="suggestion")
