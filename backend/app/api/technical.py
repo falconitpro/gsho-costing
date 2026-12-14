@@ -21,6 +21,7 @@ from ..services import technical_case as tc, tech_compare as compare
 from ..services.tech_quality import batch_risks, diagnose, question
 from ..services import tech_preflight as pre
 from ..services import tech_engineering as eng
+from ..services import tech_library as library
 from ..services.tech_consistency import checks as consistency
 from ..services import tech_language as lang
 from ..services import tech_translation as tr
@@ -228,7 +229,44 @@ def overview(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
 @router.get("/handbook")
 def handbook(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     scope(db,deal_id,user)
-    return eng.handbook()
+    return eng.handbook() + [dict(r, revision=r["at"][:10], aliases=[], units=[],
+        rule="Критический" if r["critical"] else "Проверка по ТЗ")
+        for r in library.current(db)["fields"] if not r["archived"]]
+
+
+@router.get("/profile-fields")
+def profile_fields(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    scope(db, deal_id, user)
+    tc.check(user.has(Role.GD) and user.can("tech_params", 2), "Настройки утверждает ЗГД", 403)
+    return library.current(db)
+
+
+@router.post("/profile-fields")
+def change_fields(deal_id: str, body: library.Change, db: Session = Depends(get_db),
+                  user: CurrentUser = Depends(get_current_user)):
+    scope(db, deal_id, user)
+    tc.check(user.has(Role.GD) and user.can("tech_params", 2), "Настройки утверждает ЗГД", 403)
+    result = library.prepare(db, body, user)
+    if body.token:
+        audit(db, user.id, None, "technical_profile", result["code"], body.action, after=result)
+        db.commit()
+    return result
+
+
+@router.get("/{pid}/option-impact/{oid}")
+def option_impact(deal_id: str, pid: str, oid: str, stamp: str, db: Session = Depends(get_db),
+                  user: CurrentUser = Depends(get_current_user)):
+    from ..services.tech_impact import simulate
+    from ..services.deal_calc import build_calc_input
+    deal, editable = scope(db, deal_id, user)
+    tc.check(editable and user.has(Role.CD,Role.GD) and user.can("cost") and user.can("price")
+             and user.can("local_options"), "Недостаточно прав для расчёта", 403)
+    pos = position(db, deal, pid)
+    tc.check(tc.options(pos).get(oid,{}).get("stamp") == stamp, "Опция изменилась. Обновите данные.", 409)
+    try:
+        return simulate(build_calc_input(db, deal), pid, oid)
+    except (ValueError, KeyError, ArithmeticError) as exc:
+        raise HTTPException(422, "Проверьте состав варианта, условия оплаты и курсы в расчёте сделки") from exc
 
 
 @router.get("/factory/{fid}")

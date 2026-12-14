@@ -4,6 +4,7 @@ import TechRelease from "./TechRelease";
 import DealQuestions, { type Question } from "./DealQuestions";
 import QuestionDrafts from "./QuestionDrafts";
 import TechnicalGuide from "./TechnicalGuide";
+import ProfileFields from "./ProfileFields";
 import CardAssembly, { Changes, type RecordOfChanges } from "./CardAssembly";
 import FactoryMatrix from "./FactoryMatrix";
 import SpecAi from "./SpecAi";
@@ -83,7 +84,7 @@ export type Position = {
   qty: number;
   revision: number;
   impact?: [string,string|number,string|number,string][];
-  options: Record<string, { name: string; value: string; parameter: string; impact?: {
+  options: Record<string, { name: string; value: string; parameter: string; stamp:string; impact?: {
     qty:number; perUnit:boolean; purchase:string; currency:string; install:string; lead:number; days:number;
     installer:string; supplier:string;
   } }>;
@@ -158,20 +159,41 @@ export type Passport = {
     { compare: string; value: string; file: string; prior: string; decision: string; eligible: boolean }
   >;
 };
-function OptionImpact({item}:{item: Position["options"][string]}) {
+type Metrics={cost:number;margin:number|null;days:number;profit:number|null};
+type Scenario={name:string;before:Metrics;after:Metrics};
+function OptionImpact({item,url}:{item: Position["options"][string];url:string}) {
+  const [results,set]=useState<Scenario[]>([]);
+  const [busy,wait]=useState(false);
+  const [error,fail]=useState("");
+  const fmt=(v:number|null)=>v===null?"цена не задана":v.toLocaleString("ru-RU",{maximumFractionDigits:3});
   const x=item.impact;
   if (!x) return null;
   return <div className="bhdeltas"><b>{item.name} · {x.qty} шт. на партию</b>
     <p>{x.perUnit?"На каждую машину":"На всю позицию"} · закупка {Number(x.purchase).toLocaleString("ru-RU")} {x.currency} · монтаж {Number(x.install).toLocaleString("ru-RU")} RUB</p>
     <small>{x.supplier} · поставка {x.lead} дн. · {x.installer} · монтаж {x.days} дн.</small>
+    <button disabled={busy} onClick={async()=>{
+      wait(true);fail("");set([]);
+      try{set(await api.get<Scenario[]>(url+"?stamp="+encodeURIComponent(item.stamp)));}
+      catch(e){fail(errorText(e));}finally{wait(false);}
+    }}>{busy?"Сравниваем…":"Рассчитать влияние на маржу и срок"}</button>
+    {error && <p role="alert">{error}</p>}
+    {results.map((v,i)=><section key={i}>
+      <b>{v.name} · без опции → с опцией</b>
+      {(["cost","profit","margin","days"] as const).map((key,j)=>{
+        const a=v.before[key],b=v.after[key];
+        return <p key={key}>{["Себестоимость, RUB","Прибыль, RUB","Маржа, %","Поставка, дней"][j]}: {fmt(a)} → {fmt(b)}
+          {a!==null && b!==null && <> (Δ {fmt(b-a)}{key==="margin"?" п. п.":""})</>}</p>;
+      })}
+      <small>Базовый сценарий по текущим данным. Не меняет расчёт, цену или согласования.</small>
+    </section>)}
   </div>;
 }
 
-function ImpactSummary({list}:{list:Position[]}) {
+function ImpactSummary({list,base}:{list:Position[];base:string}) {
   const items=list.filter(p=>!p.stale).flatMap(p=>{
     const links=new Set(p.data?.rows.filter(r=>r.offer && r.decision?.kind==="local").map(r=>r.decision?.option));
     return Object.entries(p.options).filter(([id,item])=>links.has(id) && item.impact)
-      .map(([id,item])=><section key={p.id+id}><strong>{p.model} × {p.qty}</strong><OptionImpact item={item}/></section>);
+      .map(([id,item])=><section key={p.id+id+item.stamp}><strong>{p.model} × {p.qty}</strong><OptionImpact item={item} url={base+"/"+p.id+"/option-impact/"+id}/></section>);
   });
   return !items.length ? null : <details className="bhdeltas">
     <summary>Дооснащение · утверждённые опции: {items.length}</summary>
@@ -235,6 +257,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const [desk, set] = useState<Overview>();
   const [focus, pick] = useState("");
   const [tab, show] = useState(0);
+  const [libraryVersion,refreshLibrary]=useState(0);
   const [err, fail] = useState("");
   const [notice, tell] = useState("");
   const [busy, wait] = useState(false);
@@ -243,6 +266,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const [queue, focusQueue] = useState<NextTask>();
   const [undo, setUndo] = useState<{pid:string; revision:number; key:string; name:string; prior:string}>();
   const [sequential, advance] = useState(true);
+  const fromMachine=useRef("");
   const saving = useRef(false);
   const batchDialog = useRef<HTMLDialogElement>(null);
   const questions = useRef<HTMLDivElement>(null);
@@ -356,7 +380,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
       set(updated);
       if (sequential && editRow && queue?.code === "dealQuestion" && editRow.question) {
         const group = editRow.question[0];
-        const pending = updated.positions.flatMap(x => x.stale ? [] : (x.data?.rows || [])
+        const pending = updated.positions.flatMap(x => x.stale || x.id!==p.id ? [] : (x.data?.rows || [])
           .filter(r => r.question?.[0] === group && !(x.id === p.id && r.key === editRow.key))
           .map(r => ({x, r})));
         const next = pending.find(t => t.x.id === p.id) || pending[0];
@@ -386,7 +410,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const target = pos || single;
   const unavailable = (i: number) => {
     if (editingRegistry) return "Завершите редактирование реестра обязательств.";
-    if (i === 0) return "";
+    if (i === 0 || i === 1 && (!target || !target.data || target.stale)) return "";
     if (i === 5) return target?.revision ? "" : "История появится после создания первой карты.";
     if ([1, 2, 3, 4].includes(i) && !desk.editable) return desk.restriction || "Доступен только просмотр.";
     if (i !== 2 && target && (!target.data || target.stale))
@@ -448,7 +472,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
     <div className="bhflow" aria-busy={busy}>
       {!!list.length && <nav className="bhareas" aria-label="Разделы техники">
         {areas.map(a=>{
-          const first=a.tabs.find(i=> (i>=6 ? rows.length : target || !i) && !unavailable(i));
+          const first=a.tabs.find(i=> (i>=6 ? rows.length : target || i<=1 || (i===2 && desk.editable)) && !unavailable(i));
           const reason=first===undefined ? (!target ? "Выберите машину" : unavailable(a.tabs[0]) || "Сначала подготовьте карту") : "";
           return <button key={a.name} aria-pressed={active===a} disabled={busy || first===undefined}
             title={reason || undefined} onClick={()=>first!==undefined && select(first>=6 || !first ? pos : target, first)}>
@@ -468,7 +492,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
             <button
               disabled={editingRegistry || busy}
               aria-pressed={!pos}
-              onClick={() => select(undefined, tab >= 6 ? tab : 0)}
+              onClick={() => select(undefined, tab >= 6 || tab===1 || tab===2 ? tab : 0)}
             >
               Вся сделка
             </button>
@@ -477,7 +501,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                 disabled={editingRegistry || busy}
                 key={p.id}
                 aria-pressed={focus === p.id}
-                onClick={() => select(p, p.data && !p.stale ? tab : 0)}
+                onClick={() => select(p, (p.data && !p.stale) || tab===1 || tab===2 ? tab : 0)}
               >
                 {i + 1} · {p.model} × {p.qty}
                 {p.data?.candidate.site ? " · ЗГД" : ""}
@@ -520,7 +544,8 @@ export default function TechnicalFlow({ id }: { id: string }) {
           ))}
         </div>
       )}
-      {tab===0 && !registry && !queue && <ImpactSummary list={list}/>}
+      {tab===0 && !registry && !queue && <ImpactSummary list={list} base={base}/>}
+      {tab===0 && !registry && !queue && desk.gd && <ProfileFields base={base} profiles={desk.profiles} refresh={()=>refreshLibrary(x=>x+1)}/>}
       {(tab===0 || tab===2) && missing.filter(p=>p.stale).map(p=>
         <details key={p.id} className="bhdeltas"><summary>{p.model} · Изменения исходных данных · Было → Стало</summary>
           <p>Сравнение связанных строк ТЗ. Сверьте также исполнение, единицы и адресата. Проверьте необходимость перевыпуска КП и спецификации.</p>
@@ -528,13 +553,15 @@ export default function TechnicalFlow({ id }: { id: string }) {
         </details>)}
       {tab === 0 && !registry && !queue && !filter && !search && (
         <EngineeringHandbook
+          key={libraryVersion}
           base={base}
           profiles={desk.profiles}
           initial={pos?.data?.profile || single?.intake?.profile || ""}
         />
       )}
       {!list.length && <p>Откройте «Запрос клиента», разберите пакет и подтвердите состав машин.</p>}
-      {(tab === 0 || registry ? [] : missing)
+      {!target && (tab===1 || tab===2) && <p>Выберите машину для {tab===1?"разбора требований":"подготовки запроса заводу"}. Данные разных комплектаций не объединяются.</p>}
+      {(tab === 0 || tab===1 || registry ? [] : missing)
         .filter((p) => !pos || tab !== 2 || p.align)
         .map((p) => (
           <section key={p.id} className="bhstart">
@@ -660,13 +687,17 @@ export default function TechnicalFlow({ id }: { id: string }) {
           </details>
         )}
         <div ref={questions} hidden={registry || tab !== 0 || !!queue}>
-          {tab===0 && !registry && !queue && !!rows.length &&
-            <TechnicalGuide list={list} blocked={hasDraft} open={(p,title,keys)=>
+          {tab===0 && !registry && !queue && !!list.length &&
+            <TechnicalGuide list={list} blocked={hasDraft} editable={desk.editable}
+              source={(p,no)=>{fromMachine.current=pos?.id || "";select(p,desk.editable?2:1);pointTo(no)}}
+              open={(p,title,keys)=>
               go(p,{code:"inspect",title,keys,owner:"",reason:"Сверьте значение и источник перед решением"})}/>}
           <DealQuestions
+            focus={queue || tab!==0 ? fromMachine.current : pos?.id}
             desk={desk}
             blocked={hasDraft}
             open={(p, key, no) => {
+              fromMachine.current=pos?.id || "";
               if (key)
                 go(p, {
                   code: "dealQuestion",
@@ -676,7 +707,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                   reason: "Сверьте с оригиналом",
                 });
               else {
-                select(p, 2);
+                select(p, desk.editable?2:1);
                 pointTo(no);
               }
             }}
@@ -684,11 +715,11 @@ export default function TechnicalFlow({ id }: { id: string }) {
           {desk.editable && !registry && tab === 0 && !queue && !hasDraft &&
             <QuestionDrafts base={base} positions={list} download={path => run(() => api.download(base + path))}/>}
         </div>
-        {(queue?.code === "dealQuestion" || (tab === 2 && sourceNo !== undefined)) && (
+        {(queue?.code === "dealQuestion" || (tab > 0 && sourceNo !== undefined)) && (
           <button
             disabled={hasDraft}
             onClick={() => {
-              select();
+              select(desk.positions.find(p=>p.id===fromMachine.current));
               requestAnimationFrame(() => questions.current?.scrollIntoView({ block: "center" }));
             }}
           >
@@ -737,10 +768,11 @@ export default function TechnicalFlow({ id }: { id: string }) {
                 />
               </div>
             ))}
-        {!registry && tab === 0 && !!missing.length && (
+        {!registry && (tab === 0 || tab===1) && !!missing.length && (
           <SourceReview
-            key={missing.map((p) => p.id).join(",")}
-            mixed={!!rows.length}
+            key={missing.map((p) => p.id).join(",")+":"+sourceNo}
+            initialNo={sourceNo}
+            mixed={tab===0 && !!rows.length}
             positions={missing}
             desk={desk}
             blocked={hasDraft}
@@ -827,7 +859,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                 })}
             </section>
           )}
-        {pos && tab < 6 && (tab !== 0 || (!!pos.data && !pos.stale)) && (
+        {pos && tab < 6 && (tab > 1 || (!!pos.data && !pos.stale)) && (
           <>
             <Panel
               sourceNo={sourceNo}
@@ -1084,6 +1116,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                         {desk.editable && !hasDraft && (
                           <Decision
                             key={p.revision}
+                            impactUrl={base+"/"+p.id+"/option-impact/"}
                             row={r}
                             options={p.options}
                             director={desk.director}
@@ -1136,11 +1169,13 @@ export default function TechnicalFlow({ id }: { id: string }) {
 
 function Decision({
   row: r,
+  impactUrl,
   director,
   save,
   options,
 }: {
   row: Row;
+  impactUrl: string;
   options: Position["options"];
   director: boolean;
   save: (b: object) => void;
@@ -1207,7 +1242,7 @@ function Decision({
             ))}
           </select>
           {option && <small>Итог после дооснащения: {final}</small>}
-          {option && options[option]?.impact && <OptionImpact item={options[option]}/>}
+          {option && options[option]?.impact && <OptionImpact key={option+options[option].stamp} item={options[option]} url={impactUrl+option}/>}
         </>
       )}
       <textarea

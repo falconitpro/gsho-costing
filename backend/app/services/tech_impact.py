@@ -2,6 +2,22 @@
 from decimal import Decimal
 
 
+def simulate(inp, pid, oid):
+    from ..calc.costing import calc_deal
+    from .technical_case import check
+    trial = inp.model_copy(deep=True)
+    position = next((p for p in trial.positions if p.id == pid), None)
+    check(position and any(o.id == oid for o in position.local_options), "Опция отсутствует в расчёте", 409)
+    position.local_options = [o for o in position.local_options if o.id != oid]
+    variants = [v for v in inp.variants if pid in v.position_ids]
+    check(variants, "Добавьте позицию в вариант расчёта")
+    before, after = calc_deal(trial).variants, calc_deal(inp).variants
+    def metrics(v):
+        return dict(cost=v.cost_total_rub, margin=v.margin_pct, days=v.delivery_days, profit=v.profit_rub)
+    return [dict(name=v.name, before=metrics(before[v.id]["base"]), after=metrics(after[v.id]["base"]))
+            for v in variants]
+
+
 def pricing(pos, approved):
     for o in pos.local_option_rows:
         if o.id not in approved:

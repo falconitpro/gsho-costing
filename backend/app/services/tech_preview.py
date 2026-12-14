@@ -3,6 +3,7 @@
 from . import technical_case as tc
 from .tech_preflight import issues
 from .tech_quality import diagnose, question
+from .tech_bounds import compare
 
 
 def preview(pos):
@@ -55,9 +56,10 @@ def preview(pos):
         elif not row["requirement"]:
             state = "fact"
         else:
-            state = {"match": "similar", "mismatch": "diff"}.get(
-                tc.req_status(row["value"], row["requirement"], row["unit"]), "review"
-            )
+            result, reason = compare(row["value"], row["requirement"], row["unit"])
+            state = {"match": "similar", "mismatch": "diff", "fact":"fact"}.get(result, "review")
+            if reason:
+                row["reason"] = reason
         row["state"] = state
         row["question"] = question(row)
     return list(rows.values())

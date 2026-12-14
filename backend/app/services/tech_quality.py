@@ -117,6 +117,7 @@ def question(row):
     if state == "diff":
         name = norm(row["name"])
         context = next((advice for pattern, advice in (
+            ("поплавков|плавающ.*подвес|подвес.*ковш", "Запросите подтверждение типа подвески ковша и чертёж. Если исполнения нет, вынесите альтернативу на решение КД или ЗГД."),
             ("ширин|высот|длин|радиус|габарит", "Сверьте габарит с клетью, проходом и запасом для манёвра."),
             ("грузоподъем|ковш|кузов", "Сверьте объём, плотность груза и допустимую нагрузку."),
             ("масса|вес", "Проверьте ограничения подъёма и перевозки."),
@@ -144,6 +145,11 @@ def question(row):
             "Нужно подтверждение завода" if state == "verify" else "Запросить значение",
         )
     if state == "review":
+        if (row.get("answer") or {}).get("value") and row.get("requirement"):
+            from .tech_bounds import compare
+            _, explanation = compare(row["answer"]["value"], row["requirement"], row.get("unit",""))
+            if explanation:
+                return ("check", explanation)
         return ("check", row.get("reason") or "Сопоставьте формулировки вручную")
     if state in {"match", "fact"} and "key" in row:
         return ("accept", "Ответ подтверждён заводом, решение ещё не принято")
