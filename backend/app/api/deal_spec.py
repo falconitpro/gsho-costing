@@ -42,7 +42,7 @@ def _run(fn):
 async def _save_upload(file: UploadFile, d: str) -> str:
     name = safe_filename(file.filename, "tz").replace("/", "-")[:200] or "tz"
     if not ds.is_spec(name):
-        raise HTTPException(422, "ТЗ клиента: PDF, DOCX, XLSX, CSV, скан или фото")
+        raise HTTPException(422, "ТЗ клиента: PDF, DOC, DOCX, XLSX, CSV, скан или фото")
     path = os.path.join(d, name)
     with open(path, "wb") as fh:
         while chunk := await file.read(1 << 20):

@@ -158,10 +158,10 @@ export default function PartsRequestCreate({ meta, clients, onCreated, onCancel 
           {q.trim().length >= 2 && found.length === 0 && <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>В каталоге не найдено — добавьте строку вставкой: она попадёт в заявку, карточку подберут позже.</div>}
         </>}
         {mode === "file" && <div>
-          <div className="row" style={{ gap: 8 }}><input ref={fileRef} type="file" accept=".xlsx,.xlsm,.csv,.txt,.docx,.pdf,.eml,.jpg,.jpeg,.png,.tif,.tiff,.webp" disabled={busy} onChange={(e) => { const x = e.target.files?.[0]; if (x) addFromFile(x); }} />
+          <div className="row" style={{ gap: 8 }}><input ref={fileRef} type="file" accept=".xlsx,.xlsm,.csv,.txt,.doc,.docx,.pdf,.eml,.jpg,.jpeg,.png,.tif,.tiff,.webp" disabled={busy} onChange={(e) => { const x = e.target.files?.[0]; if (x) addFromFile(x); }} />
             {busy && <span className="muted">читаю файл…</span>}</div>
           <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>Excel и CSV с колонками «номер / наименование / количество» разбираются сразу.
-            Word (.docx), PDF, скан или фото, письмо (.eml) и таблицы без понятных колонок читает ИИ: строки заявки, машина, срочность, контакт —
+            Word (.doc, .docx), PDF, скан или фото, письмо (.eml) и таблицы без понятных колонок читает ИИ: строки заявки, машина, срочность, контакт —
             номера и количества сверяются с текстом файла, неподтверждённые строки подсвечены. Старый .doc сохраните как .docx или PDF.</div>
         </div>}
         {mode === "text" && <div>

@@ -7,6 +7,7 @@ from ..models import Factory, FactoryOffer
 from . import technical_case as tc
 
 META = (
+    "supplemental",
     "recipient",
     "manufacturer",
     "recipient_name",
@@ -153,6 +154,7 @@ def change(db, s, cmd, director):
     if s.get("reserve") == fid:
         s["reserve"] = old
     s.pop("site_review", None)
+    s.pop("supplemental", None)
     s.update(selected)
 
 

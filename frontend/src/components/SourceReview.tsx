@@ -57,13 +57,14 @@ export default function SourceReview({
   const [query, search] = useState(initialNo===undefined?"":"№"+initialNo);
   const [state, filter] = useState("");
   const [category, group] = useState("");
+  const [fold, collapse] = useState(false);
   const [page, turn] = useState(0);
   const rows = positions.flatMap((p) =>
     (p.preliminary || []).map((r) => ({ p, r, n: desk.positions.indexOf(p) + 1 })),
   );
   const count = (s: string) => rows.filter(({ r }) => r.state === s).length;
   const needle = clean(query.trim());
-  const visible = rows.filter(
+  const filtered = rows.filter(
     ({ p, r }) =>
       (!state || r.state === state) && (!category || r.category===category) &&
       (/^№\s*\d+$/.test(needle) ? r.no===Number(needle.slice(1)) : !needle ||
@@ -71,6 +72,14 @@ export default function SourceReview({
           [r.no, p.model, r.name, r.section, r.unit, r.requirement, r.value, r.source, r.reason].join(" "),
         ).includes(needle)),
   );
+  const batches = new Map<string, typeof rows>();
+  const keyOf = (r:SourceRow) => JSON.stringify([r.state,r.category,r.section,r.name,r.unit,r.requirement,r.value,r.reason,r.origin]);
+  for(const item of filtered) {
+    const key=keyOf(item.r);
+    const list=batches.get(key);
+    if(list) list.push(item); else batches.set(key,[item]);
+  }
+  const visible=fold ? [...batches.values()].map(g=>g[0]) : filtered;
   const size = 25,
     last = Math.max(0, Math.ceil(visible.length / size) - 1),
     current = Math.min(last, page);
@@ -88,6 +97,13 @@ export default function SourceReview({
         этого просмотра.
       </p>
       {desk.restriction && <p>{desk.restriction}</p>}
+      {count("review")>0 && <div className="bhline">
+        <b>Сначала проверьте спорные строки</b>
+        <button className="bhmain" onClick={()=>{search("");filter("review");group("");turn(0);collapse(true)}}>
+          Разобрать по группам · {count("review")}
+        </button>
+        <small>Группировка только для чтения. Завод подтверждает каждую строку отдельно.</small>
+      </div>}
       {positions.map((p) => (
         <div className="bhorigin" key={p.id}>
           <div>
@@ -171,10 +187,14 @@ export default function SourceReview({
             </select></label>
             {category && <small>Поиск применяется внутри выбранной причины</small>}
           </div>}
+          {(fold || filtered.length>batches.size) && <label>
+            <input type="checkbox" checked={fold} onChange={e=>{collapse(e.target.checked);turn(0)}}/>
+            Свернуть повторы · {filtered.length} строк в {batches.size} группах
+          </label>}
           <div className="bhline" aria-live="polite">
             <b>
               {visible.length
-                ? "Строки " +
+                ? (fold?"Группы ":"Строки ") +
                   (current * size + 1) +
                   "–" +
                   Math.min((current + 1) * size, visible.length) +
@@ -184,10 +204,11 @@ export default function SourceReview({
             </b>
             {current > 0 && <button onClick={() => turn(current - 1)}>Назад</button>}
             {current < last && <button onClick={() => turn(current + 1)}>Далее</button>}
-            {(query || state || category) && (
+            {(query || state || category || fold) && (
               <button
                 onClick={() => {
                   search("");
+                  collapse(false);
                   group("");
                   filter("");
                   turn(0);
@@ -214,6 +235,12 @@ export default function SourceReview({
                   № {r.no} · {r.name}
                 </b>{" "}
                 {r.unit}
+                {fold && (batches.get(keyOf(r))?.length||0)>1 && <details>
+                  <summary>Все источники · {batches.get(keyOf(r))?.length}</summary>
+                  {batches.get(keyOf(r))?.map((item,index)=><p key={index}>
+                    Позиция {item.n} · {item.p.model} · № {item.r.no} · {item.r.source||"Прежняя таблица"}
+                  </p>)}
+                </details>}
               </div>
               <div>
                 <small className="mobileLabel">Требование клиента</small>
@@ -263,6 +290,7 @@ function AutoDraft({position:p}:{position:Position}){
           {draft.fields.map((r,i)=><p key={i}>{r.section} · {r.name} {r.unit} · {r.requirement||"Запросить значение"}</p>)}
         </details></>:<>
         <p>Стало до объединения: из позиции {draft.external}, базовых полей профиля {draft.parameters}, вне запроса {draft.excluded.length}.</p>
+        {draft.conditions?.map(c=><p key={c.label}><b>{c.label}: {c.values.join(" / ")}</b> → {c.question}{c.values.length>1 && " · уточните участок"}</p>)}
         <details><summary>Состав до проверки изготовителя</summary>
           {draft.fields.map((r,i)=><p key={i}>{r.section} · {r.name} {r.unit} · {r.requirement||"Запросить значение"}</p>)}
         </details>

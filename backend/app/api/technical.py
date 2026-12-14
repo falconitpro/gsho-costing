@@ -36,6 +36,7 @@ control = APIRouter(prefix="/api/technical-control", tags=["technical"])
 
 
 class Item(BaseModel):
+    supplemental: bool = False
     remember: bool = False
     key: str = Field("", max_length=128)
     value: str = Field(max_length=4000)
@@ -155,6 +156,7 @@ def proposed_sites(fid: str, db: Session = Depends(get_db), user: CurrentUser = 
 
 def passports(db, user, s, pid):
     h = heads()
+    current_position = db.get(Position, pid)
     results = []
     query = (select(Rev, Position, Deal).join(h, (h.c.position_id == Rev.position_id) & (h.c.last == Rev.revision))
              .join(Position, Position.id == Rev.position_id).join(Deal, Deal.id == Position.deal_id)
@@ -182,7 +184,10 @@ def passports(db, user, s, pid):
                                prior=tc.status(row), decision=decision, eligible=decision not in ("reject", "alternative","local"),
                                compare=tc.status(dict(s["rows"][key], answer=a)))
         if values:
+            compatible = (p.execution_id == current_position.execution_id and
+                          tc.norm(p.trademark or "") == tc.norm(current_position.trademark or ""))
             results.append(dict(origin=f"{p.id}:{rev.revision}", model=old["model"], date=rev.at, values=values, number=deal.number,
+                                compatible=compatible, brand=p.trademark or "",
                                 same=old["model"].casefold() == s["model"].casefold()))
         if len(results) == 20:
             break
@@ -261,6 +266,7 @@ def followup_panel(db: Session = Depends(get_db), user: CurrentUser = Depends(ge
 
 
 class Dispatch(BaseModel):
+    cause: Literal["", "factory", "client", "scope", "internal", "other"] = ""
     action: Literal["sent", "received", "cancel"]
     revision: int
     previous: int = 0
@@ -351,18 +357,83 @@ def suggestions(deal_id: str, pid: str, db: Session = Depends(get_db), user: Cur
     return passports(db, user, current(db, pos).snapshot, pid)
 
 
+@router.get("/{pid}/incoming")
+def incoming(deal_id: str, pid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..models import Attachment
+    deal, edit = scope(db, deal_id, user)
+    tc.check(edit, "Недоступно", 403)
+    pos = position(db, deal, pid)
+    return [dict(id=a.id, name=a.file_name, comment=a.comment, at=a.uploaded_at,
+                 url="/api/files/" + a.storage_path) for a in db.scalars(select(Attachment).where(
+        Attachment.deal_id == deal.id, Attachment.entity == "position", Attachment.entity_id == pos.id,
+        Attachment.category == "tech_incoming").order_by(Attachment.uploaded_at.desc()).limit(100))]
+
+
+@router.post("/{pid}/incoming")
+async def keep_incoming(deal_id: str, pid: str, revision: int = Form(...), files: list[UploadFile] = File(...),
+                        db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Архив исходников отделён от версий карты, сверки и подтверждения ответов."""
+    from .. import adapters
+    from ..models import Attachment
+    from ..services.deal_service import ensure_folders
+    from ..core.files import safe_filename
+    from hashlib import sha256
+    from pathlib import Path
+    from uuid import uuid4
+    from starlette.concurrency import run_in_threadpool
+    deal, _ = scope(db, deal_id, user, True)
+    pos = position(db, deal, pid, True)
+    s = current(db, pos, revision).snapshot
+    tc.check(0 < len(files) <= 10 and all(f.size and f.size <= 8_000_000 for f in files),
+             "До 10 непустых файлов по 8 МБ")
+    allowed = {".doc", ".docx", ".pdf", ".xls", ".xlsx", ".xlsm", ".txt", ".csv",
+               ".eml", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"}
+    tc.check(all(Path(f.filename or "").suffix.lower() in allowed for f in files), "Формат не поддерживается")
+    note = f'{s["recipient_name"]} · {s["model"]} · v{revision} · исходник без подтверждения'
+    saved = 0
+    for upload in files:
+        raw = await upload.read(8_000_001)
+        tc.check(0 < len(raw) <= 8_000_000, "Проверьте размер файла")
+        digest = sha256(raw).hexdigest()
+        if db.scalar(select(Attachment.id).where(
+            Attachment.deal_id == deal.id, Attachment.entity_id == pos.id, Attachment.category == "tech_incoming",
+            Attachment.sha256 == digest, Attachment.comment == note)):
+            continue
+        name = safe_filename(upload.filename, "answer")[:250]
+        ensure_folders(db, deal)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ("reply" + Path(name).suffix)
+            path.write_bytes(raw)
+            try:
+                stored = await run_in_threadpool(adapters.storage().upload, str(path), deal.storage_folder,
+                                                 "01_rfq", "answer-" + uuid4().hex + path.suffix)
+            except Exception as exc:
+                raise HTTPException(502, "Не удалось поместить ответ в хранилище сделки") from exc
+        db.add(Attachment(deal_id=deal.id, entity="position", entity_id=pos.id, folder="01_rfq",
+                          category="tech_incoming", file_name=name, comment=note, storage_path=stored.path,
+                          storage_url=stored.url, size=stored.size, sha256=stored.sha256, uploaded_by=user.id))
+        db.flush()
+        saved += 1
+    if saved:
+        audit(db, user.id, deal.id, "tech_case", pos.id, "incoming", after={"count": saved, "revision": revision})
+    db.commit()
+    return {"saved": saved, "duplicates": len(files) - saved}
+
+
 @router.post("/{pid}/intake")
 async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = Form(""), requirements: bool = Form(True),
                  files: list[UploadFile] | None = File(None), db: Session = Depends(get_db),
                  user: CurrentUser = Depends(get_current_user)):
     from .deal_spec import _save_upload
     from ..services import tech_sources as sources
+    from ..services import tech_reply
     deal, edit = scope(db, deal_id, user)
     tc.check(edit, "Недоступно", 403)
     s = current(db, position(db, deal, pid), revision).snapshot
     tc.check(len(files or []) <= 10 and len(text) <= 150000, "Слишком большой пакет")
     lines = [(f"Текст · {i}", line) for i, line in enumerate(text.splitlines(), 1)]
     unread = []
+    details = {}
     scans = []
     from starlette.concurrency import run_in_threadpool
     from ..services.tech_scan import local_file
@@ -384,12 +455,18 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
             if comparison:
                 lines.extend(comparison)
                 continue
-            extracted, errors = await run_in_threadpool(sources.office,path,name,requirements)
+            partial = None if requirements else await run_in_threadpool(tech_reply.changed_form,path,name,s,pid,details)
+            extracted, errors = partial if partial is not None else await run_in_threadpool(sources.office,path,name,requirements,details)
             unread.extend(errors)
             lines.extend(extracted)
     tc.check(len(lines) <= 3000, "Разделите входящий пакет")
-    prepared, originals = sources.prepare(lines)
+    if not requirements:
+        lines, issues = tech_reply.pasted(lines, sources.table, details)
+        unread.extend(issues)
+    prepared, originals = sources.prepare(lines, reply=not requirements)
     items = tc.classify(prepared, s["rows"])
+    for item in items:
+        item.update(details.get(item["file"], {}))
     if requirements:
         snapshots = [s]
         for other in deal.positions:
@@ -421,7 +498,8 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
             sources.factory(fragment["lines"],s["rows"])
     sources.annotate(items,originals,s["rows"])
     tc.check(items or unread or scans, "Нет текста для разбора")
-    return dict(items=items, total=sum(bool(line.strip()) for _, line in lines), unread=unread, scans=scans)
+    identity = None if requirements else tech_reply.checks(items, s["rows"], s["model"], s["profile"])
+    return dict(items=items, total=sum(bool(line.strip()) for _, line in lines), unread=unread, scans=scans, identity=identity)
 
 
 class LinkRequest(BaseModel):
@@ -697,6 +775,7 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
     elif body.action == "passport":
         result = next((x for x in passports(db, user, s, pid) if x["origin"] == body.origin and x["same"]), None)
         tc.check(result, "Паспорт изменился или модель не совпадает", 409)
+        tc.check(result["compatible"], "Другая марка или исполнение. Паспорт доступен только для сравнения.", 409)
         tc.check(not any(r.get("answer") for r in s["rows"].values()), "Подсказки доступны только до первого ответа", 409)
         allowed = set(result["safe"]) if body.kind == "safe" else {k for k,v in result["values"].items() if v["eligible"]}
         tc.check(body.keys or body.kind != "safe", "Проверьте состав подсказок")

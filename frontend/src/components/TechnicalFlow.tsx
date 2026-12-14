@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { api, ApiError, getDevUser } from "../api";
+import { askConfirm } from "./Dialogs";
 import TechRelease from "./TechRelease";
 import DealQuestions, { type Question } from "./DealQuestions";
 import QuestionDrafts from "./QuestionDrafts";
@@ -64,6 +65,7 @@ type Row = {
 };
 type NextTask = { code: string; title: string; owner: string; reason: string; keys: string[] };
 type Snapshot = {
+  supplemental?: Item[];
   assembly?: RecordOfChanges;
   engineering?: Analysis;
   tasks?: NextTask[];
@@ -83,6 +85,7 @@ export type Position = {
   preliminary?: SourceRow[] | null;
   intake?: { profile: string; count: number; warnings: { name: string; value: string; reason: string }[];
     draft?:{source:number;hints:number;parameters:number;external:number;priorAnswers:number;priorDecisions:number;
+      conditions?:{label:string;question:string;values:string[]}[];
       excluded:{name:string;reason:string}[];fields:{name:string;section:string;unit:string;requirement:string}[]} };
   id: string;
   model: string;
@@ -112,7 +115,14 @@ export type Overview = {
 };
 type Version = { revision: number; author: string; action: string; at: string };
 export type Item = {
+  supplemental?: boolean;
+  inferred?: boolean;
+  original?: string;
+  note?: string;
+  chineseOnly?: boolean;
+  sameNumber?: boolean;
   comparison?: string;
+  clarification?: string;
   previous?: string;
   confidence?: "high" | "medium" | "low";
   explanation?: string;
@@ -140,7 +150,11 @@ export type Preview = {
   summary?: {total:number; blank:number; retained:number; same:number; added:number; changed:number};
   changes: { key: string; name: string; previous: string; answer: Answer; state: string; prior:string }[];
 };
+type Incoming = {id:string;name:string;url:string;comment:string;at:string};
+type IdCheck = {declared:string[];expected:string;warning:string};
 export type DraftBuffer = {
+  sources?: File[];
+  identity?: IdCheck;
   target?: string;
   answerFile?: File;
   follow?: boolean;
@@ -152,6 +166,9 @@ export type DraftBuffer = {
   files: File[];
 };
 export type Passport = {
+  compatible?: boolean;
+  brand?: string;
+  conflicts?: string[];
   safe: string[];
   matches: number;
   differences: number;
@@ -1385,13 +1402,24 @@ function Panel({
   const [text, paste] = useState(() => buffers.get(cacheKey)?.text || "");
   const [files, attach] = useState<File[]>(() => buffers.get(cacheKey)?.files || []);
   const [report, reportSet] = useState(() => buffers.get(cacheKey)?.report || "");
+  const [sources, keepSources] = useState<File[]>(() => buffers.get(cacheKey)?.sources || []);
+  const [identity, identify] = useState<IdCheck|undefined>(() => buffers.get(cacheKey)?.identity);
+  const [archive, listIncoming] = useState<Incoming[]>([]);
+  const [receipt, received] = useState("");
+  useEffect(() => {
+    let active = true;
+    if (tab === 3 && desk.editable)
+      api.get<Incoming[]>(url + "/incoming").then(a => { if (active) listIncoming(a); })
+        .catch(() => { if (active) received("Не удалось открыть архив исходников"); });
+    return () => { active = false; };
+  }, [url, tab, desk.editable]);
   useEffect(() => {
     if (tab !== 1 && tab !== 3 && tab !== 2) return;
-    if (items.length || scans.length || text || files.length || file)
-      buffers.set(cacheKey, { items, scans, report, text, files, answerFile: file, follow, preview });
+    if (items.length || scans.length || text || files.length || file || sources.length)
+      buffers.set(cacheKey, { items, scans, report, text, files, answerFile: file, follow, preview, sources, identity });
     else buffers.delete(cacheKey);
     markDraft(buffers.size > 0);
-  }, [buffers, cacheKey, items, scans, text, files, report, markDraft, tab, file, follow, preview]);
+  }, [buffers, cacheKey, items, scans, text, files, report, markDraft, tab, file, follow, preview, sources, identity]);
   const [versions, history] = useState<Version[]>([]);
   const [past, read] = useState<Snapshot>();
   const [passports, suggest] = useState<Passport[]>([]);
@@ -1447,13 +1475,72 @@ function Panel({
       {f.name}
     </option>
   ));
-  const loadAnswer = (token = "") =>
-    api.upload<Preview>(url + "/answer", file || null, {
+  const parseInput = async (input: File[], prefix = "") => {
+    const result = await api.uploadMany<{
+      identity?: IdCheck;
+      items: Item[];
+      total: number;
+      scans: Item[];
+      unread: { file: string; reason: string; page?: number }[];
+    }>(url + "/intake", input, {
+      text,
+      revision: String(p.revision),
+      requirements: String(tab === 1),
+    });
+    draft(result.items);
+    identify(result.identity);
+    setScans(result.scans);
+    if (result.items.length || result.scans.length) {
+      paste("");
+      attach([]);
+    }
+    reportSet(
+      prefix + "Непустых строк: " +
+        result.total +
+        " · после объединения повторов: " +
+        result.items.length +
+        " · замечаний: " +
+        result.unread.length +
+        " " +
+        result.unread
+          .map((x) => x.file + (x.page ? " · стр. " + x.page : "") + ": " + x.reason)
+          .join("; "),
+    );
+    return result.items.length > 0 || result.scans.length > 0;
+  };
+  const loadAnswer = (token = "", input = file) =>
+    api.upload<Preview>(url + "/answer", input || null, {
       revision: String(p.revision),
       apply: token,
       follow: String(follow),
       detect: String(!token),
     });
+  const readReply = async (input: File[]) => {
+    if (input.length + Number(!!text.trim()) > 10 || input.some(f=>f.size > 8000000)) throw new Error("До 10 файлов по 8 МБ, включая текст");
+    received("");
+    reportSet("");
+    identify(undefined);
+    review(undefined);
+    setFile(undefined);
+    keepSources([...input, ...(text.trim() ? [new File([text], "Ответ завода.txt", {type:"text/plain"})] : [])]);
+    if (input.length === 1 && !text.trim() && /\.xls[xm]$/i.test(input[0].name) && input[0].size <= 2000000) {
+      try {
+        const result = await loadAnswer("", input[0]);
+        setFile(input[0]);
+        mode(!!result.follow);
+        review(result);
+        attach([]);
+        return;
+      } catch (e) {
+        if (!(e instanceof ApiError) || e.status !== 422 || typeof e.detail !== "string") throw e;
+        if (e.message.startsWith("Нет новых ответов")) {
+          reportSet("Проверка опросника: " + e.message + ". Исходник можно принять отдельно.");
+          return;
+        }
+      }
+    }
+    await parseInput(input, "Разбор ответа · ");
+  };
   if (tab === 5)
     return (
       <div className="bhsection">
@@ -1699,30 +1786,37 @@ function Panel({
     return <Knowledge data={passports} rows={d.rows} labels={stateName} error={err} save={save} />;
   return (
     <div className="bhsection">
-      <details open={tab === 1 ? !items.length && !scans.length : !!text || !!files.length}>
+      <details open={tab === 1 ? !items.length && !scans.length : !preview && !items.length && !scans.length}>
         <summary>
           {tab === 1
             ? "Вставить письмо или разобрать пакет файлов"
-            : "Сопоставить свободный ответ или переписку"}
+            : "Загрузить ответ завода"}
         </summary>
+        <p>Word (.doc и .docx), Excel, CSV, PDF, сканы, текст или письмо EML. До 10 файлов по 8 МБ. Разбор локальный, без отправки и сохранения.</p>
+        {tab === 3 && <p>Основной опросник, дозапрос или другой формат определяются автоматически. Загружайте материалы одной машины. Вложения письма добавьте отдельными файлами.</p>}
         <textarea
           className="bhfull"
           rows={4}
+          disabled={tab === 3 && !!(preview || items.length || scans.length || sources.length)}
           value={text}
           onChange={(e) => paste(e.target.value)}
-          placeholder="Ширина: не более 2350 мм"
+          placeholder={tab === 3 ? "Вставьте ответ из письма, таблицы или чата" : "Ширина: не более 2350 мм"}
         />
         <input
           type="file"
           multiple
+          disabled={tab === 3 && !!(preview || items.length || scans.length || sources.length)}
+          accept=".doc,.docx,.xlsx,.xlsm,.xls,.csv,.txt,.pdf,.eml,.jpg,.jpeg,.png,.tif,.tiff,.webp"
           onChange={(e) => {
-            attach(Array.from(e.target.files || []));
+            const selected = Array.from(e.target.files || []);
+            if (tab === 3 && selected.length) run(() => readReply(selected));
+            else attach(selected);
             e.target.value = "";
           }}
         />
         {!!files.length && <p>К разбору: {files.map((f) => f.name).join(", ")}</p>}
         <button
-          disabled={(!text.trim() && !files.length) || items.length > 0 || scans.length > 0}
+          disabled={(!text.trim() && !files.length) || items.length > 0 || scans.length > 0 || !!preview || !!sources.length}
           title={
             items.length || scans.length
               ? "Сначала завершите текущий разбор"
@@ -1732,34 +1826,8 @@ function Panel({
           }
           onClick={() =>
             run(async () => {
-              const result = await api.uploadMany<{
-                items: Item[];
-                total: number;
-                scans: Item[];
-                unread: { file: string; reason: string; page?: number }[];
-              }>(url + "/intake", files, {
-                text,
-                revision: String(p.revision),
-                requirements: String(tab === 1),
-              });
-              draft(result.items);
-              setScans(result.scans);
-              if (result.items.length || result.scans.length) {
-                paste("");
-                attach([]);
-              }
-              reportSet(
-                "Непустых строк: " +
-                  result.total +
-                  " · после объединения повторов: " +
-                  result.items.length +
-                  " · непрочитано: " +
-                  result.unread.length +
-                  " " +
-                  result.unread
-                    .map((x) => x.file + (x.page ? " · стр. " + x.page : "") + ": " + x.reason)
-                    .join("; "),
-              );
+              if (tab === 3) await readReply(files);
+              else await parseInput(files);
             })
           }
         >
@@ -1767,6 +1835,40 @@ function Panel({
         </button>
         <p>PDF и фото читаются локально. Сверяйте цифры и единицы с оригиналом. До 15 страниц на файл.</p>
       </details>
+      {tab === 3 && <>
+        {!!sources.length && <div className="bhline">
+          <b>{sources.map(f=>f.name).join(", ")}</b>
+          <button disabled={!!savedElsewhere} onClick={()=>run(async()=>{
+            const result = await api.uploadMany<{saved:number;duplicates:number}>(url+"/incoming",sources,{revision:String(p.revision)});
+            received("В карте: "+result.saved+" · уже были: "+result.duplicates+". Характеристики и визы не изменены.");
+            keepSources([]);
+            listIncoming(await api.get<Incoming[]>(url+"/incoming"));
+          })}>Принять исходник в карту</button>
+        </div>}
+        {!!(sources.length || items.length || scans.length || preview || report) && <button onClick={async()=>{
+          if ((items.length || scans.length || preview || sources.length) && !await askConfirm("Закрыть текущий разбор? Несохранённый выбор будет потерян. Принятые исходники останутся в карте.", {ok:"Закрыть разбор"})) return;
+          keepSources([]); review(undefined); setFile(undefined); draft([]); setScans([]); attach([]); paste(""); identify(undefined); reportSet("");
+        }}>Закрыть разбор</button>}
+        {receipt && <p role="status">{receipt}</p>}
+        {!!archive.length && <details><summary>Входящие от завода · {archive.length}</summary>
+          {archive.map(a=><p key={a.id}>
+            <button onClick={()=>run(()=>api.download(a.url,a.name))}>{a.name}</button> · {new Date(a.at).toLocaleString("ru")} · {a.comment}{" "}
+            <button disabled={!!(sources.length || preview || items.length || scans.length || text.trim())}
+              onClick={()=>run(async()=>{
+                const dev = getDevUser();
+                const result = await fetch(a.url, { credentials:"include", headers:dev ? {"X-Dev-User":dev} : {} });
+                if(!result.ok) throw new Error(result.status===403 ? "Для повторного разбора нужно право скачивания файла" : "Не удалось получить исходник");
+                await readReply([new File([await result.blob()],a.name)]);
+                keepSources([]);
+                received("Разбор из архива · "+a.name);
+              })}>Разобрать повторно</button>
+          </p>)}
+        </details>}
+        {identity && <p className="bhmsg">Позиция: {p.model} · В ответе: {identity.declared.join(", ") || "модель не определена"}. {identity.warning || "Перед переносом сверьте исполнение."}</p>}
+        {!!d.supplemental?.length && <details><summary>Дополнительно от завода · {d.supplemental.length} · без подтверждения</summary>
+          {d.supplemental.map((x,i)=><p key={i}>{x.name}: {x.value} · {x.file} · {x.quote}</p>)}
+        </details>}
+      </>}
       {report && <p className="bhmsg">{report}</p>}
       {scans.length > 0 && (
         <details open>
@@ -1804,6 +1906,9 @@ function Panel({
               {!!scan.lines?.length && (
                 <div className="bhscanrows">
                   <strong>Строки с числами · {scan.lines.length}</strong>
+                  {tab === 3 && <button disabled={items.length >= 500} onClick={()=>draft([...items, ...(scan.lines || [])
+                    .filter(line=>!items.some(x=>x.file===line.file && x.quote===line.quote))
+                    .map(line=>({...line,fromScan:true}))].slice(0,500))}>Добавить строки фрагмента на проверку</button>}
                   <p>
                     Это черновики, не полный перечень. Сверьте с оригиналом также условия без чисел. Ошибочные
                     единицы не исправляются автоматически.
@@ -1877,48 +1982,7 @@ function Panel({
         </>
       ) : (
         <>
-          <div className="bhline">
-            <b>{preview ? (preview.follow ? "Дозапрос" : "Основной запрос") : "Ответ в опроснике Excel"}</b>
-            <input
-              type="file"
-              accept=".xlsx"
-              onChange={(e) => {
-                setFile(e.target.files?.[0]);
-                review(undefined);
-              }}
-            />
-            {file && (
-              <button
-                onClick={() => {
-                  setFile(undefined);
-                  review(undefined);
-                }}
-              >
-                Снять файл · {file.name}
-              </button>
-            )}
-            <button
-              disabled={
-                !!savedElsewhere || !file || !!items.length || !!text || !!scans.length || !!files.length
-              }
-              title={
-                !file
-                  ? "Выберите заполненный Excel завода"
-                  : savedElsewhere || items.length || text || scans.length || files.length
-                    ? "Завершите разбор свободного ответа и других файлов"
-                    : undefined
-              }
-              onClick={() =>
-                run(async () => {
-                  const result = await loadAnswer();
-                  mode(!!result.follow);
-                  review(result);
-                })
-              }
-            >
-              Проверить Excel
-            </button>
-          </div>
+          {preview && <h3>{preview.follow ? "Наш дозапрос" : "Наш основной опросник"} · {file?.name}</h3>}
           {preview && (
             <>
               {preview.summary && <p role="status">Всего: {preview.summary.total} · впервые: {preview.summary.added} · изменено: {preview.summary.changed} · без изменений: {preview.summary.same} · без ответа: {preview.summary.blank} · сохранено прежних вместо пустых: {preview.summary.retained}</p>}
@@ -1965,6 +2029,8 @@ function Panel({
       )}
       {tab === 3 && (
         <FreeAnswer
+          existing={d.supplemental}
+          warning={identity?.warning}
           rows={d.rows}
           items={items}
           draft={draft}

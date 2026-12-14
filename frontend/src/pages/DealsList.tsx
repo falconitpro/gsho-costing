@@ -226,7 +226,7 @@ export default function DealsList({ me }: { me: Me }) {
   const [docs, setDocs] = useState<{ file: File; category: string }[]>([]);   // файлы от клиента — хранятся в сделке
   // D-239: ИИ читает ТЗ клиента и предлагает тип техники, количество, объект, регион, срок КП — заполняются только пустые поля
   const [pre, setPre] = useState<{ busy: boolean; msg: string; filled: string[]; summary: string }>({ busy: false, msg: "", filled: [], summary: "" });
-  const SPEC = /\.(pdf|docx|xlsx|xls|csv|jpe?g|png|tiff?)$/i;
+  const SPEC = /\.(pdf|docx?|xlsx|xls|csv|jpe?g|png|tiff?)$/i;
   const recognize = async (file: File) => {
     setPre({ busy: true, msg: "", filled: [], summary: "" });
     try {
@@ -248,7 +248,7 @@ export default function DealsList({ me }: { me: Me }) {
     const add = list.map((file) => ({ file, category: /догов|contract/i.test(file.name) ? "contract_form" : /тендер|tender|документац/i.test(file.name) ? "tender" : /тз|техническ|spec/i.test(file.name) ? "client_spec" : "client_other" }));
     setDocs([...docs, ...add]);
     const first = add.find((x) => x.category === "client_spec") || (docs.length === 0 && add.length === 1 && add[0].category !== "contract_form" ? add[0] : undefined);
-    if (first && SPEC.test(first.file.name) && newKind === "gsho") void recognize(first.file);
+    if (first && SPEC.test(first.file.name) && !/\.doc$/i.test(first.file.name) && newKind === "gsho") void recognize(first.file);
   };
   const aiMark = (k: string) => (pre.filled.includes(k) ? " office-ai-filled" : "");
   async function create() {

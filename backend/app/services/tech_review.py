@@ -3,7 +3,7 @@ import re
 from collections import defaultdict
 from . import technical_case as tc
 from .tech_intake import eligible, measurement, proposals
-from .tech_phrases import extract
+from .tech_phrases import extract, enumerated
 
 SITE = re.compile(r"клет[ьи]|выработ|тоннел|стволу|габариты груза|^объект$|условия эксплуатации|штрек|пандус|проезда|габариты прохода")
 GENERIC = set("должен должна должно должны имеется имеет быть налич предусмотр оборудован система систем машины машин оборудован тип значен предлож требов установ допуска предусм исполн поставк поставщ менее более количест обеспеч параметр строк услови".split())
@@ -92,8 +92,13 @@ def option(key, row, value, reason):
 def scan_lines(fragment, rows):
     """Оставляем оригинальную цитату с OCR-ошибками, в том числе в единицах."""
     output = []
-    for n, original in enumerate(fragment["value"].splitlines(), 1):
-        text = re.sub(r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])", "", original.strip(" |_."))
+    def pieces():
+        for n, raw in enumerate(fragment["value"].splitlines(), 1):
+            parts = enumerated(raw)
+            for i, part in enumerate(parts, 1):
+                yield str(n) + (f" · часть {i}" if len(parts)>1 else ""), raw, part
+    for n, original, part in pieces():
+        text = re.sub(r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])", "", part.strip(" |_."))
         if not 5 <= len(text) <= 512 or not re.search(r"[а-яА-ЯёЁa-zA-Z]{3}|[\u3400-\u9fff]{2}", text):
             continue
         text=text.replace("：",":")

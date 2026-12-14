@@ -8,7 +8,7 @@ type Res = { file: { id: string; name: string }; ocr_pages: number; chars: numbe
 type FileRow = { id: string; kind: string; name: string };
 
 const TEXT_KINDS = ["signed_scan", "for_signing", "draft", "edo", "other"];
-const READABLE = /\.(docx|pdf|jpe?g|png|tiff?)$/i;
+const READABLE = /\.(docx?|pdf|jpe?g|png|tiff?)$/i;
 
 function show(f: string, v: unknown): string {
   if (v === null || v === undefined || v === "") return "—";
@@ -44,7 +44,7 @@ export default function ContractRecognize({ id, files, onApply }: { id: string; 
     onApply(Object.fromEntries(chosen.map((p) => [p.field, p.value])), chosen.length);
     setRes(null);
   };
-  if (!usable.length) return <div className="alert info cr-box">Распознать договор ИИ: загрузите на вкладке «Документы» проект, редакцию на подпись или скан (DOCX, PDF, JPG, PNG).</div>;
+  if (!usable.length) return <div className="alert info cr-box">Распознать договор ИИ: загрузите на вкладке «Документы» проект, редакцию на подпись или скан (DOC, DOCX, PDF, JPG, PNG).</div>;
   return (
     <div className="alert info cr-box">
       <div className="row cr-head">

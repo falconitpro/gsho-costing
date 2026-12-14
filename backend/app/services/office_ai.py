@@ -97,6 +97,11 @@ def file_text(doc: OfficeDoc, files_dir: str, limit: int = MAX_CHARS) -> str:
             elif low.endswith(".txt"):
                 with open(path, encoding="utf-8", errors="replace") as fh:
                     out.append(fh.read(limit))
+            elif low.endswith(".doc"):
+                from .legacy_word import document
+                d = document(path)
+                out.append("\n".join([p.text for p in d.paragraphs] +
+                                     [" | ".join(c.text for c in row.cells) for t in d.tables for row in t.rows])[:limit])
             elif low.endswith(".docx"):
                 import docx
                 out.append("\n".join(p.text for p in docx.Document(path).paragraphs))

@@ -14,6 +14,18 @@ ENGLISH = loads(Path(__file__).with_name("tech_terms_en.json").read_text(encodin
 
 # Name, unit, bilingual question, applicable drive, matching source, comparison direction.
 LIMITS = {
+    "charge_window": (
+        "Доступное окно зарядки", "мин", "Время зарядки до требуемого уровня за доступный перерыв",
+        "在可用休息时间内充至要求电量所需时间", "bev", r"окно (?:для )?зарядки|доступное время (?:для )?зарядки", 1,
+    ),
+    "fuel_window": (
+        "Перерыв на заправку", "мин", "Необходимое время заправки топливом на смену",
+        "每班所需燃油加注时间", "diesel", r"перерыв на заправку|доступное время (?:для )?заправки топливом", 1,
+    ),
+    "lift_load": (
+        "Допустимая нагрузка на пол клети", "т/м²", "Максимальная нагрузка на пол клети при спуске",
+        "下井时罐笼底板最大单位面积载荷", "", r"нагрузк.{1,6}на пол клети", 1,
+    ),
     "width": (
         "Ширина выработки",
         "мм",
@@ -106,6 +118,8 @@ LIMITS = {
     ),
 }
 SCALES = {
+    "мин": {"мин": 1, "min": 1, "分钟": 1, "ч": 60, "h": 60, "小时": 60},
+    "т/м²": {"т/м²": 1, "т/м2": 1, "кг/м²": Decimal("0.001")},
     "мм": {"мм": 1, "mm": 1, "м": 1000, "m": 1000, "см": 10, "毫米": 1},
     "т": {"кг": Decimal("0.001"), "kg": Decimal("0.001"), "т": 1, "t": 1, "吨": 1},
     "кВт": {"квт": 1, "kw": 1, "мвт": 1000, "千瓦": 1},
@@ -254,6 +268,7 @@ def rank(results, rows):
             if (
                 p["same"]
                 and len(variants[key]) == 1
+                and p.get("compatible", True)
                 and v["eligible"]
                 and v["compare"] in {"fact", "match"}
                 and v["prior"] in {"fact", "match"}
@@ -266,7 +281,8 @@ def rank(results, rows):
                 and not key.startswith("site.")
             ):
                 safe.append(key)
-        p.update(matches=matches, differences=diff, safe=safe)
+        p.update(matches=matches, differences=diff, safe=safe,
+                 conflicts=[k for k in p["values"] if p["same"] and len(variants[k]) > 1])
     return sorted(
         results,
         key=lambda p: (not p["same"], p["differences"], -p["matches"], -len(p["safe"])),

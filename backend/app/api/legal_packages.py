@@ -630,7 +630,7 @@ def _source_path(db: Session, deal: Deal, att_id: str, user_id: str | None = Non
     from ..services import legal_source as ls
     att = db.get(Attachment, att_id) if att_id else None
     if att is None or att.deal_id != deal.id or not ls.is_source(att.file_name):
-        raise HTTPException(404, "Договор заказчика (DOCX, PDF или скан) не найден среди документов сделки")
+        raise HTTPException(404, "Договор заказчика (DOC, DOCX, PDF или скан) не найден среди документов сделки")
     d = tempfile.mkdtemp()
     conv: dict = {}
     if ls.needs_conversion(att.file_name):
@@ -666,7 +666,7 @@ def _source_path(db: Session, deal: Deal, att_id: str, user_id: str | None = Non
             ensure_folders(db, deal)
             stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
             stored = adapters.storage().upload(local, deal.storage_folder, "08_legal", f"{os.path.splitext(name)[0]} [{stamp}].docx")
-            how = "распознан со скана ИИ" if info["method"] == "ocr" else "извлечён из PDF"
+            how = {"word": "преобразован из DOC", "ocr": "распознан со скана ИИ"}.get(info["method"], "извлечён из PDF")
             db.add(Attachment(deal_id=deal.id, folder="08_legal", entity="deal_doc", entity_id=deal.id, category="client_other",
                               comment=f"{how} · {info['pages'] or ''} {mark} — сверить с оригиналом «{att.file_name}»".replace("·  ", "· "),
                               file_name=name, storage_path=stored.path, storage_url=stored.url, sha256=stored.sha256, size=stored.size, uploaded_by=user_id))
@@ -722,7 +722,7 @@ def sale_upload(deal_id: str, file: UploadFile = File(...), comment: str = Form(
     deal = _deal(db, deal_id, user)
     from ..services import legal_source as ls
     if not ls.is_source(file.filename or ""):
-        raise HTTPException(422, "Договор заказчика: DOCX, PDF, скан или фото (JPG, PNG, TIFF)")
+        raise HTTPException(422, "Договор заказчика: DOC, DOCX, PDF, скан или фото (JPG, PNG, TIFF)")
     att = _save(db, deal, user, file, "contract_form", comment or "договор заказчика для юридического пакета")
     db.commit()
     return {"id": att.id, "file_name": att.file_name}

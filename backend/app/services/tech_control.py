@@ -191,6 +191,8 @@ def register(db, user, deal, pos, rev, cmd):
         tc.check(cmd.day >= date.fromisoformat(old["sent"]), "Дата раньше отправки")
         record = {k: v for k, v in old.items() if k not in ("id", "action", "author")}
         record.update(end=cmd.day.isoformat(), start_id=old["id"])
+        if cmd.action == "cancel" or record["end"] > record["due"]:
+            record["cause"] = getattr(cmd, "cause", "")
     record.update(author=user.display_name)
     audit(db, user.id, deal.id, "tech_dispatch", pos.id, cmd.action, after=record)
     db.flush()
@@ -257,6 +259,59 @@ def stats(rows, active):
             )
         },
     }
+
+
+def efficiency(log, day):
+    """Только факты за окно. Не считать просмотр действием, отсутствие данных нулевым сроком."""
+    from statistics import median
+    from ..core.clock import msk_date
+
+    starts, seen, waiting = {}, set(), {}
+    preparation, response = [], []
+    edits, reasons, suppliers = Counter(), Counter(), {}
+    repeat = late = 0
+    for at, entity, action, record, pid in log:
+        date_at = msk_date(at)
+        if not 0 <= (day - date_at).days < 28:
+            continue
+        r = record or {}
+        if entity == "tech_case":
+            if action == "setup":
+                starts[pid] = date_at
+            if action in {"requirements", "decision", "draft", "confirm", "split", "passport", "undo_decision"}:
+                edits[action] += 1
+            continue
+        if not r.get("sent"):
+            continue
+        sent = date.fromisoformat(r["sent"])
+        key = (pid, r.get("recipient"))
+        if action == "sent":
+            start = starts.pop(pid, None)
+            if not 0 <= (day - sent).days < 28:
+                continue
+            if start and start <= sent:
+                preparation.append((sent - start).days)
+            repeat += int(key in seen)
+            seen.add(key)
+            waiting[pid] = r.get("due")
+        elif action in {"received", "cancel"} and r.get("end"):
+            waiting.pop(pid, None)
+            end = date.fromisoformat(r["end"])
+            if not 0 <= (day - end).days < 28 or end < sent:
+                continue
+            overdue = bool(r.get("due") and r["end"] > r["due"])
+            if overdue or action == "cancel":
+                reasons[r.get("cause") or "unknown"] += 1
+            if action == "received":
+                late += int(overdue)
+                response.append((end - sent).days)
+                suppliers.setdefault(r.get("recipient"), {"name": r.get("factory"), "days": []})["days"].append(response[-1])
+    return dict(preparation=median(preparation) if preparation else None, prepared=len(preparation),
+                response=median(response) if response else None, replies=len(response), late=late,
+                repeat=repeat, edits=edits, reasons=reasons,
+                waiting=sum(bool(v and v < day.isoformat()) for v in waiting.values()),
+                factories=[dict(name=v["name"], count=len(v["days"]), median=median(v["days"]))
+                           for v in suppliers.values()])
 
 
 def followup(db, user, visible):
@@ -346,13 +401,14 @@ def followup(db, user, visible):
     for items in stages.values():
         for s in items:
             add(s.actual_on, "completed")
-    for at, entity, action, record in db.execute(
-        select(AuditLog.at, AuditLog.entity, AuditLog.action, AuditLog.after).where(
+    log = db.execute(
+        select(AuditLog.at, AuditLog.entity, AuditLog.action, AuditLog.after, AuditLog.entity_id).where(
             AuditLog.deal_id.in_(list(deals)),
             AuditLog.entity.in_(["tech_case", "tech_dispatch"]),
             AuditLog.at >= stamp - timedelta(days=28),
-        )
-    ):
+        ).order_by(AuditLog.id)
+    ).all()
+    for at, entity, action, record, _ in log:
         if entity == "tech_case":
             add(msk_date(at), "revisions")
         elif action in {"sent", "received", "cancel"}:
@@ -366,7 +422,7 @@ def followup(db, user, visible):
         )
     ):
         add(msk_date(at), "release")
-    return dict(at=stamp, contracts=rows, weeks=periods, scope=len(deals))
+    return dict(at=stamp, contracts=rows, weeks=periods, scope=len(deals), efficiency=efficiency(log, day))
 
 
 def report(db, user, visible, heads, project):
