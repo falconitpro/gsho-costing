@@ -37,7 +37,7 @@ export default function TechAiActions({base,position,run,blocked}:{
         <button onClick={()=>pick(queries.map(q=>q.key))}>Выбрать все</button>
         <button onClick={()=>pick([])}>Снять выбор</button>
       </div>
-      {!!selected.length && <textarea aria-label="Текст дозапроса" readOnly rows={6} style={{width:"100%"}} value={queries.filter(q=>selected.includes(q.key)).map(q=>q.name+": "+q.question).join("\n")}/>}
+      {!!selected.length && <textarea aria-label="Текст дозапроса" readOnly rows={6} value={queries.filter(q=>selected.includes(q.key)).map(q=>q.name+": "+q.question).join("\n")}/>}
       {queries.map(q=><div key={q.key}><label><input type="checkbox" checked={selected.includes(q.key)}
         onChange={e=>pick(e.target.checked?[...selected,q.key]:selected.filter(k=>k!==q.key))}/>
         {q.name} · {q.label}{q.ai?" · ИИ":""}</label>
