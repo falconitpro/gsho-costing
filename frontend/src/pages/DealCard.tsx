@@ -60,7 +60,7 @@ const TAB_GROUPS: [string, string, Tab[]][] = [
   ["docs", "Документы", ["documents", "legal", "versions"]],
   ["talk", "Обсуждения", ["feed"]],
 ];
-const TAB_TITLES: Record<Tab, string> = { main: "Шапка и условия", request: "Запрос клиента", technique: "Техника", positions: "Позиции и характеристики", offers: "Заводы и ответы", logistics: "Логистика и таможня",
+const TAB_TITLES: Record<Tab, string> = { main: "Шапка и условия", request: "Запрос клиента", technique: "Техника", positions: "Состав и цены", offers: "Условия заводов", logistics: "Логистика и таможня",
   service: "Сервис", pricing: "Расчёт и утверждение", catalog: "В каталог", execution: "Контракт, этапы и даты", acceptance: "Приёмка машин",
   planfact: "Платежи и план/факт", documents: "Документы", legal: "Юридические документы", feed: "Лента и обсуждения", versions: "Версии и файлы", overview: "Обзор" };
 // что внутри раздела — видно на обзоре сразу, не во всплывающей подсказке
@@ -111,6 +111,8 @@ export default function DealCard({ me }: { me: Me }) {
   const [candSel, setCandSel] = useState<Record<string, boolean>>({});
   const has = (...r: string[]) => me.roles.some((x) => r.includes(x.code));
   const isMgmt = has("cd", "fd", "gd");
+  const [legacyDeal, setLegacyDeal] = useState("");
+  const legacyTech = has("gd") && !!id && legacyDeal===id;
   // «Матрёшка»: открытая вкладка — в адресе (?tab=…). «Назад» браузера возвращает прежнюю вкладку, обновление — остаётся на ней.
   const [sp, setSp] = useSearchParams();
   const urlTab = sp.get("tab") as Tab | null;
@@ -417,6 +419,11 @@ export default function DealCard({ me }: { me: Me }) {
           )}
           {editable && (
             <div className="card">
+              {can(me,"tech_params") && <div className="row">
+                <button className="btn secondary" onClick={()=>nvPick("technique")}>Требования и ответы → Техника</button>
+                {has("gd") && <label><input type="checkbox" checked={legacyTech} onChange={e=>setLegacyDeal(e.target.checked ? deal.id : "")}/> Резервный ввод · ЗГД · до перезагрузки</label>}
+              </div>}
+              {legacyTech && <>
               <h2 style={{ marginTop: 0 }}>Импорт RFQ (двуязычный шаблон RU-CN)</h2>
               <p className="muted">Позицию можно завести тремя способами: выбрать исполнение из каталога, загрузить заполненный заводом файл RFQ или ввести поля вручную. Технические характеристики затем правятся в таблице ниже, а запрос заводу формируется из неё.</p>
               <div className="row">
@@ -426,6 +433,7 @@ export default function DealCard({ me }: { me: Me }) {
                 <button className="btn" onClick={importRfq} disabled={!rfqFile}>Импортировать</button>
               </div>
               {rfqPreview && <RfqPreview data={rfqPreview} />}
+              </> }
             </div>
           )}
           {(deal.positions || []).filter((p) => !multi || p.id === shownPos?.id).map((p) => (
@@ -438,7 +446,7 @@ export default function DealCard({ me }: { me: Me }) {
                     {(deal.positions || []).map((x, i) => <option key={x.id} value={x.id}>{i + 1}. {x.machine_type} {designation(x)}</option>)}</select>
                 </div>}
               </div>
-              {can(me, "tech_params") && <TechParamsTable key={p.id} dealId={deal.id} position={p} canEdit={canTech} canDelete={has("admin", "cd", "gd")} onChanged={load} />}
+              {legacyTech && can(me, "tech_params") && <TechParamsTable key={p.id} dealId={deal.id} position={p} canEdit={canTech} canDelete={has("admin", "cd", "gd")} onChanged={load} />}
               <div style={{ marginTop: 14 }}>{can(me, "images") && <ImagesBlock dealId={deal.id} position={p} me={me} onChanged={load} />}</div>
               <div style={{ marginTop: 14 }}>{can(me, "local_options") && <LocalOptionsBlock dealId={deal.id} position={p} me={me} onChanged={load} />}</div>
               <div style={{ marginTop: 14 }}><ZipBlock dealId={deal.id} positionId={p.id} canEdit={has("manager", "service_head", "cd", "gd")} /></div>

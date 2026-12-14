@@ -36,6 +36,7 @@ control = APIRouter(prefix="/api/technical-control", tags=["technical"])
 
 
 class Item(BaseModel):
+    component: str = Field("", max_length=160)
     supplemental: bool = False
     remember: bool = False
     key: str = Field("", max_length=128)
@@ -477,6 +478,8 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
         from ..services.tech_review import review, scan_lines
         ti.proposals(items, s["rows"], ti.memory(snapshots, s["profile"]))
         review(items, s["rows"])
+        from ..services.tech_matching import requirements as normalize_requirements
+        normalize_requirements(items, s["rows"])
         remaining = 500
         for fragment in scans:
             if remaining <= 0:
@@ -497,12 +500,16 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
             remaining -= len(fragment["lines"])
             sources.factory(fragment["lines"],s["rows"])
     sources.annotate(items,originals,s["rows"])
+    if not requirements:
+        from ..services.tech_matching import related
+        related(items,s["rows"])
     tc.check(items or unread or scans, "Нет текста для разбора")
     identity = None if requirements else tech_reply.checks(items, s["rows"], s["model"], s["profile"])
     return dict(items=items, total=sum(bool(line.strip()) for _, line in lines), unread=unread, scans=scans, identity=identity)
 
 
 class LinkRequest(BaseModel):
+    mode: Literal["requirements","factory"] = "requirements"
     revision: int
     items: list[Item] = Field(min_length=1, max_length=100)
 
@@ -515,11 +522,69 @@ def suggest_links(deal_id: str, pid: str, body: LinkRequest, db: Session = Depen
     deal, edit = scope(db, deal_id, user)
     tc.check(edit, "Недоступно", 403)
     s = current(db, position(db, deal, pid), body.revision).snapshot
-    links = _run(lambda: ti.ai_links(ai_gateway.llm_for(db, user.id, "deal_spec"), body.items, s["rows"]))
+    from ..services import tech_ai_draft as ai
+    task = "deal_factory_check" if body.mode=="factory" else "deal_spec"
+    links = _run(lambda: ai.suggest(ai_gateway.llm_for(db,user.id,task),body.items,s["rows"],body.mode))
     audit(db, user.id, deal.id, "technical", pid, "suggest_links",
-          after={"items": len(body.items), "links": len(links)})
+          after={"items": len(body.items), "links": len(links),"mode":body.mode})
     db.commit()
     return links
+
+
+class AiSpec(BaseModel):
+    revision: int
+
+
+class AiRow(AiSpec):
+    key:str=Field(min_length=1,max_length=128)
+
+
+@router.post("/{pid}/ai-row")
+def ai_row(deal_id:str,pid:str,body:AiRow,db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
+    from .deal_spec import _run
+    from ..services import ai_gateway, tech_ai_draft as ai
+    deal,edit=scope(db,deal_id,user)
+    tc.check(edit,"Нет доступа к подсказкам",403)
+    pos=position(db,deal,pid)
+    row=current(db,pos,body.revision).snapshot["rows"].get(body.key)
+    tc.check(row and not row.get("internal") and not row.get("blocked"),"Строка недоступна",403)
+    result=_run(lambda:ai.advice(ai_gateway.llm_for(db,user.id,"deal_factory_check"),tc.view(row,tc.options(pos))))
+    audit(db,user.id,deal.id,"technical",pid,"ai_row",after=dict(revision=body.revision,key=body.key,count=len(result["ai"])))
+    db.commit()
+    return result
+
+
+@router.post("/{pid}/ai-questions")
+def ai_questions(deal_id:str,pid:str,body:AiSpec,db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
+    from .deal_spec import _run
+    from ..services import ai_gateway, tech_ai_draft as ai
+    deal,edit=scope(db,deal_id,user)
+    tc.check(edit,"Нет доступа к черновику",403)
+    pos=position(db,deal,pid)
+    rev=current(db,pos,body.revision)
+    rows=release.rows(pos,rev)
+    items=_run(lambda:ai.questions(ai_gateway.llm_for(db,user.id,"deal_factory_check"),rows))
+    audit(db,user.id,deal.id,"technical",pid,"ai_questions",after=dict(revision=body.revision,count=len(items)))
+    db.commit()
+    return items
+
+
+@router.post("/{pid}/ai-spec")
+def ai_spec(deal_id:str,pid:str,body:AiSpec,db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
+    from base64 import b64encode
+    from .deal_spec import _run
+    from ..services import ai_gateway, tech_ai_draft as ai
+    deal,edit=scope(db,deal_id,user)
+    tc.check(edit and release_access(deal,user),"Нет доступа к внутреннему черновику",403)
+    pos=position(db,deal,pid)
+    rev=current(db,pos,body.revision)
+    rows=[r for r in release.rows(pos,rev) if not r.get("blocked") and not r.get("internal")]
+    ordered,order=_run(lambda:ai.organize(ai_gateway.llm_for(db,user.id,"deal_spec_layout"),rows))
+    content,ready,pending=ai.workbook(ordered,order,body.revision)
+    audit(db,user.id,deal.id,"technical",pid,"ai_spec_preview",
+          after=dict(revision=body.revision,grouped=len(order),ready=ready,pending=pending))
+    db.commit()
+    return dict(file=b64encode(content).decode("ascii"),ready=ready,pending=pending,grouped=len(order))
 
 
 class Batch(BaseModel):

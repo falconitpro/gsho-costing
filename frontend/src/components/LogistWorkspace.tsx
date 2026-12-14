@@ -30,7 +30,7 @@ export function LogistFields({ pos, canChoose, onChoose }: { pos?: WsPos; canCho
   const filled = pos.rows.filter((r) => r.value || r.requirement).length;
   return (
     <div className="lw-fields">
-      <div className="lw-fields-head"><b>Данные для логиста</b> <span className="muted">· заполнено {filled} из {pos.rows.length} · все характеристики — на вкладке «Позиции и характеристики»</span>
+      <div className="lw-fields-head"><b>Данные для логиста</b> <span className="muted">· заполнено {filled} из {pos.rows.length} · все характеристики — на вкладке «Техника»</span>
         {canChoose && <button className="btn ghost" onClick={onChoose}>⚙ выбрать поля</button>}</div>
       <div className="lw-fields-grid">{pos.rows.map((r) => (
         <div key={(r.code || "") + r.name} className={"lw-f" + (r.value || r.requirement ? "" : " lw-f-empty")}>

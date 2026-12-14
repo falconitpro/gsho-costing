@@ -9,6 +9,7 @@ from . import technical_case as tc
 
 HEADERS = {
     "name": (
+        "технические характеристики",
         "название", "описание параметра", "технические параметры", "характеристики", "параметры",
         "feature", "property", "technical data", "specification item", "技术指标", "名称", "指标名称",
         "technical parameter", "parameter name", "技术参数", "参数项目", "наименование показателя",
@@ -36,6 +37,7 @@ HEADERS = {
         "units",
     ),
     "customer": (
+        "параметры, требуемые заказчику", "параметры требуемые заказчику",
         "required value", "customer specification", "客户技术要求", "要求值", "требуемое значение",
         "тз",
         "требования тз",
@@ -126,6 +128,10 @@ def table(rows, label, requirements, details=None):
         if not any(cells):
             continue
         where = f"{label} · {n}"
+        if requirements and mapping and "табл." in label and len(set(c for c in cells if c))==1 and sum(bool(c) for c in cells)>1 and not layout:
+            if max(mapping[:2])<len(cells) and cells[mapping[0]]==cells[mapping[1]] and len(cells[mapping[0]])>3:
+                section=cells[mapping[0]][:120]
+                continue
         if "Ключ / 编码" in cells or "Подтверждаю / 确认" in cells or (n == 1 and "Пилот / 试用版" in cells):
             return [], [
                 {
@@ -238,6 +244,9 @@ def table(rows, label, requirements, details=None):
         if not layout:
             unit = cells[u] if u is not None and u < len(cells) else ""
         if not value:
+            if requirements and key and re.search(r"\b(?:должн\w*|необходимо|обязан\w*)\b",key,re.I):
+                lines.append((where, "Условие строки "+str(n)+" | "+key))
+                continue
             if key and sum(bool(c) for c in cells) == 1:
                 section = key[:120]
             errors.append(
@@ -300,9 +309,24 @@ def office(path, name, requirements, details=None):
         ext = name.lower().rsplit(".", 1)[-1]
         if ext in ("doc", "docx"):
             doc = document(path) if ext == "doc" else Document(path)
+            structured = requirements and any(
+                any("параметры, требуемые заказчику" in tc.norm(c.text) for c in t.rows[0].cells)
+                for t in doc.tables if len(t.rows)
+            )
             for i, p in enumerate(doc.paragraphs, 1):
                 where = f"{name} · абз. {i}"
                 if not p.text.strip():
+                    continue
+                if structured and tc.norm(p.text).startswith("на поставку ") and len(p.text)<600:
+                    errors.append(dict(file=where,reason="Сверьте состав позиции по заголовку: "+p.text.strip()))
+                    continue
+                if structured and re.fullmatch(
+                    r'(?:техническое задание|(?:ао|оао|пао|ооо) [«"].{1,100}[»"]|[_«][_\s»а-я.0-9]{4,80}|на поставку [^\d]{2,170})',
+                    tc.norm(p.text)):
+                    continue
+                if requirements and doc.tables and re.fullmatch(
+                    r"(?:утверждаю|согласовано|согласован[оа]?|главный (?:инженер|энергетик|механик)|директор|начальник)\b[^\d]{0,110}",
+                    tc.norm(p.text)) and not re.search(r"обязан|должен|требу",tc.norm(p.text)):
                     continue
                 if ext == "doc" and re.search(
                     r"(?:параметр|характеристика|参数).{0,36}(?:тз|требовани|客户要求).{0,32}(?:ответ|предложение|工厂回复)",
@@ -531,7 +555,15 @@ def factory(items, rows):
         name = re.sub(
             r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])", "", tc.norm(item["name"])
         )
-        if re.search(r": (?:модель|model|型号|тип|марка|производитель)$", name):
+        from .tech_matching import component
+        part = re.search(r" · [A-Z]+\d+ → [A-Z]+\d+ · (.+)$",item.get("file",""))
+        if part:
+            item["component"] = part[1]
+        choices = names.get(name, set())
+        link = component(item, rows, choices) if not item.get("templateKey") else None
+        if link and link in choices and tentative.get(name) in rows and rows[tentative[name]].get("requirement") and not rows[link].get("requirement"):
+            link=tentative[name]
+        if link is None and re.search(r": (?:модель|model|型号|тип|марка|производитель)$", name):
             item.update(key="", route="Проверьте модель или марку именно этого узла", method="component")
             continue
         if name == tc.norm(item["value"]):
@@ -540,9 +572,15 @@ def factory(items, rows):
         if item.get("internal") or item.get("route", "").startswith("Условия объекта"):
             item["key"] = ""
             continue
-        choices = names.get(name, set())
         if item.get("templateKey") in rows:
             item.update(key=item["templateKey"], method="partial")
+        elif link is not None:
+            item.update(key=link, method="component", suggestions=[])
+            if not link:
+                item.update(route="Нет однозначного поля в разделе узла")
+                if item.get("component") and ": " not in item["name"]:
+                    item["name"]=item["component"].split(" / ")[0]+": "+item["name"]
+                continue
         elif len(choices) > 1:
             item.update(
                 key="",
@@ -552,8 +590,14 @@ def factory(items, rows):
                 ],
             )
             continue
-        if item.get("method") == "partial":
+        if link is not None:
+            item["route"] = "Сверьте узел и исполнение"
+        elif item.get("method") == "partial":
             item["route"] = "Проверьте изменённый бланк"
+        elif tentative.get(name) in rows and rows[tentative[name]].get("requirement") and not any(
+            rows[k].get("requirement") for k in choices if k!=tentative[name]
+        ):
+            item.update(key=tentative[name],method="suggestion")
         elif choices:
             item.update(key=next(iter(choices)), method="exact")
         elif tentative.get(name) in rows and not item.get("key"):
@@ -561,6 +605,8 @@ def factory(items, rows):
         r = rows.get(item["key"])
         if not r or r.get("internal") or r.get("blocked"):
             item["key"] = ""
+            if item.get("component") and name in {"тип охлаждения","номинальное напряжение / ток","степень защиты","масса","кпд"}:
+                item["name"]=item["component"].split(" / ")[0]+": "+item["name"]
             continue
         val = item["value"]
         m = re.fullmatch(r"([+−-]?[\d., ]+)\s*(mm|kg|t|kW|m|毫米|公斤|吨|千瓦|米|千克|立方米|千瓦时|伏|安培|m³|kWh)", val)
@@ -583,7 +629,7 @@ def factory(items, rows):
             item["value"] = val
         item["measurement"] = measurement(val, r["unit"])
         gap = incomplete(r["requirement"], val)
-        if tc.norm(val) in {"соответствует","符合","满足","complies","tbd","—","-","нет данных"}:
+        if tc.norm(val) in {"соответствует","符合","满足","complies","tbd","—","-","/","нет данных"}:
             gap = ("Нет значения", "Запросите конкретное значение или описание исполнения.")
         if gap:
             item.update(comparison="unknown", measurement=gap[1], clarification=gap[1])

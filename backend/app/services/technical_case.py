@@ -277,13 +277,14 @@ def options(pos):
 
 
 def view(row, approved=None):
+    from .tech_matching import preview
     state = status(row)
     decision = row.get("decision", {}).get("kind")
     ready = state in ("match", "fact", "review", "diff") and decision in ("accept", "offer", "agreed")
     if decision == "local":
         d = row["decision"]
         ready = bool(d.get("final") and d.get("stamp") and (approved or {}).get(d.get("option"), {}).get("stamp") == d["stamp"])
-    return dict(row, state=state, label=TITLES.get(decision or state), offer=bool(ready),
+    return dict(row, preliminary=preview(row), state=state, label=TITLES.get(decision or state), offer=bool(ready),
                 contract=bool(ready and decision != "offer"))
 
 
@@ -311,6 +312,10 @@ def amend(s, cmd, by):
         val = item.value.strip()
         if not item.key:
             check(item.name.strip() and cmd.action == "requirements", "Нужно название нового требования")
+            if any(k.startswith("custom.") and r.get("name") == item.name and r.get("requirement") == val
+                   and r.get("source", {}).get("file") == item.file and r["source"].get("quote") == (item.quote or val)
+                   and bool(r.get("internal")) == bool(item.internal) for k,r in rows.items()):
+                continue
             rows[key] = dict(key=key, section="Особые требования", name=item.name, zh="", unit=item.unit,
                              required=True, original=item.quote or val, requirement="", source={}, hint="")
         check(key in rows, "Нет такой характеристики")
@@ -382,7 +387,7 @@ def needs_follow_up(row):
         kind == "alternative" or (not kind and status(row) in ("missing", "verify")))
 
 
-def clarification(row):
+def clarification(row, prior=False):
     """Не цитируем переписку, внутренние визы и источники."""
     if not needs_follow_up(row):
         return "", ""
@@ -399,12 +404,20 @@ def clarification(row):
         if row.get("unit"):
             return "Нет значения", "Укажите фактическое значение в единицах столбца E. / 请按 E 列单位填写实际参数。"
         return "Нет значения", "Укажите фактическое исполнение и соответствие требованию. / 请说明实际配置及是否符合要求。"
+    from .tech_matching import preview
+    check_result = {} if prior else (preview(row) or {})
+    if check_result.get("result") == "variants":
+        return "Варианты АКБ", "Разделите исполнения: для каждой АКБ укажите ёмкость, нагрузку и время работы. / 请按电池配置分别注明容量、载重和续航时间。"
+    if check_result.get("result") == "mismatch":
+        if row.get("key")=="common.clearance":
+            return "Проверить просвет", "Укажите минимальный просвет с полной нагрузкой и точку замера на чертеже. Возможна ли комплектация по ТЗ? / 请注明满载最小离地间隙及图纸测量点，能否满足要求？"
+        return "Проверить отличие", "Подтвердите гарантированное значение и предложите исполнение в пределах ТЗ. / 请确认保证值并提供符合要求的配置。"
     if not a.get("evidence"):
         return "Нет источника", "Повторите значение, укажите основание в I и подтвердите в J. / 请重填实际值，在 I 列注明依据并在 J 列确认。"
     return "Нет подтверждения", "Укажите значение и источник повторно, подтвердите в J. / 请重新填写实际值及依据，并在 J 列确认。"
 
 
-def questionnaire(s, follow, legacy=False, previous=False):
+def questionnaire(s, follow, legacy=False, previous=False, prior=False):
     from .tech_language import translate
     fields = []
     for r in s["rows"].values():
@@ -421,7 +434,7 @@ def questionnaire(s, follow, legacy=False, previous=False):
                 field["requirement_zh"] = translated
         field.update(required=True, hint=r.get("hint", ""), question=decision.get("note", "") if decision.get("kind") == "alternative" else "")
         if follow and not legacy and not previous:
-            field["question"] = clarification(r)[1]
+            field["question"] = clarification(r, prior=prior)[1]
         fields.append(field)
     check(fields, "Нет открытых вопросов", 409)
     return dict(title=profiles.PROFILES[s["profile"]][0], profile=s["profile"],
@@ -472,7 +485,7 @@ def inspect(s, pid, follow, content, summary=None):
     except ValueError as exc:
         if not str(exc).startswith("Файл не от этого опросника"):
             raise HTTPException(422, str(exc)) from exc
-        for variant in ([{"previous": True}, {"legacy": True}] if follow else [{"legacy": True}]):
+        for variant in ([{"prior": True}, {"previous": True}, {"legacy": True}] if follow else [{"legacy": True}]):
             try:
                 result = profiles.review(content, questionnaire(s, follow, **variant), pid)
                 break

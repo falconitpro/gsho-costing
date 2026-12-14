@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { api } from "../api";
 import { askConfirm } from "./Dialogs";
 import type { Item } from "./TechnicalFlow";
 
@@ -14,6 +15,9 @@ type Target = {
   decision?: unknown;
 };
 type Props = {
+  url:string;
+  revision:number;
+  run:(task:()=>Promise<unknown>, message?:string)=>void;
   existing?: Item[];
   warning?: string;
   rows: Target[];
@@ -23,7 +27,8 @@ type Props = {
   pending: boolean;
   recipient: string;
 };
-export default function FreeAnswer({ rows, items, draft, save, pending, recipient, warning, existing }: Props) {
+export default function FreeAnswer({ rows, items, draft, save, pending, recipient, warning, existing, url, revision, run }: Props) {
+  const [feedback,say]=useState("");
   const [group, choose] = useState(0);
   const [page, turn] = useState(0);
   const [query, find] = useState("");
@@ -74,6 +79,9 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
     active.filter(a=>!!a.x.note),
     active.filter(a=>a.x.supplemental),
     active.filter(a=>a.safe),
+    active.filter(a=>a.x.method==="ai"),
+    active.filter(a=>a.x.chosen && !a.invalid),
+    active.filter(a=>a.x.method==="related"),
   ];
   const shown = groups[group].filter(({ x, r }) =>
     [x.name, x.quote, x.value, x.note, x.original, r?.name, x.file].join(" ").toLowerCase().includes(query.trim().toLowerCase()),
@@ -83,6 +91,15 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
     draft(items.map((v, i) => (i === idx ? { ...v, ...patch } : v)));
   const ready = active.filter((a) => !a.invalid && a.x.chosen);
   const replace = ready.filter((a) => a.replace).length;
+  const related=active.filter(({x})=>x.relatedKey && targets.has(x.relatedKey) && !counts.has(x.relatedKey) &&
+    !x.internal && !x.supplemental && x.method!=="manual" && !targets.get(x.relatedKey)?.answer && !targets.get(x.relatedKey)?.decision);
+  const aiRows = shown.filter(({x})=>!x.skip && !x.internal && !x.key && !x.supplemental && x.name && x.value &&
+    !/^(?:валюта|итого|зип на то|адрес|изготовитель|завод-изготовитель|страна производства)/i.test(x.name) &&
+    !/^(?:—|-|\/)$/.test(x.value)).slice(0,100);
+  const proposed = new Set(shown.filter(({x,invalid,replace})=>!invalid && !replace && !x.chosen && !x.skip &&
+    !x.chineseOnly && !x.fromScan && !x.note && !x.clarification && !x.measurement && x.key &&
+    !x.key.startsWith("id.") && x.key!=="common.model" && ["ai","component","suggestion","related"].includes(x.method||"")
+  ).map(a=>a.index));
   return (
     <section className="bhfree">
       <h3>Свободный ответ · {recipient}</h3>
@@ -93,7 +110,31 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
       {!!items.length && (
         <>
           <div className="bhline">
-            {["Все", "К проверке", "Возможные отклонения", "Замены", "Пропущено", "Дозапрос", "Без привязки", "Комментарии", "Дополнительно от завода", "Точные"].map((title, i) => (
+            {!!related.length && !warning && <button disabled={pending} onClick={()=>{
+              const additions=related.map(({x})=>({...x,key:x.relatedKey,relatedKey:undefined,chosen:false,
+                method:"related",comparison:undefined,explanation:"Связь с требованием клиента. Проверьте полноту ответа."}));
+              const keys=new Map(related.filter(a=>!a.x.key).map(a=>[a.index,a.x.relatedKey]));
+              draft([...items.map((x,i)=>keys.has(i)?{...x,key:keys.get(i),method:"related",chosen:false,relatedKey:undefined,explanation:"Сверьте полноту ответа по ТЗ"}:x),
+                ...additions.filter((_,i)=>!!related[i].x.key)]);
+              choose(12);turn(0);find("");
+            }}>Сопоставить с условиями ТЗ · {related.length}</button>}
+            {!!aiRows.length && <button disabled={pending || !!warning} onClick={()=>run(async()=>{
+              const links=await api.post<{index:number;key:string}[]>(url+"/suggest-links",{
+                revision,mode:"factory",items:aiRows.map(a=>a.x)
+              });
+              const mapped=new Map(links.filter(l=>!counts.has(l.key)).map(l=>[aiRows[l.index].index,l.key]));
+              draft(items.map((x,i)=>mapped.has(i)?{...x,key:mapped.get(i),method:"ai",comparison:undefined,
+                explanation:"Предложение ИИ · проверьте узел, единицу и значение",chosen:false}:x));
+              say("ИИ: новых связей "+mapped.size+". Значения не изменены.");choose(mapped.size?10:6);turn(0);find("");
+            })}>ИИ · найти связи для {aiRows.length} строк</button>}
+            {!!proposed.size && !warning && <button onClick={()=>{
+              draft(items.map((x,i)=>proposed.has(i)?{...x,chosen:true}:x));choose(11);turn(0);find("");
+            }}>Проверить пакетом без замен · {proposed.size}</button>}
+            <small>ИИ получает названия полей, разделы и единицы через шлюз CRM. Сверьте предложения до записи.</small>
+          </div>
+          {feedback && <p role="status">{feedback}</p>}
+          <div className="bhline">
+            {["Все", "К проверке", "Возможные отклонения", "Замены", "Пропущено", "Дозапрос", "Без привязки", "Комментарии", "Дополнительно от завода", "Точные","Предложения ИИ","К записи","Связи с ТЗ"].map((title, i) => (
               <button
                 key={i}
                 aria-pressed={group === i}

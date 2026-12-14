@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError, getDevUser } from "../api";
 import { askConfirm } from "./Dialogs";
 import TechRelease from "./TechRelease";
+import TechAiActions from "./TechAiActions";
 import DealQuestions, { type Question } from "./DealQuestions";
 import QuestionDrafts from "./QuestionDrafts";
 import TechnicalGuide from "./TechnicalGuide";
@@ -28,6 +29,7 @@ import "./technical.css";
 type Card = { maker: string; site: string; country: string; brand: string };
 type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string };
 type Row = {
+  preliminary?: {result:string; reason:string; variants?:{battery:string;value:string;result:string}[]};
   previous?: {value?:string; file?:string};
   question?: Question;
   quality?: Finding[];
@@ -115,6 +117,8 @@ export type Overview = {
 };
 type Version = { revision: number; author: string; action: string; at: string };
 export type Item = {
+  relatedKey?: string;
+  component?: string;
   supplemental?: boolean;
   inferred?: boolean;
   original?: string;
@@ -351,12 +355,18 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const list = pos ? [pos] : desk.positions;
   const rows = list.flatMap((p) => (p.stale ? [] : (p.data?.rows || []).map((r) => ({ p, r }))));
   const external = rows.filter((x) => !x.r.internal);
+  const possible = (r:Row) => r.state==="verify" && r.preliminary?.result==="mismatch";
+  const variants = (r:Row) => r.preliminary?.result==="variants";
+  const waiting = (r:Row) => r.state==="missing" && !!r.requirement;
   const selectedKeys = queue ? new Map(queue.keys.map((k, i) => [k, i])) : null;
   const shown = rows.filter(
     ({ r }) =>
       (!selectedKeys || selectedKeys.has(r.key)) &&
       (!filter ||
         r.state === filter ||
+        (filter==="possible" && possible(r)) ||
+        (filter==="variants" && variants(r)) ||
+        (filter==="waiting" && waiting(r)) ||
         (!!r.requirement &&
           !r.internal &&
           ((filter === "noRequest" && r.blocked) ||
@@ -573,17 +583,35 @@ export default function TechnicalFlow({ id }: { id: string }) {
           {[
             ["Строк заводу", external.length],
             ["Подтверждено", external.filter((x) => x.r.answer?.confirmed).length],
-            ["Отклонения", rows.filter((x) => x.r.state === "diff").length],
+            ["Подтверждённые отклонения", rows.filter((x) => x.r.state === "diff").length],
             ["В предложение", rows.filter((x) => x.r.offer).length],
             ["В договор", rows.filter((x) => x.r.contract).length],
           ].map(([n, v]) => (
-            <div key={n} className={n === "Отклонения" && v ? "bhdiff" : ""}>
+            <div key={n} className={n === "Подтверждённые отклонения" && v ? "bhdiff" : ""}>
               {n}
               <strong>{v}</strong>
             </div>
           ))}
         </div>
       )}
+      {tab===0 && !registry && !queue && !!external.length && <section className="bhline" aria-label="Сверка до подтверждения">
+        {target && desk.editable && !missing.length && <>
+          <button disabled={busy || hasDraft} onClick={()=>select(target,1)}>Загрузить ТЗ</button>
+          <button disabled={busy || hasDraft} onClick={()=>select(target,3)}>Загрузить ответ завода</button>
+          <button disabled={busy || hasDraft} onClick={()=>{select(target,2);clarify(true)}}>Подготовить дозапрос</button>
+        </>}
+        {([["possible","Возможные отклонения",possible],["variants","Варианты исполнения",variants],["waiting","ТЗ без ответа",waiting]] as const).map(([code,title,test])=>{
+          const count=external.filter(({r})=>test(r)).length;
+          return <button key={code} aria-pressed={filter===code} disabled={!count} onClick={()=>{
+            choose(filter===code?"":code);find("");
+            requestAnimationFrame(()=>document.querySelector('[aria-label="Поиск по карте"]')?.scrollIntoView({block:"center"}));
+          }}>{title} · <b className={count && code==="possible"?"bhdiff":""}>{count}</b></button>
+        })}
+        <button disabled={busy || hasDraft} onClick={()=>select(pos,7)}>Спецификация · в предложение {external.filter(x=>x.r.offer).length}</button>
+        <small>Предварительная сверка не подтверждает ответ и не разрешает выпуск.</small>
+      </section>}
+      {(tab===0 || tab===7) && target?.data && !target.stale && desk.editable && !registry && !queue &&
+        <TechAiActions key={target.id+":"+target.revision} base={base} position={target} run={run} blocked={busy || hasDraft} />}
       {tab===0 && !registry && !queue && <ImpactSummary list={list} base={base}/>}
       {tab===0 && !registry && !queue && desk.gd && <ProfileFields base={base} profiles={desk.profiles} refresh={()=>refreshLibrary(x=>x+1)}/>}
       {(tab===0 || tab===2) && missing.filter(p=>p.stale).map(p=>
@@ -1017,6 +1045,9 @@ export default function TechnicalFlow({ id }: { id: string }) {
               {!queue && (
                 <select value={filter} aria-label="Очередь" onChange={(e) => choose(e.target.value)}>
                   <option value="">Все состояния · {rows.length}</option>
+                  <option value="possible">Возможные отклонения</option>
+                  <option value="variants">Варианты исполнения</option>
+                  <option value="waiting">Требования клиента без ответа</option>
                   <option value="noRequest">
                     Требования вне запроса · {external.filter((x) => x.r.requirement && x.r.blocked).length}
                   </option>
@@ -1115,7 +1146,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                     <th>Позиция / параметр</th>
                     <th>Требование</th>
                     <th>Завод</th>
-                    <th>Решение</th>
+                    <th>Сверка и решение</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1142,10 +1173,16 @@ export default function TechnicalFlow({ id }: { id: string }) {
                       </td>
                       <td>
                         {r.answer?.value || "—"}
+                        {r.answer?.file && <small>{r.answer.file}</small>}
                         {r.cross && <small className="twcheck">Сверить: {r.cross}</small>}
                         <small>{r.answer?.evidence || (r.hint ? "Подсказка: " + r.hint : "")}</small>
                       </td>
                       <td>
+                        {possible(r) && <strong className="bhdiff">Возможное отклонение {r.preliminary?.reason}</strong>}
+                        {r.state==="verify" && r.preliminary?.result==="match" && <small>По значению совпадает</small>}
+                        {variants(r) && <div><b>Уточнить исполнение АКБ</b>
+                          {r.preliminary?.variants?.map(v=><small key={v.battery+v.value} className={v.result==="mismatch"?"bhdiff":""}>{v.battery} → {v.value} · {v.result==="match"?"в пределах ТЗ":v.result==="mismatch"?"отличие":"проверить"}</small>)}
+                        </div>}
                         <span data-check={r.state} className={r.state === "diff" ? "bhdiff" : ""}>
                           {stateName[r.state]}
                         </span>
@@ -1157,6 +1194,8 @@ export default function TechnicalFlow({ id }: { id: string }) {
                         {desk.editable && !hasDraft && (
                           <Decision
                             key={p.revision}
+                            adviceUrl={base+"/"+p.id+"/ai-row"}
+                            revision={p.revision}
                             impactUrl={base+"/"+p.id+"/option-impact/"}
                             row={r}
                             options={p.options}
@@ -1209,6 +1248,8 @@ export default function TechnicalFlow({ id }: { id: string }) {
 }
 
 function Decision({
+  adviceUrl,
+  revision,
   row: r,
   impactUrl,
   director,
@@ -1216,6 +1257,8 @@ function Decision({
   options,
 }: {
   row: Row;
+  adviceUrl: string;
+  revision: number;
   impactUrl: string;
   options: Position["options"];
   director: boolean;
@@ -1225,6 +1268,9 @@ function Decision({
   const [option, link] = useState("");
   const [final, finish] = useState("");
   const [note, edit] = useState("");
+  const [suggestions,setSuggestions]=useState<{texts:Record<string,string>;ai:string[];source:string}>();
+  const [loading,start]=useState(false);
+  const [error,setError]=useState("");
   const [terms, check] = useState(false);
   const effects: Record<string, string> = {
     accept: "Соответствие подтверждено · КП и договор",
@@ -1239,11 +1285,32 @@ function Decision({
   return (
     <details>
       <summary>Решить</summary>
+      <button type="button" disabled={loading} onClick={async()=>{
+        setError("");start(true);
+        try {setSuggestions(await api.post(adviceUrl,{key:r.key,revision}));}
+        catch(e) {setError(errorText(e));}
+        finally {start(false);}
+      }}>{loading?"Готовим варианты…":"ИИ · варианты ответа и комментария"}</button>
+      <small>Шлюз ИИ получает название, раздел, единицу и статус. Черновики требуют проверки.</small>
+      {error && <small role="alert">{error}</small>}
+      {suggestions && <div>
+        <small>Основание: {suggestions.source||"источник не указан"} · {r.requirement||"без ограничения"} → {r.answer?.value||"нет ответа"}</small>
+        {Object.entries({tip:"Что заполнить",factory:"Вопрос заводу",alternative:"Другой вариант",client:"Клиенту",clientReview:"Клиенту · оценка отличия",comment:"Внутренний комментарий"}).filter(([k])=>suggestions.texts[k]).map(([k,title])=>
+          <div key={k}><b>{title} · {suggestions.ai.includes(k)?"ИИ":"шаблон"}</b>
+            <p>{suggestions.texts[k]}</p>
+            <button type="button" onClick={async()=>{try {await navigator.clipboard.writeText(suggestions.texts[k]);setError("");} catch {setError("Выделите и скопируйте текст вручную.");}}}>Копировать черновик</button>
+            {kind==="alternative" && ["factory","alternative"].includes(k) &&
+              <button type="button" onClick={()=>edit([note,suggestions.texts[k]].filter(Boolean).join("\n"))}>Добавить в вопрос</button>}
+            {k==="comment" && kind && !["alternative","confirm"].includes(kind) &&
+              <button type="button" onClick={()=>edit([note,suggestions.texts[k]].filter(Boolean).join("\n"))}>Добавить в комментарий</button>}
+          </div>)}
+      </div>}
       <select
         aria-label="Решение"
         value={kind}
         onChange={(e) => {
           set(e.target.value);
+          edit("");
           link("");
           finish("");
           check(false);
@@ -2029,6 +2096,9 @@ function Panel({
       )}
       {tab === 3 && (
         <FreeAnswer
+          url={url}
+          revision={p.revision}
+          run={run}
           existing={d.supplemental}
           warning={identity?.warning}
           rows={d.rows}
