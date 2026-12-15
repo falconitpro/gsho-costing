@@ -16,6 +16,18 @@
 .cbBatch .cbRow{display:grid;cursor:pointer;margin:0}
 .cbBatch .cbRow:has(input:checked){background:#f1f8fb}
 .cbBatch details>summary{padding-block:6px}
+.factDesk input{padding:8px;width:min(100%,420px)}
+.factList{max-height:min(56vh,540px);overflow:auto;overscroll-behavior:contain}
+.factCard{background:white;padding:10px;border-inline-start:3px solid #87b2c9}
+.factList>div:not([hidden]){margin-top:6px}
+.factCard[data-lane=diff]{border-color:#aa3232}
+.factCard[data-lane=diff]>summary{color:#aa3232}
+.factCard:is([data-lane=ask],[data-lane=conflict]){border-color:#895008}
+.factCard[data-lane=ready]{border-color:#196548}
+.factCard summary small{margin-top:3px;font-weight:400}
+.factCard[open]>*+*{margin-top:8px}
+.factLink{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:8px;border-block-start:1px solid #dae4ed;padding-block:8px}
+.factCard label{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .cbList{max-height:420px;overflow:auto;border-block:1px solid #dae4ed}
 .cbHead,.cbRow{display:grid;grid-template-columns:1fr 1fr 1.25fr 1fr;gap:12px;padding:10px 8px;align-items:start}
 .cbHead{position:sticky;top:0;background:#edf3f9}

@@ -2,11 +2,12 @@ import {useState} from "react";
 import {api} from "../api";
 import type {Position} from "./TechnicalFlow";
 import "./calculationBridge.css";
+import FactDesk,{type Fact} from "./FactDesk";
 
 const states={draft:"Для оценки",working:"В подборке",fill:"Заполнить",conflict:"Различие",review:"Проверить",same:"Совпадает",empty:"Нет ответа"};
 const aiTitles={tip:"Рекомендация",factory:"Запрос заводу",alternative:"Вариант исполнения",client:"Вопрос клиенту",clientReview:"Описание отличия",comment:"Для коллег"};
 type Advice={texts:Record<string,string>;ai:string[];source:string};
-type Field={key:string;title:string;before:string;after:string;state:keyof typeof states;reason:string;source:string;row?:string;proof?:{kind:"quote"|"archive";links?:number;text?:string}};
+type Field={key:string;title:string;before:string;after:string;state:keyof typeof states;reason:string;source:string;row?:string;fact?:Fact;proof?:{kind:"quote"|"archive";links?:number;text?:string}};
 type Quote={id:string;model:string;amount:string;currency:string;basis:string;updated:string;sameTerms:boolean;samePrice:boolean};
 type Preview={token:string;revision:number;count:number;conflicts:number;review:number;pending:number;candidate:boolean;quotes:Quote[];
   available:number;working:number;drafts:number;allowEdition:boolean;batch?:{id:string;positions:string[]}|null;
@@ -53,6 +54,10 @@ export function WorkingBatch({positions,base,blocked,run,reload}:Pick<Props,"bas
       <button className="bhmain" disabled={blocked} onClick={read}>{packet.length?"Обновить общую сверку":"Сверить все машины"}</button>
       {!!packet.length&&<button disabled={blocked} onClick={()=>set([])}>Свернуть</button>}</div>
     {!!packet.length&&<>
+      <FactDesk key={packet.map(x=>x.d.token).join()} packet={packet} base={base} blocked={blocked} run={run} reload={reload}
+        chosen={(pid,key)=>selected.includes(pid+":"+key)} toggle={(pid,keys,on)=>{
+          const ids=keys.map(k=>pid+":"+k);select(on?[...new Set([...selected,...ids])]:selected.filter(k=>!ids.includes(k)));change("draft");
+        }}/>
       <div className="bhline">{[["draft","Для оценки"],["working","В подборке"],["review","Проверить отдельно"],["empty","Нет ответа"]].map(([k,label])=>
         <button key={k} aria-pressed={filter===k} onClick={()=>change(k)}>{label} · {total.filter(x=>category(x)===k).length}</button>)}</div>
       {filter==="draft"&&<small>Снимите отметки с сомнительных значений. Строки без оригинала выбираются вручную. Поля официального переноса доступны в сверке отдельной машины.</small>}
@@ -123,6 +128,8 @@ export default function CalculationBridge({p,base,blocked,run,reload,compare,ope
       {d&&<button type="button" onClick={()=>set(undefined)}>Свернуть</button>}
     </div>
     {d&&<>
+      <FactDesk key={d.token} packet={[{p,d}]} base={base} blocked={blocked} run={run} reload={async()=>{set(undefined);await reload()}} inspect={inspect}
+        chosen={(_,key)=>!skip.includes(key)} toggle={(_,keys,on)=>{omit(on?skip.filter(k=>!keys.includes(k)):[...new Set([...skip,...keys])]);filter("draft")}}/>
       <div className="cbSteps">
         <div><b>Предварительная оценка</b><span>В подборке: {d.working} · можно добавить: {d.drafts}</span>
           <small>Из {d.pending} пустых технических полей для {d.available} есть данные в карте, включая спорные.</small></div>

@@ -125,7 +125,7 @@ def public(s, approved=None, *, compact=False):
     client_checks = consistency(s["rows"])
     missing = 0 if compact else sum(1 for r in s["rows"].values() if not r.get("internal")
                   for name,value in [lang.translate(r)] if not name or (lang.RU.search(r["requirement"]) and not value))
-    result = {**{k:v for k,v in s.items() if k not in ("rivals","_transfer","_calc_refs","_work_set")}, "rivals_count":len(s.get("rivals",{})), "rows": [dict(tc.view(r, approved), parts=[] if compact else ti.split_parts(r),
+    result = {**{k:v for k,v in s.items() if k not in ("rivals","_transfer","_calc_refs","_work_set","_fact_notes")}, "rivals_count":len(s.get("rivals",{})), "rows": [dict(tc.view(r, approved), parts=[] if compact else ti.split_parts(r),
             cross=cross.get(r["key"], (None,))[0],
             clientCheck=client_checks.get(r["key"], (None,))[0],
             warning=pending.get(r["key"], {}).get("reason"), obligation=obligations.describe(r) if not compact and r["requirement"] else None)
@@ -728,6 +728,55 @@ def working_batch(deal_id:str,body:WorkBatch,db:Session=Depends(get_db),user:Cur
         persist(db,deal,p,s,action,revision,user,commit=False)
     db.commit()
     return dict(positions=len(changes),fields=sum(len(x[3]) for x in changes))
+
+
+class FactRequest(AiSpec):
+    fact:str=Field(min_length=64,max_length=64)
+    token:str=Field(min_length=64,max_length=64)
+
+
+class FactNote(FactRequest):
+    values:list[str]=Field(max_length=10)
+
+
+def fact_scope(db,deal_id,pid,user,body,write=False):
+    from ..services.tech_bridge import plan
+    deal,p=calculation_scope(db,deal_id,pid,user,write)
+    rev=current(db,p,body.revision)
+    d=plan(db,p,rev)
+    tc.check(body.token==d["token"],"Обновите сверку: изменились исходные данные",409)
+    facts={f["fact"]["id"]:f["fact"] for f in d["fields"] if f.get("fact")}
+    fact=facts.get(body.fact)
+    tc.check(fact and fact["parts"] and fact["lane"] in ("suggest","ask"),"Разнесение недоступно",409)
+    tc.check(all(not rev.snapshot["rows"][l["key"]].get("blocked") for l in fact["links"]),"Строка заблокирована",409)
+    return deal,p,rev,fact,facts
+
+
+@router.post("/{pid}/fact-advice")
+def fact_advice(deal_id:str,pid:str,body:FactRequest,db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
+    from .deal_spec import _run
+    from ..services import ai_gateway,tech_facts
+    deal,p,_,fact,_=fact_scope(db,deal_id,pid,user,body)
+    result=_run(lambda:tech_facts.recommend(ai_gateway.llm_for(db,user.id,"deal_factory_check"),fact["parts"],fact["links"]))
+    audit(db,user.id,deal.id,"technical",p.id,"fact_advice",after={"revision":body.revision,"fact":body.fact})
+    db.commit()
+    return result
+
+
+@router.post("/{pid}/fact-note")
+def fact_note(deal_id:str,pid:str,body:FactNote,db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
+    deal,p,rev,fact,facts=fact_scope(db,deal_id,pid,user,body,True)
+    values=[v.strip() for v in body.values]
+    tc.check(not values or (len(values)==len(fact["parts"]) and all(0<len(v)<=300 for v in values)),"Проверьте значения черновика")
+    s=deepcopy(rev.snapshot)
+    notes={k:v for k,v in s.get("_fact_notes",{}).items() if k in facts}
+    tc.check(notes.get(body.fact,[])!=values,"Нет изменений",409)
+    if values:
+        notes[body.fact]=values
+    else:
+        notes.pop(body.fact)
+    s["_fact_notes"]=notes
+    return persist(db,deal,p,s,"fact_note",body.revision,user)
 
 
 class AiRow(AiSpec):

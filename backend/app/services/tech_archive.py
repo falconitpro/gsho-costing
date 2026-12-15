@@ -182,6 +182,15 @@ def recover(r, archive, counts, risks):
     shared = len(counts[loc]) > 1
     if shared and not compatible(counts[loc], a["value"], risks):
         return r, None, "Проверить связанные требования по одной ячейке"
+    return verify_cell(r, archive, loc, len(counts[loc]))
+
+
+def verify_cell(r, archive, loc, links=1):
+    """Check the original cell independently of semantic compatibility of the target rows."""
+    a = r["answer"]
+    if location(a.get("file")) != loc or a.get("origin") != "draft":
+        return r, None, "Проверьте источник ответа"
+    shared = links > 1
     record = archive.get(loc[0])
     if isinstance(record, str):
         return r, None, record
@@ -234,7 +243,7 @@ def recover(r, archive, counts, risks):
             "kind": "archive",
             "location": list(loc),
             "sha": digest,
-            "links": len(counts[loc]),
+            "links": links,
         },
         "",
     )
