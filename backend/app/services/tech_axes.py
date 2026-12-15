@@ -33,6 +33,9 @@ def axes(row, comparison, offer, contract):
     kind = d.get("kind")
     # A local retrofit or director value is not a factory response.
     proposed = d.get("final") if kind in ("director", "local") else value
+    if offer and not d.get("final"):
+        from .tech_composite import concise
+        proposed = concise(row) or proposed
     return {
         "factory": {"status": fact, "value": value, "origin": a.get("origin")},
         "compliance": {

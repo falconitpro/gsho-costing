@@ -17,7 +17,7 @@ META = (
     "site_review",
     "model",
 )
-PRIVATE = ("answer", "decision", "hint", "passport", "previous", "manual_by", "proposal_draft")
+PRIVATE = ("answer", "decision", "hint", "passport", "previous", "manual_by", "proposal_draft", "follow_call")
 
 
 def pack(s):

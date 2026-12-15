@@ -239,7 +239,7 @@ def stored(s, issues=None):
 
 def designation(row):
     """Ранее записанный ответ из четырёх частей распознаётся без повторного импорта."""
-    if row["key"] != "axles.model":
+    if row.get("key") != "axles.model":
         return ""
     a = row.get("answer") or {}
     value = a.get("value", "")
@@ -252,6 +252,30 @@ def designation(row):
         and all(usable(x[2]) for x in chunks)
     ):
         return format_parts(AXLES, [x[2].strip() for x in chunks])
+    return ""
+
+
+def concise(row):
+    """Lossless short labels for known, complete tuples only."""
+    a=row.get("answer") or {}
+    if not a.get("file") or a.get("confirmation")=="Нет / 否":
+        return ""
+    value=a.get("value","")
+    parts=[s.strip().partition(":") for s in value.split(";")]
+    if not all(sep and usable(v) and len(v)<120 for _,sep,v in parts):
+        return ""
+    labels=tuple(norm(k) for k,_,_ in parts)
+    values=[v.strip() for _,_,v in parts]
+    if labels==AXLES and row.get("key")=="axles.model":
+        if values[:2]==values[2:]:
+            return f"Передний и задний мосты: {values[0]} {values[1]}"
+        return format_parts(AXLES,values)
+    if labels==BRAKES and row.get("key")=="common.brakes":
+        return f"Рабочий тормоз: {values[0]}; стояночный: {values[1]}; аварийный: {values[2]}"
+    if labels==("мин. температура окружающей среды","макс. температура окружающей среды") and row.get("key")=="common.ambient":
+        return f"Минимум: {values[0]}; максимум: {values[1]}"
+    if labels==("модель электродвигателя","тип мотора") and row.get("key")=="traction.model":
+        return f"Модель: {values[0]}; тип: {values[1]}"
     return ""
 
 

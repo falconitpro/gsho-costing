@@ -19,7 +19,7 @@ from ..db import get_db
 from ..models import TechnicalRelease, Deal, Factory, Position, ProductionSite, TechnicalRevision as Rev
 from ..services import technical_case as tc, tech_compare as compare
 from ..services.tech_quality import batch_risks, diagnose, question
-from ..services import tech_grid
+from ..services import tech_grid, tech_interpret
 from ..services import tech_preflight as pre
 from ..services import tech_composite as composite
 from ..services import tech_engineering as eng
@@ -137,11 +137,17 @@ def public(s, approved=None, *, compact=False):
         if row.get("internal") or row.get("blocked"):
             continue
         designation = composite.designation(row)
+        row["concise"]=composite.concise(row)
         if row["key"] in incomplete:
             row["missingParts"] = incomplete[row["key"]]
+        row["insight"]=tech_interpret.suggestion(row,s["rows"])
+        row["document"]=tech_interpret.document(row)
+        row["bulk_reason"]=tech_interpret.batch_reason(row)
+        if row["insight"]:
+            row["batch_match"]=False
         if designation:
             row["designation"] = designation
-        if not (row["warning"] or row["cross"] or row["clientCheck"] or any(
+        if not (row["insight"] or row["warning"] or row["cross"] or row["clientCheck"] or any(
                 i["field"] != "hint" for i in row["quality"])) and composite.fast(row):
             row["fast"] = True
             row["question"] = ("check", "Ответ найден. Сверьте с оригиналом перед принятием.")
@@ -682,13 +688,44 @@ def register(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
 def edit_grid(deal_id: str, groups: list[tech_grid.Group], db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     deal, _ = scope(db, deal_id, user, True)
     tc.check(0 < len(groups) == len({g.pid for g in groups}) <= 50, "Проверьте позиции")
+    tc.check(len(groups)==1 or sum(bool(e.confirm) for g in groups for e in g.edits)<=1,
+             "Подтверждайте группу по одной машине")
     for group in groups:
         pos = position(db, deal, group.pid, True)
         s = deepcopy(current(db, pos, group.revision).snapshot)
-        tech_grid.apply(s, group.edits, user.display_name, user.has(Role.CD, Role.GD))
+        confirmations=[e for e in group.edits if e.confirm]
+        if group.bulk or len(confirmations)>1 or group.document:
+            tc.check(len(groups)==1 and group.bulk and group.reviewed and len(confirmations)==len(group.edits)
+                     and len({e.confirm for e in confirmations})==1
+                     and all(e.factory is None and e.proposal is None and not e.defer for e in confirmations),
+                     "Подтвердите состав группы одной машины без правок")
+            allowed={r["key"] for r in public(s)["rows"] if r.get("bulk_reason")==""
+                     and (not group.document or r["document"]==group.document)}
+            tc.check(all(e.key in allowed for e in confirmations),"Есть исключения. Обновите список.",409)
+        tech_grid.apply(s, group.edits, user.display_name, user.has(Role.CD, Role.GD),group)
         persist(db, deal, pos, s, "grid", group.revision, user, commit=False)
     db.commit()
     return {"changed": sum(len(g.edits) for g in groups)}
+
+
+@router.post("/batch/undo-grid")
+def undo_grid(deal_id: str, groups: list[Batch], db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    deal, _ = scope(db,deal_id,user,True)
+    tc.check(0<len(groups)==len({g.pid for g in groups})<=50,"Проверьте позиции")
+    for group in groups:
+        pos=position(db,deal,group.pid,True)
+        rev=current(db,pos,group.revision)
+        tc.check(rev.action=="grid" and rev.actor==user.id,"Можно отменить только свою последнюю правку",409)
+        previous=db.get(Rev,(pos.id,rev.revision-1))
+        tc.check(previous and previous.snapshot["series"]==rev.snapshot["series"],"Другая редакция карты",409)
+        s=deepcopy(rev.snapshot)
+        changed={k for k,r in s["rows"].items() if previous.snapshot["rows"].get(k)!=r}
+        tc.check(changed and changed==set(group.keys),"Состав изменений не совпадает",409)
+        for key in changed:
+            s["rows"][key]=deepcopy(previous.snapshot["rows"][key])
+        persist(db,deal,pos,s,"undo_grid",rev.revision,user,commit=False)
+    db.commit()
+    return {"restored":True}
 
 
 @router.post("/batch/accept")
