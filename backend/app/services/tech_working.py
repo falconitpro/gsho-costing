@@ -219,6 +219,7 @@ def project(fields, s, blocked, archive=None):
     used = Counter(f.get("row") for f in fields[3:])
     seen = Counter((r.get("answer") or {}).get("file") for r in rows.values())
     saved = s.get("_work_set") or {}
+    eligible=set()
     for f in fields[3:]:
         r = rows.get(f["row"], {})
         if f.get("typeOnly"):
@@ -253,6 +254,7 @@ def project(fields, s, blocked, archive=None):
         ):
             continue
         proof=None
+        eligible.add(f["row"])
         if not (r.get("answer") or {}).get("upload"):
             r,proof,why=tech_archive.recover(r,archive or {},addresses,risks)
             if why:
@@ -277,6 +279,8 @@ def project(fields, s, blocked, archive=None):
         f["workId"] = stamp
         f["state"] = "working" if saved.get(f["key"]) == stamp else "draft"
         f["reason"] = "Только для оценки. Завод не подтверждал."
+    from .tech_facts import enrich
+    enrich(fields,s,archive or {},risks,blocked,eligible)
     return editions(rows)
 
 
