@@ -12,7 +12,8 @@ export default function ChecksPanel({ items, onGo, onTech }: { items: CheckItem[
   return (
     <div className="alert warn" style={{ padding: "8px 12px" }}>
       <div className="row" style={{ justifyContent: "space-between", cursor: "pointer", gap: 8 }} onClick={() => setOpen(!open)}>
-        <span><b>Перед отправкой на расчёт не заполнено: {total}</b> <span style={{ fontSize: 12 }}>(поля сделки и позиций: {total-technical} · технические строки: {technical})</span></span>
+        <span><b>Для официальной отправки на расчёт не заполнено: {total}</b> <span style={{ fontSize: 12 }}>(поля сделки и позиций: {total-technical} · технические строки: {technical})</span>
+          {technical>0&&onTech&&<small> Черновики для предварительной оценки доступны в «Технике» и не уменьшают этот счётчик.</small>}</span>
         <button className="btn ghost" style={{ padding: "1px 8px", fontSize: 12 }}>{open ? "Свернуть ▴" : "Показать всё ▾"}</button>
       </div>
       {open && (

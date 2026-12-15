@@ -284,6 +284,105 @@ def test_required_param_projection_and_change(client):  # noqa: F811
     assert not x["undo"] and any("изменился источник" in msg for msg in x["impacts"])
 
 
+def test_working_selection_isolated(client):  # noqa: F811
+    from app.db import SessionLocal
+    from app.models import PositionTechParam
+
+    api, _, a, _ = fixture(client)
+    h = H(MGR)
+    pid = _ok(
+        client.post(
+            api.removesuffix("/technical") + "/positions",
+            headers=h,
+            json={
+                "machine_type": "ПДМ",
+                "model": "",
+                "qty": 1,
+                "unit_price": 0,
+                "currency": "CNY",
+            },
+        ),
+        201,
+    )["id"]
+    with SessionLocal() as db:
+        db.add(
+            PositionTechParam(
+                position_id=pid,
+                no=1,
+                name_ru="Ширина",
+                section="Размеры",
+                unit="мм",
+                required=True,
+            )
+        )
+        db.commit()
+    url = api + "/" + pid
+    path = url + "/calculation"
+
+    def post(**data):
+        return _ok(client.post(url, headers=h, json=data))
+
+    def read():
+        return _ok(client.get(path, headers=h))
+
+    def save(p, **data):
+        return client.post(
+            path,
+            headers=h,
+            json={"revision": p["revision"], "token": p["token"], **data},
+        )
+
+    post(
+        action="setup",
+        revision=0,
+        profile="lhd-bev",
+        recipient=a["id"],
+        details=dict(brand="Test", country="CN", site="A"),
+    )
+
+    def draft(rev, value):
+        post(
+            action="draft",
+            terms=rev > 1,
+            revision=rev,
+            items=[
+                dict(
+                    key="common.width",
+                    value=value,
+                    file="Demo.xlsx · H8",
+                    quote="Ширина | " + value,
+                )
+            ],
+        )
+
+    draft(1, "2200 мм")
+    p = read()
+    assert p["drafts"] == 1 and p["working"] == 0
+    key = next(i["key"] for i in p["fields"] if i["state"] == "draft")
+    for invalid in [[], [key, key], [key, "model"], ["factory_id"], None]:
+        assert save(p, work_keys=invalid).status_code in (409, 422)
+    assert read() == p
+    _ok(save(p, work_keys=[key]))
+    assert save(p, work_keys=[key]).status_code == 409
+    q = read()
+    assert (
+        q["working"] == 1
+        and q["pending"] == p["pending"]
+        and q["missing"] == p["missing"]
+    )
+    data = next(
+        x for x in _ok(client.get(api, headers=h))["positions"] if x["id"] == pid
+    )["data"]
+    assert "_work_set" not in data
+    row = next(x for x in data["rows"] if x["key"] == "common.width")
+    assert not row["offer"] and not row["contract"] and not row["answer"]["confirmed"]
+    _ok(save(q, undo=True))
+    assert read()["fields"] == p["fields"]
+    _ok(save(read(), work_keys=[key]))
+    draft(read()["revision"], "2300 мм")
+    assert read()["working"] == 0
+
+
 def test_price_change_blocks_old_preview(client):  # noqa: F811
     api, url, _, _ = fixture(client)
     h = H(MGR)

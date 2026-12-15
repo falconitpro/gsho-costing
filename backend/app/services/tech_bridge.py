@@ -5,7 +5,7 @@ from collections import Counter
 from copy import deepcopy
 
 from ..models import Factory
-from . import request_fields, tech_evidence
+from . import request_fields, tech_evidence, tech_working
 from . import technical_case as tc
 from .suppliers import is_approved
 from .tech_composite import AXLES, BRAKES, label, usable
@@ -245,6 +245,18 @@ def plan(db, p, rev):
             (row.get("answer") or {}).get("file", ""),
         )
         fields[-1]["row"] = row.get("key", "")
+        f = fields[-1]
+        if (
+            t.code == "1.1"
+            and f["state"] == "conflict"
+            and not t.deviation
+            and not tech_evidence.issue(row)
+        ):
+            hint = tech_working.compare_type(
+                f["before"], value, p.model or fields[1]["after"]
+            )
+            if hint:
+                f.update(state="review", reason=hint, typeOnly=True)
     if blocked:
         for item in fields:
             if item["state"] == "fill":
@@ -253,7 +265,17 @@ def plan(db, p, rev):
                     reason="Сначала сверить поставщика, модель и исполнение",
                 )
     missing = request_fields.missing(request_fields.get(db)["calc"], vars(p))
+    editions = tech_working.project(fields, s, blocked)
     counts = Counter(i["state"] for i in fields)
+    allow_edition = (
+        not blocked
+        and not p.execution_id
+        and not p.equipment_model_id
+        and not any(
+            ((p.logistics_params or {}).get(k) or {}).get("value") not in (None, "")
+            for k in ("1.14", "1.15")
+        )
+    )
     impacts = [
         name
         + ": изменился источник ранее перенесённого значения. Сверить позицию и расчёт"
@@ -319,6 +341,8 @@ def plan(db, p, rev):
             stamp,
             str(p.updated_at),
             fields,
+            editions,
+            allow_edition,
             missing,
             impacts,
             s["recipient"],
@@ -329,12 +353,18 @@ def plan(db, p, rev):
         revision=rev.revision,
         fields=fields,
         count=counts["fill"],
+        editions=editions,
+        allowEdition=allow_edition,
+        working=counts["working"],
+        drafts=counts["draft"],
+        available=sum(bool(i["after"]) and not i["before"] for i in fields[3:]),
         candidate=candidate,
         conflicts=counts["conflict"],
         review=counts["review"],
         missing=missing,
         pending=sum(not i["before"] for i in fields[3:]),
         undo=undo,
+        undoWork=undo and "work" in s.get("_transfer",{}),
         impacts=impacts,
         recipient=s["recipient_name"],
         alternatives=len(s.get("rivals", {})),
@@ -401,7 +431,7 @@ def quotes(db, p, rev):
     ]
 
 
-def trial(inp, pid, price):
+def trial(inp, pid, price, weight=None):
     """Пробный ввод в копии. Прочие позиции и общие статьи расчёта не удаляются."""
     from ..calc.costing import calc_deal
 
@@ -409,6 +439,9 @@ def trial(inp, pid, price):
     pos = next((p for p in trial_input.positions if p.id == pid), None)
     tc.check(pos and price > 0, "Укажите положительную цену")
     pos.unit_price = price
+    if weight is not None:
+        tc.check(not pos.weight_kg, "Масса уже задана в логистике", 409)
+        pos.weight_kg = weight * pos.qty
     variants = [v for v in trial_input.variants if pid in v.position_ids]
     tc.check(variants, "Сначала включите машину в вариант расчёта")
     trial_input.variants = variants
@@ -431,7 +464,12 @@ def trial(inp, pid, price):
     return dict(results=results, warnings=calc.warnings)
 
 
-def transfer(p, s, preview, uid, undo, use_model=False):
+def transfer(p, s, preview, uid, undo, use_model=False, work_keys=()):
+    tc.check(
+        not work_keys or (not undo and not use_model),
+        "Рабочий набор принимается отдельно",
+        409,
+    )
     tc.check(
         not use_model or (not undo and preview["candidate"]),
         "Модель не предложена для расчёта",
@@ -442,6 +480,11 @@ def transfer(p, s, preview, uid, undo, use_model=False):
             preview["undo"], "Позиция изменилась, автоматическая отмена недоступна", 409
         )
         patch = s.pop("_transfer")
+        if "work" in patch:
+            if patch["work"]:
+                s["_work_set"] = patch["work"]
+            else:
+                s.pop("_work_set", None)
         if patch.get("refs"):
             s["_calc_refs"] = patch["refs"]
         else:
@@ -467,6 +510,33 @@ def transfer(p, s, preview, uid, undo, use_model=False):
         }
         if use_model:
             changes["model"] = preview["fields"][1]["after"]
+        if work_keys:
+            eligible = {
+                i["key"]: i["workId"]
+                for i in preview["fields"]
+                if i["state"] == "draft"
+            }
+            tc.check(
+                len(set(work_keys)) == len(work_keys)
+                and set(work_keys) <= eligible.keys(),
+                "Обновите рабочую подборку",
+                409,
+            )
+            s["_transfer"] = dict(
+                old={},
+                rows={},
+                stores={},
+                model=s["model"],
+                refs=deepcopy(s.get("_calc_refs", {})),
+                work=deepcopy(s.get("_work_set", {})),
+                stamp=fingerprint(p),
+            )
+            s["_work_set"] = {
+                i["key"]: i["workId"]
+                for i in preview["fields"]
+                if i["state"] == "working" or i["key"] in work_keys
+            }
+            return
         tc.check(changes, "Нет однозначных изменений", 409)
         patch = dict(
             old={},
