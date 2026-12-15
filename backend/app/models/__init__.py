@@ -604,6 +604,18 @@ class TechnicalRelease(Base):
     content: Mapped[bytes] = mapped_column(BYTEA().with_variant(LargeBinary(), "sqlite"))
 
 
+class TechnicalPilot(Base):
+    """Disposable recommendations, separate from the immutable technical revisions."""
+    __tablename__ = "technical_pilot"
+    position_id: Mapped[str] = mapped_column(ForeignKey("positions.id", ondelete="CASCADE"),primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    actor: Mapped[str] = mapped_column(String(36))
+    ticket: Mapped[str] = mapped_column(String(36))
+    state: Mapped[str] = mapped_column(String(20))
+    result: Mapped[dict] = mapped_column(JSONType,default=dict)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True),server_default=func.now())
+
+
 class TechnicalRevision(Base):
     """Снимки рабочего места. Сохраняются отдельно от действующего расчёта."""
     __tablename__ = "technical_revisions"

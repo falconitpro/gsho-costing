@@ -4,6 +4,7 @@ import { askConfirm } from "./Dialogs";
 import TechRelease from "./TechRelease";
 import CalculationBridge,{WorkingBatch} from "./CalculationBridge";
 import TechAiActions from "./TechAiActions";
+import TechnicalPilot from "./TechnicalPilot";
 import DealQuestions, { type Question } from "./DealQuestions";
 import QuestionDrafts from "./QuestionDrafts";
 import TechnicalGuide from "./TechnicalGuide";
@@ -633,6 +634,10 @@ export default function TechnicalFlow({ id, reloadDeal, openPosition }: { id: st
         {target && desk.editable && <button type="button" className="bhmain" disabled={busy || hasDraft}
           onClick={()=>select(target,2)}>Запрос заводу</button>}
       </section>}
+      {desk.editable && tab===0 && !queue && !registry && list.some(p=>p.data&&!p.stale) &&
+        <TechnicalPilot key={list.map(p=>p.id+":"+p.revision).join()} machines={list.filter(p=>p.data&&!p.stale)} base={base}
+          gd={desk.gd} director={desk.director} blocked={busy||hasDraft||grid.saving||!!grid.call}
+          inspect={(p,name)=>{select(p,0);find(name);turn(0);requestAnimationFrame(()=>document.querySelector('[aria-label="Поиск по карте"]')?.scrollIntoView({block:"center"}))}}/>}
       {desk.calculation && tab===0 && !queue && !registry && !pos && list.length>1 && list.length<=20 && list.every(p=>p.data&&!p.stale) &&
         <WorkingBatch key={list.map(p=>p.id+":"+p.revision).join(",")} positions={list} base={base} blocked={busy||hasDraft||grid.saving}
           run={run} reload={async()=>{await Promise.all([load(),reloadDeal()])}}/>}

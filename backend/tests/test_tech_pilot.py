@@ -1,0 +1,161 @@
+import json
+from copy import deepcopy
+import pytest
+from app.services import (
+    tech_pilot as pilot,
+    tech_pilot_queue as queue,
+    tech_neighbors as neighbors,
+)
+from tests.test_api_flow import GD, CD, MGR, H, _ok, client  # noqa: F401
+from tests.test_tech_matrix import fixture
+
+
+class Model:
+    def __init__(self):
+        self.calls = []
+
+    def complete_json(self, system, data, **kw):
+        batch = json.loads(data)
+        self.calls.append(batch)
+        assert not any(
+            x in data + system
+            for x in ["12345", "SECRET", "mine.xlsx", "alpha@", "common.width"]
+        )
+        return {"rows": [[i, x[-1][0], 2, 1] for i, x in enumerate(batch)]}
+
+
+def row(value):
+    return dict(
+        key="common.width",
+        name="SECRET",
+        unit="мм",
+        requirement="",
+        answer=dict(value=value, file="mine.xlsx"),
+    )
+
+
+def test_privacy_reuse_and_audit():
+    rows = {
+        "common.width": row("12345 мм"),
+        "b": row("12345 мм"),
+        "secret": dict(internal=True),
+    }
+    orig = deepcopy(rows)
+    model = Model()
+    result = pilot.build(rows, {}, lambda: model)
+    assert result["ai"] == 2 and len(model.calls[0]) == 1
+    assert pilot.build(rows, result["cache"], lambda: model)["reused"] == 1
+    assert rows == orig and len(model.calls) == 1
+    result["items"][0]["draft"] = "injected"
+    assert pilot.audit_draft(rows, result["items"])
+    rows["b"] = row("")
+    result = pilot.build(rows, result["cache"], lambda: model)
+    assert (
+        len(model.calls) == 2
+        and len(model.calls[-1]) == 1
+        and result["counts"]["missing"] == 1
+    )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {},
+        None,
+        {"rows": [[False, 0, 1, 1]]},
+        {"rows": [[0, 3, 2, 2]]},
+        {"rows": [[0, 0, 1, 0], [0, 0, 1, 0]]},
+        {"rows": [[0, 0, -1, 0]]},
+        {"rows": [], "value": "injected"},
+    ],
+)
+def test_fallback(bad):
+    class Invalid:
+        def complete_json(self, *args, **kw):
+            return bad
+
+    result = pilot.build({"a": row("12345 мм")}, {}, Invalid)
+    assert (
+        result["failed"]
+        and result["ai"] == 0
+        and result["items"][0]["draft"] == "12345 мм"
+    )
+    assert not result["items"][0]["offer"]
+
+
+def test_numbers_and_versions():
+    rows = {
+        k: row(v)
+        for k, v in zip(
+            ["battery.voltage", "battery.capacity", "battery.energy"],
+            ["500 В", "400 А·ч", "199 кВт·ч"],
+            strict=True,
+        )
+    }
+    assert "200.000" in pilot.engineering(rows)[0]
+    rows["battery.capacity"]["answer"]["round"] = 2
+    assert not pilot.engineering(rows)
+    assert "доля" in pilot.explain("КПД", "0,95 %")
+    assert "граница" in pilot.explain("Температура", "от −20 до +50")
+    assert "Составной" in pilot.explain("Момент", "500 Н·м / 30 с")
+
+
+def test_profile_only():
+    name = "Поперечный габарит"
+    items = [dict(name=name)]
+    rows = {"common.width": dict(name="Ширина")}
+    memory = {neighbors.alias_id("truck", name): "common.width"}
+    neighbors.proposals(items, rows, "lhd", memory)
+    assert not items[0].get("suggestions")
+    neighbors.proposals(items, rows, "truck", memory)
+    assert items[0]["suggestions"][0]["key"] == "common.width" and not items[0].get(
+        "key"
+    )
+
+
+def test_queue_and_policy(client, monkeypatch):  # noqa: F811
+    from app.db import SessionLocal
+    from app.services.technical_case import latest
+
+    api, url, _, _ = fixture(client)
+    pid = url.split("/")[-1]
+    model = Model()
+    monkeypatch.setattr(queue.ai_gateway, "llm_for", lambda *args: model)
+
+    def read():
+        return _ok(client.get(url + "/pilot?revision=2", headers=H(MGR)))
+
+    def change(mode, user):
+        return client.post(
+            url + "/pilot-config",
+            headers=H(user),
+            json=dict(version=read()["version"], revision=2, mode=mode),
+        )
+
+    def run():
+        with SessionLocal() as db:
+            j = db.get(queue.Job, pid)
+            assert j.revision == 2
+            return queue.analyze(db, j)
+
+    with SessionLocal() as db:
+        before = deepcopy(latest(db, pid).snapshot)
+    assert read()["state"] == "pending" and not run()["ai"]
+    assert change("ai", CD).status_code == 403
+    assert (
+        client.post(url + "/pilot", headers=H(MGR), json={"revision": 1}).status_code
+        == 409
+    )
+    _ok(change("ai", GD))
+    try:
+        assert not run()["ai"] and not model.calls
+        _ok(client.post(url + "/pilot", headers=H(MGR), json={"revision": 2}))
+        assert run()["ai"] and model.calls
+        _ok(change("off", GD))
+        assert not run()["ai"]
+        _ok(client.post(url + "/pilot", headers=H(MGR), json={"revision": 2}))
+        assert not run()["ai"]
+    finally:
+        _ok(change("local", GD))
+    with SessionLocal() as db:
+        assert latest(db, pid).snapshot == before

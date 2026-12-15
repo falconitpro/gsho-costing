@@ -281,6 +281,8 @@ def project(fields, s, blocked, archive=None):
         f["reason"] = "Только для оценки. Завод не подтверждал."
     from .tech_facts import enrich
     enrich(fields,s,archive or {},risks,blocked,eligible)
+    from .tech_pilot import annotate
+    annotate(fields,rows,archive or {})
     return editions(rows)
 
 

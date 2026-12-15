@@ -7,7 +7,7 @@ import FactDesk,{type Fact} from "./FactDesk";
 const states={draft:"Для оценки",working:"В подборке",fill:"Заполнить",conflict:"Различие",review:"Проверить",same:"Совпадает",empty:"Нет ответа"};
 const aiTitles={tip:"Рекомендация",factory:"Запрос заводу",alternative:"Вариант исполнения",client:"Вопрос клиенту",clientReview:"Описание отличия",comment:"Для коллег"};
 type Advice={texts:Record<string,string>;ai:string[];source:string};
-type Field={key:string;title:string;before:string;after:string;state:keyof typeof states;reason:string;source:string;row?:string;fact?:Fact;proof?:{kind:"quote"|"archive";links?:number;text?:string}};
+type Field={reviewGroup?:string;analysis?:string;cellVerified?:boolean;key:string;title:string;before:string;after:string;state:keyof typeof states;reason:string;source:string;row?:string;fact?:Fact;proof?:{kind:"quote"|"archive";links?:number;text?:string}};
 type Quote={id:string;model:string;amount:string;currency:string;basis:string;updated:string;sameTerms:boolean;samePrice:boolean};
 type Preview={token:string;revision:number;count:number;conflicts:number;review:number;pending:number;candidate:boolean;quotes:Quote[];
   available:number;working:number;drafts:number;allowEdition:boolean;batch?:{id:string;positions:string[]}|null;
@@ -20,6 +20,15 @@ type Props={p:Position;base:string;blocked:boolean;run:(work:()=>Promise<unknown
 
 const evidence=(x:Field)=>x.proof?.kind==="quote"?"Только цитата · оригинала в архиве нет: "+x.proof.text:x.proof?.kind==="archive"?"Проверено по XLSX"+((x.proof.links||0)>1?" · связанная строка":""):"Источник загрузки";
 type Packet={p:Position;d:Preview};
+function reviewGroups(fields:Field[]){
+  const groups=new Map<string,Field[]>();
+  for(const x of fields){
+    const key=x.reviewGroup||x.fact?.id||x.key;
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key)?.push(x);
+  }
+  return [...groups.values()];
+}
 export function WorkingBatch({positions,base,blocked,run,reload}:Pick<Props,"base"|"blocked"|"run"|"reload">&{positions:Position[]}){
   const [packet,set]=useState<Packet[]>([]);
   const [selected,select]=useState<string[]>([]);
@@ -61,6 +70,7 @@ export function WorkingBatch({positions,base,blocked,run,reload}:Pick<Props,"bas
       <div className="bhline">{[["draft","Для оценки"],["working","В подборке"],["review","Проверить отдельно"],["empty","Нет ответа"]].map(([k,label])=>
         <button key={k} aria-pressed={filter===k} onClick={()=>change(k)}>{label} · {total.filter(x=>category(x)===k).length}</button>)}</div>
       {filter==="draft"&&<small>Снимите отметки с сомнительных значений. Строки без оригинала выбираются вручную. Поля официального переноса доступны в сверке отдельной машины.</small>}
+      {filter==="review"&&<small>Групп для просмотра: {packet.reduce((n,x)=>n+reviewGroups(x.d.fields.filter(f=>category(f)==="review")).length,0)}. Совпадение с ячейкой не подтверждает соответствие ТЗ. Проверяйте каждую строку.</small>}
       {packet.map(({p,d},i)=>{
         const visible=d.fields.filter(x=>category(x)===filter);
         const eligible=visible.filter(x=>x.proof?.kind!=="quote").map(x=>id(p,x));
@@ -70,12 +80,21 @@ export function WorkingBatch({positions,base,blocked,run,reload}:Pick<Props,"bas
             <button onClick={()=>select([...new Set([...selected,...eligible])])}>Выбрать с источником</button>
             <button onClick={()=>select(selected.filter(k=>!k.startsWith(p.id+":")))}>Снять все по машине</button>
           </div>}
-          <div className="cbList">{visible.map(x=><label key={x.key} className="cbRow">
+          {filter==="review"?<div className="factList">{reviewGroups(visible).map(([first,...rest])=>
+            <details key={first.key} className="factCard" data-lane={first.fact?.lane}>
+              <summary>{first.reviewGroup||first.fact?.name||first.title} · {rest.length+1} · {first.fact?.lane==="diff"?"Отклонение":first.fact?.lane==="conflict"?"Противоречие":"Проверить"}</summary>
+              {[first,...rest].map(x=><div key={x.key} className="cbSteps">
+                <strong>{x.title}<small>{x.before&&"В расчёте: "+x.before}</small></strong>
+                <span>{x.after}<small>{x.source}</small></span>
+                <small>{x.cellVerified?"Ячейка совпала · ":""}{x.analysis} · {x.reason}</small>
+              </div>)}
+            </details>)}</div>:<div className="cbList">{visible.map(x=><label key={x.key} className="cbRow">
             <strong>{filter==="draft"&&<input type="checkbox" checked={selected.includes(id(p,x))} disabled={blocked}
               onChange={e=>select(e.target.checked?[...selected,id(p,x)]:selected.filter(k=>k!==id(p,x)))}/>} {x.title}</strong>
             <span>{x.after||"Нет значения"}</span><small>{x.source||"Нет источника"}</small>
             <small>{filter==="draft"||filter==="working"?evidence(x):x.reason||states[x.state]}</small>
-          </label>)}</div>
+            {x.analysis&&<small>{x.cellVerified?"Ячейка совпала · ":""}{x.analysis}</small>}
+          </label>)}</div>}
         </details>
       })}
       {filter==="draft"&&<div className="bhline"><button className="bhmain" disabled={blocked||!active.length} onClick={()=>apply()}>Добавить для оценки · {selected.length}</button>
@@ -201,6 +220,7 @@ export default function CalculationBridge({p,base,blocked,run,reload,compare,ope
             <strong>{mode==="draft"&&<input type="checkbox" aria-label={"Для оценки: "+x.title} checked={!skip.includes(x.key)} onChange={e=>omit(e.target.checked?skip.filter(k=>k!==x.key):[...skip,x.key])}/>} {x.title}</strong><span><small>В расчёте: </small>{x.before||"Не заполнено"}</span>
             <span><small>Из карты: </small>{x.after||"Нет значения"}{x.source&&<em>{x.source}</em>}{x.proof&&<em>{evidence(x)}</em>}</span>
             <div><b data-state={x.state}>{states[x.state]}</b>{x.reason&&x.state!=="same"&&<small>{x.reason}</small>}
+              {x.analysis&&<small>{x.cellVerified?"Ячейка совпала · ":""}{x.analysis}</small>}
               {row&&["conflict","review","empty"].includes(x.state)&&<div className="bhline">
                 <button disabled={blocked} onClick={()=>inspect(row.name)}>К строке</button>
                 {!row.blocked&&!key.startsWith("id.")&&<button disabled={blocked} onClick={()=>ask(key,row.name)}>Совет ИИ</button>}
