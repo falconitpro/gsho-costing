@@ -110,6 +110,8 @@ def persist(db, deal, pos, s, action, revision, user, commit=True):
     s["requirements_base"] = compare.requirements_base(pos)
     compare.sync(s)
     db.add(Rev(position_id=pos.id, revision=revision + 1, actor=user.id, author=user.display_name, action=action, snapshot=s))
+    from ..services.tech_pilot_queue import enqueue
+    enqueue(db,pos,revision+1,user)
     audit(db, user.id, deal.id, "tech_case", pos.id, action, after={"revision": revision + 1, "edition": s["edition"]})
     if commit:
         if action in {"setup", "requirements", "split", "preflight", "language", "site_questions"}:
@@ -454,6 +456,8 @@ async def keep_incoming(deal_id: str, pid: str, revision: int = Form(...), files
         db.flush()
         saved += 1
     if saved:
+        from ..services.tech_pilot_queue import enqueue
+        enqueue(db,pos,revision,user)
         audit(db, user.id, deal.id, "tech_case", pos.id, "incoming", after={"count": saved, "revision": revision})
     db.commit()
     return {"saved": saved, "duplicates": len(files) - saved}
@@ -558,6 +562,9 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
         links(items,s["rows"])
         from ..services.tech_drawings import hints
         hints(scans,items,s["rows"])
+    if not identity or not identity.get("warning"):
+        from ..services import tech_neighbors,tech_pilot_queue
+        tech_neighbors.proposals(items,s["rows"],s["profile"],tech_pilot_queue.policy(db)["aliases"])
     return dict(items=items, total=sum(bool(line.strip()) for _, line in lines), unread=unread, scans=scans, identity=identity)
 
 
@@ -586,6 +593,55 @@ def suggest_links(deal_id: str, pid: str, body: LinkRequest, db: Session = Depen
 
 class AiSpec(BaseModel):
     revision: int
+
+
+class PilotSettings(AiSpec):
+    version: str
+    mode: Literal["off","local","ai"] | None = None
+    key: str = Field("",max_length=150)
+    alias: str = Field("",max_length=120)
+    remove: bool = False
+
+
+@router.post("/{pid}/pilot-config")
+def pilot_config(deal_id:str,pid:str,body:PilotSettings,db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
+    from ..services import tech_pilot_queue as pilot
+    tc.check(user.has(Role.GD),"Настройки утверждает ЗГД",403)
+    deal,_=scope(db,deal_id,user,True)
+    rev=current(db,position(db,deal,pid,True),body.revision)
+    pilot.change(db,user,body,rev.snapshot)
+    audit(db,user.id,None,"technical",pid,"pilot_config",after={"mode":body.mode,"key":body.key,"remove":body.remove})
+    db.commit()
+    return {"ok":True}
+
+
+@router.post("/{pid}/pilot")
+def pilot_start(deal_id:str,pid:str,body:AiSpec,db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
+    from ..services import tech_pilot_queue as pilot
+    deal,_=scope(db,deal_id,user,True)
+    p=position(db,deal,pid,True)
+    current(db,p,body.revision)
+    pilot.enqueue(db,p,body.revision,user,True)
+    audit(db,user.id,deal.id,"technical",pid,"pilot",after={"revision":body.revision})
+    db.commit()
+    return {"ok":True}
+
+
+@router.get("/{pid}/pilot")
+def pilot_status(deal_id:str,pid:str,revision:int,db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
+    from ..services import tech_pilot_queue as pilot
+    deal,editable=scope(db,deal_id,user)
+    tc.check(editable,"Нет доступа",403)
+    p=position(db,deal,pid)
+    current(db,p,revision)
+    config=pilot.policy(db)
+    job=db.get(pilot.Job,pid)
+    data=dict(state="idle",mode=config["mode"],version=config["version"],aliases=len(config["aliases"]))
+    if job and job.revision==revision:
+        data.update(state=job.state,at=job.at)
+        if job.state=="done" and job.result.get("base")==tc.fingerprint(p):
+            data.update({k:v for k,v in job.result.items() if k not in ("cache","base")})
+    return data
 
 
 class CalcTransfer(BaseModel):

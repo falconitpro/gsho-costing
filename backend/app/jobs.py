@@ -213,6 +213,8 @@ def _frequent() -> None:
     _run("wechat queue", _commit_if(wechat_queue))          # этап C: копии в WeChat — после задержки, если в CRM не прочитано
     from .services.mail_inbound import sync_all as mail_inbound
     _run("mail inbound sync", _commit_if(mail_inbound))     # D-325: входящие общих ящиков — по уведомлению Graph сразу, иначе раз в 5 минут
+    from .services.tech_pilot_queue import drain
+    _run("technical analysis", drain)
 
 
 def run_cycle(runner: str, force: bool = False) -> str:
