@@ -1,0 +1,10 @@
+.tpSummary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:8px}
+.calcBridge .tpSummary button{display:flex;flex-direction:column;align-items:flex-start;padding:10px 14px;background:#f1f6fb;color:#21577d;border:1px solid #d5e3ea;white-space:normal;text-align:left}
+.calcBridge .tpSummary button:hover{background:#e2edf7}
+.tpSummary strong{font-size:21px;font-variant-numeric:tabular-nums}
+.tpSummary [data-lane=diff] strong,.cbSteps [data-lane=diff]{color:#aa3232}
+.tpDecisions{display:grid;gap:6px;min-width:0}
+.tpDecisions .factCard{background:#f3f7fa;border-radius:4px;min-width:0}
+.tpDecisions .factCard .cbSteps{background:white;margin-top:8px}
+.factDesk select{max-width:100%;min-width:0}
+.factDesk details>button{margin-top:8px}

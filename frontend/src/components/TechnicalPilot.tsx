@@ -2,17 +2,23 @@ import {useEffect,useState} from "react";
 import {api} from "../api";
 import type {Position} from "./TechnicalFlow";
 import {askConfirm} from "./Dialogs";
+import "./technicalPilot.css";
 
 type Entry={name:string;key:string;section:string;zh:string;kind:string;label:string;risk:string;ai:boolean;technical:string;commercial:string;check:string;requirement:string;value:string;source:string;draft:string;offer:boolean;confirmed:boolean;warning:string;question:string;detail:string;related?:{name:string;value:string;source:string}};
 type Result={mode:string;state:string;version:string;aliases:number;items?:(Entry&{leads?:{name:string;source:string;value:string}[]})[];archive?:string[];notes?:string[];model?:string;failed?:boolean;ai?:number;reused?:number};
-type Props={machines:Position[];base:string;gd:boolean;director:boolean;blocked:boolean;inspect:(p:Position,name:string)=>void};
+type Decision={kind:string;title:string;members:string[];risk:string;impact:string;delta:string;resolved:boolean};
+type Analysis=Result&{format?:number;audit?:string[];decisions?:Decision[];packets?:{route:string;title:string;question:string;specifics:string[];suggestions?:string[];keys:string[]}[];
+ streams?:Record<string,number>;semanticStats?:{accepted:number;contested:number;skipped:number};
+ configurations?:{battery:string;mass:number;payload:number;total:number;limit:number|null;delta:number|null}[]};
+type Detail=NonNullable<Result["items"]>[number]&{semantic?:string;previous?:string;specific?:string;route?:string;confidence?:string;delta?:string;number?:number};
+type Props={machines:Position[];base:string;gd:boolean;director:boolean;blocked:boolean;inspect:(p:Position,name:string,keys:string[])=>void};
 const status:Record<string,string>={idle:"Карта ещё не разобрана",pending:"В очереди · обновится автоматически",skipped:"Пропущено · проверьте режим и права",error:"Анализ не завершён. Повторите запуск.",done:"Разбор завершён"};
-const modes:Record<string,string>={off:"Только вручную",local:"Автоматически · локально",ai:"Автоматически · с ИИ"};
+const modes:Record<string,string>={off:"Только вручную",local:"Автоматически · локально",ai:"ИИ · коды",semantic:"ИИ · технический словарь и вторая проверка"};
 export default function TechnicalPilot({machines,base,gd,director,blocked,inspect}:Props){
  const [id,pick]=useState(machines[0].id);
  const p=machines.find(x=>x.id===id)||machines[0];
  const url=base+"/"+p.id+"/pilot";
- const [result,set]=useState<Result&{audit?:string[]}>();
+ const [result,set]=useState<Analysis>();
  const [expanded,expand]=useState(false);
  const [nonce,bump]=useState(0);
  const [error,fail]=useState("");
@@ -38,13 +44,29 @@ export default function TechnicalPilot({machines,base,gd,director,blocked,inspec
  const send=async(config?:object)=>{
     wait(true);
     try{
-      if(config && !await askConfirm("Изменить настройки для всей CRM? В режиме с ИИ во внешний шлюз передаются только коды признаков. Изменение действует для следующих запусков."))return;
+      if(config && !await askConfirm("mode" in config&&config.mode==="semantic"?"Разрешить для всей CRM два дополнительных анализа через внешний шлюз? Передаются только термины из закрытого словаря по параметру, требованию, ответу и примечанию. Не передаются исходные строки, файлы, числа сделки и реквизиты. Возможны дополнительные расходы.":"Изменить настройки для всей CRM? Изменение действует для следующих запусков."))return;
       await api.post(url+(config?"-config":""),{revision:p.revision,...(config?{version:result?.version,...config}:{})});
       set(undefined);term("");link("");bump(n=>n+1);
     }catch(e){fail(e instanceof Error?e.message:"Не удалось выполнить запрос");}
     finally{wait(false)}
  };
- const items=result?.items||[];
+ const items:Detail[]=result?.items||[];
+ const index=new Map(items.map(x=>[x.key,x]));
+ const decisions=result?.decisions||[];
+ const packets=result?.packets||[];
+ const modern=result?.format===2;
+ const stats=result?.semanticStats;
+ const diff=decisions.filter(x=>x.kind==="diff").length;
+ const matches=(x:Detail)=>[x.name,x.section,x.source,x.value,x.requirement,...(x.leads||[]).map(l=>l.name+" "+l.source+" "+l.value)].join(" ").toLowerCase().includes(search.toLowerCase());
+ const members=(keys:string[])=>keys.flatMap(k=>index.get(k)||[]);
+ const questions=packets.filter(g=>members(g.keys).some(matches));
+ const visible=decisions.filter(d=>members(d.members).some(matches));
+ const download=async(kind:string)=>{
+   wait(true);
+   try{await api.download(url+"-book?revision="+p.revision+"&kind="+kind)}
+   catch(e){fail(e instanceof Error?e.message:"Не удалось собрать файл")}
+   finally{wait(false)}
+ };
  const groups:[string,string,typeof items][]=[
    ["risk",director?"Решения КД / ЗГД":"Отклонения и споры",items.filter(x=>["diff","conflict"].includes(x.kind))],
    ["review","Разбор",items.filter(x=>["mode","partial","word","fact"].includes(x.kind))],
@@ -52,7 +74,7 @@ export default function TechnicalPilot({machines,base,gd,director,blocked,inspec
    ["ask","Дозапрос",items.filter(x=>x.question)],
    ["spec","Спецификация",items],
  ];
- const shown=(groups.find(g=>g[0]===filter)?.[2]||[]).filter(x=>[x.name,x.section,x.source,x.value,x.requirement,...(x.leads||[]).map(l=>l.name+" "+l.source+" "+l.value)].join(" ").toLowerCase().includes(search.toLowerCase()));
+ const shown=(groups.find(g=>g[0]===filter)?.[2]||[]).filter(matches);
  const disabled=busy||blocked;
  return <section className="calcBridge cbBatch factDesk" aria-label="Технический разбор">
    <div className="bhline">
@@ -62,19 +84,52 @@ export default function TechnicalPilot({machines,base,gd,director,blocked,inspec
     </div>
     {machines.length>1&&<select aria-label="Машина для разбора" value={p.id} disabled={busy} onChange={e=>{pick(e.target.value);set(undefined);term("");link("");find("");more(30)}}>
       {machines.map((m,i)=><option key={m.id} value={m.id}>{i+1}. {m.model}</option>)}</select>}
-    {result?.items&&<button aria-expanded={expanded} onClick={()=>expand(!expanded)}>{expanded?"Свернуть":"Разобрать исключения · "+groups[0][2].length}</button>}
+    {result?.items&&<button aria-expanded={expanded} onClick={()=>expand(!expanded)}>{expanded?"Свернуть":"Разобрать исключения · "+(modern?decisions.length:groups[0][2].length)}</button>}
     {(!result?.items||expanded)&&<button disabled={disabled||result?.state==="pending"} onClick={()=>void send()}>{result?.items?"Повторить разбор":"Разобрать карту"}</button>}
    </div>
+   {modern&&<div className="tpSummary">{[["risk","Отклонения",diff],["risk","Противоречия",decisions.length-diff],["ask","Групп вопросов",packets.length],["spec","Значений в проекте",items.filter(x=>x.draft).length]].map(([code,label,n],i)=>
+     <button key={label} data-lane={i===0&&n?"diff":""} onClick={()=>{tab(String(code));expand(true);find("");more(30)}}><strong>{n}</strong>{label}</button>)}</div>}
+   {result?.items&&!modern&&<small>Сохранён прежний разбор. Для группировки откройте исключения и повторите анализ.</small>}
    {result?.items&&expanded&&<>
+    {stats&&<small>Две оценки по словарю · совпали: {stats.accepted} · различаются: {stats.contested} · без результата: {stats.skipped}. Совпадение не заменяет подтверждение.</small>}
+    {!!result.configurations?.length&&<div className="cbSteps">{result.configurations.map(c=><div key={c.battery}>
+      <strong>АКБ {c.battery} кВт·ч</strong><span>Масса {c.mass.toLocaleString("ru")} кг · нагрузка {c.payload.toLocaleString("ru")} кг</span>
+      <small>Полная масса по сумме: {c.total.toLocaleString("ru")} кг</small>
+      <span data-lane={c.delta!==null&&c.delta<0?"diff":""}>{c.delta===null?"Сверить минимум ТЗ":c.delta<0?"Ниже минимума на "+(-c.delta).toLocaleString("ru")+" кг":"Не ниже минимума по нагрузке"}</span>
+      <small>Сверить автономность и исполнение с заводом</small></div>)}</div>}
     <details><summary>Инженерная сверка · {result.notes?.length} · не подтверждения</summary>{result.notes?.map((n,i)=><p key={i}>{n}</p>)}</details>
     <details><summary>Контроль черновика · замечаний: {result.audit?.length} · без права выпуска</summary>{result.audit?.map((n,i)=><p key={i}>{n}</p>)}</details>
-    {result.archive?.map((n,i)=><small key={i}>{n}</small>)}
-    <div className="bhline">{groups.map(([code,label,list])=><button key={code} aria-pressed={filter===code} onClick={()=>{tab(code);find("");more(30)}}>{label} · {list.length}</button>)}</div>
+    {!!result.archive?.length&&<details><summary>Разбор архива · {result.archive.length-1} замечаний</summary>{result.archive.map((n,i)=><small key={i}>{n}</small>)}</details>}
+    <div className="bhline">{groups.map(([code,label,list])=><button key={code} aria-pressed={filter===code} onClick={()=>{tab(code);find("");more(30)}}>{label} · {modern&&code==="risk"?decisions.length:modern&&code==="ask"?packets.length:list.length}</button>)}</div>
     <input aria-label="Поиск по источникам" placeholder="Параметр, требование, файл или ответ" value={search} onChange={e=>{find(e.target.value);more(30)}}/>
-    {filter==="ask"?<><small>Внутренний черновик RU / 中文. Проверьте названия, перевод и состав перед отправкой.</small>
+    {modern&&filter==="risk"?<div className="tpDecisions">
+     {!visible.length&&<small>Нет исключений по этому фильтру.</small>}
+     {visible.map(d=><details key={d.members[0]} className="factCard" data-lane={d.kind}>
+      <summary>{d.title} · {d.kind==="diff"?"Отклонение":"Противоречие"} {d.delta} · строк: {d.members.length}{d.resolved?" · есть решение для КП":d.risk==="high"?" · повышенный приоритет":""}</summary>
+      {members(d.members).map(x=><div key={x.key} className="cbSteps">
+       <div>{x.name}<small>ТЗ: {x.requirement||"Нет условия"}</small></div>
+       <div>Завод: {x.value||"Нет ответа"}<small>{x.confirmed?"Подтверждено":"Не подтверждено"} · {x.source}</small></div>
+       <div>Предлагаем в КП: {x.draft||"Нет значения"}<small>{x.offer?"Есть решение БХ":"Предварительно"} · {x.semantic||x.check}</small></div>
+      </div>)}
+      <p>{d.impact} {index.get(d.members[0])?.commercial}</p>
+      <small>{d.kind==="diff"?"Варианты: раскрыть отличие в КП, запросить альтернативу, рассмотреть доработку БХ или отказаться от исполнения.":"Сопоставьте все версии и запросите подтверждение верного значения."}</small>
+      <button disabled={disabled} onClick={()=>inspect(p,d.title,d.members)}>{director?"К решению по группе":"Проверить связанные строки"}</button>
+     </details>)}
+    </div>:modern&&filter==="ask"?<>
+      <small>Тематические вопросы не заменяют построчное подтверждение. Отдельно: заполнение · {result.streams?.fill||0}, сверка значений · {result.streams?.confirm||0}. В Excel входят только открытые строки штатного дозапроса, независимо от поиска.</small>
+      <button disabled={disabled} onClick={()=>void download("factory")}>Скачать дозапрос RU / 中文 · Excel</button>
+      <div className="factList">{questions.map((q,i)=><details key={q.keys[0]} className="factCard" data-lane={q.route}>
+       <summary>{i+1}. {q.title} · строк: {q.keys.length}</summary>
+       <p>{q.question}</p>{q.specifics.map(s=><p key={s}>{s}</p>)}
+       {q.suggestions?.map(s=><small key={s}>Вариант ИИ: {s}</small>)}
+       {members(q.keys).map(x=><small key={x.key}>{x.name} · {x.value||"Нет значения"}{x.offer?" · уже допущено в КП":""}</small>)}
+       <button disabled={disabled} onClick={()=>inspect(p,q.title,q.keys)}>К строкам</button>
+      </details>)}</div>
+    </>:filter==="ask"?<><small>Внутренний черновик RU / 中文. Проверьте названия, перевод и состав перед отправкой.</small>
       <textarea readOnly aria-label="Единый дозапрос" rows={9} value={shown.map((x,i)=>(i+1)+". "+x.section+" · "+x.name+(x.zh?" / "+x.zh:"")+"\n"+x.question).join("\n\n")}/></>:
     <>
     {filter==="spec"&&<small>Внутренний черновик · без допуска к выпуску. С предложением: {items.filter(x=>x.draft).length}. Без допуска в КП: {items.filter(x=>!x.offer).length}. Проверить даже при заполненном предложении: {items.filter(x=>x.draft&&x.warning).length}.</small>}
+    {modern&&filter==="spec"&&<button disabled={disabled} onClick={()=>void download("internal")}>Внутренний проект · КП, договор, изменения и контроль</button>}
     {!shown.length&&<small>Нет строк в этом списке.</small>}
     <div className="factList" key={filter+search}>{shown.slice(0,limit).map(x=><details className="factCard" key={x.key} data-lane={x.kind}>
       <summary>{x.section} · {x.name} · {filter==="spec"?(x.draft||"Не заполнено"):x.label} {x.warning&&" · "+x.warning}</summary>
@@ -82,16 +137,19 @@ export default function TechnicalPilot({machines,base,gd,director,blocked,inspec
         <div>Предлагаем в КП<span>{x.draft||"Не заполнено"}</span><small>{x.offer?"По решению":"Только черновик"}</small></div></div>
       {x.related&&<p>Похожее поле, не переносить автоматически: {x.related.name} · {x.related.value} · {x.related.source}</p>}
       {x.leads?.map((l,i)=><p key={i}>Архив, проверьте исполнение и редакцию: {l.name} · {l.value} · {l.source}</p>)}
+      {x.previous&&<p>Предыдущий ответ: {x.previous}. Проверьте зависимые параметры.</p>}
+      {x.route==="apply"&&<small>Проверить применимость. Отсутствие ответа не равно отсутствию узла.</small>}
       <p>{x.detail} {x.technical}</p>
+      <small>{x.confidence} {x.semantic}</small>
       <small>{x.ai?"Выбор ИИ":"Локально"} · {x.check}. {x.commercial} Приоритет: {x.risk==="high"?"повышенный":x.risk==="medium"?"обычный":"требует оценки"}.</small>
       {x.kind==="diff"&&<p>Варианты: раскрыть отличие в КП без допуска в договор, запросить альтернативу или исключить исполнение.</p>}
       {x.question&&<p>{x.question}</p>}
-      <button disabled={disabled} onClick={()=>inspect(p,x.name)}>{director?"К решению в карте":"Проверить в карте"}</button>
+      <button disabled={disabled} onClick={()=>inspect(p,x.name,[x.key])}>{director?"К решению в карте":"Проверить в карте"}</button>
     </details>)}</div>
     {shown.length>limit&&<button onClick={()=>more(limit+30)}>Ещё строки · {shown.length-limit}</button>}</>}
    </>}
    {gd&&result&&<details><summary>ЗГД · автоматизация и словарь CRM</summary>
-    <p>При сохранении карты. Шлюз ИИ получает только коды признаков, без документов и значений. Уже выполненные разборы сохраняют прежний результат до повторного запуска.</p>
+    <p>Для всей CRM. Расширенный режим передаёт шлюзу только коды и понятия из закрытого словаря. Без исходных строк, файлов, чисел сделки и реквизитов. Смена режима не запускает старые карты.</p>
     <div className="bhline">{Object.entries(modes).map(([mode,title])=><button key={mode} disabled={disabled||mode===result.mode} aria-pressed={mode===result.mode} onClick={()=>void send({mode})}>{title}</button>)}</div>
     <p>Проверенных связей: {result.aliases}. Только технические термины без имён и реквизитов. Для удаления повторите термин и поле в том же профиле.</p>
     <div className="bhline"><input placeholder="Синоним" aria-label="Синоним" value={alias} onChange={e=>term(e.target.value)}/>

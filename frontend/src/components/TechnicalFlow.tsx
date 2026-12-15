@@ -637,7 +637,7 @@ export default function TechnicalFlow({ id, reloadDeal, openPosition }: { id: st
       {desk.editable && tab===0 && !queue && !registry && list.some(p=>p.data&&!p.stale) &&
         <TechnicalPilot key={list.map(p=>p.id+":"+p.revision).join()} machines={list.filter(p=>p.data&&!p.stale)} base={base}
           gd={desk.gd} director={desk.director} blocked={busy||hasDraft||grid.saving||!!grid.call}
-          inspect={(p,name)=>{select(p,0);find(name);turn(0);requestAnimationFrame(()=>document.querySelector('[aria-label="Поиск по карте"]')?.scrollIntoView({block:"center"}))}}/>}
+          inspect={(p,name,keys)=>{select(p,0);focusQueue({keys,code:"pilot",title:name,owner:"БХ",reason:"Проверьте все связанные строки. Решение не переносится автоматически."});turn(0);requestAnimationFrame(()=>document.querySelector('[aria-label="Поиск по карте"]')?.scrollIntoView({block:"center"}))}}/>}
       {desk.calculation && tab===0 && !queue && !registry && !pos && list.length>1 && list.length<=20 && list.every(p=>p.data&&!p.stale) &&
         <WorkingBatch key={list.map(p=>p.id+":"+p.revision).join(",")} positions={list} base={base} blocked={busy||hasDraft||grid.saving}
           run={run} reload={async()=>{await Promise.all([load(),reloadDeal()])}}/>}

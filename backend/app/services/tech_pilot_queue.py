@@ -79,7 +79,7 @@ def enqueue(db, pos, revision, user, manual=False):
     job.result = {
         "cache": (job.result or {}).get("cache", {}),
         "manual": manual,
-        "permit": config["version"] if config["mode"] == "ai" else None,
+        "permit": config["version"] if config["mode"] in ("ai", "semantic") else None,
     }
     job.actor = user.id
     job.revision = revision
@@ -129,27 +129,57 @@ def analyze(db, job):
                     linked[link["key"]] = fact
     route = ai_gateway.route(ai_gateway.config(db), TASK)
 
-    def provider():
+    def provider(second=False):
         tc.check(
             policy(db)["version"] == job.result.get("permit")
             and db.scalar(select(Job.ticket).where(Job.position_id == p.id))
             == job.ticket,
             "Остановлено",
         )
-        return ai_gateway.llm_for(db, user.id, TASK)
+        return ai_gateway.llm_for(db, user.id, "deal_spec_layout" if second else TASK)
 
     result = tech_pilot.build(
         rows,
         job.result.get("cache", {}),
         provider
-        if mode == "ai" and config["version"] == job.result.get("permit")
+        if mode in ("ai", "semantic") and config["version"] == job.result.get("permit")
         else None,
         route,
         linked,
     )
+    from . import tech_resolution, tech_semantics
+    from ..models import TechnicalRevision
+
+    prior = db.get(TechnicalRevision, (p.id, job.revision - 1))
+    previous = prior.snapshot if prior else {}
+    same = all(
+        previous.get(k) == rev.snapshot.get(k)
+        for k in ("recipient", "profile", "model", "edition")
+    )
+    tech_resolution.resolve(
+        result, rows, linked, previous.get("rows") if same else None
+    )
     result["archive"] = tech_neighbors.archive_search(
         db, p, rev.snapshot, result["items"]
     )
+    if (
+        mode == "semantic"
+        and config["version"] == job.result.get("permit")
+        and not result["failed"]
+    ):
+        result["cache"].update(
+            {
+                k: v
+                for k, v in job.result.get("cache", {}).items()
+                if k.startswith("context:")
+            }
+        )
+        tech_semantics.analyze(
+            result,
+            rows,
+            provider,
+            [route, ai_gateway.route(ai_gateway.config(db), "deal_spec_layout")],
+        )
     result.update(
         model=ai_gateway.model_key(route["model"]) if result["ai"] else "",
         base=tc.fingerprint(p),
