@@ -394,7 +394,8 @@ def decide(s, cmd, by, manager):
         check(manager,"Только КД или ЗГД",403)
         check(len(cmd.keys)==1 and cmd.terms and cmd.option in ("","deviation"),"Подтвердите решение по одной строке")
         row = s["rows"].get(cmd.keys[0])
-        check(row and not row.get("derived") and status(row) in ("missing","verify","review"),
+        check(row and not row.get("derived") and (status(row) in ("missing","verify","review")
+              or (status(row) in ("match","diff","fact") and row.get("proposal_draft"))),
               "Выберите неуточнённую характеристику")
         check((row.get("decision") or {}).get("kind") in (None,"alternative","director"),
               "Строка уже согласована",409)
@@ -412,6 +413,7 @@ def decide(s, cmd, by, manager):
         check(deviation or (result.get("result")!="mismatch" and actual.get("confirmation")!="Нет / 否"
               and (not actual.get("value") or norm(actual["value"])==norm(value))),
               "Есть расхождение с ТЗ или ответом завода. Отметьте отклонение либо исправьте значение.")
+        row.pop("proposal_draft", None)
         row["decision"]=dict(kind="director", by=by, authority="director", final=value, terms=True, deviation=deviation,
                              note=cmd.note.strip(), at=datetime.now(timezone.utc).isoformat())
         s["edition"]+=1
@@ -425,6 +427,8 @@ def decide(s, cmd, by, manager):
         check(row is not None, "Характеристика не найдена")
         state = status(row)
         kind = cmd.kind
+        check(not row.get("proposal_draft") or kind not in ("accept", "offer", "agreed"),
+              "Сначала рассмотрите или сбросьте черновик КП", 409)
         check(kind in ("accept", "alternative", "offer", "agreed", "reject", "local"), "Неизвестное решение")
         check(state not in ("internal", "blocked"), "Проверьте назначение строки")
         if kind == "accept":
@@ -438,6 +442,8 @@ def decide(s, cmd, by, manager):
             check(cmd.note.strip() and not profiles.supplier_only(cmd.note), "Укажите вопрос заводу без внутренних данных")
         if row.get("decision", {}).get("kind") in ("agreed", "offer", "director") and not manager:
             check(False, "Пересмотр визы доступен КД или ЗГД", 403)
+        if kind in ("local", "reject"):
+            row.pop("proposal_draft", None)
         row["decision"] = dict(kind=kind, by=by, authority="director" if manager else "specialist",
                                note=cmd.note, terms=cmd.terms, at=datetime.now(timezone.utc).isoformat())
 
