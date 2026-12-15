@@ -11,6 +11,11 @@
 .calcBridge [data-state=working],.calcBridge [data-state=draft]{color:#26577d}
 .calcBridge .cbRow input[type=checkbox]{width:17px;height:17px;vertical-align:middle}
 .calcBridge>*{min-width:0}
+.cbBatch{border-inline-start:4px solid #31779a}
+.cbBatch button[aria-pressed=true]{color:#133f5d;background:#dcedf8;border-color:#87b2c9}
+.cbBatch .cbRow{display:grid;cursor:pointer;margin:0}
+.cbBatch .cbRow:has(input:checked){background:#f1f8fb}
+.cbBatch details>summary{padding-block:6px}
 .cbList{max-height:420px;overflow:auto;border-block:1px solid #dae4ed}
 .cbHead,.cbRow{display:grid;grid-template-columns:1fr 1fr 1.25fr 1fr;gap:12px;padding:10px 8px;align-items:start}
 .cbHead{position:sticky;top:0;background:#edf3f9}

@@ -139,13 +139,13 @@ def editions(rows):
     ]
 
 
-def qualify(r, field):
+def qualify(r, field, proof=None):
     a = r.get("answer") or {}
     value = field["after"].strip()
     if (
         field["reason"] != "Черновик · подтвердить источник"
         or not a.get("file")
-        or not a.get("upload")
+        or not (a.get("upload") or proof)
         or not a.get("evidence")
         or a.get("origin") != "draft"
     ):
@@ -187,12 +187,29 @@ def qualify(r, field):
     )
 
 
-def project(fields, s, blocked):
+def reservation(name, value, seat_question):
+    if seat_question and re.search(r"(количество|число) (посадочных )?мест", name, re.I):
+        return "Сверить число мест и нерешённые требования к сиденьям"
+    if re.search(r"согласов|согласу|назначенн|на усмотрение|по выбору|будет определ|подлежит|в зависимости|и (?:пр\.|т\. ?[дп]\.|прочее)|etc\.|to be agreed|subject to", value, re.I):
+        return "Уточнить у завода условие или неполный ответ"
+    if re.search(r"\d\s*/\s*\d", value) and "/" not in name:
+        return "Проверить варианты значения и исполнение"
+    return ""
+
+
+def project(fields, s, blocked, archive=None):
+    from . import tech_archive
     from .tech_consistency import checks
     from .tech_preflight import issues
     from .tech_quality import diagnose
 
     rows = s["rows"]
+    seat_question = any(
+        re.search(r"сиден|кресл|посадочн\w* мест", r.get("requirement") or "", re.I)
+        and not r.get("offer") and not r.get("internal")
+        for r in rows.values()
+    )
+    addresses=tech_archive.addresses(rows)
     # Проверяем совместимость чисел как набора ограничений, не выставляя подтверждений.
     numerical = {
         k: {**r, "requirement": (r.get("answer") or {}).get("value", "")}
@@ -212,7 +229,9 @@ def project(fields, s, blocked):
             if f["state"] == "fill":
                 f["state"] = "review"
         if f["state"] == "review" and f["reason"] == "Черновик · подтвердить источник":
-            if f["row"] in risks or any(n["field"] != "hint" for n in diagnose(r)):
+            if reason := reservation(f["title"], f["after"], seat_question):
+                f["reason"] = reason
+            elif f["row"] in risks or any(n["field"] != "hint" for n in diagnose(r)):
                 f["reason"] = "Сверить единицы и связанные характеристики"
             elif seen[f["source"]] > 1 or used[f["row"]] > 1:
                 f["reason"] = "Один источник связан с несколькими полями"
@@ -230,8 +249,18 @@ def project(fields, s, blocked):
             or not f["row"]
             or used[f["row"]] != 1
             or seen[f["source"]] != 1
-            or not qualify(r, f)
+            or f["reason"]!="Черновик · подтвердить источник"
         ):
+            continue
+        proof=None
+        if not (r.get("answer") or {}).get("upload"):
+            r,proof,why=tech_archive.recover(r,archive or {},addresses,risks)
+            if why:
+                f["reason"]=why
+                continue
+            f["proof"]=proof
+        if not qualify(r,f,proof):
+            f["reason"]="Проверить условие, связь с ТЗ или основание ответа"
             continue
         stamp = tc.digest(
             [

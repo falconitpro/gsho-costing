@@ -265,7 +265,8 @@ def plan(db, p, rev):
                     reason="Сначала сверить поставщика, модель и исполнение",
                 )
     missing = request_fields.missing(request_fields.get(db)["calc"], vars(p))
-    editions = tech_working.project(fields, s, blocked)
+    from .tech_archive import collect
+    editions = tech_working.project(fields, s, blocked, collect(db,p,rows))
     counts = Counter(i["state"] for i in fields)
     allow_edition = (
         not blocked
@@ -365,6 +366,7 @@ def plan(db, p, rev):
         pending=sum(not i["before"] for i in fields[3:]),
         undo=undo,
         undoWork=undo and "work" in s.get("_transfer",{}),
+        batch=s.get("_transfer",{}).get("batch") if undo else None,
         impacts=impacts,
         recipient=s["recipient_name"],
         alternatives=len(s.get("rivals", {})),

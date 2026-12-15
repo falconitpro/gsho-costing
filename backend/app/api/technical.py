@@ -661,6 +661,7 @@ def calculation_transfer(deal_id:str,pid:str,body:CalcTransfer,db:Session=Depend
     rev=current(db,pos,body.revision)
     preview=plan(db,pos,rev)
     tc.check(body.token==preview["token"],"Расчёт изменился. Повторите сверку",409)
+    tc.check(not (body.undo and preview["batch"]),"Отмените общую подборку целиком",409)
     s=deepcopy(rev.snapshot)
     transfer(pos,s,preview,user.id,body.undo,body.use_model,body.work_keys)
     action="calc_undo" if body.undo else "calc_link"
@@ -681,6 +682,52 @@ def calculation_transfer(deal_id:str,pid:str,body:CalcTransfer,db:Session=Depend
         tech_tasks.sync(db,deal,existing_only=True)
     db.commit()
     return result
+
+
+class WorkPart(BaseModel):
+    pid:str=Field(min_length=1,max_length=36)
+    revision:int=Field(gt=0)
+    token:str=Field(min_length=64,max_length=64)
+    keys:list[str]=Field(max_length=1000)
+
+
+class WorkBatch(BaseModel):
+    parts:list[WorkPart]=Field(min_length=2,max_length=20)
+    undo:bool=False
+
+
+@router.post("/batch/working")
+def working_batch(deal_id:str,body:WorkBatch,db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
+    """Одна транзакция. Ни одна машина не запишется, пока не проверены все."""
+    from uuid import uuid4
+    from ..services.tech_bridge import plan,transfer
+    ids=sorted(item.pid for item in body.parts)
+    tc.check(len(set(ids))==len(ids),"Машина указана дважды")
+    changes=[]
+    batch=None if body.undo else {"id":str(uuid4()),"positions":ids}
+    for item in sorted(body.parts,key=lambda x:x.pid):
+        tc.check(bool(item.keys)!=body.undo,"Выберите строки каждой машины; для отмены строки не указываются")
+        deal,p=calculation_scope(db,deal_id,item.pid,user,True)
+        rev=current(db,p,item.revision)
+        preview=plan(db,p,rev)
+        tc.check(preview["token"]==item.token,"Изменились данные или источник. Повторите общую сверку",409)
+        if body.undo:
+            batch=batch or preview["batch"]
+            tc.check(batch and batch["positions"]==ids and batch==preview["batch"] and preview["undoWork"],
+                     "Состав или ревизия общей подборки изменились",409)
+        s=deepcopy(rev.snapshot)
+        transfer(p,s,preview,user.id,body.undo,False,item.keys)
+        if not body.undo:
+            s["_transfer"]["batch"]=batch
+            s["_transfer"]["batch_keys"]=item.keys
+        changed=rev.snapshot["_transfer"]["batch_keys"] if body.undo else item.keys
+        changes.append((p,s,item.revision,changed))
+    action="calc_undo" if body.undo else "calc_link"
+    for p,s,revision,keys in changes:
+        audit(db,user.id,deal_id,"position",p.id,action,after=dict(source=revision,work_only=True,batch=batch["id"],fields=keys))
+        persist(db,deal,p,s,action,revision,user,commit=False)
+    db.commit()
+    return dict(positions=len(changes),fields=sum(len(x[3]) for x in changes))
 
 
 class AiRow(AiSpec):
