@@ -125,7 +125,7 @@ def public(s, approved=None, *, compact=False):
     client_checks = consistency(s["rows"])
     missing = 0 if compact else sum(1 for r in s["rows"].values() if not r.get("internal")
                   for name,value in [lang.translate(r)] if not name or (lang.RU.search(r["requirement"]) and not value))
-    result = {**{k:v for k,v in s.items() if k not in ("rivals","_transfer","_calc_refs")}, "rivals_count":len(s.get("rivals",{})), "rows": [dict(tc.view(r, approved), parts=[] if compact else ti.split_parts(r),
+    result = {**{k:v for k,v in s.items() if k not in ("rivals","_transfer","_calc_refs","_work_set")}, "rivals_count":len(s.get("rivals",{})), "rows": [dict(tc.view(r, approved), parts=[] if compact else ti.split_parts(r),
             cross=cross.get(r["key"], (None,))[0],
             clientCheck=client_checks.get(r["key"], (None,))[0],
             warning=pending.get(r["key"], {}).get("reason"), obligation=obligations.describe(r) if not compact and r["requirement"] else None)
@@ -589,6 +589,7 @@ class AiSpec(BaseModel):
 
 
 class CalcTransfer(BaseModel):
+    work_keys: list[str] = Field(default_factory=list,min_length=1,max_length=1000)
     use_model: bool = False
     revision: int
     token: str = Field(min_length=64,max_length=64)
@@ -620,6 +621,7 @@ def calculation_preview(deal_id:str,pid:str,db:Session=Depends(get_db),user:Curr
 
 
 class TrialPrice(BaseModel):
+    battery: str = Field("",max_length=32)
     offer: str = Field("",max_length=36)
     updated: str = Field("",max_length=64)
     revision: int
@@ -644,7 +646,10 @@ def trial_calculation(deal_id:str,pid:str,body:TrialPrice,db:Session=Depends(get
     try:
         trial_factories={p.id:"trial:"+p.id for p in deal.positions if not p.factory_id}
         trial_factories[pid]=rev.snapshot["recipient"]
-        return trial(build_calc_input(db,deal,trial_factories=trial_factories),pid,body.price)
+        from ..services.tech_working import trial_weight
+        result=trial(build_calc_input(db,deal,trial_factories=trial_factories),pid,body.price,trial_weight(preview,body.battery))
+        result["working"]=[dict(title=i["title"],value=i["after"],source=i["source"]) for i in preview["fields"] if i["state"]=="working"]
+        return result
     except (ValueError, KeyError, ArithmeticError, StopIteration) as exc:
         raise HTTPException(422,"Проверьте состав варианта, условия оплаты и курсы") from exc
 
@@ -657,14 +662,23 @@ def calculation_transfer(deal_id:str,pid:str,body:CalcTransfer,db:Session=Depend
     preview=plan(db,pos,rev)
     tc.check(body.token==preview["token"],"Расчёт изменился. Повторите сверку",409)
     s=deepcopy(rev.snapshot)
-    transfer(pos,s,preview,user.id,body.undo,body.use_model)
+    transfer(pos,s,preview,user.id,body.undo,body.use_model,body.work_keys)
     action="calc_undo" if body.undo else "calc_link"
+    work_only=bool(body.work_keys or (body.undo and preview["undoWork"]))
+    changed=body.work_keys or [x["key"] for x in preview["fields"] if x["state"]=="fill"]
+    if body.undo:
+        original=rev.snapshot.get("_transfer",{})
+        changed=([x["key"] for x in preview["fields"] if x["state"]=="working" and x["key"] not in original.get("work",{})]
+                 if work_only else [*original.get("old",{}),*("position."+k for k in original.get("rows",{}))])
+    elif body.use_model:
+        changed.append("model")
     audit(db,user.id,deal.id,"position",pid,action,after=dict(source=rev.revision,provisional_model=body.use_model,
-          fields=[x["key"] for x in preview["fields"] if x["state"]=="fill"]))
+          work_only=work_only,fields=changed))
     db.flush()
     result=persist(db,deal,pos,s,action,body.revision,user,commit=False)
     db.flush()
-    tech_tasks.sync(db,deal,existing_only=True)
+    if not work_only:
+        tech_tasks.sync(db,deal,existing_only=True)
     db.commit()
     return result
 

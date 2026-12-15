@@ -4,6 +4,13 @@
 .calcBridge .cbSteps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:10px;background:#f1f6fb;padding:12px;border-radius:6px}
 .cbSteps span{display:block;margin-top:4px}
 .calcBridge summary{cursor:pointer;color:#21577d;font-weight:600}
+.cbOptions{background:#f3f7fa;border:1px solid #d5e3ea;padding:12px;border-radius:8px;min-width:0}
+.cbOptions>*+*,.cbAlerts>div{margin-top:8px}
+.calcBridge .cbAlerts summary{color:#aa3232}
+.calcBridge .cbFocus button[aria-pressed=true]{background:#e2edf7;color:#163e60;border-color:#7f9fbb}
+.calcBridge [data-state=working],.calcBridge [data-state=draft]{color:#26577d}
+.calcBridge .cbRow input[type=checkbox]{width:17px;height:17px;vertical-align:middle}
+.calcBridge>*{min-width:0}
 .cbList{max-height:420px;overflow:auto;border-block:1px solid #dae4ed}
 .cbHead,.cbRow{display:grid;grid-template-columns:1fr 1fr 1.25fr 1fr;gap:12px;padding:10px 8px;align-items:start}
 .cbHead{position:sticky;top:0;background:#edf3f9}
