@@ -2173,7 +2173,7 @@ function Panel({
               {scan.image && <>
                 <p>Числа OCR без привязки к размерам. Сверьте точку измерения по чертежу.</p>
                 {scan.checks?.map(note=><p key={note} className="twcheck">{note}</p>)}
-                <div style={{overflow:"auto",maxHeight:"60vh"}}><img alt={scan.file} src={"data:image/jpeg;base64,"+scan.image} style={{maxWidth:"none"}} /></div>
+                <div className="tgDrawing" tabIndex={0} aria-label="Чертёж с прокруткой"><img alt={scan.file} src={"data:image/jpeg;base64,"+scan.image} /></div>
               </>}
               <textarea className="bhfull" readOnly rows={scan.image?3:10} value={scan.value} />
               <div className="bhline">

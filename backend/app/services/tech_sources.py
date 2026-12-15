@@ -293,6 +293,40 @@ def table(rows, label, requirements, details=None):
     return lines, errors
 
 
+def cell_notes(archive,sheet,errors):
+    """Read Excel comments without expanding the entire workbook."""
+    import posixpath
+    from xml.etree import ElementTree as xml
+    from zipfile import BadZipFile
+    notes={}
+    parent,base=posixpath.split(sheet._worksheet_path)
+    rels=posixpath.join(parent,"_rels",base+".rels")
+    if rels not in archive.namelist():
+        return notes
+    def parse(part):
+        if archive.getinfo(part).file_size>1_000_000:
+            raise ValueError()
+        raw=archive.read(part)
+        if b"<!DOCTYPE" in raw.upper():
+            raise ValueError()
+        return xml.fromstring(raw)
+    try:
+        for link in parse(rels):
+            if not link.get("Type","").endswith("/comments") or link.get("TargetMode")=="External":
+                continue
+            part=posixpath.normpath(posixpath.join(parent,link.attrib["Target"])).lstrip("/")
+            for comment in parse(part).iterfind(".//{*}comment"):
+                ref=comment.get("ref","")
+                m=re.fullmatch(r"[A-Z]{1,3}(\d+)",ref)
+                if m:
+                    content="".join(t.text or "" for t in comment.iterfind(".//{*}t")).strip()
+                    if content:
+                        notes.setdefault(int(m[1]),[]).append(ref+": "+content[:500])
+    except (BadZipFile,KeyError,ValueError,xml.ParseError):
+        errors.append(dict(file=sheet.title,reason="Проверьте примечания в исходной книге"))
+    return notes
+
+
 def office(path, name, requirements, details=None):
     from docx import Document
     from .legacy_word import WordError, document
@@ -399,13 +433,14 @@ def office(path, name, requirements, details=None):
                         (sheet.max_column or 0) <= 256,
                         "Сократите таблицу до 256 столбцов",
                     )
-                    warnings={}
+                    warnings={n:"Примечание Excel: "+"; ".join(values)[:850]
+                              for n,values in cell_notes(book._archive,sheet,errors).items()}
                     def typed():
                         for n,line in enumerate(sheet.iter_rows(),1):
                             formats=[f"{c.coordinate}: {c.value} ({c.number_format}, {c.data_type})"
                                      for c in line if c.value is not None and "%" in (c.number_format or "")]
                             if formats:
-                                warnings[n]="Формат Excel: "+"; ".join(formats)[:450]+". Сверьте долю и проценты."
+                                warnings[n]="Формат Excel: "+"; ".join(formats)[:450]+". Сверьте долю и проценты. "+warnings.get(n,"")
                             yield [c.value for c in line]
                     start=len(lines)
                     add(typed(),sheet.title)

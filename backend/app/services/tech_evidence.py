@@ -257,6 +257,9 @@ PARTIAL = (
 
 def links(items, rows):
     """A candidate can support a profile and a client row, never two measurement points."""
+    assembled = {
+        x["key"] for x in items if x.get("method") == "composite" and x.get("key")
+    }
     for x in items:
         key = x.get("key")
         name = x.get("name", "").casefold().replace("ё", "е")
@@ -275,7 +278,7 @@ def links(items, rows):
             x.get("internal")
             or x.get("fromScan")
             or x.get("templateKey")
-            or x.get("relatedKey")
+            or (x.get("relatedKey") and x["relatedKey"] not in assembled)
         ):
             continue
         if (
@@ -291,7 +294,7 @@ def links(items, rows):
             choices = [
                 k
                 for k, r in rows.items()
-                if k.startswith("custom.")
+                if (k.startswith("custom.") or k == "common.grade")
                 and r.get("requirement")
                 and norm(r["name"]).startswith(subject)
                 and norm(r["requirement"]).startswith(condition)

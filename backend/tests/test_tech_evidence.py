@@ -145,6 +145,41 @@ def test_ambiguous_and_unique_links():
     assert a["relatedKey"] == "custom.a" and a["relatedNote"]
 
 
+def test_profile_grade_and_distinct_fire_zones():
+    rows = {
+        "common.grade": {
+            "name": "Допустимый продольный уклон с полной загрузкой",
+            "requirement": "не менее 12°",
+        },
+        "custom.battery": {
+            "name": "Аккумуляторная батарея",
+            "requirement": "Автономная система пожаротушения",
+        },
+        "custom.body": {
+            "name": "Система пожаротушения",
+            "requirement": "Защита машины",
+        },
+    }
+    data = [
+        {"name": "Макс. преодолеваемый уклон, гружёный", "value": "14°"},
+        {
+            "name": "Тип системы пожаротушения",
+            "value": "Устройство в АКБ",
+            "relatedKey": "custom.body",
+        },
+        {
+            "name": "Система пожаротушения",
+            "value": "Составной ответ",
+            "method": "composite",
+            "key": "custom.body",
+        },
+    ]
+    ev.links(data, rows)
+    assert data[0]["relatedKey"] == "common.grade"
+    assert data[1]["relatedKey"] == "custom.battery" and data[1]["relatedNote"]
+    assert data[2]["key"] == "custom.body"
+
+
 def test_conditions_and_combined_power():
     a = fact("Мин.: −18 °C; Макс.: 35 °C")
     text = ev.advisory(
@@ -179,6 +214,24 @@ def test_draft_and_release_are_distinct():
         tech_release.book(cases, "spec", "demo", "issued").active["B4"].value
         == "Нет готовых строк"
     )
+
+
+def test_comment_and_number_format(tmp_path):
+    from openpyxl import Workbook
+    from openpyxl.comments import Comment
+    from app.services.tech_sources import office
+
+    w = Workbook()
+    w.active.append(["Параметр", "Ед. изм.", "Ответ завода"])
+    w.active.append(["КПД", "%", 0.85])
+    w.active["C2"].number_format = "0%"
+    w.active["C2"].comment = Comment("Только при полной нагрузке", "Test")
+    path = tmp_path / "example.xlsx"
+    w.save(path)
+    details = {}
+    lines, _ = office(path, path.name, False, details)
+    note = details[lines[0][0]]["note"]
+    assert "при полной нагрузке" in note and "Формат Excel" in note
 
 
 def test_selective_invalidation():

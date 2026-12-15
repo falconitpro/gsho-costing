@@ -1,3 +1,5 @@
+.bhflow .tgDrawing { overflow: auto; max-height: 60vh; overscroll-behavior: contain; }
+.bhflow .tgDrawing img { max-width: none; }
 .bhflow .tgLanes {
   display: grid;
   grid-template-columns: repeat(4, minmax(0,1fr));
