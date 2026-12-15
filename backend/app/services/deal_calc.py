@@ -243,7 +243,7 @@ def actual_offer(deal: Deal, v, db: Session | None = None) -> dict:
     return out
 
 
-def build_calc_input(db: Session, deal: Deal, calc_date: date | None = None) -> DealCalcInput:
+def build_calc_input(db: Session, deal: Deal, calc_date: date | None = None, *, trial_factories: dict[str,str] | None = None) -> DealCalcInput:
     s = settings_service.get_all(db)
     from . import logistics_vat as lv
     vat_in_pct = float(s.get("sales_vat_pct") or 22.0)   # D-122: входящий НДС российских услуг — по общей ставке
@@ -319,7 +319,7 @@ def build_calc_input(db: Session, deal: Deal, calc_date: date | None = None) -> 
             dterm.pop("base_plan_days", None)
         _cert = lv.split(_num(lg.get("certification_rub")), lv.included(lg, "certification_rub"), vat_in_pct)
         positions.append(PositionInput(
-            id=p.id, factory=p.factory_id, model=p.designation, machine_type=p.machine_type or "", qty=p.qty, unit_price=p.unit_price,
+            id=p.id, factory=p.factory_id or (trial_factories.get(p.id) if trial_factories else None), model=p.designation, machine_type=p.machine_type or "", qty=p.qty, unit_price=p.unit_price,
             options_price=_num(p.options_price), currency=p.currency, production_days=p.production_days or 90, delivery_days=p.delivery_days,
             production_term=_production_term(p.production_term), delivery_term=DeliveryTerm(**dterm),
             factory_payments=fp or default_factory or PositionInput.model_fields["factory_payments"].default_factory(),

@@ -40,11 +40,16 @@ def rows(pos, rev):
 
 
 def conflicts(pos, rev, data):
+    from .tech_bridge import changed_links
     s = rev.snapshot
     issues = []
+    for name in changed_links(pos,s):
+        issues.append("Перепроверить значение в расчёте: "+name)
     if s["base"] != tc.fingerprint(pos):
         issues.append("Изменился состав позиции")
-    if s["recipient"] != pos.factory_id:
+    if not pos.factory_id:
+        issues.append("Завод не выбран в расчёте")
+    elif s["recipient"] != pos.factory_id:
         issues.append("Основной завод отличается от расчёта")
     if tc.candidates(s):
         issues.append("ЗГД: проверить площадку")
@@ -53,7 +58,9 @@ def conflicts(pos, rev, data):
         decision=row.get("decision",{})
         return decision["final"] if decision.get("kind")=="director" else row.get("answer",{}).get("value","")
     model = proposed("common.model")
-    if model and tc.norm(model) not in (tc.norm(pos.model), tc.norm(pos.designation)):
+    if not (pos.model or "").strip():
+        issues.append("Модель не заполнена в расчёте")
+    elif model and tc.norm(model) not in (tc.norm(pos.model), tc.norm(pos.designation)):
         issues.append("Модель отличается от расчёта")
     brand = proposed("id.brand")
     if pos.trademark and brand and tc.norm(brand) != tc.norm(pos.trademark):
@@ -145,9 +152,10 @@ def prepare(db, deal, positions):
     cases, items, causes, contracts = [], [], [], []
     variants = set(kp.get("variants", {}))
     for p in positions:
+        title=p.model or p.machine_type or "Позиция без модели"
         rev = tc.latest(db, p.id)
         if not rev or rev.snapshot["base"] != tc.fingerprint(p):
-            causes.append(p.model + ": создайте актуальную карту")
+            causes.append(title + ": создайте актуальную карту")
             continue
         data = rows(p, rev)
         cases.append((p, rev, data))
@@ -157,8 +165,8 @@ def prepare(db, deal, positions):
         if pending:
             issues.append(f"Без подтверждения или решения: {len(pending)}")
         if limited:
-            contracts.append(f"{p.model}: только для предложения · {len(limited)}")
-        causes.extend(p.model + ": " + reason for reason in issues)
+            contracts.append(f"{title}: только для предложения · {len(limited)}")
+        causes.extend(title + ": " + reason for reason in issues)
         stamp = tc.digest([p.id, rev.revision, p.qty, p.factory_id, kp_rows(p, rev)])
         variants &= {k for k, v in kp.get("variants", {}).items() if v.get(p.id) == stamp}
         if not pending and not limited and issues:
@@ -169,7 +177,7 @@ def prepare(db, deal, positions):
         items.append(
             dict(
                 id=p.id,
-                model=p.model,
+                model=title,
                 revision=rev.revision,
                 factory=rev.snapshot["recipient_name"],
                 total=len(data),
