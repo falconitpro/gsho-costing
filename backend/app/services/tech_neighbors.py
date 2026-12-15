@@ -6,7 +6,34 @@ from collections import Counter, defaultdict
 
 from . import technical_case as tc
 from .tech_intake import eligible, learnable
-from .tech_evidence import incompatible
+from .tech_evidence import incompatible as mismatch
+
+
+def incompatible(left, right):
+    if mismatch(left, right):
+        return True
+    a, b = tc.norm(left), tc.norm(right)
+    for term in (
+        r"\bтип\b",
+        r"\bмодель\b",
+        r"производител|изготовител",
+        r"гружен|с грузом",
+        r"порожн|без груза",
+        r"генератор",
+        r"преобразоват|dc/dc",
+        r"время заряда",
+        r"длительн",
+        r"пиков",
+        r"напряжен",
+        r"кпд",
+        r"передн",
+        r"задн",
+        r"входн",
+        r"выходн",
+    ):
+        if bool(re.search(term, a)) != bool(re.search(term, b)):
+            return True
+    return re.findall(r"\d+", a) != re.findall(r"\d+", b)
 
 
 def tokens(text):
@@ -195,6 +222,12 @@ def archive_search(db, p, s, items):
                     ".eml",
                     ".txt",
                     ".pdf",
+                    ".jpg",
+                    ".jpeg",
+                    ".png",
+                    ".tif",
+                    ".tiff",
+                    ".webp",
                 }:
                     skipped += 1
                     continue
@@ -211,17 +244,41 @@ def archive_search(db, p, s, items):
                         if zip_guard(handle, name):
                             skipped += 1
                             continue
-                if ext == ".pdf":
+                scans = []
+                if ext in {".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"}:
                     parts, errors = local_file(str(path), name)
                     lines = [x for x in parts if not isinstance(x, dict)]
                     if len(parts) != len(lines):
-                        errors = [True]
+                        from .tech_review import scan_lines
+
+                        for part in parts:
+                            if isinstance(part, dict) and len(scans) < 300:
+                                scans.extend(
+                                    scan_lines(part, s["rows"])[: 300 - len(scans)]
+                                )
+                        errors = [
+                            *errors,
+                            dict(
+                                file=name,
+                                reason="Есть сканы: проверьте в разборе загрузки",
+                            ),
+                        ]
                 else:
                     lines, errors = tech_sources.office(str(path), name, False, {})
-                if errors or len(lines) > 1500:
-                    warnings.append("Часть данных не разобрана: " + name)
+                for issue in errors[:12]:
+                    if isinstance(issue, dict):
+                        warnings.append(
+                            str(issue.get("file") or name)
+                            + " · "
+                            + str(issue.get("reason") or "Проверьте фрагмент")[:250]
+                        )
+                if len(errors) > 12 or len(lines) > 1500:
+                    warnings.append(
+                        "Превышен предел разбора или списка предупреждений: " + name
+                    )
                 clean, _ = tech_sources.prepare(lines[:1500], reply=True)
                 parsed = tc.classify(clean, s["rows"])
+                parsed.extend(scans)
                 if tech_reply.checks(parsed, s["rows"], s["model"], s["profile"]).get(
                     "warning"
                 ):

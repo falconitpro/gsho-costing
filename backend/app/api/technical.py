@@ -597,7 +597,7 @@ class AiSpec(BaseModel):
 
 class PilotSettings(AiSpec):
     version: str
-    mode: Literal["off","local","ai"] | None = None
+    mode: Literal["off","local","ai","semantic"] | None = None
     key: str = Field("",max_length=150)
     alias: str = Field("",max_length=120)
     remove: bool = False
@@ -625,6 +625,20 @@ def pilot_start(deal_id:str,pid:str,body:AiSpec,db:Session=Depends(get_db),user:
     audit(db,user.id,deal.id,"technical",pid,"pilot",after={"revision":body.revision})
     db.commit()
     return {"ok":True}
+
+
+@router.get("/{pid}/pilot-book")
+def pilot_book(deal_id:str,pid:str,revision:int,kind:Literal["factory","internal"],db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
+    from ..services import tech_pilot_queue as pilot,tech_resolution_book as books
+    deal,editable=scope(db,deal_id,user)
+    tc.check(editable,"Нет доступа",403)
+    p=position(db,deal,pid)
+    rev=current(db,p,revision)
+    job=db.get(pilot.Job,pid)
+    tc.check(job and job.revision==revision and job.state=="done" and job.result.get("format")==2 and job.result.get("base")==tc.fingerprint(p),"Обновите разбор",409)
+    if kind=="factory":
+        return excel(books.factory(rev.snapshot,pid,job.result),f"Дозапрос {p.model} v{revision}")
+    return excel(books.internal(job.result,revision),f"Внутренний проект {p.model} v{revision}")
 
 
 @router.get("/{pid}/pilot")

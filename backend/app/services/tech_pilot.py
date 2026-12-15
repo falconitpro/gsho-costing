@@ -116,6 +116,10 @@ def engineering(rows):
                 f"АКБ {e['battery']} кВт·ч: {e['mass'][0]} + {e['payload'][0]} = {sum(e['mass'] + e['payload'])} кг. Сверить полную массу этого исполнения."
             )
     for (_, file, _, _), g in groups.items():
+        from .tech_consistency import checks
+        constrained={k:{"requirement":v,"unit":rows[k].get("unit","")} for k,v in g.items()}
+        for message in dict.fromkeys(v[0] for v in checks(constrained).values()):
+            notes.append(file+" · "+message)
 
         def n(key, unit):
             m = re.fullmatch(
@@ -153,6 +157,8 @@ def engineering(rows):
         if charge and p and e:
             lo, hi, minutes = map(int, charge.groups())
             if lo < hi <= 100 and minutes:
+                if e*(hi-lo)*.6/minutes>p:
+                    note("Средняя расчётная мощность выше номинала станции. Сверить энергию, интервал SOC, время и количество подключений.")
                 note(
                     f"Заряд {lo}–{hi} %: средняя мощность без потерь {e * (hi - lo) * 0.6 / minutes:.1f} кВт при номинале станции {p:g} кВт. Проверить кривую заряда."
                 )
