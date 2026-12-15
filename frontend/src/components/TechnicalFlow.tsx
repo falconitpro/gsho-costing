@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError, getDevUser } from "../api";
 import { askConfirm } from "./Dialogs";
 import TechRelease from "./TechRelease";
-import CalculationBridge from "./CalculationBridge";
+import CalculationBridge,{WorkingBatch} from "./CalculationBridge";
 import TechAiActions from "./TechAiActions";
 import DealQuestions, { type Question } from "./DealQuestions";
 import QuestionDrafts from "./QuestionDrafts";
@@ -633,6 +633,9 @@ export default function TechnicalFlow({ id, reloadDeal, openPosition }: { id: st
         {target && desk.editable && <button type="button" className="bhmain" disabled={busy || hasDraft}
           onClick={()=>select(target,2)}>Запрос заводу</button>}
       </section>}
+      {desk.calculation && tab===0 && !queue && !registry && !pos && list.length>1 && list.length<=20 && list.every(p=>p.data&&!p.stale) &&
+        <WorkingBatch key={list.map(p=>p.id+":"+p.revision).join(",")} positions={list} base={base} blocked={busy||hasDraft||grid.saving}
+          run={run} reload={async()=>{await Promise.all([load(),reloadDeal()])}}/>}
       {desk.calculation && tab===0 && !queue && !registry && list.filter(p=>p.data && !p.stale).map(p=>
         <CalculationBridge key={p.id+":"+p.revision} p={p} base={base} blocked={busy||hasDraft||grid.saving}
           run={run} reload={async()=>{await Promise.all([load(),reloadDeal()])}} compare={()=>select(p,6)}

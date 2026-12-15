@@ -6,16 +6,81 @@ import "./calculationBridge.css";
 const states={draft:"Для оценки",working:"В подборке",fill:"Заполнить",conflict:"Различие",review:"Проверить",same:"Совпадает",empty:"Нет ответа"};
 const aiTitles={tip:"Рекомендация",factory:"Запрос заводу",alternative:"Вариант исполнения",client:"Вопрос клиенту",clientReview:"Описание отличия",comment:"Для коллег"};
 type Advice={texts:Record<string,string>;ai:string[];source:string};
-type Field={key:string;title:string;before:string;after:string;state:keyof typeof states;reason:string;source:string;row?:string};
+type Field={key:string;title:string;before:string;after:string;state:keyof typeof states;reason:string;source:string;row?:string;proof?:{kind:"quote"|"archive";links?:number;text?:string}};
 type Quote={id:string;model:string;amount:string;currency:string;basis:string;updated:string;sameTerms:boolean;samePrice:boolean};
 type Preview={token:string;revision:number;count:number;conflicts:number;review:number;pending:number;candidate:boolean;quotes:Quote[];
-  available:number;working:number;drafts:number;allowEdition:boolean;
+  available:number;working:number;drafts:number;allowEdition:boolean;batch?:{id:string;positions:string[]}|null;
   undoWork:boolean;editions:{battery:string;mass:number[];payload:number[];sources:string[];mixed:boolean}[];
   recipient:string;fields:Field[];undo:boolean;missing:string[];impacts:string[];canTrial:boolean;currency:string;
   comparison:{name:string;model:string}[]};
 type Trial={results:{name:string;cost:number;missing:number}[];warnings:string[];working:{title:string;value:string;source:string}[]};
 type Props={p:Position;base:string;blocked:boolean;run:(work:()=>Promise<unknown>,notice?:string)=>void;
   reload:()=>Promise<void>;compare:()=>void;open:()=>void;inspect:(name:string)=>void};
+
+const evidence=(x:Field)=>x.proof?.kind==="quote"?"Только цитата · оригинала в архиве нет: "+x.proof.text:x.proof?.kind==="archive"?"Проверено по XLSX"+((x.proof.links||0)>1?" · связанная строка":""):"Источник загрузки";
+type Packet={p:Position;d:Preview};
+export function WorkingBatch({positions,base,blocked,run,reload}:Pick<Props,"base"|"blocked"|"run"|"reload">&{positions:Position[]}){
+  const [packet,set]=useState<Packet[]>([]);
+  const [selected,select]=useState<string[]>([]);
+  const [filter,change]=useState("draft");
+  const id=(p:Position,x:Field)=>p.id+":"+x.key;
+  const read=()=>run(async()=>{
+    set([]);select([]);change("draft");
+    const next:Packet[]=[];
+    for(const p of positions){
+      const d=await api.get<Preview>(base+"/"+p.id+"/calculation");
+      if(d.revision!==p.revision){await reload();throw new Error("Изменилась карта. Обновите общую сверку.")}
+      next.push({p,d});
+    }
+    set(next);select(next.flatMap(({p,d})=>d.fields.filter(x=>x.state==="draft"&&x.proof?.kind!=="quote").map(x=>id(p,x))));
+  });
+  const parts=packet.map(({p,d})=>({pid:p.id,revision:d.revision,token:d.token,keys:d.fields.filter(x=>x.state==="draft"&&selected.includes(id(p,x))).map(x=>x.key)}));
+  const active=parts.filter(x=>x.keys.length);
+  const groups=packet.flatMap(({d})=>d.batch?[d.batch]:[]).filter((b,i,a)=>a.findIndex(v=>v.id===b.id)===i);
+  const apply=(undo?:string[])=>run(async()=>{
+    const list=undo?parts.filter(x=>undo.includes(x.pid)).map(x=>({...x,keys:[]})):active;
+    if(!undo&&list.length===1){
+      const [part]=list;
+      await api.post(base+"/"+part.pid+"/calculation",{revision:part.revision,token:part.token,work_keys:part.keys});
+    }else await api.post(base+"/batch/working",{parts:list,undo:!!undo});
+    set([]);select([]);await reload();
+  },undo?"Общая подборка отменена.":"Подборка сохранена для оценки. Подтверждения завода не изменены.");
+  const category=(x:Field)=>x.state==="review"||x.state==="conflict"?"review":x.state;
+  const total=packet.flatMap(({d})=>d.fields);
+  return <section className="calcBridge cbBatch" aria-label="Общая сверка машин">
+    <div className="bhline"><div className="cbTitle"><strong>Предварительная оценка · машин: {positions.length}</strong>
+      <small>Сверка с исходниками без записи. Официальные поля и визы остаются без изменений.</small></div>
+      <button className="bhmain" disabled={blocked} onClick={read}>{packet.length?"Обновить общую сверку":"Сверить все машины"}</button>
+      {!!packet.length&&<button disabled={blocked} onClick={()=>set([])}>Свернуть</button>}</div>
+    {!!packet.length&&<>
+      <div className="bhline">{[["draft","Для оценки"],["working","В подборке"],["review","Проверить отдельно"],["empty","Нет ответа"]].map(([k,label])=>
+        <button key={k} aria-pressed={filter===k} onClick={()=>change(k)}>{label} · {total.filter(x=>category(x)===k).length}</button>)}</div>
+      {filter==="draft"&&<small>Снимите отметки с сомнительных значений. Строки без оригинала выбираются вручную. Поля официального переноса доступны в сверке отдельной машины.</small>}
+      {packet.map(({p,d},i)=>{
+        const visible=d.fields.filter(x=>category(x)===filter);
+        const eligible=visible.filter(x=>x.proof?.kind!=="quote").map(x=>id(p,x));
+        return <details key={p.id} open={filter==="draft"}>
+          <summary>{p.model||"Машина "+(i+1)} · v{d.revision} · строк: {visible.length}{filter==="draft"?" · выбрано "+parts[i].keys.length:""}</summary>
+          {filter==="draft"&&visible.length>0&&<div className="bhline">
+            <button onClick={()=>select([...new Set([...selected,...eligible])])}>Выбрать с источником</button>
+            <button onClick={()=>select(selected.filter(k=>!k.startsWith(p.id+":")))}>Снять все по машине</button>
+          </div>}
+          <div className="cbList">{visible.map(x=><label key={x.key} className="cbRow">
+            <strong>{filter==="draft"&&<input type="checkbox" checked={selected.includes(id(p,x))} disabled={blocked}
+              onChange={e=>select(e.target.checked?[...selected,id(p,x)]:selected.filter(k=>k!==id(p,x)))}/>} {x.title}</strong>
+            <span>{x.after||"Нет значения"}</span><small>{x.source||"Нет источника"}</small>
+            <small>{filter==="draft"||filter==="working"?evidence(x):x.reason||states[x.state]}</small>
+          </label>)}</div>
+        </details>
+      })}
+      {filter==="draft"&&<div className="bhline"><button className="bhmain" disabled={blocked||!active.length} onClick={()=>apply()}>Добавить для оценки · {selected.length}</button>
+        <small>Машин: {active.length}. {active.length===1?"Отмена в сверке выбранной машины. ":""}Следующая правка может сделать отмену недоступной.</small></div>}
+      {groups.map(g=>g.positions.every(pid=>packet.some(x=>x.p.id===pid&&x.d.batch?.id===g.id))?
+        <button key={g.id} disabled={blocked} onClick={()=>apply(g.positions)}>Отменить общую подборку · {packet.filter(x=>g.positions.includes(x.p.id)).map(x=>x.p.model).join(", ")}</button>:
+        <small key={g.id}>Одна из карт изменилась. Частичная отмена недоступна.</small>)}
+    </>}
+  </section>;
+}
 
 export default function CalculationBridge({p,base,blocked,run,reload,compare,open,inspect}:Props){
   const [preview,set]=useState<Preview>();
@@ -33,7 +98,7 @@ export default function CalculationBridge({p,base,blocked,run,reload,compare,ope
   const read=()=>run(async()=>{
     const d=await api.get<Preview>(path);
     if(d.revision!==p.revision){await reload();throw new Error("Карта изменилась. Повторите сверку.")}
-    set(d);filter("main");show(undefined);advice(undefined);acceptModel(false);choose(undefined);input("");pick("");omit([]);release(undefined);
+    set(d);filter("main");show(undefined);advice(undefined);acceptModel(false);choose(undefined);input("");pick("");omit(d.fields.filter(x=>x.state==="draft"&&x.proof?.kind==="quote").map(x=>x.key));release(undefined);
   });
   const apply=(d:Preview,undo=false)=>run(async()=>{
     await api.post(path,{revision:d.revision,token:d.token,undo,use_model:!undo&&useModel});
@@ -113,7 +178,8 @@ export default function CalculationBridge({p,base,blocked,run,reload,compare,ope
       {mode==="draft"&&<div className="cbOptions">
         <b>Рабочая подборка · {selected.length} из {d.drafts}</b>
         <small>Проверьте источники и снимите отметки с сомнительных строк. Сохранится новая ревизия только для оценки, без заполнения официальных полей и без подтверждения завода.</small>
-        <div className="bhline"><button onClick={()=>omit(skip.length?[]:d.fields.filter(x=>x.state==="draft").map(x=>x.key))}>{skip.length?"Выбрать все":"Снять все"}</button>
+        <div className="bhline"><button onClick={()=>omit(d.fields.filter(x=>x.state==="draft"&&x.proof?.kind==="quote").map(x=>x.key))}>Выбрать с источником</button>
+        <button onClick={()=>omit(d.fields.filter(x=>x.state==="draft").map(x=>x.key))}>Снять все</button>
         <button className="bhmain" disabled={blocked||!selected.length} onClick={()=>run(async()=>{
           await api.post(path,{revision:d.revision,token:d.token,work_keys:selected});
           set(undefined);await reload();
@@ -126,7 +192,7 @@ export default function CalculationBridge({p,base,blocked,run,reload,compare,ope
           const row=rows.find(r=>r.key===key);
           return <div className="cbRow" key={x.key}>
             <strong>{mode==="draft"&&<input type="checkbox" aria-label={"Для оценки: "+x.title} checked={!skip.includes(x.key)} onChange={e=>omit(e.target.checked?skip.filter(k=>k!==x.key):[...skip,x.key])}/>} {x.title}</strong><span><small>В расчёте: </small>{x.before||"Не заполнено"}</span>
-            <span><small>Из карты: </small>{x.after||"Нет значения"}{x.source&&<em>{x.source}</em>}</span>
+            <span><small>Из карты: </small>{x.after||"Нет значения"}{x.source&&<em>{x.source}</em>}{x.proof&&<em>{evidence(x)}</em>}</span>
             <div><b data-state={x.state}>{states[x.state]}</b>{x.reason&&x.state!=="same"&&<small>{x.reason}</small>}
               {row&&["conflict","review","empty"].includes(x.state)&&<div className="bhline">
                 <button disabled={blocked} onClick={()=>inspect(row.name)}>К строке</button>
@@ -163,7 +229,7 @@ export default function CalculationBridge({p,base,blocked,run,reload,compare,ope
       {d.candidate&&<label><input type="checkbox" checked={useModel} disabled={blocked} onChange={e=>acceptModel(e.target.checked)}/> Взять {d.fields[1].after} из черновика для расчёта. Не подтверждает модель от имени завода.</label>}
       <div className="bhline">
         {mode!=="draft"&&(d.count>0||useModel?<button className="bhmain" disabled={blocked} onClick={()=>apply(d)}>Заполнить пустые поля · {d.count+Number(useModel)}</button>:<b>Нет однозначных полей для переноса</b>)}
-        {d.undo&&<button disabled={blocked} onClick={()=>apply(d,true)}>{d.undoWork?"Отменить изменение подборки":"Отменить последний перенос"}</button>}
+        {d.batch?<small>Для отмены перейдите в общую сверку всех машин.</small>:d.undo&&<button disabled={blocked} onClick={()=>apply(d,true)}>{d.undoWork?"Отменить изменение подборки":"Отменить последний перенос"}</button>}
         <span>Различий: {d.conflicts} · на проверку: {d.review}</span>
       </div>
       <small>Переносится весь набор «Заполнить», независимо от фильтра. Существующие значения и цена не заменяются. Отмена доступна до следующих изменений.</small>
