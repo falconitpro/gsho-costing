@@ -278,20 +278,23 @@ def options(pos):
 
 def view(row, approved=None):
     from .tech_matching import preview
+    from .tech_axes import axes
+    comparison = preview(row)
     state = status(row)
     decision = row.get("decision", {}).get("kind")
     if decision == "director":
         d = row["decision"]
         ready = bool(d.get("final") and d.get("terms") and state not in ("blocked","internal"))
-        return dict(row, preliminary=preview(row), state=state,
+        return dict(row, preliminary=comparison, state=state, axes=axes(row, comparison, ready, False),
                     label="Утверждено БХ · только КП" + (" · отклонение" if d.get("deviation") else ""),
                     offer=ready, contract=False)
     ready = state in ("match", "fact", "review", "diff") and decision in ("accept", "offer", "agreed")
     if decision == "local":
         d = row["decision"]
         ready = bool(d.get("final") and d.get("stamp") and (approved or {}).get(d.get("option"), {}).get("stamp") == d["stamp"])
-    return dict(row, preliminary=preview(row), state=state, label=TITLES.get(decision or state), offer=bool(ready),
-                contract=bool(ready and decision != "offer"))
+    contract = bool(ready and decision != "offer")
+    return dict(row, preliminary=comparison, state=state, label=TITLES.get(decision or state), offer=bool(ready),
+                contract=contract, axes=axes(row, comparison, bool(ready), contract))
 
 
 def candidates(s):
@@ -409,7 +412,7 @@ def decide(s, cmd, by, manager):
         check(deviation or (result.get("result")!="mismatch" and actual.get("confirmation")!="Нет / 否"
               and (not actual.get("value") or norm(actual["value"])==norm(value))),
               "Есть расхождение с ТЗ или ответом завода. Отметьте отклонение либо исправьте значение.")
-        row["decision"]=dict(kind="director", by=by, final=value, terms=True, deviation=deviation,
+        row["decision"]=dict(kind="director", by=by, authority="director", final=value, terms=True, deviation=deviation,
                              note=cmd.note.strip(), at=datetime.now(timezone.utc).isoformat())
         s["edition"]+=1
         return
@@ -435,7 +438,8 @@ def decide(s, cmd, by, manager):
             check(cmd.note.strip() and not profiles.supplier_only(cmd.note), "Укажите вопрос заводу без внутренних данных")
         if row.get("decision", {}).get("kind") in ("agreed", "offer", "director") and not manager:
             check(False, "Пересмотр визы доступен КД или ЗГД", 403)
-        row["decision"] = dict(kind=kind, by=by, note=cmd.note, terms=cmd.terms, at=datetime.now(timezone.utc).isoformat())
+        row["decision"] = dict(kind=kind, by=by, authority="director" if manager else "specialist",
+                               note=cmd.note, terms=cmd.terms, at=datetime.now(timezone.utc).isoformat())
 
 
 def needs_follow_up(row):

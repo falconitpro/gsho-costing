@@ -29,6 +29,11 @@ import "./technical.css";
 type Card = { maker: string; site: string; country: string; brand: string };
 type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string };
 type Row = {
+  axes?: {
+    factory: {status: "draft" | "confirmed" | "missing" | "denied"};
+    compliance: {result: string; preliminary: boolean; reason: string};
+    resolution: {kind: string; authority?: string | null};
+  };
   fast?: boolean;
   designation?: string;
   missingParts?: string;
@@ -276,6 +281,11 @@ const titles: Card = {
   brand: "Торговая марка",
 };
 const errorText = (e: unknown) => (e as Error).message || "Не удалось выполнить операцию";
+const complianceName: Record<string,string> = {
+  match:"Соответствует", mismatch:"Отклонение", fact:"Значение указано",
+  no_requirement:"Нет ограничения", unavailable:"Нет данных для сверки",
+  variants:"Выбрать исполнение", unknown:"Проверить",
+};
 const stateName: Record<string, string> = {
   fact: "Факт без ограничения",
   diff: "Отклонение",
@@ -363,7 +373,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const list = pos ? [pos] : desk.positions;
   const rows = list.flatMap((p) => (p.stale ? [] : (p.data?.rows || []).map((r) => ({ p, r }))));
   const external = rows.filter((x) => !x.r.internal);
-  const possible = (r:Row) => r.state==="verify" && r.preliminary?.result==="mismatch";
+  const possible = (r:Row) => r.axes ? r.axes.compliance.preliminary && r.axes.compliance.result==="mismatch" : r.state==="verify" && r.preliminary?.result==="mismatch";
   const variants = (r:Row) => r.preliminary?.result==="variants";
   const waiting = (r:Row) => r.state==="missing" && !!r.requirement;
   const selectedKeys = queue ? new Map(queue.keys.map((k, i) => [k, i])) : null;
@@ -1183,6 +1193,9 @@ export default function TechnicalFlow({ id }: { id: string }) {
                       </td>
                       <td>
                         {r.designation ? <><b>{r.designation}</b><details><summary>Исходные строки</summary>{r.answer?.value}</details></> : r.answer?.value || "—"}
+                        {r.axes && !["internal","blocked"].includes(r.state) && <small>Завод: {{
+                          draft:"не подтверждено", confirmed:"подтверждено", missing:"нет ответа", denied:"не подтвердил"
+                        }[r.axes.factory.status]}</small>}
                         {r.answer?.file && <small>{r.answer.file}</small>}
                         {r.cross && <small className="twcheck">Сверить: {r.cross}</small>}
                         {r.answer?.evidence && <small>{r.answer.evidence}</small>}
@@ -1190,17 +1203,22 @@ export default function TechnicalFlow({ id }: { id: string }) {
                         {r.hint && <small>{r.manual_by ? "Указано БХ · "+r.manual_by : "Наши данные"}: {r.hint}</small>}
                       </td>
                       <td>
-                        {possible(r) && <strong className="bhdiff">Возможное отклонение {r.preliminary?.reason}</strong>}
-                        {r.state==="verify" && r.preliminary?.result==="match" && <small>По значению совпадает</small>}
+                        {!r.axes && possible(r) && <strong className="bhdiff">Возможное отклонение {r.preliminary?.reason}</strong>}
+                        {!r.axes && r.state==="verify" && r.preliminary?.result==="match" && <small>По значению совпадает</small>}
                         {variants(r) && <div><b>Уточнить исполнение АКБ</b>
                           {r.preliminary?.variants?.map(v=><small key={v.battery+v.value} className={v.result==="mismatch"?"bhdiff":""}>{v.battery} → {v.value} · {v.result==="match"?"в пределах ТЗ":v.result==="mismatch"?"отличие":"проверить"}</small>)}
                         </div>}
-                        <span data-check={r.state} className={r.state === "diff" ? "bhdiff" : ""}>
-                          {r.decision?.kind==="director" ? "Ожидается подтверждение завода" : r.fast ? "Ответ найден · сверить с оригиналом" : stateName[r.state]}
+                        <span data-check={r.state} className={(r.axes ? r.axes.compliance.result==="mismatch" : r.state === "diff") ? "bhdiff" : ""}>
+                          {r.axes && r.axes.compliance.result!=="excluded" ? <>{r.axes.compliance.preliminary && "Предварительно · "}
+                            ТЗ: {complianceName[r.axes.compliance.result] || "Проверить"}
+                            {r.axes.compliance.result==="mismatch" && " "+r.axes.compliance.reason}
+                          </> : stateName[r.state]}
                         </span>
+                        {r.fast && <small>Ответ найден · сверить с оригиналом</small>}
+                        {r.axes?.resolution.kind==="pending" && r.axes.compliance.result!=="excluded" && <small>Без решения</small>}
                         {r.decision && (
                           <small>
-                            {r.label} · {r.decision.final} · {r.decision.by} · {r.decision.note}
+                            {r.axes?.resolution.authority==="director" ? "КД/ЗГД: " : "Решение: "}{r.label} · {r.decision.final} · {r.decision.by} · {r.decision.note}
                           </small>
                         )}
                         {desk.editable && !hasDraft && (
