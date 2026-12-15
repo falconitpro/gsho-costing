@@ -251,6 +251,10 @@ def status(row):
         return "missing"
     if not a.get("confirmed"):
         return "verify"
+    if "тягов" in row.get("name","").lower():
+        from .tech_interpret import suggestion
+        if (suggestion(row,{}) or {}).get("kind")=="power":
+            return "review"
     if row.get("derived") and row["key"].startswith("site."):
         from .tech_engineering import site_status
         return site_status(row, a["value"])
@@ -333,6 +337,7 @@ def manual_hint(s, items, by):
 
 def amend(s, cmd, by):
     rows = s["rows"]
+    upload = str(uuid4())
     check(cmd.items and len({i.key for i in cmd.items if i.key}) == sum(bool(i.key) for i in cmd.items), "Пустой набор или повтор ключа")
     changed = False
     for item in cmd.items:
@@ -380,7 +385,7 @@ def amend(s, cmd, by):
             check(not profiles.supplier_only(item.quote+" "+val),"Статус поставщика заполняет Берг-Хаус")
             if row.get("answer"):
                 row["previous"] = {k:row["answer"].get(k) for k in ("value","confirmed","file","round")}
-            row["answer"] = dict(value=val, confirmed=False, evidence=item.quote, file=item.file, by=by, origin="draft")
+            row["answer"] = dict(value=val, confirmed=False, evidence=item.quote, file=item.file, by=by, origin="draft", upload=upload)
             row.pop("decision", None)
         changed = True
     check(changed, "Нет изменений")
@@ -451,7 +456,7 @@ def decide(s, cmd, by, manager):
 def needs_follow_up(row):
     kind = (row.get("decision") or {}).get("kind")
     return not row.get("internal") and not row.get("blocked") and (
-        kind in ("alternative","director") or (not kind and status(row) in ("missing", "verify")))
+        kind in ("alternative","director") or (not kind and (bool(row.get("follow_call")) or status(row) in ("missing", "verify"))))
 
 
 def clarification(row, prior=False):
@@ -639,6 +644,9 @@ def document(cases, kind, number, as_book=False):
                 note = "Отклонение · предложено без согласия клиента"
             name = r["name"] + ("\n" + r["zh"] if kind == "factory" else "")
             value = r.get("answer", {}).get("value", "")
+            if kind=="offer":
+                from .tech_composite import concise
+                value=concise(r) or value
             if r.get("decision",{}).get("kind")=="director":
                 value=r["decision"]["final"]
                 if kind=="offer":

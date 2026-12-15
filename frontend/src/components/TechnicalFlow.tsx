@@ -28,9 +28,12 @@ import "./technical.css";
 import {useGrid} from "./TechGrid";
 
 type Card = { maker: string; site: string; country: string; brand: string };
-type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string; checked_via?:string };
+type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string; checked_via?:string;call?:string;contact?:string };
 export type GridRow = Row;
 type Row = {
+  follow_call?:{call:string;contact:string};
+  document?:string; bulk_reason?:string; concise?:string;
+  insight?:{kind:string;title:string;text:string;proposal?:string;question:string};
   proposal_draft?: {value:string;by:string};
   batch_match?: boolean;
   axes?: {
@@ -342,8 +345,8 @@ export default function TechnicalFlow({ id }: { id: string }) {
   );
   const [editingRegistry, editing] = useState(false);
   const load = () => api.get<Overview>(base).then(set);
-  const grid=useGrid(base,run,load);
-  const hasDraft=otherDraft||grid.count>0;
+  const grid=useGrid(base,run,load,set,saving,busy,desk);
+  const hasDraft=otherDraft||grid.count>0||!!grid.call;
   useUnsaved(hasDraft, "правки технической карты");
   useEffect(() => {
     let alive = true;
@@ -382,7 +385,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
   if (!desk) return <p role="status">{err || "Открываем техническую карту…"}</p>;
   const single = desk.positions.length === 1 ? desk.positions[0] : undefined;
   const pos =
-    desk.positions.find((p) => p.id === focus) ||
+    desk.positions.find((p) => p.id === (grid.call?.pid||focus)) ||
     (!registry && tab === 0 && single?.data && !single.stale ? single : undefined);
   const list = pos ? [pos] : desk.positions;
   const rows = list.flatMap((p) => (p.stale ? [] : (p.data?.rows || []).map((r) => ({ p, r }))));
@@ -406,6 +409,9 @@ export default function TechnicalFlow({ id }: { id: string }) {
         (filter==="exceptions" && r.axes?.compliance.result==="mismatch") ||
         (filter==="unconfirmed" && !r.internal&&!r.answer?.confirmed) ||
         (filter==="pending" && !r.internal&&!r.decision) ||
+        (filter==="later" && !!r.follow_call) ||
+        (filter==="openCall" && !r.internal&&!r.blocked&&!r.answer?.confirmed&&!r.follow_call) ||
+        (filter==="insight" && !!r.insight) ||
         (!!r.requirement &&
           !r.internal &&
           ((filter === "noRequest" && r.blocked) ||
@@ -418,6 +424,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
   );
   if (selectedKeys) shown.sort((a, b) => (selectedKeys.get(a.r.key) ?? 0) - (selectedKeys.get(b.r.key) ?? 0));
   const select = (p?: Position, t = 0) => {
+    if(grid.call&&(p?.id!==grid.call.pid||t!==0)){fail("Сначала завершите разговор по текущей машине.");return}
     pointTo(undefined);
     focusQueue(undefined);
     clarify(false);
@@ -486,6 +493,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const missing = list.filter((p) => !p.data || p.stale);
   const target = pos || single;
   const unavailable = (i: number) => {
+    if(grid.call&&i!==0)return "Сначала завершите разговор.";
     if (editingRegistry) return "Завершите редактирование реестра обязательств.";
     if (i === 0 || i === 1 && (!target || !target.data || target.stale)) return "";
     if (i === 5) return target?.revision ? "" : "История появится после создания первой карты.";
@@ -768,7 +776,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
             ))}
             {tab===0 && !!rows.length && (
               <button
-                disabled={editingRegistry}
+                disabled={editingRegistry||!!grid.call}
                 aria-pressed={registry}
                 onClick={() => {
                   select();
@@ -1078,6 +1086,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
               </div>
             )}
             {grid.controls(editable)}
+            {editable&&grid.session(target,shown.map(x=>x.r),currentSection,(k)=>{focusQueue(undefined);find("");setSection("");choose(k);turn(0)})}
             {!queue&&<div className="bhline tgFilters">
               {[["","Все"],["attention","Требуют внимания"],["exceptions","Отклонения"],["unconfirmed","Без подтверждения"],["pending","Без решения"]].map(([k,name])=>
                 <button type="button" key={k} aria-pressed={filter===k} onClick={()=>choose(k)}>{name}</button>)}
@@ -1102,6 +1111,9 @@ export default function TechnicalFlow({ id }: { id: string }) {
                   <option value="exceptions">Все отклонения</option>
                   <option value="unconfirmed">Без подтверждения</option>
                   <option value="pending">Без решения</option>
+                  <option value="later">Завод уточнит позже</option>
+                  <option value="openCall">Открытые вопросы разговора</option>
+                  <option value="insight">Исполнения и расчётные подсказки</option>
                   <option value="possible">Возможные отклонения</option>
                   <option value="variants">Варианты исполнения</option>
                   <option value="waiting">Требования клиента без ответа</option>
@@ -1123,7 +1135,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                 </select>
               )}
               {!queue && <small>Требований клиента · {external.filter((x) => x.r.requirement).length}</small>}
-              {desk.editable && !hasDraft && matches.length > 0 && (
+              {desk.editable && !hasDraft && !grid.call && matches.length > 0 && (
                 <>
                   <button onClick={() => batchDialog.current?.showModal()}>
                     {checked.length?"Принять выбранные":"Принять совпадения по фильтру"} · {matches.length}
@@ -1214,7 +1226,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                   {shown.slice(start, start + size).map(({ p, r }) => (
                     <tr key={p.id + r.key} className={r.batch_match&&grid.picked({p,r})?"tgSelected":""}>
                       <td>
-                        <small>
+                        <small title={p.model+" · "+r.section}>
                           {desk.positions.length > 1 && "№ " + (desk.positions.indexOf(p) + 1) + " · "}
                           {p.model} · {r.section}
                         </small>
@@ -1233,16 +1245,19 @@ export default function TechnicalFlow({ id }: { id: string }) {
                       </td>
                       <td>
                         {grid.cell(p,r,"factory",editable,desk.director)}
-                        {r.designation&&!grid.dirty(p,r)&&<b>{r.designation}</b>}
+                        {r.designation&&!r.concise&&!grid.dirty(p,r)&&<b>{r.designation}</b>}
+                        {r.follow_call&&<small>Отложено до уточнения</small>}
                         {(r.answer?.file||r.answer?.evidence)&&<details open={!grid.compact} key={String(grid.compact)}><summary>Подробнее</summary>
                           <small>{r.answer.file}</small><small>{r.answer.evidence}</small>
                         </details>}
                         {r.cross && <small className="twcheck">Сверить: {r.cross}</small>}
                         {r.missingParts && <small>{r.missingParts}</small>}
-                        {r.hint && <small>{r.manual_by ? "Указано БХ · "+r.manual_by : "Наши данные"}: {r.hint}</small>}
+                        {r.hint && (grid.compact?<details><summary>Данные БХ</summary>{r.manual_by} {r.hint}</details>:<small>{r.manual_by ? "Указано БХ · "+r.manual_by : "Наши данные"}: {r.hint}</small>)}
                       </td>
                       <td>
                         {grid.dirty(p,r)?<small>Сверка после сохранения</small>:<>
+                        {r.insight&&<div className="tgInsight"><b>{r.insight.title}</b>
+                          <p>{r.insight.text}</p><details><summary>Вопрос заводу</summary>{r.insight.question}</details></div>}
                         {!r.axes && possible(r) && <strong className="bhdiff">Возможное отклонение {r.preliminary?.reason}</strong>}
                         {!r.axes && r.state==="verify" && r.preliminary?.result==="match" && <small>По значению совпадает</small>}
                         {variants(r) && <div><b>Уточнить исполнение АКБ</b>
@@ -1266,7 +1281,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                             {r.decision.note&&(grid.compact?<details><summary>Подробнее</summary>{r.decision.note}</details>:r.decision.note)}
                           </small>
                         )}
-                        {desk.editable && !hasDraft && !r.batch_match && !awaitingOnly(r) && !(r.decision?.kind==="accept"&&r.offer) && (
+                        {desk.editable && !grid.call && !hasDraft && !r.batch_match && !awaitingOnly(r) && !(r.decision?.kind==="accept"&&r.offer) && (
                           <Decision
                             key={p.revision}
                             data={p.data!}

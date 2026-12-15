@@ -14,12 +14,18 @@ class Edit(BaseModel):
     factory: str | None = Field(None, max_length=4000)
     proposal: str | None = Field(None, max_length=1000)
     confirm: Literal["phone", "message", "document", "meeting"] | None = None
+    defer: bool = False
 
 
 class Group(BaseModel):
     pid: str
     revision: int = Field(ge=1)
     edits: list[Edit] = Field(min_length=1, max_length=1000)
+    bulk: bool = False
+    reviewed: bool = False
+    document: str = Field("", max_length=550)
+    call: str = Field("", max_length=64)
+    contact: str = Field("", max_length=120)
 
 
 CHANNELS = {
@@ -38,7 +44,7 @@ def valid(value):
     )
 
 
-def apply(s, edits, by, director):
+def apply(s, edits, by, director, group=None):
     from .tech_composite import usable
 
     tc.check(len({e.key for e in edits}) == len(edits), "Повтор строки")
@@ -63,6 +69,21 @@ def apply(s, edits, by, director):
             409,
         )
         a = r.get("answer") or {}
+        if e.defer:
+            tc.check(
+                group
+                and group.call
+                and not d
+                and not a.get("confirmed")
+                and not e.confirm
+                and e.factory is None
+                and e.proposal is None,
+                "Отложить можно только открытый вопрос разговора",
+            )
+            r["follow_call"] = dict(
+                by=by, at=at, contact=group.contact, call=group.call
+            )
+            continue
         tc.check(
             e.confirm or e.factory is not None or e.proposal is not None, "Нет правок"
         )
@@ -107,6 +128,9 @@ def apply(s, edits, by, director):
                 checked_via=CHANNELS[e.confirm],
             )
             r.pop("decision", None)
+            r.pop("follow_call", None)
+        if group and group.call and (e.confirm or e.factory is not None):
+            a.update(call=group.call, contact=group.contact)
         if e.proposal is not None:
             v = e.proposal.strip()
             tc.check(
@@ -123,6 +147,7 @@ def eligible(row):
     a = row.get("answer") or {}
     return (
         not row.get("decision")
+        and not row.get("follow_call")
         and not row.get("proposal_draft")
         and not row.get("critical")
         and a.get("confirmation") != "Нет / 否"

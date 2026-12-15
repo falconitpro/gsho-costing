@@ -26,10 +26,12 @@ CLIENT = ("spec", "match", "delta")
 
 
 def values(r):
+    from .tech_composite import concise
     answer = r.get("answer") or {}
     fact = answer.get("value", "") if answer.get("confirmed") else ""
     final = (r.get("decision") or {}).get("final") or fact
-    return fact, final if r["offer"] else "", final if r["contract"] else ""
+    proposal = final if not fact or (r.get("decision") or {}).get("final") else concise(r) or final
+    return fact, proposal if r["offer"] else "", final if r["contract"] else ""
 
 
 def rows(pos, rev):

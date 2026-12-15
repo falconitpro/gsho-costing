@@ -124,6 +124,7 @@ def section(text):
 
 # Только явно перечисленные смысловые связи; не подменяют подтверждение составного требования.
 RELATED = {
+    "номинальная мощность": ("тяговый электрический двигатель", "номинальная мощность"),
     "угол складывания рамы": ("угол поворота рамы", ""),
     "макс. скорость, груженый": ("скорость движения с грузом макс", ""),
     "тип шасси": ("рама", ""),
@@ -181,6 +182,14 @@ def related(items, rows):
         ):
             continue
         name = norm(x.get("name", "")).split(": ")[-1]
+        body = rows.get("truck.volume")
+        if (body and body.get("requirement") and "truck.volume" not in occupied
+                and not any(body.get(j) for j in ("answer","decision","internal","blocked","derived"))
+                and not x.get("key") and name == "номинальный объем ковша"
+                and re.fullmatch(r"\d+(?:[.,]\d+)?\s*м[³3]", x.get("value",""))
+                and "доступны кузова объемом" in norm(x.get("note") or "")):
+            proposals.setdefault("truck.volume", []).append(x)
+            continue
         rule = next(
             (
                 pair
@@ -249,6 +258,10 @@ def preview(row):
     v, req, u = a.get("value", ""), row.get("requirement", ""), row.get("unit", "")
     if row.get("internal") or row.get("blocked") or not v or not req:
         return None
+    if "тягов" in row.get("name", "").lower():
+        from .tech_interpret import suggestion
+        if (suggestion(row, {}) or {}).get("kind") == "power":
+            return {"result": "unknown", "reason": "Уточнить базу сравнения"}
     if row.get("key") == "common.payload":
         pairs = re.findall(
             r"(\d[\d \u00a0]*?)\s*кг\s*(?:\(|с)[^;()\n\d]{0,72}?(\d+(?:[.,]\d+)?)\s*кВт[·⋅ ]?ч",
