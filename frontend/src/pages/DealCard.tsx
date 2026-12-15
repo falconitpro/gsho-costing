@@ -311,7 +311,7 @@ export default function DealCard({ me }: { me: Me }) {
       <OutcomePanel deal={deal} me={me} onDone={(m) => { setErr(m); load(); if (m.startsWith("Сделка выиграна")) setTab("execution"); }} />
       {phase === "sale" && <div className="dc-kp"><KpActions dealId={deal.id} status={deal.status} canAct={isOwner || has("cd", "gd", "admin")} canMark={isOwner || has("gd")} onDone={() => { load(); }} /></div>}
       {(editable || has("cd", "gd")) && ["draft", "rework"].includes(deal.status) && (deal.check_items || []).length > 0 &&
-        <ChecksPanel items={deal.check_items!} onGo={(it) => { setTab(it.tab as Tab); if (it.position_id) openPos(it.position_id); }} />}
+        <ChecksPanel items={deal.check_items!} onTech={tab!=="technique"&&can(me,"tech_params")?(machine)=>{setSp({tab:"technique",machine});setTab("technique")}:undefined} onGo={(it) => { setTab(it.tab as Tab); if (it.position_id) openPos(it.position_id); }} />}
       <RelatedDeals dealId={deal.id} me={me} />
 
       {POST_WIN_STATUSES.includes(deal.status) && <div className="dc-sale-sum"><SaleSummary now={deal.now} />
@@ -474,7 +474,7 @@ export default function DealCard({ me }: { me: Me }) {
         </>
       )}
 
-      {tab === "technique" && can(me, "tech_params") && <TechDesk key={deal.id} id={deal.id} go={nvPick} open={openPos} />}
+      {tab === "technique" && can(me, "tech_params") && <TechDesk key={deal.id+":"+sp.get("machine")} id={deal.id} go={nvPick} open={openPos} reload={load} />}
       {tab === "request" && <ClientRequestTab key={me.id} deal={deal} reload={load} />}
       {tab === "logistics" && <LogisticsBlock key={me.id} deal={deal} me={me} reload={load} />}
       {tab === "service" && <ServiceBlock key={me.id+":"+sp.get("option")} deal={deal} me={me} reload={load} />}

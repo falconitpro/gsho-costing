@@ -1,0 +1,20 @@
+.calcBridge{margin:10px 0;padding:14px;border:1px solid #c8d7e5;border-radius:10px;background:#fff;display:grid;gap:12px;min-width:0;color:#21394b;overflow-wrap:anywhere}
+.calcBridge .cbTitle{flex:1 1 220px}
+.calcBridge small,.calcBridge em{display:block;font-size:13px;font-style:normal;color:#516679}
+.calcBridge .cbSteps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:10px;background:#f1f6fb;padding:12px;border-radius:6px}
+.cbSteps span{display:block;margin-top:4px}
+.calcBridge summary{cursor:pointer;color:#21577d;font-weight:600}
+.cbList{max-height:420px;overflow:auto;border-block:1px solid #dae4ed}
+.cbHead,.cbRow{display:grid;grid-template-columns:1fr 1fr 1.25fr 1fr;gap:12px;padding:10px 8px;align-items:start}
+.cbHead{position:sticky;top:0;background:#edf3f9}
+.cbRow+.cbRow{border-top:1px solid #e0e8ef}
+.cbRow span>small{display:none}
+.cbRow b[data-state=fill],.cbRow b[data-state=same]{color:#196548}
+.cbRow b[data-state=conflict],.cbRow b[data-state=review]{color:#895008}
+.calcBridge :is(input,select,button){max-width:100%;white-space:normal}
+@media(max-width:760px){
+ .cbHead{display:none}
+ .cbRow{grid-template-columns:1fr;gap:5px}
+ .cbRow span>small{display:inline}
+ .calcBridge{padding:10px}
+}

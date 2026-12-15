@@ -95,6 +95,8 @@ def current(db, pos, revision=None, reset=False):
 
 
 def persist(db, deal, pos, s, action, revision, user, commit=True):
+    if action != "calc_link":
+        s.pop("_transfer", None)
     if revision and action in {"draft","grid","answer","decision"}:
         from ..services.tech_evidence import dependencies
         prior=db.get(Rev,(pos.id,revision))
@@ -123,7 +125,7 @@ def public(s, approved=None, *, compact=False):
     client_checks = consistency(s["rows"])
     missing = 0 if compact else sum(1 for r in s["rows"].values() if not r.get("internal")
                   for name,value in [lang.translate(r)] if not name or (lang.RU.search(r["requirement"]) and not value))
-    result = {**{k:v for k,v in s.items() if k != "rivals"}, "rivals_count":len(s.get("rivals",{})), "rows": [dict(tc.view(r, approved), parts=[] if compact else ti.split_parts(r),
+    result = {**{k:v for k,v in s.items() if k not in ("rivals","_transfer","_calc_refs")}, "rivals_count":len(s.get("rivals",{})), "rows": [dict(tc.view(r, approved), parts=[] if compact else ti.split_parts(r),
             cross=cross.get(r["key"], (None,))[0],
             clientCheck=client_checks.get(r["key"], (None,))[0],
             warning=pending.get(r["key"], {}).get("reason"), obligation=obligations.describe(r) if not compact and r["requirement"] else None)
@@ -273,6 +275,7 @@ def overview(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
         item["dispatch"] = states.get(item["id"])
         item["canFinish"] = can_finish(user, deal)
     return dict(editable=editable, restriction=restriction, director=user.has(Role.CD, Role.GD), gd=user.has(Role.GD), positions=positions,
+                calculation=editable and not deal.archived_at and deal.status.value in ("draft","rework"),
                 register=dict(people=tech_tasks.people(db, deal, can_see_deal) if editable else {}, me=user.id,
                               canReport=deal.status in OPEN, leads=leads(deal) if editable else {}, categories=obligations.CATEGORIES, teams=obligations.TEAMS, stages=obligations.STATES),
                 aliases=eng.search_terms(), profiles={k: v[0] for k, v in tc.profiles.PROFILES.items()}, documents=tc.DOCS,
@@ -583,6 +586,87 @@ def suggest_links(deal_id: str, pid: str, body: LinkRequest, db: Session = Depen
 
 class AiSpec(BaseModel):
     revision: int
+
+
+class CalcTransfer(BaseModel):
+    use_model: bool = False
+    revision: int
+    token: str = Field(min_length=64,max_length=64)
+    undo: bool = False
+
+
+def calculation_scope(db,deal_id,pid,user,write=False):
+    from .deals import _editable_by_manager
+    from ..core.workflow import DealStatus
+    deal,editable=scope(db,deal_id,user,write)
+    tc.check(editable,"Нет доступа к сверке расчёта",403)
+    _editable_by_manager(deal,user)
+    tc.check(deal.status in (DealStatus.DRAFT,DealStatus.REWORK),"Перенос доступен в черновике или на доработке",409)
+    pos=position(db,deal,pid,write)
+    if write:
+        from ..models import PositionTechParam
+        db.scalars(select(PositionTechParam).where(PositionTechParam.position_id==pid).with_for_update()).all()
+    return deal,pos
+
+
+@router.get("/{pid}/calculation")
+def calculation_preview(deal_id:str,pid:str,db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
+    from ..services.tech_bridge import plan,quotes
+    _,pos=calculation_scope(db,deal_id,pid,user)
+    rev=current(db,pos)
+    can_trial=user.has(Role.CD,Role.GD) and user.can("cost") and user.can("price")
+    return dict(**plan(db,pos,rev),canTrial=can_trial,
+                quotes=quotes(db,pos,rev) if can_trial and user.can("factory_offers") else [])
+
+
+class TrialPrice(BaseModel):
+    offer: str = Field("",max_length=36)
+    updated: str = Field("",max_length=64)
+    revision: int
+    token: str = Field(min_length=64,max_length=64)
+    price: float = Field(gt=0,lt=1e12,allow_inf_nan=False)
+
+
+@router.post("/{pid}/calculation/trial")
+def trial_calculation(deal_id:str,pid:str,body:TrialPrice,db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
+    from ..services.tech_bridge import trial,plan,quotes
+    from ..services.deal_calc import build_calc_input
+    deal,pos=calculation_scope(db,deal_id,pid,user)
+    tc.check(user.has(Role.CD,Role.GD) and user.can("cost") and user.can("price"),"Нет доступа к себестоимости",403)
+    rev=current(db,pos,body.revision)
+    preview=plan(db,pos,rev)
+    tc.check(preview["token"]==body.token,"Повторите сверку",409)
+    if body.offer:
+        tc.check(user.can("factory_offers"),"Нет доступа к ответам заводов",403)
+        tc.check(any(o["id"]==body.offer and o["updated"]==body.updated and o["sameTerms"]
+                     and float(o["amount"])==body.price for o in quotes(db,pos,rev)),
+                 "Цена или условия ответа изменились. Повторите сверку",409)
+    try:
+        trial_factories={p.id:"trial:"+p.id for p in deal.positions if not p.factory_id}
+        trial_factories[pid]=rev.snapshot["recipient"]
+        return trial(build_calc_input(db,deal,trial_factories=trial_factories),pid,body.price)
+    except (ValueError, KeyError, ArithmeticError, StopIteration) as exc:
+        raise HTTPException(422,"Проверьте состав варианта, условия оплаты и курсы") from exc
+
+
+@router.post("/{pid}/calculation")
+def calculation_transfer(deal_id:str,pid:str,body:CalcTransfer,db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
+    from ..services.tech_bridge import plan,transfer
+    deal,pos=calculation_scope(db,deal_id,pid,user,True)
+    rev=current(db,pos,body.revision)
+    preview=plan(db,pos,rev)
+    tc.check(body.token==preview["token"],"Расчёт изменился. Повторите сверку",409)
+    s=deepcopy(rev.snapshot)
+    transfer(pos,s,preview,user.id,body.undo,body.use_model)
+    action="calc_undo" if body.undo else "calc_link"
+    audit(db,user.id,deal.id,"position",pid,action,after=dict(source=rev.revision,provisional_model=body.use_model,
+          fields=[x["key"] for x in preview["fields"] if x["state"]=="fill"]))
+    db.flush()
+    result=persist(db,deal,pos,s,action,body.revision,user,commit=False)
+    db.flush()
+    tech_tasks.sync(db,deal,existing_only=True)
+    db.commit()
+    return result
 
 
 class AiRow(AiSpec):

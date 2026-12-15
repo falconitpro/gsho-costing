@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError, getDevUser } from "../api";
 import { askConfirm } from "./Dialogs";
 import TechRelease from "./TechRelease";
+import CalculationBridge from "./CalculationBridge";
 import TechAiActions from "./TechAiActions";
 import DealQuestions, { type Question } from "./DealQuestions";
 import QuestionDrafts from "./QuestionDrafts";
@@ -125,6 +126,7 @@ export type Position = {
   data: Snapshot | null;
 };
 export type Overview = {
+  calculation?: boolean;
   aliases?:string[][];
   restriction?: string;
   register: Register;
@@ -317,7 +319,7 @@ const stateName: Record<string, string> = {
   blocked: "Конфликт профиля",
 };
 
-export default function TechnicalFlow({ id }: { id: string }) {
+export default function TechnicalFlow({ id, reloadDeal, openPosition }: { id: string; reloadDeal:()=>Promise<void>;openPosition:(id:string)=>void }) {
   const base = "/api/deals/" + id + "/technical";
   const [desk, set] = useState<Overview>();
   const [focus, pick] = useState(()=>new URLSearchParams(window.location.search).get("machine") || "");
@@ -631,6 +633,10 @@ export default function TechnicalFlow({ id }: { id: string }) {
         {target && desk.editable && <button type="button" className="bhmain" disabled={busy || hasDraft}
           onClick={()=>select(target,2)}>Запрос заводу</button>}
       </section>}
+      {desk.calculation && tab===0 && !queue && !registry && list.filter(p=>p.data && !p.stale).map(p=>
+        <CalculationBridge key={p.id+":"+p.revision} p={p} base={base} blocked={busy||hasDraft||grid.saving}
+          run={run} reload={async()=>{await Promise.all([load(),reloadDeal()])}} compare={()=>select(p,6)}
+          open={()=>openPosition(p.id)} inspect={(name)=>{select(p,0);find(name);turn(0);requestAnimationFrame(()=>document.querySelector('[aria-label="Поиск по карте"]')?.scrollIntoView({block:"center"}))}}/>)}
       {target && !registry && !queue && [0,2,3].includes(tab) && (target.data || target.dispatch) &&
         <DispatchLog key={target.id+":"+target.revision+":"+target.dispatch?.id} p={target} base={base}
           editable={!!target.canFinish && (desk.editable || target.dispatch?.action==="sent")} blocked={busy || hasDraft} reload={load}/>}

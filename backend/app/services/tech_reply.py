@@ -215,6 +215,21 @@ def checks(items, rows, model, profile):
         warning = "Тип машины в ответе не совпадает с профилем позиции."
     elif expected and declared and expected.isdisjoint(declared):
         warning = "Модель в ответе отличается от модели позиции."
+    # A single machine code in a type cell is evidence for a draft, not a visa.
+    target=rows.get("common.model") or {}
+    if (not warning and len(declared)==1 and target and not target.get("answer")
+            and not target.get("decision") and not any(i.get("key")=="common.model" for i in items)):
+        candidates=[x for x in items if tc.norm(x.get("name",""))=="тип машины"
+            and not any(x.get(k) for k in ("key","internal","note","conflict","clarification","chineseOnly"))
+            and x.get("file") and len(codes.findall(x["value"].upper()))==1]
+        if len(candidates)==1:
+            item=candidates[0]
+            code=codes.findall(item["value"].upper())[0]
+            if (not extract(item.get("original")) or extract(item.get("original"))==declared) and not re.search(
+                    r"[/;?]|\b(?:или|аналог|вариант|опция)\b",item["value"],re.I):
+                item.update(key="common.model",value=code,quote=item.get("quote") or item["value"],
+                    confidence="medium",route="Модель из типа машины · сверить обозначение",
+                    suggestions=[],explanation="Исходное обозначение сохранено в цитате")
     count = Counter(x["key"] for x in items if x.get("key"))
     for x in items:
         key = x.get("key")
