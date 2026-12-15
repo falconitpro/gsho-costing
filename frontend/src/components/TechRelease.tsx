@@ -171,7 +171,7 @@ export default function TechRelease({
           title={previewReason || undefined}
           onClick={() => run(() => api.download(url + "draft?pid=" + pid + "&token=" + data.token))}
         >
-          Черновики всех форм · ZIP
+          Рабочая спецификация и черновики · ZIP
         </button>
         {data.director && !confirm && (
           <button className="bhmain" disabled={!!issues.length} onClick={() => ask(true)}>

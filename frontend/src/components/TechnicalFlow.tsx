@@ -31,6 +31,9 @@ type Card = { maker: string; site: string; country: string; brand: string };
 type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string; checked_via?:string;call?:string;contact?:string };
 export type GridRow = Row;
 type Row = {
+  passport?: string;
+  dependency_review?: {key:string;previous:{kind:string;by?:string;final?:string}};
+  worklist?: string;
   follow_call?:{call:string;contact:string};
   document?:string; bulk_reason?:string; concise?:string;
   insight?:{kind:string;title:string;text:string;proposal?:string;question:string};
@@ -135,7 +138,10 @@ export type Overview = {
 };
 type Version = { revision: number; author: string; action: string; at: string };
 export type Item = {
+  image?: string;
+  checks?: string[];
   relatedKey?: string;
+  relatedNote?: string;
   component?: string;
   supplemental?: boolean;
   inferred?: boolean;
@@ -390,6 +396,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const list = pos ? [pos] : desk.positions;
   const rows = list.flatMap((p) => (p.stale ? [] : (p.data?.rows || []).map((r) => ({ p, r }))));
   const external = rows.filter((x) => !x.r.internal);
+  const lanes = [["checkLink","Проверить связь"],["ask","Спросить завод"],["resolve","Решить БХ"],["ready","Готово к КП"]] as const;
   const sections=Array.from(new Set(rows.map(({r})=>r.section).filter(Boolean)));
   const currentSection=!queue&&sections.includes(section)?section:"";
   const possible = (r:Row) => r.axes ? r.axes.compliance.preliminary && r.axes.compliance.result==="mismatch" : r.state==="verify" && r.preliminary?.result==="mismatch";
@@ -402,6 +409,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
       (!currentSection||r.section===currentSection) &&
       (!filter ||
         r.state === filter ||
+        r.worklist === filter ||
         (filter==="possible" && possible(r)) ||
         (filter==="variants" && variants(r)) ||
         (filter==="waiting" && waiting(r)) ||
@@ -626,6 +634,13 @@ export default function TechnicalFlow({ id }: { id: string }) {
       {target && !registry && !queue && [0,2,3].includes(tab) && (target.data || target.dispatch) &&
         <DispatchLog key={target.id+":"+target.revision+":"+target.dispatch?.id} p={target} base={base}
           editable={!!target.canFinish && (desk.editable || target.dispatch?.action==="sent")} blocked={busy || hasDraft} reload={load}/>}
+      {tab===0 && !registry && !queue && !!external.length && <nav className="tgLanes" aria-label="Рабочие списки">
+        {lanes.map(([key,title])=><button type="button" key={key} aria-pressed={filter===key}
+          onClick={()=>{find("");setSection("");choose(filter===key?"":key);turn(0);grid.clear();
+            requestAnimationFrame(()=>document.querySelector('[aria-label="Поиск по карте"]')?.scrollIntoView({block:"center"}));}}>
+          <span>{title}</span><strong>{external.filter(({r})=>r.worklist===key).length}</strong>
+        </button>)}
+      </nav>}
       {tab === 0 && !registry && !!external.length && (
         <div className="bhstats">
           {[
@@ -647,7 +662,9 @@ export default function TechnicalFlow({ id }: { id: string }) {
           <button disabled={busy || hasDraft} onClick={()=>select(target,1)}>Загрузить ТЗ</button>
           <button disabled={busy || hasDraft} onClick={()=>select(target,3)}>Загрузить ответ завода</button>
           <button disabled={busy || hasDraft} onClick={()=>{select(target,2);clarify(true)}}>Подготовить дозапрос</button>
+          <button disabled={busy || hasDraft || grid.saving || !!grid.count} onClick={()=>run(()=>api.download(base+"/"+target.id+"/questions/factory?focus=true&revision="+target.revision))}>Ключевые вопросы · Excel</button>
         </>}
+        {desk.editable && target?.data && !target.stale && <button disabled={busy || hasDraft || grid.saving} onClick={()=>run(()=>api.download(base+"/"+target.id+"/working-spec?revision="+target.revision))}>Рабочая спецификация · Excel</button>}
         {([["possible","Возможные отклонения",possible],["variants","Варианты исполнения",variants],["waiting","ТЗ без ответа",waiting]] as const).map(([code,title,test])=>{
           const count=external.filter(({r})=>test(r)).length;
           return <button key={code} aria-pressed={filter===code} disabled={!count} onClick={()=>{
@@ -1107,6 +1124,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
               {!queue && (
                 <select value={filter} aria-label="Очередь" onChange={(e) => choose(e.target.value)}>
                   <option value="">Все состояния · {rows.length}</option>
+                  {lanes.map(([key,title])=><option key={key} value={key}>{title}</option>)}
                   <option value="attention">Требуют внимания</option>
                   <option value="exceptions">Все отклонения</option>
                   <option value="unconfirmed">Без подтверждения</option>
@@ -1252,6 +1270,8 @@ export default function TechnicalFlow({ id }: { id: string }) {
                         </details>}
                         {r.cross && <small className="twcheck">Сверить: {r.cross}</small>}
                         {r.missingParts && <small>{r.missingParts}</small>}
+                        {r.passport && <small>Из прошлой модели. Требуется новое подтверждение завода.</small>}
+                        {r.dependency_review && <small className="twcheck">Сверьте после изменения: {p.data?.rows.find(a=>a.key===r.dependency_review?.key)?.name || r.dependency_review.key}. Предыдущее решение: {r.dependency_review.previous.final || r.dependency_review.previous.by || "в истории карты"}.</small>}
                         {r.hint && (grid.compact?<details><summary>Данные БХ</summary>{r.manual_by} {r.hint}</details>:<small>{r.manual_by ? "Указано БХ · "+r.manual_by : "Наши данные"}: {r.hint}</small>)}
                       </td>
                       <td>
@@ -1457,6 +1477,8 @@ function Decision({
       {kind==="director"?<div className="bhmanual">
         <b>{r.name} · решение КД / ЗГД</b>
         <small>ТЗ: {r.requirement||"без ограничения"} · Завод: {r.answer?.value||"нет значения"}</small>
+        {r.insight && <p className="twcheck">{r.insight.title}: {r.insight.text}</p>}
+        {r.insight?.proposal && <button type="button" onClick={()=>{finish(r.insight!.proposal!);check(false);}}>Взять вариант для проверки · {r.insight.proposal}</button>}
         <label>Значение для КП {r.unit}
           <textarea rows={2} value={final} maxLength={1000} onChange={e=>{finish(e.target.value);check(false);}}/>
         </label>
@@ -2148,7 +2170,12 @@ function Panel({
               <summary>
                 {scan.file} · {scan.name}
               </summary>
-              <textarea className="bhfull" readOnly rows={10} value={scan.value} />
+              {scan.image && <>
+                <p>Числа OCR без привязки к размерам. Сверьте точку измерения по чертежу.</p>
+                {scan.checks?.map(note=><p key={note} className="twcheck">{note}</p>)}
+                <div style={{overflow:"auto",maxHeight:"60vh"}}><img alt={scan.file} src={"data:image/jpeg;base64,"+scan.image} style={{maxWidth:"none"}} /></div>
+              </>}
+              <textarea className="bhfull" readOnly rows={scan.image?3:10} value={scan.value} />
               <div className="bhline">
                 <button
                   onClick={(e) => {

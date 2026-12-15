@@ -399,7 +399,22 @@ def office(path, name, requirements, details=None):
                         (sheet.max_column or 0) <= 256,
                         "Сократите таблицу до 256 столбцов",
                     )
-                    add(sheet.iter_rows(values_only=True), sheet.title)
+                    warnings={}
+                    def typed():
+                        for n,line in enumerate(sheet.iter_rows(),1):
+                            formats=[f"{c.coordinate}: {c.value} ({c.number_format}, {c.data_type})"
+                                     for c in line if c.value is not None and "%" in (c.number_format or "")]
+                            if formats:
+                                warnings[n]="Формат Excel: "+"; ".join(formats)[:450]+". Сверьте долю и проценты."
+                            yield [c.value for c in line]
+                    start=len(lines)
+                    add(typed(),sheet.title)
+                    if details is not None:
+                        for address,_ in lines[start:]:
+                            pos=re.search(r"→ [A-Z]+(\d+)",address)
+                            if pos and int(pos[1]) in warnings:
+                                d=details.setdefault(address,{})
+                                d["note"]=" ".join([warnings[int(pos[1])],d.get("note","")]).strip()
             finally:
                 book.close()
         else:

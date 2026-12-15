@@ -95,6 +95,11 @@ def current(db, pos, revision=None, reset=False):
 
 
 def persist(db, deal, pos, s, action, revision, user, commit=True):
+    if revision and action in {"draft","grid","answer","decision"}:
+        from ..services.tech_evidence import dependencies
+        prior=db.get(Rev,(pos.id,revision))
+        if prior:
+            dependencies(prior.snapshot,s)
     if s.get("assembly", {}).get("revision") != revision + 1:
         s.pop("assembly", None)
     if action in {"setup", "requirements", "split", "preflight"}:
@@ -140,7 +145,8 @@ def public(s, approved=None, *, compact=False):
         row["concise"]=composite.concise(row)
         if row["key"] in incomplete:
             row["missingParts"] = incomplete[row["key"]]
-        row["insight"]=tech_interpret.suggestion(row,s["rows"])
+        from ..services.tech_evidence import advisory
+        row["insight"]=tech_interpret.suggestion(row,s["rows"]) or advisory(row,s["rows"])
         row["document"]=tech_interpret.document(row)
         row["bulk_reason"]=tech_interpret.batch_reason(row)
         if row["insight"]:
@@ -151,6 +157,9 @@ def public(s, approved=None, *, compact=False):
                 i["field"] != "hint" for i in row["quality"])) and composite.fast(row):
             row["fast"] = True
             row["question"] = ("check", "Ответ найден. Сверьте с оригиналом перед принятием.")
+    from ..services.tech_evidence import route
+    for row in result["rows"]:
+        row["worklist"]=route(row)
     result["tasks"] = recommend(result["rows"], result["candidate"], missing)
     result["engineering"] = eng.conclusion(s,result["rows"])
     return result
@@ -181,6 +190,7 @@ def proposed_sites(fid: str, db: Session = Depends(get_db), user: CurrentUser = 
 
 
 def passports(db, user, s, pid):
+    from ..services.tech_evidence import issue
     h = heads()
     current_position = db.get(Position, pid)
     results = []
@@ -207,7 +217,7 @@ def passports(db, user, s, pid):
                 continue
             decision = row.get("decision", {}).get("kind", "")
             values[key] = dict(value=a["value"], file=a["file"], evidence=a["evidence"],
-                               prior=tc.status(row), decision=decision, eligible=decision not in ("reject", "alternative","local"),
+                               prior=tc.status(row), decision=decision, eligible=not issue(row) and decision not in ("reject", "alternative","local","director","offer"),
                                compare=tc.status(dict(s["rows"][key], answer=a)))
         if values:
             compatible = (p.execution_id == current_position.execution_id and
@@ -468,6 +478,11 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
         with tempfile.TemporaryDirectory() as tmp:
             path = await _save_upload(upload, tmp)
             name = (upload.filename or "ТЗ")[:200]
+            if name.lower().endswith((".xlsx",".xlsm")):
+                from ..services import tech_drawings
+                drawings,problems=await run_in_threadpool(tech_drawings.inspect,path,name,6-sum(bool(x.get("drawing")) for x in scans))
+                scans.extend(drawings)
+                unread.extend(problems)
             if name.lower().endswith((".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp")):
                 fragments, errors = await run_in_threadpool(local_file, path, name)
                 unread.extend(errors)
@@ -507,6 +522,8 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
         normalize_requirements(items, s["rows"])
         remaining = 500
         for fragment in scans:
+            if fragment.get("drawing"):
+                continue
             if remaining <= 0:
                 break
             fragment["lines"] = scan_lines(fragment, s["rows"])[:remaining]
@@ -519,6 +536,8 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
         from ..services.tech_review import scan_lines
         remaining = 500
         for fragment in scans:
+            if fragment.get("drawing"):
+                continue
             if remaining <= 0:
                 break
             fragment["lines"] = scan_lines(fragment, s["rows"])[:remaining]
@@ -532,6 +551,10 @@ async def intake(deal_id: str, pid: str, revision: int = Form(...), text: str = 
     identity = None if requirements else tech_reply.checks(items, s["rows"], s["model"], s["profile"])
     if identity and not identity.get("warning"):
         items.extend(composite.collect(items,s["rows"]))
+        from ..services.tech_evidence import links
+        links(items,s["rows"])
+        from ..services.tech_drawings import hints
+        hints(scans,items,s["rows"])
     return dict(items=items, total=sum(bool(line.strip()) for _, line in lines), unread=unread, scans=scans, identity=identity)
 
 
@@ -1000,13 +1023,17 @@ def question_log(deal_id: str, db: Session = Depends(get_db), user: CurrentUser 
 
 @router.get("/{pid}/questions/{recipient}")
 def questions(deal_id: str, pid: str, revision: int, recipient: Literal["client", "factory"],
+              focus: bool = False,
               db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     from ..services.tech_follow import workbook
     deal, editable = scope(db, deal_id, user)
     tc.check(editable, "Только для участников подготовки", 403)
     pos = position(db, deal, pid)
     s = current(db, pos, revision).snapshot
-    data = workbook(public(s, tc.options(pos))["rows"], recipient, pos.model, revision)
+    tc.check(not focus or recipient=="factory","Короткий список доступен только для завода")
+    data = workbook(public(s, tc.options(pos))["rows"], recipient, pos.model, revision,focus)
+    if focus:
+        return excel(data,f"{pos.model} — ключевые вопросы v{revision}")
     return excel(data, f"{pos.model} — уточнения {recipient} v{revision}")
 
 
@@ -1143,6 +1170,16 @@ def trace(deal_id: str, token: str, pid: str = "", db: Session = Depends(get_db)
 
 def archive(data):
     return Response(data,media_type="application/zip",headers={"Cache-Control":"no-store","Content-Disposition":"attachment; filename=BH-tech.zip"})
+
+
+@router.get("/{pid}/working-spec")
+def working_spec(deal_id: str,pid: str,revision: int,db: Session=Depends(get_db),user: CurrentUser=Depends(get_current_user)):
+    deal,edit=scope(db,deal_id,user)
+    tc.check(edit,"Нет доступа к внутреннему черновику",403)
+    pos=position(db,deal,pid)
+    rev=current(db,pos,revision)
+    wb=release.book([(pos,rev,release.rows(pos,rev))],"spec",deal.number,"")
+    return excel(tc.save(wb),f"{pos.model} — рабочая спецификация v{revision}")
 
 
 @router.get("/release/draft")

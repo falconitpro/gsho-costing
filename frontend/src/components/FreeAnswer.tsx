@@ -113,9 +113,9 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
           <div className="bhline">
             {!!related.length && !warning && <button disabled={pending} onClick={()=>{
               const additions=related.map(({x})=>({...x,key:x.relatedKey,relatedKey:undefined,chosen:false,
-                method:"related",comparison:undefined,explanation:"Связь с требованием клиента. Проверьте полноту ответа."}));
+                method:"related",comparison:undefined,note:[x.note,x.relatedNote].filter(Boolean).join(" "),explanation:x.relatedNote||"Связь с требованием клиента. Проверьте полноту ответа."}));
               const keys=new Map(related.filter(a=>!a.x.key).map(a=>[a.index,a.x.relatedKey]));
-              draft([...items.map((x,i)=>keys.has(i)?{...x,key:keys.get(i),method:"related",chosen:false,relatedKey:undefined,explanation:"Сверьте полноту ответа по ТЗ"}:x),
+              draft([...items.map((x,i)=>keys.has(i)?{...x,key:keys.get(i),method:"related",chosen:false,relatedKey:undefined,note:[x.note,x.relatedNote].filter(Boolean).join(" "),explanation:x.relatedNote||"Сверьте полноту ответа по ТЗ"}:x),
                 ...additions.filter((_,i)=>!!related[i].x.key)]);
               choose(12);turn(0);find("");
             }}>Сопоставить с условиями ТЗ · {related.length}</button>}
@@ -198,7 +198,7 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
                 <p>{x.quote || x.name}</p>
                 {x.original && <p>Оригинал: <span lang="zh">{x.original}</span></p>}
                 {x.chineseOnly && <p>Нет русского значения. Проверьте перевод.</p>}
-                {x.note && <p><b>Комментарий завода:</b> {x.note}</p>}
+                {x.note && <p><b>Примечания и проверки:</b> {x.note}</p>}
                 {x.clarification ? <small>Заводу: {x.clarification}</small> : x.explanation && <small>{x.explanation}</small>}
                 {!x.skip && !x.supplemental &&
                   !x.internal &&
@@ -349,7 +349,7 @@ export default function FreeAnswer({ rows, items, draft, save, pending, recipien
               )
                 return;
               save({ action: "draft", terms: !!replace, items: ready.map(({x}) => ({
-                ...x, quote: [x.quote, x.original && "Оригинал: " + x.original, x.note && "Комментарий завода: " + x.note].filter(Boolean).join("\n"),
+                ...x, quote: [x.quote, x.original && "Оригинал: " + x.original, x.note && "Примечания и проверки: " + x.note].filter(Boolean).join("\n"),
               })) });
             }}
           >

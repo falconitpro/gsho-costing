@@ -258,6 +258,9 @@ def preview(row):
     v, req, u = a.get("value", ""), row.get("requirement", ""), row.get("unit", "")
     if row.get("internal") or row.get("blocked") or not v or not req:
         return None
+    from .tech_evidence import method
+    if reason := method(row):
+        return {"result":"unknown","reason":reason}
     if "тягов" in row.get("name", "").lower():
         from .tech_interpret import suggestion
         if (suggestion(row, {}) or {}).get("kind") == "power":

@@ -225,6 +225,9 @@ def review(content: bytes, data: dict, position_id: str) -> dict:
                        required=f["required"], value=by_key[f["key"]][0], evidence=by_key[f["key"]][1]) for f in data["fields"]]
         for r in result:
             r["confirmation"] = by_key[r["key"]][2]
+            f=expected[r["key"]]
+            if not r["value"] and f.get("confirm_hint") and r["evidence"] and r["confirmation"]=="Да / 是":
+                r["value"]=f["hint"]
             r["confirmed"] = bool(r["value"] and r["evidence"] and r["confirmation"] == "Да / 是")
         return dict(rows=result, answered=sum(bool(r["value"]) for r in result), confirmed=sum(r["confirmed"] for r in result),
                     missing_required=[r["name"] for r in result if r["required"] and not r["value"]])

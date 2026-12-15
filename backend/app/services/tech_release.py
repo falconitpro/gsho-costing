@@ -281,6 +281,10 @@ def book(cases, kind, label, issued):
             "supply": ["База завода", "Итог поставки", "Исполнитель"],
             "factory": ["Значение / 数值", "Контроль / 检查", "Отметка / 备注"],
         }
+        working = not issued and kind=="spec"
+        if working:
+            ws["B1"]="Рабочая спецификация · внутренняя сверка"
+            heads["spec"]=["ТЗ","Факт завода · статус","Предлагаем в КП · допуск"]
         ws.append(
             [
                 "№",
@@ -291,6 +295,22 @@ def book(cases, kind, label, issued):
         )
         for r in data:
             fact, offer, contract = values(r)
+            if working:
+                a=r.get("answer") or {}
+                draft=(r.get("proposal_draft") or {}).get("value")
+                value=a.get("value","")
+                source="Подтверждено" if fact else "Не подтверждено" if value else "Нет ответа"
+                if a.get("confirmation")=="Нет / 否":
+                    source="Завод не подтвердил"
+                scope="КП и договор" if contract else "Только КП" if offer else "Без допуска"
+                from .tech_evidence import advisory
+                from .tech_interpret import suggestion
+                tip=suggestion(r,s.get("rows",{})) or advisory(r,s.get("rows",{}))
+                check=(tip or {}).get("text") or (r.get("preliminary") or {}).get("reason")
+                ws.append([ws.max_row-2,r["name"],r["unit"],r["requirement"],
+                           "\n".join(filter(None,[value,source,a.get("file"),check])),
+                           "\n".join(filter(None,[proposal_value(r) if offer else draft,scope]))])
+                continue
             local = r.get("decision", {}).get("kind") == "local"
             manual=r.get("decision",{}).get("kind")=="director"
             delta = r["state"] == "diff" or r.get("decision", {}).get("kind") in ("offer", "agreed") or r.get("decision",{}).get("deviation")
@@ -343,6 +363,10 @@ def book(cases, kind, label, issued):
                         c.font = Font(color="FFFFFF", bold=True)
                         c.fill = PatternFill("solid", fgColor="17334F")
         ws.row_dimensions[1].height = 45
+        if working:
+            ws.auto_filter.ref=f"A3:F{ws.max_row}"
+            for line in ws.iter_rows(min_row=4):
+                ws.row_dimensions[line[0].row].height=min(400,18*max(3,max(sum(1+len(t)//34 for t in str(c.value or "").split("\n")) for c in line)))
         ws.freeze_panes = "B4"
         ws.print_title_rows = "1:3"
         ws.page_setup.orientation = "landscape"

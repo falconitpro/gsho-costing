@@ -251,6 +251,11 @@ def status(row):
         return "missing"
     if not a.get("confirmed"):
         return "verify"
+    if row.get("dependency_review"):
+        return "review"
+    from .tech_evidence import method
+    if method(row):
+        return "review"
     if "тягов" in row.get("name","").lower():
         from .tech_interpret import suggestion
         if (suggestion(row,{}) or {}).get("kind")=="power":
@@ -419,11 +424,14 @@ def decide(s, cmd, by, manager):
               and (not actual.get("value") or norm(actual["value"])==norm(value))),
               "Есть расхождение с ТЗ или ответом завода. Отметьте отклонение либо исправьте значение.")
         row.pop("proposal_draft", None)
+        row.pop("dependency_review", None)
         row["decision"]=dict(kind="director", by=by, authority="director", final=value, terms=True, deviation=deviation,
                              note=cmd.note.strip(), at=datetime.now(timezone.utc).isoformat())
         s["edition"]+=1
         return
     if cmd.kind == "accept" and len(cmd.keys) > 1:
+        from .tech_evidence import issue
+        check(not any(issue(s["rows"].get(k,{})) for k in cmd.keys), "Проверьте условия и методику отдельно",409)
         from .tech_quality import batch_risks
         check(not batch_risks(s["rows"], cmd.keys),
               "Есть замечания к данным. Проверьте строки по отдельности", 409)
@@ -449,6 +457,8 @@ def decide(s, cmd, by, manager):
             check(False, "Пересмотр визы доступен КД или ЗГД", 403)
         if kind in ("local", "reject"):
             row.pop("proposal_draft", None)
+        if kind in ("accept","agreed","offer","local"):
+            row.pop("dependency_review",None)
         row["decision"] = dict(kind=kind, by=by, authority="director" if manager else "specialist",
                                note=cmd.note, terms=cmd.terms, at=datetime.now(timezone.utc).isoformat())
 
@@ -491,7 +501,7 @@ def clarification(row, prior=False):
     return "Нет подтверждения", "Укажите значение и источник повторно, подтвердите в J. / 请重新填写实际值及依据，并在 J 列确认。"
 
 
-def questionnaire(s, follow, legacy=False, previous=False, prior=False):
+def questionnaire(s, follow, legacy=False, previous=False, prior=False, classic=False):
     from .tech_language import translate
     fields = []
     for r in s["rows"].values():
@@ -511,6 +521,13 @@ def questionnaire(s, follow, legacy=False, previous=False, prior=False):
             field["hint"]=decision["final"]
         if follow and not legacy and not previous:
             field["question"] = clarification(r, prior=prior)[1]
+            if not prior and not classic:
+                from .tech_evidence import confirmation_only
+                value=(r.get("answer") or {}).get("value")
+                if (confirmation_only(r) and value and not decision and (r.get("answer") or {}).get("origin") in ("draft","grid","xlsx")
+                        and not office_only(value) and not profiles.supplier_only(value)):
+                    field.update(hint=value,confirm_hint=True,
+                        question="Если K верно, заполните I и J. Если нет, укажите в H верное значение. / 如 K 正确，请填写 I 和 J 确认；否则在 H 填写正确值。")
         fields.append(field)
     check(fields, "Нет открытых вопросов", 409)
     return dict(title=profiles.PROFILES[s["profile"]][0], profile=s["profile"],
@@ -535,15 +552,21 @@ def rfq(s, pid, follow):
     pending = issues(s["rows"])
     check(not pending, f"Сначала проверьте спорные требования: {len(pending)}. Откройте «Запрос заводу».", 409)
     data = questionnaire(s, follow)
-    book = load_workbook(BytesIO(profiles.workbook(data, pid)))
+    from .tech_evidence import confirmation_only
+    fields = data["fields"]
+    if follow:
+        fields=sorted(fields,key=lambda f:confirmation_only(s["rows"][f["key"]]))
+    book = load_workbook(BytesIO(profiles.workbook(dict(data,fields=fields), pid)))
     ws = book.active
+    # The importer checks the entire original set by key, independent of display order.
+    put(ws["E1"],profiles.token(data,pid))
     put(ws["D1"], "Берг-Хаус · " + s["recipient_name"] + " · " + str(s["qty"]) + " шт.")
     for col, label in (("K", "Предварительно / 预填，请重新确认"), ("L", "Уточнение / 补充问题")):
         ws.column_dimensions[col].width = 44
         put(ws[col + "2"], label)
         ws[col + "2"].fill = PatternFill("solid", fgColor="173654")
         ws[col + "2"].font = Font(color="FFFFFF", bold=True)
-    for i, r in enumerate(data["fields"], 3):
+    for i, r in enumerate(fields, 3):
         put(ws[f"K{i}"], r["hint"])
         put(ws[f"L{i}"], r["question"])
     ws.auto_filter.ref = f"A2:L{ws.max_row}"
@@ -551,6 +574,28 @@ def rfq(s, pid, follow):
     ws.row_dimensions[2].height = 44
     from .tech_rfq_layout import format_rfq
     format_rfq(book, s["model"], follow)
+    if follow:
+        ws.column_dimensions["M"].width=34
+        put(ws["M2"],"Действие / 操作")
+        ws.auto_filter.ref=f"A2:M{ws.max_row}"
+        total=0
+        for i,f in enumerate(fields,3):
+            confirm=confirmation_only(s["rows"][f["key"]])
+            total+=int(confirm)
+            put(ws[f"M{i}"],"2 · Подтвердить / 确认" if confirm else "1 · Ответить / 答复")
+            ws[f"M{i}"].fill=PatternFill("solid",fgColor="DCF2EA" if confirm else "E7F0FA")
+        put(ws["M1"],f"Вопросы: {len(fields)-total} · Сверка: {total}")
+        progress=book["Готовность 进度"]
+        if any(f.get("confirm_hint") for f in fields):
+            put(ws["H1"],"Сверьте K и L. Исправления в H / 请核对 K、L，修改填在 H")
+            guide=book["Инструкция 说明"]
+            put(guide["B2"],"В строках с разрешением в L подтвердите K через I и J без повторного ввода. В остальных строках и для исправлений заполните H.")
+            put(guide["C2"],"如 L 允许，可填写 I、J 确认 K，无需重复填写。其余项目及更正请填写 H。")
+            end=ws.max_row
+            progress["B4"]=f"""=COUNTIFS('Опросник'!H3:H{end},"<>",'Опросник'!I3:I{end},"<>",'Опросник'!J3:J{end},"Да / 是")+COUNTIFS('Опросник'!H3:H{end},"",'Опросник'!I3:I{end},"<>",'Опросник'!J3:J{end},"Да / 是",'Опросник'!L3:L{end},"Если K верно,*")"""
+            progress["B3"]=f"""=COUNTBLANK('Опросник'!H3:H{end})-COUNTIFS('Опросник'!H3:H{end},"",'Опросник'!I3:I{end},"<>",'Опросник'!J3:J{end},"Да / 是",'Опросник'!L3:L{end},"Если K верно,*")"""
+        progress.append(["Ответить / 答复",len(fields)-total])
+        progress.append(["Подтвердить / 确认",total])
     return save(book)
 
 
@@ -561,7 +606,7 @@ def inspect(s, pid, follow, content, summary=None):
     except ValueError as exc:
         if not str(exc).startswith("Файл не от этого опросника"):
             raise HTTPException(422, str(exc)) from exc
-        for variant in ([{"prior": True}, {"previous": True}, {"legacy": True}] if follow else [{"legacy": True}]):
+        for variant in ([{"classic":True},{"prior": True}, {"previous": True}, {"legacy": True}] if follow else [{"legacy": True}]):
             try:
                 result = profiles.review(content, questionnaire(s, follow, **variant), pid)
                 break

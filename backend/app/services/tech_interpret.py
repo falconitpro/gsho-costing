@@ -92,6 +92,14 @@ def suggestion(row, rows):
     ):
         return None
     target = number(minimum[1], "кВт|kW")
+    combined = re.fullmatch(r"Количество на машине:\s*([2-9]|1[0-6])(?:, интегрированы в КП)?;\s*Номинальная мощность:\s*(\d+(?:[.,]\d+)?)\s*кВт",v,re.I)
+    if combined and target:
+        power = number(combined[2],"кВт")
+        if power:
+            total = power * int(combined[1])
+            return dict(kind="power",title="Уточнить базу сравнения",
+                text=f"Если номинал дан на один двигатель: {combined[1]} × {fmt(power)} = {fmt(total)} кВт. ТЗ: {fmt(target)} кВт. Расчёт не является гарантией.",
+                question="Подтвердите номинальную мощность всего привода при совместной работе.")
     power = number(v, "кВт|kW")
     if not target or not power or power >= target:
         return None
@@ -128,6 +136,9 @@ def suggestion(row, rows):
 
 def batch_reason(row):
     from .tech_composite import usable
+    from .tech_evidence import issue
+    if issue(row):
+        return issue(row)
 
     a = row.get("answer") or {}
     v = a.get("value", "")

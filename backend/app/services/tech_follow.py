@@ -38,8 +38,31 @@ def lines(rows, recipient):
         yield [r["name"], r["unit"], r["requirement"], previous, question, ""]
 
 
-def workbook(rows, recipient, model, revision):
-    data = list(lines(rows, recipient))
+def priority(rows):
+    """Only fixed technical questions and explicitly requested alternatives, no internal notes."""
+    for r in rows:
+        if r.get("internal") or r.get("blocked") or r.get("offer") or not r.get("requirement"):
+            continue
+        decision=r.get("decision") or {}
+        if decision and decision.get("kind")!="alternative":
+            continue
+        if decision:
+            question=tc.clarification(r)[1]
+        elif r.get("follow_call"):
+            question="Подтвердите значение, оставшееся открытым при разговоре."
+        elif (r.get("preliminary") or {}).get("result") in ("mismatch","variants"):
+            question=tc.clarification(r)[1] or "Предложите исполнение в пределах требования."
+        elif r.get("insight"):
+            question=r["insight"]["question"]
+        elif r.get("critical") and not (r.get("answer") or {}).get("value"):
+            question="Укажите гарантированное значение и условия измерения."
+        else:
+            continue
+        yield [r["name"],r["unit"],r["requirement"],(r.get("answer") or {}).get("value",""),question,""]
+
+
+def workbook(rows, recipient, model, revision,focus=False):
+    data = list(priority(rows) if focus else lines(rows, recipient))
     tc.check(data, "Нет вопросов этому адресату", 409)
     book = Workbook()
     sheet = book.active
@@ -49,6 +72,8 @@ def workbook(rows, recipient, model, revision):
     sheet.merge_cells("A1:F1")
     label = "клиенту" if recipient == "client" else "заводу"
     tc.put(sheet["A1"], f"Черновик · вопросы {label} · {model} · v{revision}")
+    if focus:
+        tc.put(sheet["A1"], f"Ключевые вопросы · {model} · v{revision} · не заменяет полный опросник")
     sheet.row_dimensions[1].height = 28
     for letter, width in zip("ABCDEF", [34, 12, 40, 28, 58, 36]):
         sheet.column_dimensions[letter].width = width
