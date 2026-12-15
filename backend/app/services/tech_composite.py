@@ -283,6 +283,9 @@ def fast(row):
     """Только предложение для явной сверки специалистом, никогда не команда на выпуск."""
     from . import technical_case as tc
     from .tech_matching import preview
+    from .tech_evidence import issue
+    if issue(row):
+        return False
 
     a = row.get("answer") or {}
     if (

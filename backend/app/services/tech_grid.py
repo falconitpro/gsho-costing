@@ -144,9 +144,11 @@ def apply(s, edits, by, director, group=None):
 
 
 def eligible(row):
+    from .tech_evidence import issue
     a = row.get("answer") or {}
     return (
-        not row.get("decision")
+        not issue(row)
+        and not row.get("decision")
         and not row.get("follow_call")
         and not row.get("proposal_draft")
         and not row.get("critical")

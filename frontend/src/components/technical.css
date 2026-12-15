@@ -1,3 +1,30 @@
+.bhflow .tgDrawing { overflow: auto; max-height: 60vh; overscroll-behavior: contain; }
+.bhflow .tgDrawing img { max-width: none; }
+.bhflow .tgLanes {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0,1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+.bhflow .tgLanes button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 12px;
+  text-align: left;
+  background: #f5f8fa;
+  border: 1px solid #d6e2ea;
+  border-radius: 10px;
+  color: #24394c;
+}
+.bhflow .tgLanes strong { font-size: 20px; font-variant-numeric: tabular-nums; }
+.bhflow .tgLanes button:hover { border-color: #568394; }
+.bhflow .tgLanes button[aria-pressed=true] { background: #164c60; color: white; }
+@media (max-width: 900px) {
+  .bhflow .tgLanes { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
 .bhflow .bhareas {
   display: grid;
   grid-template-columns: repeat(4,minmax(0,1fr));
