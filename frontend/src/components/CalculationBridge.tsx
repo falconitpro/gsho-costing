@@ -5,7 +5,8 @@ import "./calculationBridge.css";
 
 const states={fill:"Заполнить",conflict:"Различие",review:"Проверить",same:"Совпадает",empty:"Нет ответа"};
 type Field={key:string;title:string;before:string;after:string;state:keyof typeof states;reason:string;source:string;row?:string};
-type Preview={token:string;revision:number;count:number;conflicts:number;review:number;pending:number;candidate:boolean;
+type Quote={id:string;model:string;amount:string;currency:string;basis:string;updated:string;sameTerms:boolean;samePrice:boolean};
+type Preview={token:string;revision:number;count:number;conflicts:number;review:number;pending:number;candidate:boolean;quotes:Quote[];
   recipient:string;fields:Field[];undo:boolean;missing:string[];impacts:string[];canTrial:boolean;currency:string;
   comparison:{name:string;model:string}[]};
 type Trial={results:{name:string;cost:number;missing:number}[];warnings:string[]};
@@ -16,6 +17,7 @@ export default function CalculationBridge({p,base,blocked,run,reload,compare,ope
   const [preview,set]=useState<Preview>();
   const [mode,filter]=useState("main");
   const [price,input]=useState("");
+  const [quote,choose]=useState<Quote>();
   const [useModel,acceptModel]=useState(false);
   const [trial,show]=useState<Trial>();
   const [tip,advice]=useState("");
@@ -24,7 +26,7 @@ export default function CalculationBridge({p,base,blocked,run,reload,compare,ope
   const read=()=>run(async()=>{
     const d=await api.get<Preview>(path);
     if(d.revision!==p.revision){await reload();throw new Error("Карта изменилась. Повторите сверку.")}
-    set(d);filter("main");show(undefined);advice("");acceptModel(false);
+    set(d);filter("main");show(undefined);advice("");acceptModel(false);choose(undefined);input("");
   });
   const apply=(d:Preview,undo=false)=>run(async()=>{
     await api.post(path,{revision:d.revision,token:d.token,undo,use_model:!undo&&useModel});
@@ -80,9 +82,13 @@ export default function CalculationBridge({p,base,blocked,run,reload,compare,ope
         <ul>{d.impacts.map((x,i)=><li key={i}>{x}</li>)}</ul></details>}
       {d.canTrial&&<details><summary>Пробный расчёт без записи</summary>
         <p>Только для оценки. Используются текущие затраты и условия позиции. Неучтённые логистика, сервис и цены других машин могут изменить результат.</p>
-        <div className="bhline"><label>Цена за единицу, {d.currency} <input inputMode="decimal" value={price} onChange={e=>{input(e.target.value);show(undefined)}} disabled={blocked}/></label>
+        {d.quotes.map(q=><div className="bhline" key={q.id}>
+          <span>{q.model} · {new Date(q.updated).toLocaleDateString("ru-RU")} · {q.amount} {q.currency} · {q.basis} · {q.sameTerms?q.samePrice?"Цена совпадает":"Сверить цену и комплектацию":"Другая валюта или базис"}</span>
+          {q.sameTerms&&<button disabled={blocked} aria-pressed={q.id===quote?.id} onClick={()=>{choose(q);input(q.amount);show(undefined)}}>Взять цену для пробы</button>}
+        </div>)}
+        <div className="bhline"><label>Цена за единицу, {d.currency} <input inputMode="decimal" value={price} onChange={e=>{input(e.target.value);show(undefined);choose(undefined)}} disabled={blocked}/></label>
           <button disabled={blocked||!Number.isFinite(number)||number<=0} onClick={()=>run(async()=>{
-            show(await api.post<Trial>(path+"/trial",{revision:d.revision,token:d.token,price:number}));
+            show(await api.post<Trial>(path+"/trial",{revision:d.revision,token:d.token,price:number,offer:quote?.id,updated:quote?.updated}));
           })}>Рассчитать без записи</button></div>
         {trial?.results.map((r,i)=><p key={i}>{r.name} · предварительная себестоимость позиции за {p.qty} шт.: <b>{r.cost.toLocaleString("ru-RU")} ₽</b>. Без цены в варианте: {r.missing}.</p>)}
         {trial?.warnings.map((w,i)=><small key={i}>{w}</small>)}

@@ -611,12 +611,17 @@ def calculation_scope(db,deal_id,pid,user,write=False):
 
 @router.get("/{pid}/calculation")
 def calculation_preview(deal_id:str,pid:str,db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
-    from ..services.tech_bridge import plan
+    from ..services.tech_bridge import plan,quotes
     _,pos=calculation_scope(db,deal_id,pid,user)
-    return dict(**plan(db,pos,current(db,pos)),canTrial=user.has(Role.CD,Role.GD) and user.can("cost") and user.can("price"))
+    rev=current(db,pos)
+    can_trial=user.has(Role.CD,Role.GD) and user.can("cost") and user.can("price")
+    return dict(**plan(db,pos,rev),canTrial=can_trial,
+                quotes=quotes(db,pos,rev) if can_trial and user.can("factory_offers") else [])
 
 
 class TrialPrice(BaseModel):
+    offer: str = Field("",max_length=36)
+    updated: str = Field("",max_length=64)
     revision: int
     token: str = Field(min_length=64,max_length=64)
     price: float = Field(gt=0,lt=1e12,allow_inf_nan=False)
@@ -624,15 +629,21 @@ class TrialPrice(BaseModel):
 
 @router.post("/{pid}/calculation/trial")
 def trial_calculation(deal_id:str,pid:str,body:TrialPrice,db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
-    from ..services.tech_bridge import trial,plan
+    from ..services.tech_bridge import trial,plan,quotes
     from ..services.deal_calc import build_calc_input
     deal,pos=calculation_scope(db,deal_id,pid,user)
     tc.check(user.has(Role.CD,Role.GD) and user.can("cost") and user.can("price"),"Нет доступа к себестоимости",403)
-    preview=plan(db,pos,current(db,pos,body.revision))
+    rev=current(db,pos,body.revision)
+    preview=plan(db,pos,rev)
     tc.check(preview["token"]==body.token,"Повторите сверку",409)
+    if body.offer:
+        tc.check(user.can("factory_offers"),"Нет доступа к ответам заводов",403)
+        tc.check(any(o["id"]==body.offer and o["updated"]==body.updated and o["sameTerms"]
+                     and float(o["amount"])==body.price for o in quotes(db,pos,rev)),
+                 "Цена или условия ответа изменились. Повторите сверку",409)
     try:
         trial_factories={p.id:"trial:"+p.id for p in deal.positions if not p.factory_id}
-        trial_factories[pid]=current(db,pos,body.revision).snapshot["recipient"]
+        trial_factories[pid]=rev.snapshot["recipient"]
         return trial(build_calc_input(db,deal,trial_factories=trial_factories),pid,body.price)
     except (ValueError, KeyError, ArithmeticError, StopIteration) as exc:
         raise HTTPException(422,"Проверьте состав варианта, условия оплаты и курсы") from exc

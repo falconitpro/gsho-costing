@@ -304,3 +304,66 @@ def test_price_change_blocks_old_preview(client):  # noqa: F811
         == 409
     )
     assert _ok(client.get(path, headers=h))["token"] != p["token"]
+
+
+def test_quote_only_for_own_machine_and_no_selection(client):  # noqa: F811
+    from app.db import SessionLocal
+    from app.models import FactoryOffer
+
+    api, url, a, b = fixture(client)
+    pid = url.split("/")[-1]
+    deal_id = api.split("/")[-2]
+    path = url + "/calculation"
+    with SessionLocal() as db:
+        offers = []
+        for fields in [
+            {},
+            {"factory_id": b["id"]},
+            {"source_position_id": None},
+            {"model": "Alpha2"},
+            {"basis": "EXW"},
+            {"status": "rejected"},
+        ]:
+            data = {
+                "deal_id": deal_id,
+                "source_position_id": pid,
+                "factory_id": a["id"],
+                "model": "Alpha",
+                "currency": "CNY",
+                "basis": "FCA",
+                "status": "answered",
+                "unit_price": 1920,
+            }
+            offers.append(FactoryOffer(**{**data, **fields}))
+        db.add_all(offers)
+        db.commit()
+        ids = [x.id for x in offers]
+    assert not _ok(client.get(path, headers=H(MGR)))["quotes"]
+    p = _ok(client.get(path, headers=H(GD)))
+    quotes = {q["id"]: q for q in p["quotes"]}
+    assert set(ids).intersection(quotes) == {ids[0], ids[4]}
+
+    def trial(i):
+        return client.post(
+            path + "/trial",
+            headers=H(GD),
+            json={
+                "revision": p["revision"],
+                "token": p["token"],
+                "offer": ids[i],
+                "updated": quotes[ids[i]]["updated"],
+                "price": 1920,
+            },
+        )
+
+    assert trial(0).status_code == 200
+    assert trial(4).status_code == 409
+    with SessionLocal() as db:
+        offer = db.get(FactoryOffer, ids[0])
+        assert (
+            offer.status == "answered"
+            and db.get(FactoryOffer, ids[1]).status == "answered"
+        )
+        offer.unit_price = 2000
+        db.commit()
+    assert trial(0).status_code == 409

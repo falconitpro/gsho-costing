@@ -347,6 +347,60 @@ def plan(db, p, rev):
     )
 
 
+def quotes(db, p, rev):
+    """Сравнивать цены только по конкретной позиции. Никакого отбора по всей сделке."""
+    from sqlalchemy import select
+    from ..models import FactoryOffer
+
+    s = rev.snapshot
+    row = s["rows"].get("common.model", {})
+    model = (row.get("answer") or {}).get("value") or p.model
+    if (
+        not model
+        or (p.factory_id and p.factory_id != s["recipient"])
+        or (p.model and tc.norm(p.model) != tc.norm(model))
+        or row.get("blocked")
+        or row.get("dependency_review")
+        or tech_evidence.issue(row)
+    ):
+        return []
+    offers = db.scalars(
+        select(FactoryOffer)
+        .where(
+            FactoryOffer.deal_id == p.deal_id,
+            FactoryOffer.source_position_id == p.id,
+            FactoryOffer.factory_id == s["recipient"],
+            FactoryOffer.mirror_of_id.is_(None),
+            FactoryOffer.route_id.is_(None),
+            FactoryOffer.end_supplier_id.is_(None),
+            FactoryOffer.status.in_(["answered", "selected"]),
+            FactoryOffer.unit_price > 0,
+        )
+        .order_by(FactoryOffer.updated_at.desc(), FactoryOffer.id)
+    )
+    return [
+        dict(
+            id=o.id,
+            model=o.model,
+            amount=str(o.unit_price),
+            currency=o.currency,
+            basis=o.basis,
+            updated=o.updated_at.isoformat(),
+            sameTerms=p.currency == o.currency and p.basis == o.basis,
+            samePrice=bool(
+                p.unit_price
+                and p.unit_price == o.unit_price
+                and p.currency == o.currency
+            ),
+        )
+        for o in offers
+        if tc.norm(o.model) == tc.norm(model)
+        and not o.chain
+        and not o.mirror_state
+        and (not o.selected_deal_id or o.selected_deal_id == p.deal_id)
+    ]
+
+
 def trial(inp, pid, price):
     """Пробный ввод в копии. Прочие позиции и общие статьи расчёта не удаляются."""
     from ..calc.costing import calc_deal
