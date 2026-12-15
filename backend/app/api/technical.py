@@ -19,6 +19,7 @@ from ..db import get_db
 from ..models import TechnicalRelease, Deal, Factory, Position, ProductionSite, TechnicalRevision as Rev
 from ..services import technical_case as tc, tech_compare as compare
 from ..services.tech_quality import batch_risks, diagnose, question
+from ..services import tech_grid
 from ..services import tech_preflight as pre
 from ..services import tech_composite as composite
 from ..services import tech_engineering as eng
@@ -124,6 +125,9 @@ def public(s, approved=None, *, compact=False):
             for r in s["rows"].values()], "candidate": tc.candidates(s), "untranslated":missing}
     for row in result["rows"]:
         row["quality"] = diagnose(row)
+        row["batch_match"] = bool(tech_grid.eligible(row) and not (
+            row["warning"] or row["cross"] or row["clientCheck"] or any(
+                x["field"] != "hint" for x in row["quality"])))
         row["question"] = question(row)
     if compact:
         return result
@@ -674,6 +678,19 @@ def register(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
     return excel(obligations.workbook(cases, deal.number), "BH-Obligations-" + deal.number)
 
 
+@router.post("/batch/grid")
+def edit_grid(deal_id: str, groups: list[tech_grid.Group], db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    deal, _ = scope(db, deal_id, user, True)
+    tc.check(0 < len(groups) == len({g.pid for g in groups}) <= 50, "Проверьте позиции")
+    for group in groups:
+        pos = position(db, deal, group.pid, True)
+        s = deepcopy(current(db, pos, group.revision).snapshot)
+        tech_grid.apply(s, group.edits, user.display_name, user.has(Role.CD, Role.GD))
+        persist(db, deal, pos, s, "grid", group.revision, user, commit=False)
+    db.commit()
+    return {"changed": sum(len(g.edits) for g in groups)}
+
+
 @router.post("/batch/accept")
 def matches(deal_id: str, groups: list[Batch], db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     deal, _ = scope(db, deal_id, user, True)
@@ -684,7 +701,7 @@ def matches(deal_id: str, groups: list[Batch], db: Session = Depends(get_db), us
         tc.check(not batch_risks(s["rows"], group.keys), "Есть замечания к данным. Проверьте строки по отдельности", 409)
         for key in group.keys:
             row = s["rows"].get(key)
-            tc.check(row and not row.get("decision") and tc.status(row) == "match", "В пакете есть спорная или уже принятая строка", 409)
+            tc.check(row and tech_grid.eligible(row), "В пакете есть спорная или уже принятая строка", 409)
         cmd = Command(action="decision", kind="accept", revision=group.revision, keys=group.keys)
         tc.decide(s, cmd, user.display_name, False)
         persist(db, deal, pos, s, "decision", group.revision, user, commit=False)

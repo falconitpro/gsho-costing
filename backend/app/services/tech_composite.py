@@ -263,6 +263,7 @@ def fast(row):
     a = row.get("answer") or {}
     if (
         tc.status(row) != "verify"
+        or row.get("proposal_draft")
         or row.get("decision")
         or row.get("derived")
         or row.get("critical")

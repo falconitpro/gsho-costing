@@ -25,10 +25,14 @@ import SharedRequirements from "./SharedRequirements";
 import Obligations, { type Register, type Obligation } from "./Obligations";
 import { useUnsaved } from "../unsaved";
 import "./technical.css";
+import {useGrid} from "./TechGrid";
 
 type Card = { maker: string; site: string; country: string; brand: string };
-type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string };
+type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string; checked_via?:string };
+export type GridRow = Row;
 type Row = {
+  proposal_draft?: {value:string;by:string};
+  batch_match?: boolean;
   axes?: {
     factory: {status: "draft" | "confirmed" | "missing" | "denied"};
     compliance: {result: string; preliminary: boolean; reason: string};
@@ -286,6 +290,13 @@ const complianceName: Record<string,string> = {
   no_requirement:"Нет ограничения", unavailable:"Нет данных для сверки",
   variants:"Выбрать исполнение", unknown:"Проверить",
 };
+function awaitingOnly(r:Row) {
+  return r.state==="verify" && r.axes?.compliance.result==="match" &&
+    r.answer?.confirmation!=="Нет / 否" && !r.decision && !r.critical && !r.derived &&
+    !r.proposal_draft && !r.cross && !r.clientCheck && !r.warning && !r.missingParts &&
+    !r.key.startsWith("id.") && r.key!=="common.model" &&
+    !r.quality?.some(x=>x.field!=="hint");
+}
 const stateName: Record<string, string> = {
   fact: "Факт без ограничения",
   diff: "Отклонение",
@@ -320,17 +331,20 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const [followFirst, clarify] = useState(false);
   const [format, formatSet] = useState("xlsx");
   const [search, find] = useState("");
+  const [section,setSection]=useState("");
   useEffect(() => {
     turn(0);
-  }, [filter, search, tab, focus, queue, desk]);
+  }, [filter, search, tab, focus, queue]);
   const [buffers] = useState(() => new Map<string, DraftBuffer>());
-  const [hasDraft, markDraft] = useState(false);
+  const [otherDraft, markDraft] = useState(false);
   const [registry, openRegistry] = useState(
     () => new URLSearchParams(window.location.search).get("register") === "mine",
   );
   const [editingRegistry, editing] = useState(false);
-  useUnsaved(hasDraft, "разбор требований и ответов");
   const load = () => api.get<Overview>(base).then(set);
+  const grid=useGrid(base,run,load);
+  const hasDraft=otherDraft||grid.count>0;
+  useUnsaved(hasDraft, "правки технической карты");
   useEffect(() => {
     let alive = true;
     api
@@ -373,6 +387,8 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const list = pos ? [pos] : desk.positions;
   const rows = list.flatMap((p) => (p.stale ? [] : (p.data?.rows || []).map((r) => ({ p, r }))));
   const external = rows.filter((x) => !x.r.internal);
+  const sections=Array.from(new Set(rows.map(({r})=>r.section).filter(Boolean)));
+  const currentSection=!queue&&sections.includes(section)?section:"";
   const possible = (r:Row) => r.axes ? r.axes.compliance.preliminary && r.axes.compliance.result==="mismatch" : r.state==="verify" && r.preliminary?.result==="mismatch";
   const variants = (r:Row) => r.preliminary?.result==="variants";
   const waiting = (r:Row) => r.state==="missing" && !!r.requirement;
@@ -380,17 +396,22 @@ export default function TechnicalFlow({ id }: { id: string }) {
   const shown = rows.filter(
     ({ r }) =>
       (!selectedKeys || selectedKeys.has(r.key)) &&
+      (!currentSection||r.section===currentSection) &&
       (!filter ||
         r.state === filter ||
         (filter==="possible" && possible(r)) ||
         (filter==="variants" && variants(r)) ||
         (filter==="waiting" && waiting(r)) ||
+        (filter==="attention" && !r.internal && (!r.answer?.confirmed||!r.offer||r.state==="diff"||r.warning||r.cross)) ||
+        (filter==="exceptions" && r.axes?.compliance.result==="mismatch") ||
+        (filter==="unconfirmed" && !r.internal&&!r.answer?.confirmed) ||
+        (filter==="pending" && !r.internal&&!r.decision) ||
         (!!r.requirement &&
           !r.internal &&
           ((filter === "noRequest" && r.blocked) ||
             (filter === "noOffer" && !r.offer) ||
             (filter === "noContract" && !r.contract)))) &&
-      [r.name, r.requirement, r.answer?.value, r.section]
+      [r.name, r.requirement, r.answer?.value, r.section, r.proposal_draft?.value, r.decision?.final]
         .join(" ")
         .toLowerCase()
         .includes(search.trim().toLowerCase()),
@@ -404,6 +425,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
     pick(p?.id || "");
     show(t);
     choose("");
+    setSection("");
     find("");
     fail("");
     tell("");
@@ -512,10 +534,10 @@ export default function TechnicalFlow({ id }: { id: string }) {
   };
   const size = 40;
   const start = Math.min(page, Math.max(0, Math.ceil(shown.length / size) - 1)) * size;
-  const matches = shown.filter(
-    (x) =>
-      x.r.state === "match" && !x.r.decision && !x.r.cross && !x.r.quality?.some((n) => n.field !== "hint"),
-  );
+  const eligible=shown.filter(x=>x.r.batch_match);
+  const checked=eligible.filter(grid.picked);
+  const matches=checked.length?checked:eligible;
+  const editable=desk.editable&&!otherDraft;
   const batch = list
     .map((p) => ({
       pid: p.id,
@@ -723,6 +745,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
       {notice && <p className="bhmsg">{notice}</p>}
       {busy && <p role="status">Проверяем данные…</p>}
       <fieldset disabled={busy}>
+        {(tab!==0||registry)&&grid.bar}
         {undo && desk.editable && !hasDraft && desk.positions.some(p => p.id === undo.pid && p.revision === undo.revision) &&
           <details className="dqEffect">
             <summary>Отменить последнее решение: {undo.name}</summary>
@@ -1054,6 +1077,11 @@ export default function TechnicalFlow({ id }: { id: string }) {
                 <button onClick={() => select(pos)}>Все строки</button>
               </div>
             )}
+            {grid.controls(editable)}
+            {!queue&&<div className="bhline tgFilters">
+              {[["","Все"],["attention","Требуют внимания"],["exceptions","Отклонения"],["unconfirmed","Без подтверждения"],["pending","Без решения"]].map(([k,name])=>
+                <button type="button" key={k} aria-pressed={filter===k} onClick={()=>choose(k)}>{name}</button>)}
+            </div>}
             <div className="bhline">
               <input
                 type="search"
@@ -1062,9 +1090,18 @@ export default function TechnicalFlow({ id }: { id: string }) {
                 value={search}
                 onChange={(e) => find(e.target.value)}
               />
+              {!queue&&sections.length>0&&<select aria-label="Раздел характеристик" value={currentSection}
+                onChange={e=>{setSection(e.target.value);turn(0);grid.clear()}}>
+                <option value="">Все разделы</option>
+                {sections.map(s=><option key={s} value={s}>{s}</option>)}
+              </select>}
               {!queue && (
                 <select value={filter} aria-label="Очередь" onChange={(e) => choose(e.target.value)}>
                   <option value="">Все состояния · {rows.length}</option>
+                  <option value="attention">Требуют внимания</option>
+                  <option value="exceptions">Все отклонения</option>
+                  <option value="unconfirmed">Без подтверждения</option>
+                  <option value="pending">Без решения</option>
                   <option value="possible">Возможные отклонения</option>
                   <option value="variants">Варианты исполнения</option>
                   <option value="waiting">Требования клиента без ответа</option>
@@ -1089,7 +1126,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
               {desk.editable && !hasDraft && matches.length > 0 && (
                 <>
                   <button onClick={() => batchDialog.current?.showModal()}>
-                    Принять совпадения по фильтру · {matches.length}
+                    {checked.length?"Принять выбранные":"Принять совпадения по фильтру"} · {matches.length}
                   </button>
                   <dialog ref={batchDialog} className="baDialog" aria-label="Принятие совпадений">
                     <div className="baLayout">
@@ -1099,7 +1136,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                       </div>
                       <div className="baScroll baChanges">
                         <p>
-                          Все страницы фильтра. После принятия строки станут доступны для КП и договора.
+                          {checked.length?"Только отмеченные строки текущего фильтра.":"Все страницы фильтра."} После принятия строки станут доступны для КП и договора.
                           Документы не отправляются.
                         </p>
                         {matches.map(({ p, r }) => (
@@ -1130,6 +1167,7 @@ export default function TechnicalFlow({ id }: { id: string }) {
                             batchDialog.current?.close();
                             run(async () => {
                               await api.post(base + "/batch/accept", batch);
+                              grid.clear();
                               focusQueue(undefined);
                               await load();
                             }, "Принято совпадений: " + matches.length);
@@ -1154,30 +1192,33 @@ export default function TechnicalFlow({ id }: { id: string }) {
                 <button disabled={start + size >= shown.length} onClick={() => turn(start / size + 1)}>
                   Далее
                 </button>
-                {!!matches.length && desk.editable && !hasDraft && (
+                {!!matches.length && !checked.length && desk.editable && !hasDraft && (
                   <small>Групповое принятие охватывает все страницы по фильтру.</small>
                 )}
               </div>
             )}
-            <div className="bhtable" key={[start, queue?.code, filter, search].join(":")}>
+            {grid.bar}
+            <div className={"bhtable tgGrid"+(grid.compact?" tgCompact":"")} key={[start, queue?.code, filter, search].join(":")}>
               <table>
                 <thead>
                   <tr>
-                    <th>Позиция / параметр</th>
-                    <th>Требование</th>
-                    <th>Завод</th>
-                    <th>Сверка и решение</th>
+                    <th>{editable&&!!eligible.length&&<input type="checkbox" aria-label="Выбрать совпадения по фильтру" checked={checked.length===eligible.length} onChange={e=>grid.choose(eligible,e.target.checked)}/>} Характеристика</th>
+                    <th>ТЗ заказчика</th>
+                    <th>Ответ завода</th>
+                    <th>Завод и ТЗ</th>
+                    <th>Предлагаем в КП</th>
+                    <th>Решение</th>
                   </tr>
                 </thead>
                 <tbody>
                   {shown.slice(start, start + size).map(({ p, r }) => (
-                    <tr key={p.id + r.key}>
+                    <tr key={p.id + r.key} className={r.batch_match&&grid.picked({p,r})?"tgSelected":""}>
                       <td>
                         <small>
                           {desk.positions.length > 1 && "№ " + (desk.positions.indexOf(p) + 1) + " · "}
                           {p.model} · {r.section}
                         </small>
-                        {r.name} {r.unit}
+                        {editable&&r.batch_match&&<input type="checkbox" aria-label={"Выбрать: "+r.name} checked={grid.picked({p,r})} onChange={e=>grid.choose([{p,r}],e.target.checked)}/>} <b>{r.name} {r.unit}</b>
                         {r.quality?.map((n, i) => (
                           <small className="twcheck" key={i}>
                             {n.reason} {n.action}
@@ -1186,23 +1227,22 @@ export default function TechnicalFlow({ id }: { id: string }) {
                       </td>
                       <td>
                         {r.requirement || "Не задано"}
-                        <small>
-                          {r.source?.file} {r.source?.sheet} {r.source?.page}
-                        </small>
+                        {!grid.compact&&<small>{r.source?.file} {r.source?.sheet} {r.source?.page}</small>}
+                        {grid.compact&&r.source?.file&&<details><summary>Источник</summary>{r.source.file} {r.source.sheet} {r.source.page}</details>}
                         {r.source?.quote && <details><summary>Исходный текст</summary>{r.source.quote}</details>}
                       </td>
                       <td>
-                        {r.designation ? <><b>{r.designation}</b><details><summary>Исходные строки</summary>{r.answer?.value}</details></> : r.answer?.value || "—"}
-                        {r.axes && !["internal","blocked"].includes(r.state) && <small>Завод: {{
-                          draft:"не подтверждено", confirmed:"подтверждено", missing:"нет ответа", denied:"не подтвердил"
-                        }[r.axes.factory.status]}</small>}
-                        {r.answer?.file && <small>{r.answer.file}</small>}
+                        {grid.cell(p,r,"factory",editable,desk.director)}
+                        {r.designation&&!grid.dirty(p,r)&&<b>{r.designation}</b>}
+                        {(r.answer?.file||r.answer?.evidence)&&<details open={!grid.compact} key={String(grid.compact)}><summary>Подробнее</summary>
+                          <small>{r.answer.file}</small><small>{r.answer.evidence}</small>
+                        </details>}
                         {r.cross && <small className="twcheck">Сверить: {r.cross}</small>}
-                        {r.answer?.evidence && <small>{r.answer.evidence}</small>}
                         {r.missingParts && <small>{r.missingParts}</small>}
                         {r.hint && <small>{r.manual_by ? "Указано БХ · "+r.manual_by : "Наши данные"}: {r.hint}</small>}
                       </td>
                       <td>
+                        {grid.dirty(p,r)?<small>Сверка после сохранения</small>:<>
                         {!r.axes && possible(r) && <strong className="bhdiff">Возможное отклонение {r.preliminary?.reason}</strong>}
                         {!r.axes && r.state==="verify" && r.preliminary?.result==="match" && <small>По значению совпадает</small>}
                         {variants(r) && <div><b>Уточнить исполнение АКБ</b>
@@ -1214,14 +1254,19 @@ export default function TechnicalFlow({ id }: { id: string }) {
                             {r.axes.compliance.result==="mismatch" && " "+r.axes.compliance.reason}
                           </> : stateName[r.state]}
                         </span>
-                        {r.fast && <small>Ответ найден · сверить с оригиналом</small>}
-                        {r.axes?.resolution.kind==="pending" && r.axes.compliance.result!=="excluded" && <small>Без решения</small>}
+                        {r.fast && <small>Ответ найден · сверить с оригиналом</small>}</>}
+                      </td>
+                      <td>{grid.cell(p,r,"proposal",editable,desk.director)}</td>
+                      <td>
+                        {r.batch_match&&!grid.dirty(p,r)&&<small>Массовое принятие</small>}
+                        {awaitingOnly(r)&&!grid.dirty(p,r)&&<small>После подтверждения</small>}
                         {r.decision && (
                           <small>
-                            {r.axes?.resolution.authority==="director" ? "КД/ЗГД: " : "Решение: "}{r.label} · {r.decision.final} · {r.decision.by} · {r.decision.note}
+                            {r.axes?.resolution.authority==="director" ? "КД/ЗГД: " : ""}{r.label} · {r.decision.by}
+                            {r.decision.note&&(grid.compact?<details><summary>Подробнее</summary>{r.decision.note}</details>:r.decision.note)}
                           </small>
                         )}
-                        {desk.editable && !hasDraft && (
+                        {desk.editable && !hasDraft && !r.batch_match && !awaitingOnly(r) && !(r.decision?.kind==="accept"&&r.offer) && (
                           <Decision
                             key={p.revision}
                             data={p.data!}
@@ -1368,7 +1413,7 @@ function Decision({
 }) {
   const [kind, set] = useState("");
   const [deviation,markDifference]=useState(false);
-  const canApprove=director && !r.derived && ["missing","verify","review"].includes(r.state) &&
+  const canApprove=director && !r.derived && (["missing","verify","review"].includes(r.state)||!!r.proposal_draft) &&
     (!r.decision || ["alternative","director"].includes(r.decision.kind));
   const [option, link] = useState("");
   const [final, finish] = useState("");
@@ -1392,7 +1437,7 @@ function Decision({
       <summary>Решить</summary>
       {canApprove && <button type="button" className="bhmain" onClick={()=>{
         set(kind==="director"?"":"director");
-        finish(r.decision?.final||r.answer?.value||r.hint||"");edit("");link("");check(false);markDifference(false);
+        finish(r.decision?.final||r.proposal_draft?.value||r.answer?.value||r.hint||"");edit("");link("");check(false);markDifference(false);
       }}>{kind==="director"?"К другим действиям":"Заполнить и утвердить"}</button>}
       {kind==="director"?<div className="bhmanual">
         <b>{r.name} · решение КД / ЗГД</b>
@@ -1454,13 +1499,13 @@ function Decision({
       >
         <option value="">Выберите</option>
         {!r.derived && !r.answer?.confirmed && !r.decision && <option value="manual">Указать вручную</option>}
-        {(r.state === "match" || r.state === "fact" || (director && r.state === "review")) && (
+        {!r.proposal_draft&&(r.state === "match" || r.state === "fact" || (director && r.state === "review")) && (
           <option value="accept">Подтвердить соответствие</option>
         )}
         {r.state === "verify" && r.answer?.confirmation !== "Нет / 否" && (
           <option value="confirm">Сверено с оригиналом</option>
         )}
-        {director && ["review", "diff"].includes(r.state) && (
+        {!r.proposal_draft&&director && ["review", "diff"].includes(r.state) && (
           <>
             <option value="offer">Предложить отклонение</option>
             <option value="agreed">Урегулировано с клиентом</option>

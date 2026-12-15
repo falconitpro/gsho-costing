@@ -204,3 +204,42 @@
 .bhflow .bhmanual { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
 .bhflow .bhmanual textarea { display: block; width: 100%; box-sizing: border-box; margin: 4px 0; }
 .bhflow .bhmanual button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.bhflow .tgGrid { border:1px solid var(--line);border-radius:9px;overscroll-behavior:contain;max-height:70vh; }
+.bhflow .tgGrid table { min-width:950px; font-variant-numeric:tabular-nums; }
+.bhflow .tgGrid th:nth-child(1) {width:20%}
+.bhflow .tgGrid th:nth-child(2) {width:14%}
+.bhflow .tgGrid th:nth-child(3),.bhflow .tgGrid th:nth-child(5) {width:19%}
+.bhflow .tgGrid th:nth-child(4) {width:14%}
+.bhflow .tgGrid td {padding:10px 8px;}
+.bhflow .tgGrid textarea[data-grid] {display:block;width:100%;box-sizing:border-box;resize:vertical;padding:7px;background:white;line-height:1.35;}
+.bhflow .tgGrid textarea[data-grid]:focus {outline:2px solid #245783;outline-offset:1px}
+.bhflow .tgGrid .tgConfirm {padding:4px 0;border:none;color:#245783;background:transparent;font-size:12px;text-align:left;}
+.bhflow .tgGrid tr:hover,.bhflow .tgGrid .tgSelected {background:#f4f8fc;}
+.bhflow .tgGrid details>summary {font-size:13px;}
+.bhflow .tgGrid td:last-child>details[open] {width:min(310px,70vw);margin-left:auto;float:right;background:white;position:relative;box-shadow:0 3px 16px #17334f22;border-radius:9px;padding:10px;border:1px solid var(--line);box-sizing:border-box;}
+.bhflow .tgGrid td:last-child>details[open] :is(textarea,select) {width:100%;box-sizing:border-box;}
+.bhflow .tgSave {position:sticky;top:0;z-index:3;padding:9px;background:#edf3fa;border-radius:8px;}
+.bhflow .tgControls label {display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.bhflow .tgControls input[role=switch] {appearance:none;width:34px;height:20px;border-radius:12px;background:#58708a;cursor:pointer;margin:0;padding:3px;}
+.bhflow .tgControls input[role=switch]:checked {background:#245783;}
+.bhflow .tgControls input[role=switch]::before {content:"";display:block;width:14px;height:14px;border-radius:50%;background:white;}
+.bhflow .tgControls input[role=switch]:checked::before {transform:translateX(14px)}
+.bhflow .tgCompact td,.bhflow .tgCompact th {padding:4px 6px;font-size:13px;line-height:1.25;}
+.bhflow .tgCompact small,.bhflow .tgCompact td details>summary {font-size:12px;line-height:1.25;margin:1px 0;}
+.bhflow .tgCompact textarea[data-grid] {padding:3px 5px;resize:vertical;min-height:25px;}
+.bhflow .tgCompact textarea[data-grid]:focus {min-height:65px;}
+.bhflow .tgCompact .tgConfirm {padding:2px 0;}
+@media(max-width:800px){
+  .bhflow .tgGrid {max-height:none;overflow:visible;}
+  .bhflow .tgGrid table,.bhflow .tgGrid tbody {display:block;min-width:0;width:100%;}
+  .bhflow .tgGrid thead {display:none;}
+  .bhflow .tgGrid tr {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-bottom:1px solid var(--line);padding:6px;}
+  .bhflow .tgGrid td {border:none;grid-column:1/-1;min-width:0;}
+  .bhflow .tgGrid td:nth-child(3) {grid-column:1;grid-row:3;}
+  .bhflow .tgGrid td:nth-child(5) {grid-column:2;grid-row:3;}
+  .bhflow .tgGrid td:nth-child(2)::before {content:"ТЗ заказчика: ";}
+  .bhflow .tgGrid td:nth-child(3)::before {content:"Ответ завода";}
+  .bhflow .tgGrid td:nth-child(5)::before {content:"Предлагаем в КП";}
+  .bhflow .tgGrid td::before {font-size:12px;color:#436888;}
+  .bhflow .tgGrid td:last-child>details[open] {width:100%;float:none;}
+}
