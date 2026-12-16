@@ -8,3 +8,18 @@
 .tpDecisions .factCard .cbSteps{background:white;margin-top:8px}
 .factDesk select{max-width:100%;min-width:0}
 .factDesk details>button{margin-top:8px}
+.bhflow .tpGroup[hidden]{display:none}
+.bhflow .tpGroup,.bhflow .tpMore{min-width:0;margin:0; padding:0; border-bottom:1px solid var(--line)}
+.bhflow .tpGroup>summary,.bhflow .tpMore>summary,.wx .wxReviewLine summary{cursor:pointer;color:var(--sea,#203b60);font-size:13px;font-weight:600;padding:9px 4px}
+.bhflow .tpMore[open]>small{display:block;margin:8px 0;line-height:1.5}
+.bhflow .tpMore:not([open]){border:0}
+.bhflow .tpRun.bhmain{background:#203b60;color:white;white-space:nowrap;border-color:#203b60}
+.bhflow .tpRun.bhmain:hover:not(:disabled){background:#101b2d}
+.wx .wxReviewLine{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:5px;color:var(--muted);font-size:13px}
+.wx .wxReviewLine details[open]{flex-basis:100%}
+.wx .wxPage .factDesk:has(.tpMore:not([open])){border:0;background:transparent;padding:0;margin:0;box-shadow:none}
+.wx .wxTip summary{cursor:pointer}
+.wx .wxQueue .wxArticle{gap:9px}
+.wx .wxQueue .wxArticle .wxTip p{margin-block:4px}
+.wx .wxQueue .wxArticle details:not([open]){padding-block:6px}
+@media(max-width:780px){.wx .wxHead>button.tpRun{order:1;flex-basis:100%}}

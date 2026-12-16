@@ -322,7 +322,13 @@ const stateName: Record<string, string> = {
 };
 
 export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: { id: string; number:string; reloadDeal:()=>Promise<void>;openPosition:(id:string)=>void }) {
-  const [modern,switchView]=useState(false);
+  const [modern,setModern]=useState(()=>{
+    try{return new URLSearchParams(window.location.search).get("register")!=="mine"&&localStorage.getItem("tech.preferWorkspace")==="1"}catch{return false}
+  });
+  const switchView=(value:boolean)=>{
+    setModern(value);
+    try{localStorage.setItem("tech.preferWorkspace",value?"1":"0")}catch{/* выбор только до закрытия */}
+  };
   const base = "/api/deals/" + id + "/technical";
   const [desk, set] = useState<Overview>();
   const [focus, pick] = useState(()=>new URLSearchParams(window.location.search).get("machine") || "");
@@ -366,7 +372,10 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
       .then((d) => {
         if (alive) {
           const requested=new URLSearchParams(window.location.search).get("machine");
-          pick(d.positions.find(p=>p.id===requested)?.id || "");
+          const selected=d.positions.find(p=>p.id===requested);
+          const initial=selected || d.positions.find(p=>p.data&&!p.stale);
+          if(modern&&(!initial?.data||initial.stale))setModern(false);
+          pick(selected?.id || (modern?initial?.id:"") || "");
           set(d);
         }
       })
@@ -609,6 +618,10 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
       {!!desk.positions.length&&<div className="bhline"><button type="button" className="bhmain" disabled={busy||hasDraft||grid.saving||!!grid.call||editingRegistry}
         onClick={()=>{grid.clear();select(pos||desk.positions[0]);switchView(true)}}>Новый вид · Техника</button>
         <small>Таблица на весь экран · прежний вид можно вернуть</small></div>}
+      {desk.editable && tab===0 && !queue && !registry && list.some(p=>p.data&&!p.stale) &&
+        <TechnicalPilot key={list.map(p=>p.id+":"+p.revision).join()} machines={list.filter(p=>p.data&&!p.stale)} base={base}
+          gd={desk.gd} director={desk.director} blocked={busy||hasDraft||grid.saving||!!grid.call}
+          inspect={(p,name,keys)=>{select(p,0);focusQueue({keys,code:"pilot",title:name,owner:"БХ",reason:"Проверьте все связанные строки. Решение не переносится автоматически."});turn(0);requestAnimationFrame(()=>document.querySelector('[aria-label="Поиск по карте"]')?.scrollIntoView({block:"center"}))}}/>}
       {!!list.length && <nav className="bhareas" aria-label="Разделы техники">
         {areas.map(a=>{
           const first=a.tabs.find(i=> (i>=6 ? rows.length : target || i<=1 || (i===2 && desk.editable)) && !unavailable(i));
@@ -665,7 +678,7 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
           Обновить
         </button>
       </div>
-      {tab===0 && !registry && !queue && list.length>0 && <section className="bhstart">
+      {tab===0 && !registry && !queue && list.length>0 && (!!missing.length||hasDraft) && <section className="bhstart">
         <div>
           <small>Актуальные карты: {list.length-missing.length} из {list.length} · {list.filter(x=>x.dispatch?.action==="sent").length} ждут ответа по журналу</small>
           <h3>{hasDraft?"Завершите открытый разбор":missing.length?
@@ -677,10 +690,8 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
         {target && desk.editable && <button type="button" className="bhmain" disabled={busy || hasDraft}
           onClick={()=>select(target,2)}>Запрос заводу</button>}
       </section>}
-      {desk.editable && tab===0 && !queue && !registry && list.some(p=>p.data&&!p.stale) &&
-        <TechnicalPilot key={list.map(p=>p.id+":"+p.revision).join()} machines={list.filter(p=>p.data&&!p.stale)} base={base}
-          gd={desk.gd} director={desk.director} blocked={busy||hasDraft||grid.saving||!!grid.call}
-          inspect={(p,name,keys)=>{select(p,0);focusQueue({keys,code:"pilot",title:name,owner:"БХ",reason:"Проверьте все связанные строки. Решение не переносится автоматически."});turn(0);requestAnimationFrame(()=>document.querySelector('[aria-label="Поиск по карте"]')?.scrollIntoView({block:"center"}))}}/>}
+      <details className="tpGroup" open={tab!==0} hidden={tab===0&&(registry||!!queue||!(desk.calculation&&list.some(p=>p.data&&!p.stale)||target?.dispatch||target?.data))||![0,2,3].includes(tab)}>
+      <summary>Расчёт и журнал отправок</summary>
       {desk.calculation && tab===0 && !queue && !registry && !pos && list.length>1 && list.length<=20 && list.every(p=>p.data&&!p.stale) &&
         <WorkingBatch key={list.map(p=>p.id+":"+p.revision).join(",")} positions={list} base={base} blocked={busy||hasDraft||grid.saving}
           run={run} reload={async()=>{await Promise.all([load(),reloadDeal()])}}/>}
@@ -691,6 +702,7 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
       {target && !registry && !queue && [0,2,3].includes(tab) && (target.data || target.dispatch) &&
         <DispatchLog key={target.id+":"+target.revision+":"+target.dispatch?.id} p={target} base={base}
           editable={!!target.canFinish && (desk.editable || target.dispatch?.action==="sent")} blocked={busy || hasDraft} reload={load}/>}
+      </details>
       {tab===0 && !registry && !queue && !!external.length && <nav className="tgLanes" aria-label="Рабочие списки">
         {lanes.map(([key,title])=><button type="button" key={key} aria-pressed={filter===key}
           onClick={()=>{find("");setSection("");choose(filter===key?"":key);turn(0);grid.clear();
@@ -698,6 +710,8 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
           <span>{title}</span><strong>{external.filter(({r})=>r.worklist===key).length}</strong>
         </button>)}
       </nav>}
+      <details className="tpGroup" hidden={tab!==0||registry||!!queue||!external.length}>
+      <summary>Сводка, сверка и выгрузки</summary>
       {tab === 0 && !registry && !!external.length && (
         <div className="bhstats">
           {[
@@ -734,22 +748,26 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
       </section>}
       {tab===0 && desk.editable && !registry && !queue && list.map(p=>p.data && !p.stale &&
         <QuickReview key={p.id+":"+p.revision} position={p} disabled={busy||hasDraft} save={body=>save(p,body)}/>)}
+      </details>
+      <details className="tpGroup" open={tab===7} hidden={registry||!!queue||!(tab===0&&!!rows.length||tab===7&&target?.data&&!target.stale&&desk.editable)}>
+      <summary>Подсказки, зависимости и справочники</summary>
       {(tab===0 || tab===7) && target?.data && !target.stale && desk.editable && !registry && !queue &&
         <TechAiActions key={target.id+":"+target.revision} base={base} position={target} run={run} blocked={busy || hasDraft} />}
       {tab===0 && !registry && !queue && <ImpactSummary list={list} base={base}/>}
       {tab===0 && !registry && !queue && desk.gd && <ProfileFields base={base} profiles={desk.profiles} refresh={()=>refreshLibrary(x=>x+1)}/>}
+      </details>
       {(tab===0 || tab===2) && missing.filter(p=>p.stale).map(p=>
         <details key={p.id} className="bhdeltas"><summary>{p.model} · Изменения исходных данных · Было → Стало</summary>
           <p>Сравнение связанных строк ТЗ. Сверьте также исполнение, единицы и адресата. Проверьте необходимость перевыпуска КП и спецификации.</p>
           {p.impact?.map(([name,was,now,reason],i)=><p key={i}><b>{name}</b> · {was || "нет"} → {now || "нет"} · {reason}</p>)}
         </details>)}
       {tab === 0 && !registry && !queue && !filter && !search && (
-        <EngineeringHandbook
+        <details className="tpGroup"><summary>Инженерный справочник</summary><EngineeringHandbook
           key={libraryVersion}
           base={base}
           profiles={desk.profiles}
           initial={pos?.data?.profile || single?.intake?.profile || ""}
-        />
+        /></details>
       )}
       {!list.length && <p>Откройте «Запрос клиента», разберите пакет и подтвердите состав машин.</p>}
       {!target && (tab===1 || tab===2) && <p>Выберите машину для {tab===1?"разбора требований":"подготовки запроса заводу"}. Данные разных комплектаций не объединяются.</p>}
@@ -880,6 +898,7 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
           </details>
         )}
         <div ref={questions} hidden={registry || tab !== 0 || !!queue}>
+          <details className="tpGroup"><summary>Вопросы по сделке и черновики запросов</summary>
           {tab===0 && !registry && !queue && !!list.length &&
             <TechnicalGuide list={list} aliases={desk.aliases || []} blocked={hasDraft} editable={desk.editable}
               source={(p,no)=>{fromMachine.current=pos?.id || "";select(p,desk.editable?2:1);pointTo(no)}}
@@ -908,6 +927,7 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
           />
           {desk.editable && !registry && tab === 0 && !queue && !hasDraft &&
             <QuestionDrafts base={base} positions={list} download={path => run(() => api.download(base + path))}/>}
+          </details>
         </div>
         {(queue?.code === "dealQuestion" || (tab > 0 && sourceNo !== undefined)) && (
           <button
@@ -920,6 +940,7 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
             Вернуться к вопросам сделки
           </button>
         )}
+        <details className="tpGroup" hidden={registry||tab!==0||!!queue||!rows.length}><summary>Качество данных и исправление карты</summary>
         {!registry && tab === 0 && !queue && (
           <TechQuality
             key={list.map((p) => p.id).join(",")}
@@ -962,6 +983,7 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
                 />
               </div>
             ))}
+        </details>
         {!registry && (tab === 0 || tab===1) && !!missing.length && (
           <SourceReview
             key={missing.map((p) => p.id).join(",")+":"+sourceNo}
