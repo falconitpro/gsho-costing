@@ -58,8 +58,9 @@ export default function LoginPage({ onLoggedIn }: { onLoggedIn: () => void }) {
   const ids = { login: `${uid}-login`, pass: `${uid}-pass`, err: `${uid}-err`, lerr: `${uid}-lerr`, perr: `${uid}-perr` };
   useEffect(() => { api.get<Providers>("/api/auth/providers").then(setProv).catch(() => setProv({ password: true, m365: false, dev: false, support: "Для восстановления доступа обратитесь к администратору системы" })); }, []);
   useEffect(() => {
-    document.title = "Вход — CRM БЕРГ-ХАУС";
+    document.title = "Вход — ERP BH";
     if (saved) document.querySelector<HTMLInputElement>("input[name=password]")?.focus(); else loginRef.current?.focus();   // логин запомнен — сразу к паролю
+    return () => { document.title = "ERP BH"; };   // после входа во вкладке — общее название системы
   }, [saved]);
 
   // D-132: «Забыли пароль?» и ссылка «Задать пароль» из письма (/set-password?t=…; токен сразу убирается из адресной строки)
