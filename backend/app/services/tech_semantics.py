@@ -170,6 +170,7 @@ def analyze(result, rows, provider, routing):
         pair = cache.get(keys.get(x["key"]))
         if not pair:
             continue
+        x["semanticOrigin"] = "model" if keys[x["key"]] in pending else "cache"
         if pair[0] != pair[1]:
             x["semantic"] = "Выводы ИИ различаются. Проверить вручную."
             contested += 1
@@ -188,4 +189,9 @@ def analyze(result, rows, provider, routing):
             del cache[k]
     result["semanticStats"] = dict(
         accepted=accepted, contested=contested, skipped=len(keys) - accepted - contested
+    )
+    result["semanticGroups"] = dict(
+        fresh=sum(k in cache and k in pending for k in current),
+        reused=sum(k in cache and k not in pending for k in current),
+        missing=sum(k not in cache for k in current),
     )

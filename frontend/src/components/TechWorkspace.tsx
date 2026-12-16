@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { Link, useLocation } from "react-router-dom";
+import { BrandImg } from "./BrandLogo";
 import { api } from "../api";
 import type { Overview, Position, GridRow as Row } from "./TechnicalFlow";
 import type { useGrid } from "./TechGrid";
@@ -7,6 +9,7 @@ import type { Analysis } from "./TechnicalPilot";
 import Machine from "./TechMachine";
 import { Icon } from "./SideNav";
 import "./techWorkspace.css";
+import { tasks, filters, origin } from "./techTasks";
 
 type Props = {
   number: string;
@@ -26,7 +29,10 @@ type Props = {
   accept: (keys: string[]) => void;
   undo: ReactNode;
   decision: (r: Row) => ReactNode;
-  tools: (inspect: (name: string, keys?: string[]) => void) => ReactNode;
+  tools: (
+    inspect: (name: string, keys?: string[]) => void,
+    notify: (data: Analysis) => void,
+  ) => ReactNode;
 };
 const names: Record<number, string> = {
   0: "Характеристики",
@@ -47,28 +53,6 @@ const menu: [number, string][] = [
   [9, "summary"],
   [7, "catalog"],
 ];
-const filters = ["Все", "Отклонения", "Проверить", "Нет ответа", "Внутренние"];
-function category(r: Row, kind?: string) {
-  if (r.internal) return 4;
-  if (r.blocked) return 2;
-  const result = r.axes?.compliance.result || r.preliminary?.result;
-  if (kind === "diff" || result === "mismatch" || r.state === "diff") return 1;
-  if (!r.answer?.value) return 3;
-  if (
-    kind === "conflict" ||
-    r.cross ||
-    r.dependency_review ||
-    r.warning ||
-    r.missingParts ||
-    r.worklist === "checkLink" ||
-    r.state === "review" ||
-    result === "variants" ||
-    r.answer.confirmation === "Нет / 否" ||
-    r.quality?.some((x) => x.field !== "hint")
-  )
-    return 2;
-  return 0;
-}
 const group = (r: Row) => r.section || "Прочее";
 const normalized = (s: string) => s.toLowerCase().replace(/ё/g, "е").trim();
 function positionLabel(p: Position) {
@@ -135,7 +119,7 @@ export default function TechWorkspace({
   const analysisNow = analysis?.url === url ? analysis.data : undefined;
   const result = analysisNow?.state === "done" ? analysisNow : undefined;
   useEffect(() => {
-    if (!ready || !desk.editable) return;
+    if (!ready || !desk.editable || tab === 8) return;
     let live = true,
       timer: number | undefined;
     const read = () =>
@@ -175,8 +159,7 @@ export default function TechWorkspace({
     report("");
     pick("");
   }, [p.id, p.revision, tab]);
-  const byKey = new Map(result?.items?.map((x) => [x.key, x]));
-  const lane = (r: Row) => category(r, byKey.get(r.key)?.kind);
+  const { lane, checks, queue, byKey, deviations } = tasks(rows, result);
   const counts = filters.map(
     (_, i) =>
       rows.filter((r) => (i === 0 ? !r.internal : lane(r) === i)).length,
@@ -212,7 +195,7 @@ export default function TechWorkspace({
   const eligible = visible
     .filter(
       (r) =>
-        r.batch_match &&
+        lane(r) === 9 &&
         !r.internal &&
         !r.blocked &&
         !r.proposal_draft &&
@@ -222,44 +205,10 @@ export default function TechWorkspace({
   const checked = eligible.filter(grid.picked);
   const matches = (checked.length ? checked : eligible).map((x) => x.r);
   const current = rows.find((r) => r.key === key);
-  const index = new Map(rows.map((r) => [r.key, r]));
-  const queue: { name: string; members: Row[]; impact?: string }[] = [];
-  const grouped = new Set<string>();
-  for (const d of result?.decisions || []) {
-    const members = d.members.flatMap((k) => index.get(k) || []);
-    if (d.resolved || !members.length) continue;
-    queue.push({ name: d.title, members, impact: d.impact });
-    members.forEach((r) => grouped.add(r.key));
-  }
-  for (const r of rows) {
-    if (
-      grouped.has(r.key) ||
-      r.internal ||
-      r.blocked ||
-      r.offer ||
-      r.batch_match
-    )
-      continue;
-    if (
-      lane(r) === 1 ||
-      r.cross ||
-      r.warning ||
-      r.dependency_review ||
-      r.missingParts ||
-      r.worklist === "resolve" ||
-      r.answer?.confirmation === "Нет / 否" ||
-      r.axes?.compliance.result === "variants" ||
-      byKey.get(r.key)?.kind === "conflict"
-    )
-      queue.push({ name: r.name, members: [r] });
-  }
-  const [groupIndex, setGroupIndex] = useState(0);
-  const issue = queue[groupIndex] || queue[0];
+  const issue =
+    queue.find((x) => x.members.some((r) => r.key === selected)) || queue[0];
   const active =
     issue?.members.find((r) => r.key === selected) || issue?.members[0];
-  useEffect(() => {
-    setGroupIndex(0);
-  }, [p.id, p.revision, tab]);
   function clear() {
     grid.clear();
     toggle([]);
@@ -306,6 +255,9 @@ export default function TechWorkspace({
         ? "Возможное отклонение"
         : "Отклонение";
     if (r.offer) return r.contract ? "КП и договор" : "Только КП";
+    if (n === 9) return "Совпадает";
+    if (n === 5) return "Ждём завод";
+    if (n === 6) return "Только КП";
     if (n !== 0) return filters[n];
     if (r.decision) return r.label;
     if (r.batch_match || v === "match" || r.state === "match")
@@ -366,9 +318,11 @@ export default function TechWorkspace({
         {(r.insight || info) && (
           <div className="wxTip">
             <b>{r.insight?.title || "Подсказка по проверке"}</b>
-            <p>{r.insight?.text || info?.technical}</p>
+            {info && <small>{origin(info)}</small>}
+            <p>{checks.get(r.key) || r.insight?.text || info?.technical}</p>
+            {info?.semantic && <p>{info.semantic}</p>}
             {info?.detail && <p>{info.detail}</p>}
-            {(r.insight?.question || info?.question) && (
+            {!checks.has(r.key) && (r.insight?.question || info?.question) && (
               <p>{r.insight?.question || info?.question}</p>
             )}
           </div>
@@ -464,6 +418,47 @@ export default function TechWorkspace({
     clear();
     setFilter(i);
   };
+  const dealPath = useLocation().pathname;
+  const route = (
+    to: string,
+    label: string,
+    body: ReactNode = label,
+    cls = "",
+  ) =>
+    locked ? (
+      <span
+        className={cls}
+        aria-disabled="true"
+        title="Завершите текущую операцию перед переходом"
+      >
+        {body}
+      </span>
+    ) : (
+      <Link className={cls} to={to} title={label} aria-label={label}>
+        {body}
+      </Link>
+    );
+  const trail = (short: boolean) => (
+    <nav
+      className={"wxTrail" + (short ? " wxTrailShort" : "")}
+      aria-label="Навигация по CRM"
+    >
+      {route(
+        "/",
+        "Берг-Хаус: на главную",
+        <BrandImg variant={short ? "mark" : "full-dark"} />,
+        "wxLogo",
+      )}
+      {route("/deals", "Сделки")}
+      <span aria-hidden="true">/</span>
+      {route(dealPath, "Обзор сделки " + number, number)}
+      {!short && (
+        <span className="wxCrumb" aria-current="page">
+          / Техника
+        </span>
+      )}
+    </nav>
+  );
   return createPortal(
     <div
       ref={root}
@@ -473,8 +468,10 @@ export default function TechWorkspace({
       aria-label="Техника · рабочее место"
       className={"bhflow wx " + density + (full ? " wxFull" : "")}
       onPointerDown={(e) => {
-        const options = root.current?.querySelector<HTMLDetailsElement>(".wxOptions[open]");
-        if (options && !options.contains(e.target as Node)) options.open = false;
+        const options =
+          root.current?.querySelector<HTMLDetailsElement>(".wxOptions[open]");
+        if (options && !options.contains(e.target as Node))
+          options.open = false;
       }}
       onKeyDown={(e) => {
         if (
@@ -483,7 +480,8 @@ export default function TechWorkspace({
           !busy &&
           !document.querySelector("dialog[open],.sec-overlay")
         ) {
-          const options = root.current?.querySelector<HTMLDetailsElement>(".wxOptions[open]");
+          const options =
+            root.current?.querySelector<HTMLDetailsElement>(".wxOptions[open]");
           if (overlay) close();
           else if (options) options.open = false;
           else if (full) expand(false);
@@ -492,8 +490,7 @@ export default function TechWorkspace({
     >
       <div className="wxShell">
         <div className="wxTop">
-          <strong>Берг-Хаус</strong>
-          <span>{number} / Техника</span>
+          {!full && trail(false)}
           <b>{names[tab]}</b>
           <button
             disabled={locked}
@@ -527,6 +524,12 @@ export default function TechWorkspace({
               <button onClick={() => go(next)}>{names[next]} ›</button>
             </div>
           )}
+          <nav className="wxRelated" aria-label="Разделы сделки">
+            <small>В сделке</small>
+            {route(dealPath + "?tab=request", "Запрос клиента")}
+            {route(dealPath + "?tab=positions", "Состав и цены")}
+            {route(dealPath + "?tab=offers", "Условия заводов")}
+          </nav>
           <small>
             {desk.gd
               ? "ЗГД"
@@ -539,6 +542,7 @@ export default function TechWorkspace({
         </div>
         <div className="wxMain">
           <div className="wxHead">
+            {full && trail(true)}
             {desk.positions.length <= 2 ? (
               <div className="wxMachines">
                 {desk.positions.map((x, i) => (
@@ -646,15 +650,37 @@ export default function TechWorkspace({
           ) : tab === 0 ? (
             <div className="wxCard">
               <div className="wxFilters">
-                {[0, 1, 2, 3].map((i) => (
+                {[0, 1, 3].map((i) => (
                   <button
                     key={i}
                     aria-pressed={!subset && filter === i}
                     onClick={() => scope(i)}
                   >
-                    {filters[i]} <span>{counts[i]}</span>
+                    {filters[i]}{" "}
+                    <span>
+                      {i === 1 && result?.decisions
+                        ? deviations.groups.length + " · строк: " + counts[i]
+                        : i === 1
+                          ? "строк: " + counts[i]
+                          : counts[i]}
+                    </span>
                   </button>
                 ))}
+                <select
+                  aria-label="Действие по строке"
+                  className="wxActions"
+                  value={
+                    !subset && [2, 5, 6, 7, 8, 9].includes(filter) ? filter : 0
+                  }
+                  onChange={(e) => scope(Number(e.target.value))}
+                >
+                  <option value={0}>Действия</option>
+                  {[2, 5, 8, 7, 9, 6].map((i) => (
+                    <option key={i} value={i}>
+                      {filters[i]} · {counts[i]}
+                    </option>
+                  ))}
+                </select>
                 <input
                   value={query}
                   aria-label="Поиск по карте"
@@ -791,7 +817,7 @@ export default function TechWorkspace({
                           >
                             <td>
                               {mayWrite &&
-                                r.batch_match &&
+                                lane(r) === 9 &&
                                 !r.internal &&
                                 !r.blocked &&
                                 !r.proposal_draft && (
@@ -940,22 +966,37 @@ export default function TechWorkspace({
               {tab === 8 && (
                 <>
                   {undo}
+                  <div className="wxShortcuts">
+                    {[2, 5, 8, 7, 9]
+                      .filter((i) => counts[i])
+                      .map((i) => (
+                        <button
+                          key={i}
+                          disabled={locked}
+                          onClick={() => {
+                            go(0);
+                            setFilter(i);
+                          }}
+                        >
+                          {filters[i]} · {counts[i]} стр.
+                        </button>
+                      ))}
+                  </div>
                   {active ? (
                     <div className="wxQueue">
                       <div>
                         <b>К разбору · {queue.length}</b>
-                        {queue.map((x, i) => (
+                        {queue.map((x) => (
                           <button
-                            key={i}
+                            key={x.members[0].key}
                             aria-pressed={issue === x}
                             onClick={() => {
-                              setGroupIndex(i);
-                              pick("");
+                              pick(x.members[0].key);
                             }}
                           >
                             {x.name}
                             <small>
-                              {status(x.members[0])}
+                              {x.action}
                               {x.members.length > 1
                                 ? " · строк: " + x.members.length
                                 : ""}
@@ -964,6 +1005,7 @@ export default function TechWorkspace({
                         ))}
                       </div>
                       <div className="wxArticle" key={issue.name}>
+                        <strong>{issue.action}</strong>
                         {issue.impact && <p>{issue.impact}</p>}
                         {issue.members.length > 1 && (
                           <div className="bhline">
@@ -983,13 +1025,15 @@ export default function TechWorkspace({
                     </div>
                   ) : (
                     <p>
-                      Нет открытых исключений. Подтверждения завода проверяйте в
-                      карте.
+                      Нет отдельных задач в очереди. Строки для сверки и
+                      подтверждения доступны через фильтры.
                     </p>
                   )}
                 </>
               )}
-              <fieldset disabled={busy}>{tools(inspect)}</fieldset>
+              <fieldset disabled={busy}>
+                {tools(inspect, (data) => receive({ url, data }))}
+              </fieldset>
             </div>
           )}
         </div>
@@ -1010,7 +1054,11 @@ export default function TechWorkspace({
             <button className="wxClose" disabled={busy} onClick={close}>
               Закрыть ×
             </button>
-            {error && message && <p className="wxNote" role="alert">{message}</p>}
+            {error && message && (
+              <p className="wxNote" role="alert">
+                {message}
+              </p>
+            )}
             {batch ? (
               <>
                 <h2>Принятие · {batch.rows.length}</h2>
@@ -1027,7 +1075,11 @@ export default function TechWorkspace({
                 ))}
                 <button
                   className="bhmain"
-                  disabled={locked || p.revision !== batch.revision}
+                  disabled={
+                    locked ||
+                    p.revision !== batch.revision ||
+                    batch.rows.some((r) => lane(r) !== 9)
+                  }
                   onClick={() => {
                     close();
                     accept(batch.rows.map((r) => r.key));

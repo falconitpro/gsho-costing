@@ -636,9 +636,10 @@ def pilot_book(deal_id:str,pid:str,revision:int,kind:Literal["factory","internal
     rev=current(db,p,revision)
     job=db.get(pilot.Job,pid)
     tc.check(job and job.revision==revision and job.state=="done" and job.result.get("format")==2 and job.result.get("base")==tc.fingerprint(p),"Обновите разбор",409)
+    report=pilot.presentation(db,p,rev,job.result)
     if kind=="factory":
-        return excel(books.factory(rev.snapshot,pid,job.result),f"Дозапрос {p.model} v{revision}")
-    return excel(books.internal(job.result,revision),f"Внутренний проект {p.model} v{revision}")
+        return excel(books.factory(rev.snapshot,pid,report),f"Дозапрос {p.model} v{revision}")
+    return excel(books.internal(report,revision),f"Внутренний проект {p.model} v{revision}")
 
 
 @router.get("/{pid}/pilot")
@@ -647,14 +648,16 @@ def pilot_status(deal_id:str,pid:str,revision:int,db:Session=Depends(get_db),use
     deal,editable=scope(db,deal_id,user)
     tc.check(editable,"Нет доступа",403)
     p=position(db,deal,pid)
-    current(db,p,revision)
+    rev=current(db,p,revision)
     config=pilot.policy(db)
     job=db.get(pilot.Job,pid)
     data=dict(state="idle",mode=config["mode"],version=config["version"],aliases=len(config["aliases"]))
     if job and job.revision==revision:
         data.update(state=job.state,at=job.at)
         if job.state=="done" and job.result.get("base")==tc.fingerprint(p):
-            data.update({k:v for k,v in job.result.items() if k not in ("cache","base")})
+            data.update(pilot.presentation(db,p,rev,job.result))
+        elif job.state=="done":
+            data["state"]="idle"
     return data
 
 

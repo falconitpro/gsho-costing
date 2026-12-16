@@ -592,8 +592,8 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
       decision={r=>p.data&&desk.editable&&!lock&&!r.batch_match&&!awaitingOnly(r)&&!(r.decision?.kind==="accept"&&r.offer)?
         <Decision key={p.revision+r.key} data={p.data} revision={p.revision} row={r} options={p.options}
           director={desk.director} adviceUrl={base+"/"+p.id+"/ai-row"} impactUrl={base+"/"+p.id+"/option-impact/"} save={b=>save(p,b)}/>:null}
-      tools={inspect=><>
-        {tab===8&&ready&&desk.editable&&<TechnicalPilot key={p.id+p.revision} machines={[p]} base={base} gd={desk.gd} director={desk.director} blocked={lock} inspect={(_,name,keys)=>inspect(name,keys)}/>}
+      tools={(inspect,notify)=><>
+        {tab===8&&ready&&desk.editable&&<TechnicalPilot key={p.id+p.revision} notify={notify} machines={[p]} base={base} gd={desk.gd} director={desk.director} blocked={lock} inspect={(_,name,keys)=>inspect(name,keys)}/>}
         {tab===9&&ready&&desk.calculation&&<CalculationBridge key={p.id+p.revision} p={p} base={base} blocked={lock} run={run} reload={reload} compare={()=>select(p,6)}
           open={()=>{if(!lock){switchView(false);select(p);openPosition(p.id)}}} inspect={name=>inspect(name)}/>}
         {tab===7&&ready&&<TechRelease key={p.id+p.revision} list={[p]} pid={p.id} base={base} blocked={hasDraft} run={run} inspect={(_,name)=>inspect(name)}/>}

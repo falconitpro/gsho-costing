@@ -97,9 +97,13 @@ def test_semantics_privacy_and_consensus(wrong):
     sem.analyze(result, rows, Model, ["A", "B"])
     assert len(calls) == 2
     assert result["semanticStats"]["contested" if wrong else "accepted"] == 4
+    assert result["semanticGroups"]["fresh"] > 0
+    assert not result["semanticGroups"]["reused"]
     assert bool(result["packets"][0]["suggestions"]) != wrong
     sem.analyze(result, rows, Model, ["A", "B"])
     assert len(calls) == 2
+    assert result["semanticGroups"]["reused"] > 0
+    assert not result["semanticGroups"]["fresh"]
     assert not any(x["offer"] for x in result["items"])
 
 
@@ -171,7 +175,8 @@ def test_books_round_trip(client, monkeypatch):  # noqa: F811
             before = deepcopy(latest(db, pid).snapshot)
             job = db.get(queue.Job, pid)
             assert job.result.get("permit") is None
-            assert not queue.analyze(db, job)["ai"]
+            prior = queue.analyze(db, job)
+            assert not prior["ai"] and prior["runMode"] == "semantic" and not prior["permitted"]
         _ok(client.post(url + "/pilot", headers=h, json={"revision": 2}))
 
         class Offline:
@@ -215,6 +220,7 @@ def test_books_round_trip(client, monkeypatch):  # noqa: F811
                 m.setattr(queue.tc, "view", synthetic_view)
                 ok = queue.analyze(db, job)
                 assert ok["ai"] and not ok["failed"]
+                assert ok["permitted"] and ok["newGroups"] > 0
                 assert ok["semanticStats"]["accepted"] and "deal_spec_layout" in routes
                 assert latest(db, pid).snapshot == before
             job.result = data

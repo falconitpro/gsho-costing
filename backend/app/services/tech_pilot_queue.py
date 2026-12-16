@@ -88,6 +88,102 @@ def enqueue(db, pos, revision, user, manual=False):
     job.ticket = str(uuid4())
 
 
+def review_pairs(rows, fields):
+    from .tech_facts import clarification
+
+    pairs = {}
+    for f in fields:
+        fact = f.get("fact")
+        if not fact or fact["lane"] != "ask":
+            continue
+        keys = [link["key"] for link in fact["links"]]
+        note = clarification([rows[k] for k in keys if k in rows])
+        if len(keys) == 2 and note and note == fact["reason"]:
+            pairs[fact["id"]] = dict(members=keys, reason=note)
+    return list(pairs.values())
+
+
+def legacy_checks(db, p, rev, data):
+    """Read only. Recheck the original and calculation before downgrading a legacy warning."""
+    from .tech_facts import clarification
+    from .tech_bridge import plan
+
+    rows = rev.snapshot["rows"]
+    candidates = [
+        set(d["members"])
+        for d in data.get("decisions", [])
+        if d["kind"] == "conflict"
+        and not d["resolved"]
+        and len(d["members"]) == 2
+        and clarification([rows[k] for k in d["members"] if k in rows])
+    ]
+    if not candidates:
+        return []
+    return [
+        x
+        for x in review_pairs(rows, plan(db, p, rev)["fields"])
+        if set(x["members"]) in candidates
+    ]
+
+
+def presentation(db, p, rev, stored):
+    """Project both the UI and books without changing a stored analysis or approval."""
+    from collections import Counter
+
+    data = {k: v for k, v in stored.items() if k not in ("base", "cache")}
+    if "checks" not in data:
+        data["checks"] = legacy_checks(db, p, rev, data)
+    if not data["checks"]:
+        return data
+    checks = {key: c for c in data["checks"] for key in c["members"]}
+    data["decisions"] = [
+        d
+        for d in data.get("decisions", [])
+        if d["kind"] != "conflict"
+        or not any(set(c["members"]) == set(d["members"]) for c in data["checks"])
+    ]
+    prompts = {
+        "common.model": "Подтвердите тип, модель и исполнение. / 请确认设备类型、型号及配置。",
+        "battery.soc": "Уточните диапазон SOC в % и отдельно полезную энергию в кВт·ч. / 请注明 SOC 范围（%）及可用能量（kWh）。",
+    }
+    questions = {
+        k: next(prompts[m] for m in c["members"] if m in prompts)
+        for k, c in checks.items()
+    }
+    data["items"] = [
+        {
+            **x,
+            "kind": "partial",
+            "label": "Уточнить у завода",
+            "route": "detail",
+            "technical": checks[x["key"]]["reason"],
+            "question": questions[x["key"]] if x.get("question") else "",
+        }
+        if x["key"] in checks and x["kind"] in ("partial", "conflict")
+        else x
+        for x in data["items"]
+    ]
+    data["counts"] = dict(Counter(x["kind"] for x in data["items"]))
+    data["streams"] = dict(Counter(x["route"] for x in data["items"]))
+    packets = []
+    for packet in data.get("packets", []):
+        keys = packet["keys"]
+        extra = list(dict.fromkeys(questions[k] for k in keys if k in questions))
+        if extra and all(k in checks for k in keys):
+            packet = {
+                **packet,
+                "route": "detail",
+                "question": " ".join(extra),
+                "specifics": [],
+                "suggestions": [],
+            }
+        elif extra:
+            packet = {**packet, "specifics": [*extra, *packet.get("specifics", [])]}
+        packets.append(packet)
+    data["packets"] = packets
+    return data
+
+
 def analyze(db, job):
     from ..api.technical import scope, current
     from .access_service import acting_for, perms_for
@@ -121,13 +217,18 @@ def analyze(db, job):
         if not r.get("internal")
     }
     linked = {}
+    fields = []
     if deal.status.value in ("draft", "rework"):
-        for field in plan(db, p, rev)["fields"]:
+        fields = plan(db, p, rev)["fields"]
+        for field in fields:
             fact = field.get("fact")
             if fact:
                 for link in fact["links"]:
                     linked[link["key"]] = fact
     route = ai_gateway.route(ai_gateway.config(db), TASK)
+    permitted = mode in ("ai", "semantic") and config["version"] == job.result.get(
+        "permit"
+    )
 
     def provider(second=False):
         tc.check(
@@ -141,9 +242,7 @@ def analyze(db, job):
     result = tech_pilot.build(
         rows,
         job.result.get("cache", {}),
-        provider
-        if mode in ("ai", "semantic") and config["version"] == job.result.get("permit")
-        else None,
+        provider if permitted else None,
         route,
         linked,
     )
@@ -181,6 +280,9 @@ def analyze(db, job):
             [route, ai_gateway.route(ai_gateway.config(db), "deal_spec_layout")],
         )
     result.update(
+        checks=review_pairs(rev.snapshot["rows"], fields),
+        runMode=mode,
+        permitted=permitted,
         model=ai_gateway.model_key(route["model"]) if result["ai"] else "",
         base=tc.fingerprint(p),
     )

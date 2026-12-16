@@ -333,6 +333,7 @@ def build(rows, old, provider=None, context="", links=None):
                 pending[stamp] = flags
         records.append((k, r, stamp, flags, detail, v, req, a))
     reused = len(cache)
+    cached = set(cache)
     failed = False
     for i in range(0, len(pending), 40):
         keys = list(pending)[i : i + 40]
@@ -378,6 +379,7 @@ def build(rows, old, provider=None, context="", links=None):
                 label=LANES[kind],
                 risk=risk,
                 ai=stamp in cache,
+                aiOrigin="cache" if stamp in cached else "model" if stamp in cache else "local",
                 source=a.get("file") or (r.get("source") or {}).get("file", ""),
                 requirement=req,
                 value=v,
@@ -405,6 +407,8 @@ def build(rows, old, provider=None, context="", links=None):
         audit=audit_draft(rows, items),
         cache=cache,
         reused=reused,
+        newGroups=len(cache)-reused,
+        pendingGroups=len(pending)-(len(cache)-reused),
         failed=failed,
         notes=notes,
         counts=dict(Counter(x["kind"] for x in items)),
