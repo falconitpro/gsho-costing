@@ -1102,6 +1102,8 @@ class OutcomeIn(BaseModel):
     competitor: str = Field("", max_length=255)
     competitor_price: Optional[float] = None
     competitor_currency: str = Field("", max_length=3)
+    # D-329: победитель торгов {mode: offer|manual|unknown, offer_id | competitor, inn, brand, model, amount, currency, vat_included, final_amount}
+    winner: Optional[dict] = None
 
 
 @router.get("/{deal_id}/handover-options")
@@ -1127,9 +1129,20 @@ def outcome_scope(deal_id: str, db: Session = Depends(get_db), user: CurrentUser
     if not user.has(Role.CD, Role.GD):
         for x in lines:
             x["competitor_price"] = None
-    return {"reasons": oc.REASONS, **oc.scope(db, deal), "lost_lines": lines, "can_price": user.has(Role.CD, Role.GD),
-            "competitor": deal.competitor, "competitor_price": deal.competitor_price if user.has(Role.CD, Role.GD) else None,
-            "competitor_currency": deal.competitor_currency}
+    from ..models import Competitor
+    from ..services import tender_winner as tw
+    can_price = user.has(Role.CD, Role.GD)
+    if not can_price:
+        for x in lines:
+            x["winner"] = tw.strip_price(x.get("winner") or {})
+    # D-329: цены конкурентов сделки — для выбора победителя (менеджеру — без цен); справочник конкурентов и моделей — подсказки
+    return {"reasons": oc.REASONS, **oc.scope(db, deal), "lost_lines": lines, "can_price": can_price,
+            "competitor": deal.competitor, "competitor_price": deal.competitor_price if can_price else None,
+            "competitor_currency": deal.competitor_currency,
+            "winner": (deal.winner or {}) if can_price else tw.strip_price(deal.winner or {}),
+            "offers": tw.deal_offers(db, deal, can_price),
+            "competitors": [{"name": c.name, "inn": c.inn} for c in db.scalars(select(Competitor).order_by(Competitor.name)).all()],
+            "models": tw.model_suggestions(db)}
 
 
 @router.post("/{deal_id}/outcome")
@@ -1160,6 +1173,14 @@ def outcome_ep(deal_id: str, body: OutcomeIn, db: Session = Depends(get_db), use
                                       "gaps": gaps})
     if (body.competitor_price or any(x.get("competitor_price") for x in lines)) and not user.has(Role.CD, Role.GD):
         raise HTTPException(403, "Цену конкурента вводят КД или ЗГД (D-066); укажите только название")
+    # D-329: победитель торгов — из цен конкурентов сделки или вручную; копия фиксируется в итоге
+    from ..services import tender_winner as tw
+    can_price = user.has(Role.CD, Role.GD)
+    winner = tw.resolve(db, deal, body.winner, user.id, can_price) if body.outcome == "lost" else {}
+    for i, x in enumerate(lines, 1):
+        x["winner"] = tw.resolve(db, deal, x.pop("winner_in", None), user.id, can_price, f"Строка {i}")
+        if x["winner"]:
+            x["competitor"], x["competitor_price"], x["currency"] = tw.legacy(x["winner"])
     if body.outcome == "won":
         from ..services import accepted_kp as ak
         if body.offer_id and not ak.enabled(deal.id):
@@ -1191,7 +1212,17 @@ def outcome_ep(deal_id: str, body: OutcomeIn, db: Session = Depends(get_db), use
     deal.competitor = body.competitor.strip() if body.outcome == "lost" else ""
     deal.competitor_price = body.competitor_price if body.outcome == "lost" else None
     deal.competitor_currency = body.competitor_currency.upper() if body.outcome == "lost" and body.competitor_price else ""
+    deal.winner = winner
+    if winner:
+        deal.competitor, deal.competitor_price, deal.competitor_currency = tw.legacy(winner)
     oc.save_lines(db, deal, lines, user.id)
+    if winner:   # D-329: в ленте сделки — кто выиграл, без цены (цены видят только КД и ЗГД)
+        db.add(FeedEntry(deal_id=deal.id, kind="system", subject="Итог торгов",
+                         body="Победитель неизвестен" if winner["mode"] == "unknown" else
+                         "Победитель: " + (winner.get("competitor") or "название неизвестно")
+                         + (f" (ИНН {winner['inn']})" if winner.get("inn") else "")
+                         + (f", {' '.join(x for x in (winner.get('brand'), winner.get('model')) if x)}" if winner.get("brand") or winner.get("model") else ""),
+                         user_id=user.id))
     oc.register_competitors(db, [deal.competitor] + [x["competitor"] for x in lines], user.id)
     if lines:
         db.add(FeedEntry(deal_id=deal.id, kind="system", subject="Частичная победа",
@@ -1246,6 +1277,7 @@ def reopen(deal_id: str, body: ReopenIn, db: Session = Depends(get_db), user: Cu
     before = deal.status.value
     deal.status, deal.outcome, deal.outcome_reason = DealStatus.KP_SENT, None, ""
     deal.outcome_codes, deal.outcome_partial, deal.outcome_at, deal.competitor, deal.competitor_price, deal.competitor_currency = [], False, None, "", None, ""
+    deal.winner = {}
     from ..services import outcomes as oc
     oc.save_lines(db, deal, [], user.id)
     audit(db, user.id, deal.id, "deal", deal.id, "status", {"status": before}, {"status": "kp_sent"}, f"Возвращена в работу: {body.reason}")
