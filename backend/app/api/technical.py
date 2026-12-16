@@ -597,6 +597,7 @@ class AiSpec(BaseModel):
 
 class PilotSettings(AiSpec):
     version: str
+    reserve: bool | None = None
     mode: Literal["off","local","ai","semantic"] | None = None
     key: str = Field("",max_length=150)
     alias: str = Field("",max_length=120)
@@ -610,19 +611,27 @@ def pilot_config(deal_id:str,pid:str,body:PilotSettings,db:Session=Depends(get_d
     deal,_=scope(db,deal_id,user,True)
     rev=current(db,position(db,deal,pid,True),body.revision)
     pilot.change(db,user,body,rev.snapshot)
-    audit(db,user.id,None,"technical",pid,"pilot_config",after={"mode":body.mode,"key":body.key,"remove":body.remove})
+    audit(db,user.id,None,"technical",pid,"pilot_config",after={"mode":body.mode,"key":body.key,"remove":body.remove,"reserve":body.reserve})
     db.commit()
     return {"ok":True}
 
 
+class PilotStart(AiSpec):
+    continuation: str | None = Field(None,min_length=64,max_length=64)
+
+
 @router.post("/{pid}/pilot")
-def pilot_start(deal_id:str,pid:str,body:AiSpec,db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
+def pilot_start(deal_id:str,pid:str,body:PilotStart,db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
     from ..services import tech_pilot_queue as pilot
     deal,_=scope(db,deal_id,user,True)
     p=position(db,deal,pid,True)
     current(db,p,body.revision)
+    if body.continuation:
+        job=db.scalar(select(pilot.Job).where(pilot.Job.position_id==pid).with_for_update())
+        tc.check(job and job.revision==body.revision and body.continuation==pilot.continuation(job,pilot.policy(db),p,pilot.routes_for(db)),
+                 "Результат или настройки изменились. Обновите статус.",409)
     pilot.enqueue(db,p,body.revision,user,True)
-    audit(db,user.id,deal.id,"technical",pid,"pilot",after={"revision":body.revision})
+    audit(db,user.id,deal.id,"technical",pid,"pilot",after={"revision":body.revision,"continued":bool(body.continuation)})
     db.commit()
     return {"ok":True}
 
@@ -652,9 +661,17 @@ def pilot_status(deal_id:str,pid:str,revision:int,db:Session=Depends(get_db),use
     config=pilot.policy(db)
     job=db.get(pilot.Job,pid)
     data=dict(state="idle",mode=config["mode"],version=config["version"],aliases=len(config["aliases"]))
+    routes=pilot.routes_for(db)
+    data["recoveryEnabled"]=pilot.recovery_enabled()
+    if user.has(Role.GD):
+        data.update(reserveAvailable=pilot.reserve_allowed(routes) and config["mode"] in ("ai","semantic"),
+                    reserveApproved=config.get("reserve")==tc.digest([routes,pilot.RESERVE]))
     if job and job.revision==revision:
         data.update(state=job.state,at=job.at)
-        if job.state in ("error","skipped") and job.result.get("reason") in ("INTERNAL_ERROR","STALE_JOB","POLICY_CHANGED"):
+        token=pilot.continuation(job,config,p,routes)
+        if token:
+            data["continuation"]=token
+        if job.state in ("error","skipped") and job.result.get("reason") in ("INTERNAL_ERROR","STALE_JOB","POLICY_CHANGED","INTERRUPTED"):
             data["reason"]=job.result["reason"]
         if job.state=="done" and job.result.get("base")==tc.fingerprint(p):
             data.update(pilot.presentation(db,p,rev,job.result))

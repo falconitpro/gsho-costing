@@ -86,13 +86,13 @@ def test_semantics_privacy_and_consensus(wrong):
         def complete_json(self, system, user, **kw):
             data = json.loads(user)
             calls.append(data)
-            for record in data:
+            for record in data.values():
                 assert all(word in sem.TERMS for part in record for word in part)
             assert not any(
                 k in user
                 for k in ["Secret", "example", "527", "12345678900", "600", "Ignore"]
             )
-            return {"choices": [int(self.second and wrong)] * len(data)}
+            return {"choices": [[k, int(self.second and wrong)] for k in data]}
 
     sem.analyze(result, rows, Model, ["A", "B"])
     assert len(calls) == 2
@@ -176,7 +176,11 @@ def test_books_round_trip(client, monkeypatch):  # noqa: F811
             job = db.get(queue.Job, pid)
             assert job.result.get("permit") is None
             prior = queue.analyze(db, job)
-            assert not prior["ai"] and prior["runMode"] == "semantic" and not prior["permitted"]
+            assert (
+                not prior["ai"]
+                and prior["runMode"] == "semantic"
+                and not prior["permitted"]
+            )
         _ok(client.post(url + "/pilot", headers=h, json={"revision": 2}))
 
         class Offline:
@@ -194,7 +198,7 @@ def test_books_round_trip(client, monkeypatch):  # noqa: F811
                 def complete_json(self, system, user, **kw):
                     batch = json.loads(user)
                     if "choices" in system:
-                        return {"choices": [0] * len(batch)}
+                        return {"choices": [[k, 0] for k in batch]}
                     return {
                         "rows": [[i, row[-1][0], 0, 0] for i, row in enumerate(batch)]
                     }

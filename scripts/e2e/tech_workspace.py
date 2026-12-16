@@ -22,12 +22,15 @@ def check(browser, deal, role):
             return route.abort()
         if mode_test == "offline" and "/pilot?revision=" in req.url:
             return route.abort()
-        if mode_test == "pilot" and req.url.endswith("/pilot") and req.method == "POST":
+        if mode_test in ("pilot","resume") and req.url.endswith("/pilot") and req.method == "POST":
             launches.append((req.url, req.post_data_json))
             return route.fulfill(json={"ok": True})
-        if mode_test == "pilot" and "/pilot?revision=" in req.url:
+        if mode_test in ("pilot","resume") and "/pilot?revision=" in req.url:
             if launches:
                 return route.fulfill(json=dict(state="pending", mode="semantic"))
+            if mode_test=="resume":
+                return route.fulfill(json=dict(state="done",mode="semantic",items=[],failed=True,
+                   ai=0,continuation="b"*64,semanticStats=dict(accepted=2,contested=1,skipped=5)))
             return route.fulfill(json=dict(state="done", mode="semantic", items=[], failed=True,
                 ai=0, aiTrace=dict(codes=dict(attempts=1, replies=1, blocked=0, errors=0))))
         if mode_test == "edition" and req.url.endswith("/technical/batch/grid"):
@@ -42,9 +45,14 @@ def check(browser, deal, role):
         if req.url.endswith("/technical/batch/grid") and mode_test == "save":
             simulated.append(req.post_data_json[0])
             return route.fulfill(json={})
-        if req.url.endswith("/technical") and mode_test != "edit":
+        if req.url.endswith("/technical"):
             data = route.fetch().json()
             pos = data["positions"][0]
+            if mode_test=="edit" and not any((r.get("answer") or {}).get("value") for r in pos["data"]["rows"]):
+                # A newly seeded two-machine stand may not yet have an imported workbook.
+                row=next(r for r in pos["data"]["rows"] if r["key"]=="common.width")
+                row.update(answer=dict(value="2400",confirmed=False),state="match",
+                           quality=[],insight=None,warning=None,clientCheck=None,cross=None)
             if mode_test == "offline":
                 expected[:] = [(req.url + "/" + pos["id"] + "/pilot", {"revision": pos["revision"]})]
             if mode_test == "edition":
@@ -180,6 +188,13 @@ def check(browser, deal, role):
     shell.locator(".tpRun").filter(has_text="Идёт разбор").wait_for()
     assert shell.locator(".tpRun").is_disabled() and len(launches)==1
     assert launches == expected
+    launches.clear()
+    mode_test="resume"
+    page.reload()
+    shell.get_by_text("Продолжить разбор",exact=True).click()
+    page.get_by_role("button",name="Продолжить",exact=True).click()
+    shell.locator(".tpRun").filter(has_text="Идёт разбор").wait_for()
+    assert launches==[(expected[0][0],dict(expected[0][1],continuation="b"*64))]
     assert not errors and not writes, (errors, writes)
     page.close()
 

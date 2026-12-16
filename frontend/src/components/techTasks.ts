@@ -53,6 +53,26 @@ export function origin(x: {
   );
 }
 
+export function coverage(a?: Analysis, compact = false) {
+  if (a?.state !== "done" || a.validation?.outcome === "local") return "";
+  const count = a.items?.length || 0;
+  const stats = a.semanticStats;
+  if (!count || (!a.permitted && !a.ai && !stats)) return "";
+  if (compact) {
+    const checked = stats ? stats.accepted + stats.contested : 0;
+    const total = checked + (stats?.skipped || 0);
+    return `ИИ ${a.ai || 0}/${count}` + (total ? ` · Дважды ${checked}/${total}` : "");
+  }
+  const parts = [`ИИ: ${a.ai || 0} из ${count} строк`];
+  if (stats) {
+    const checked = stats.accepted + stats.contested;
+    if (checked + stats.skipped) parts.push(`Дважды: ${checked} из ${checked + stats.skipped}`);
+    if (stats.contested) parts.push(`Разногласия: ${stats.contested}`);
+  }
+  if (a.page?.waiting) parts.push(`На следующий запуск: ${a.page.waiting} гр.`);
+  return parts.join(" · ");
+}
+
 export function participation(a: Analysis) {
   const parts = [
     a.ai
@@ -114,6 +134,22 @@ export function participation(a: Analysis) {
       );
   } else if (a.newGroups !== undefined)
     parts.push("Журнал шлюза для запуска не сохранён");
+  if (a.page?.resumed) parts.push("Продолжено со второй оценки: " + a.page.resumed + " гр.");
+  if (a.page?.awaitingSecond) parts.push("Ожидают второй оценки: " + a.page.awaitingSecond + " гр.");
+  const reasons:Record<string,string>={
+    PROVIDER_BLOCKED:"запрет или лимит шлюза", TRANSPORT_ERROR:"нет связи с моделью",
+    DEADLINE:"истекло время", LIMIT_REACHED:"лимит восстановления", STAGE_CAP:"следующая часть",
+    RETRY_EXHAUSTED:"исчерпаны попытки", INDEX_MISSING:"пропуск метки", INDEX_DUPLICATE:"дубль метки",
+    ALIGNMENT_UNSAFE:"не удалось сопоставить", JSON_INVALID:"ошибка формата",
+    QUESTION_FORBIDDEN:"недопустимый вопрос", CHOICE_RANGE:"код вне словаря"
+  };
+  for (const [stage,s] of Object.entries(a.validation?.stages||{})){
+    const title=stage==="codes"?"Коды":stage==="terms"?"Словарь":"Перепроверка";
+    if (s.extraCalls) parts.push(`${title}: повторов ${s.extraCalls}, восстановлено групп ${s.recovered||0}`);
+    if (s.reserveCalls) parts.push(`${title}: резерв ${a.reserveModel||""} · вызовов ${s.reserveCalls}`);
+    for(const [code,n] of Object.entries(s.finalReasons||{}))
+      parts.push(`${title}: ${reasons[code]||"ошибка структуры ответа"} · ${n} гр.`);
+  }
   return parts.join(" · ");
 }
 

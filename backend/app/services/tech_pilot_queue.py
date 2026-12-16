@@ -19,6 +19,42 @@ from . import (
 
 KEY = "technical.pilot"
 TASK = "deal_factory_check"
+SECOND = "deal_spec_layout"
+RESERVE = "yandexgpt-lite/latest"
+
+
+def recovery_enabled():
+    return os.getenv("TECH_PILOT_RECOVERY") == "1"
+
+
+def routes_for(db):
+    cfg = ai_gateway.config(db)
+    return [ai_gateway.route(cfg, t) for t in (TASK, SECOND)]
+
+
+def reserve_allowed(routes):
+    return all(
+        r["provider"] == "yandex"
+        and ai_gateway.model_key(r["model"]) != "yandexgpt-lite"
+        for r in routes
+    )
+
+
+def continuation(job, config, pos, routes):
+    if not job or job.state not in ("done", "error"):
+        return None
+    data = job.result or {}
+    if not data.get("failed") or data.get("_scope") != scope_key(
+        pos, job.revision, config, routes
+    ):
+        return None
+    return tc.digest([job.ticket, job.revision, "continue"])
+
+
+def scope_key(pos, revision, config, routes):
+    return tc.digest(
+        [pos.id, revision, tc.fingerprint(pos), config["version"], routes, "v3"]
+    )
 
 
 def policy(db):
@@ -40,8 +76,26 @@ def change(db, user, cmd, s):
     db.execute(text("SELECT pg_advisory_xact_lock(81523311)"))
     state = policy(db)
     tc.check(cmd.version == state.pop("version"), "Настройки изменились", 409)
-    if cmd.mode:
+    if cmd.reserve is not None:
+        tc.check(
+            not cmd.mode and not cmd.key and not cmd.alias,
+            "Измените одну настройку за раз",
+        )
+        if cmd.reserve:
+            tc.check(
+                recovery_enabled(), "Сначала разрешите восстановление на сервере", 409
+            )
+            routes = routes_for(db)
+            tc.check(
+                state["mode"] in ("ai", "semantic") and reserve_allowed(routes),
+                "Резерв доступен только для основных маршрутов Yandex без Lite",
+            )
+            state["reserve"] = tc.digest([routes, RESERVE])
+        else:
+            state.pop("reserve", None)
+    elif cmd.mode:
         state["mode"] = cmd.mode
+        state.pop("reserve", None)
     else:
         r = s["rows"].get(cmd.key)
         tc.check(
@@ -66,7 +120,11 @@ def change(db, user, cmd, s):
         KEY,
         state,
         user.id,
-        "Режим анализа" if cmd.mode else "Связь словаря: " + cmd.key,
+        "Резерв анализа"
+        if cmd.reserve is not None
+        else "Режим анализа"
+        if cmd.mode
+        else "Связь словаря: " + cmd.key,
     )
 
 
@@ -78,8 +136,12 @@ def enqueue(db, pos, revision, user, manual=False):
     if not job:
         job = Job(position_id=pos.id)
         db.add(job)
+    prior = job.result or {}
+    key = scope_key(pos, revision, config, routes_for(db))
     job.result = {
-        "cache": (job.result or {}).get("cache", {}),
+        "cache": prior.get("cache", {}) if prior.get("_scope", key) == key else {},
+        "_scope": key,
+        "_carry": prior.get("_carry", {}) if prior.get("_scope") == key else {},
         "manual": manual,
         "permit": config["version"] if config["mode"] in ("ai", "semantic") else None,
     }
@@ -132,7 +194,11 @@ def presentation(db, p, rev, stored):
     """Project both the UI and books without changing a stored analysis or approval."""
     from collections import Counter
 
-    data = {k: v for k, v in stored.items() if k not in ("base", "cache")}
+    data = {
+        k: v
+        for k, v in stored.items()
+        if k not in ("base", "cache") and not k.startswith("_")
+    }
     if "checks" not in data:
         data["checks"] = legacy_checks(db, p, rev, data)
     elif any(
@@ -260,6 +326,52 @@ def ensure_current(db, pid, ticket, revision, actor_id, version, base, publish=F
         raise Cancelled("STALE_JOB")
 
 
+def checkpoint_writer(db, guard_args, job, old, carry):
+    """Short conditional writes, never hold a position lock across gateway calls."""
+    from sqlalchemy.orm import Session
+
+    pid, ticket, *_ = guard_args
+    data = dict(job.result, _started=True)
+    saved = data["cache"] = dict(old)
+    partial = dict(carry.get("first", {}))
+    data["_carry"] = {**carry, "first": partial}
+
+    def save(stage, values):
+        if stage == "codes":
+            saved.update(values)
+        elif stage == "terms":
+            partial.update(values)
+        else:
+            for k, v in values.items():
+                saved[k] = [partial.pop(k), v]
+        with Session(db.get_bind()) as fresh:
+            ensure_current(fresh, *guard_args)
+            changed = fresh.execute(
+                update(Job)
+                .where(
+                    Job.position_id == pid, Job.ticket == ticket, Job.state == "pending"
+                )
+                .values(result=data)
+            )
+            if changed.rowcount != 1:
+                raise Cancelled("STALE_JOB")
+            fresh.commit()
+
+    return save
+
+
+def select_model(db, uid, task, recovery, reserve):
+    if not (recovery.enabled and recovery.depth == 2 and reserve):
+        return ai_gateway.llm_for(db, uid, task)
+    cfg = ai_gateway.guard(db, uid, task)
+    routes = [ai_gateway.route(cfg, t) for t in (TASK, SECOND)]
+    if not reserve_allowed(routes) or tc.digest([routes, RESERVE]) != reserve:
+        raise Cancelled("POLICY_CHANGED")
+    model = ai_gateway.build("yandex", RESERVE)
+    recovery.reserve_used = True
+    return ai_gateway.Metered(model, db, uid, task)
+
+
 def analyze(db, job, publish=False):
     from ..api.technical import scope, current
     from .tech_bridge import plan
@@ -293,7 +405,8 @@ def analyze(db, job, publish=False):
             if fact:
                 for link in fact["links"]:
                     linked[link["key"]] = fact
-    route = ai_gateway.route(ai_gateway.config(db), TASK)
+    routes = routes_for(db)
+    route = routes[0]
     permitted = mode in ("ai", "semantic") and config["version"] == job.result.get(
         "permit"
     )
@@ -309,17 +422,22 @@ def analyze(db, job, publish=False):
         config["version"],
         tc.fingerprint(p),
     )
-    recovery = Recovery(enabled=os.getenv("TECH_PILOT_RECOVERY") == "1")
-    routes = [route, ai_gateway.route(ai_gateway.config(db), "deal_spec_layout")]
+    recovery = Recovery(enabled=recovery_enabled())
+    scope_id = scope_key(p, job.revision, config, routes)
+    if publish and job.result.get("_scope", scope_id) != scope_id:
+        raise Cancelled("POLICY_CHANGED")
+    reserve = config.get("reserve")
+    if not reserve_allowed(routes) or reserve != tc.digest([routes, RESERVE]):
+        reserve = None
 
     def provider(second=False):
-        task = "deal_spec_layout" if second else TASK
+        task = SECOND if second else TASK
         with Session(db.get_bind()) as fresh:
             ensure_current(fresh, *guard_args)
             if ai_gateway.route(ai_gateway.config(fresh), task) != routes[int(second)]:
                 raise Cancelled("POLICY_CHANGED")
         return Traced(
-            lambda: ai_gateway.llm_for(db, user.id, task),
+            lambda: select_model(db, user.id, task, recovery, reserve),
             trace,
             "codes",
         )
@@ -327,11 +445,17 @@ def analyze(db, job, publish=False):
     old = job.result.get("cache")
     if not isinstance(old, dict):
         old = {}
+    carry = job.result.get("_carry") or {}
+    if publish and permitted:
+        recovery.checkpoint = checkpoint_writer(db, guard_args, job, old, carry)
+        # Mark the ticket before any paid call. A hard restart cannot reset the
+        # per-ticket budget or repeat work on the user's behalf.
+        recovery.checkpoint("codes", {})
     result = tech_pilot.build(
         rows,
         old,
         provider if permitted else None,
-        route,
+        [route, reserve] if reserve else route,
         linked,
         recovery,
     )
@@ -350,11 +474,7 @@ def analyze(db, job, publish=False):
     result["archive"] = tech_neighbors.archive_search(
         db, p, rev.snapshot, result["items"]
     )
-    if (
-        mode == "semantic"
-        and config["version"] == job.result.get("permit")
-        and not result["failed"]
-    ):
+    if mode == "semantic" and permitted:
         result["cache"].update(
             {k: v for k, v in old.items() if k.startswith("context:")}
         )
@@ -362,14 +482,13 @@ def analyze(db, job, publish=False):
             result,
             rows,
             lambda second: provider(second).stage("second" if second else "terms"),
-            routes,
+            [routes, reserve] if reserve else routes,
             recovery,
+            carry,
         )
-    elif mode == "semantic" and permitted:
-        for stage in ("terms", "second"):
-            recovery.report["stages"][stage] = dict(
-                status="skipped", reason="PREREQUISITE_FAILED"
-            )
+    result["_scope"] = scope_id
+    if any(s.get("reserveCalls") for s in recovery.report["stages"].values()):
+        result["reserveModel"] = ai_gateway.model_key(RESERVE)
     result.update(
         aiTrace=trace,
         checks=review_pairs(rev.snapshot["rows"], fields),
@@ -404,14 +523,29 @@ def process_ticket(pid, ticket):
         if not job or job.ticket != ticket or job.state != "pending":
             return
         try:
-            result = analyze(db, job, publish=True)
-            state = "done" if result else "skipped"
+            if job.result.get("_started"):
+                state, result = (
+                    "error",
+                    dict(job.result, failed=True, reason="INTERRUPTED"),
+                )
+            else:
+                result = analyze(db, job, publish=True)
+                state = "done" if result else "skipped"
         except Cancelled as exc:
             db.rollback()
             state, result = "skipped", {"reason": exc.args[0]}
         except Exception:  # noqa: BLE001 - do not persist any customer text in errors
             db.rollback()
-            state, result = "error", {"reason": "INTERNAL_ERROR"}
+            saved = db.get(Job, pid)
+            data = saved.result if saved and saved.ticket == ticket else {}
+            state, result = (
+                "error",
+                {
+                    **{k: data[k] for k in ("cache", "_carry", "_scope") if k in data},
+                    "reason": "INTERNAL_ERROR",
+                    "failed": True,
+                },
+            )
         db.execute(
             update(Job)
             .where(Job.position_id == pid, Job.ticket == ticket, Job.state == "pending")

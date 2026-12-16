@@ -12,9 +12,18 @@ const js = ts.transpile(src, {
   module: ts.ModuleKind.ESNext,
   target: ts.ScriptTarget.ES2020,
 });
-const { tasks, origin, participation, reviewDecisions } = await import(
+const { tasks, origin, participation, reviewDecisions, coverage } = await import(
   "data:text/javascript;base64," + Buffer.from(js).toString("base64")
 );
+test("охват не смешивает классификацию и двойную проверку", () => {
+  const a={state:"done",permitted:true,items:Array(393),ai:0,failed:true,
+    semanticStats:{accepted:114,contested:1,skipped:32},page:{waiting:7}};
+  assert.equal(coverage(a,true),"ИИ 0/393 · Дважды 115/147");
+  assert.equal(coverage(a),"ИИ: 0 из 393 строк · Дважды: 115 из 147 · Разногласия: 1 · На следующий запуск: 7 гр.");
+  assert.equal(coverage({...a,state:"pending"}),"");
+  assert.equal(coverage({...a,validation:{outcome:"local"}}),"");
+  assert.match(participation({...a,validation:{stages:{second:{finalReasons:{STAGE_CAP:7}}}}}),/следующая часть/);
+});
 const row = (key, extra = {}) => ({
   key,
   name: "Одинаковое имя",
