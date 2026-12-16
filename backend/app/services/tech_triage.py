@@ -217,6 +217,8 @@ def blueprint(pos, intake, previous):
         "parameters": sum(not r["key"].startswith("position.") for r in lines),
         "external": sum(r["key"].startswith("position.") for r in lines),
         "excluded": [{"name": r["name"], "reason": r["reason"]} for r in excluded],
+        "prefilled": sum(bool((getattr(r, "source_ref", None) or {}).get("prefill")) for r in getattr(pos, "tech_param_rows", None) or []),
+        "prefillOrigin": ((getattr(pos, "tech_params", None) or {}).get("_pick") or {}).get("origin", ""),
         "priorAnswers": sum(bool(r.get("answer")) for r in prior.values()),
         "priorDecisions": sum(bool(r.get("decision")) for r in prior.values()),
         "fields": [

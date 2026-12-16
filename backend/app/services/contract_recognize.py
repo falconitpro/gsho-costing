@@ -35,10 +35,13 @@ def file_text(path: str) -> str:
             from docx import Document
             from .legacy_word import document
             d = document(path) if ext == ".doc" else Document(path)
-            parts = [p.text for p in d.paragraphs]
-            for t in d.tables:
-                for row in t.rows:
-                    parts.append(" | ".join(c.text for c in row.cells))
+            parts = []
+            for block in d.iter_inner_content():   # в порядке документа: таблица остаётся под своим заголовком
+                if hasattr(block, "rows"):
+                    for row in block.rows:
+                        parts.append(" | ".join(c.text for c in row.cells))
+                else:
+                    parts.append(block.text)
             return "\n".join(x for x in parts if x.strip())
         if ext == ".pdf":
             import pymupdf

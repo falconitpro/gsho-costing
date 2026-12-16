@@ -19,11 +19,12 @@ from ..core.roles import Role
 from ..core.workflow import add_business_days
 from ..db import get_db
 from ..models import Attachment, ClientRequest, ClientRequestItem, Deal, Task, User
+from ..services import client_intake as ci
 from ..services import client_request as cr
 from ..services import deal_spec as ds
 from ..services import settings_service
 from ..services.deal_service import audit, notify
-from .common import get_deal_or_404
+from .common import can_see_deal, get_deal_or_404
 from .deal_spec import _run, _save_upload
 from .tech_params import _can_edit
 
@@ -38,7 +39,7 @@ def _name(db: Session, uid: Optional[str]) -> str:
 def _item(i: ClientRequestItem) -> dict:
     return {"id": i.id, "no": i.no, "client_text": i.client_text, "machine_type": i.machine_type, "proposed_model": i.proposed_model, "qty": i.qty,
             "site": i.site, "source": i.source or {}, "flags": i.flags or [], "requirements": i.requirements or [], "removed": i.removed,
-            "position_id": i.position_id, "origin_item_id": i.origin_item_id}
+            "position_id": i.position_id, "origin_item_id": i.origin_item_id, "profile": i.profile or ""}
 
 
 def _out(db: Session, r: ClientRequest, user: Optional[CurrentUser] = None) -> dict:
@@ -48,7 +49,8 @@ def _out(db: Session, r: ClientRequest, user: Optional[CurrentUser] = None) -> d
             "model": r.model, "needs_approval": r.needs_approval, "submitted_by": _name(db, r.submitted_by), "submitted_at": r.submitted_at,
             "confirmed_by": _name(db, r.confirmed_by), "confirmed_at": r.confirmed_at, "return_comment": r.return_comment, "created_at": r.created_at,
             "items": [_item(i) for i in r.items], "blockers": cr.blockers(r), "warnings": cr.warnings(r),
-            "can_approve": bool(user and user.has(Role.CD, Role.GD))}
+            "can_approve": bool(user and user.has(Role.CD, Role.GD)), "analysis": r.analysis or {}, "review": ci.review(r),
+            "kind_title": ci.KINDS.get((r.analysis or {}).get("kind", ""), "")}
 
 
 def _get(db: Session, deal: Deal, rid: str) -> ClientRequest:
@@ -72,8 +74,9 @@ def _approval_on(db: Session) -> bool:
 def list_requests(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     deal = get_deal_or_404(db, deal_id, user)
     rows = db.scalars(select(ClientRequest).where(ClientRequest.deal_id == deal.id).order_by(ClientRequest.version.desc())).all()
+    from ..services.tech_profiles import PROFILES
     return {"versions": [_out(db, r, user) for r in rows], "approval_required": _approval_on(db), "machine_types": cr.machine_types(db),
-            "can_edit": _editable(user, deal)}
+            "can_edit": _editable(user, deal), "profiles": {k: v[0] for k, v in PROFILES.items()}}
 
 
 def _editable(user: CurrentUser, deal: Deal) -> bool:
@@ -85,7 +88,7 @@ def _editable(user: CurrentUser, deal: Deal) -> bool:
 
 
 @router.post("/{deal_id}/client-requests/parse", status_code=201)
-async def parse(deal_id: str, attachment_ids: str = Form(""), files: Optional[list[UploadFile]] = File(None),
+async def parse(deal_id: str, attachment_ids: str = Form(""), text: str = Form(""), files: Optional[list[UploadFile]] = File(None),
                 db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Разбор файлов клиента (файлы сделки и/или загруженные сейчас) в черновик новой версии запроса.
     Если есть подтверждённая версия — черновик начинается с её значений, отличия — построчно в «Изменения»."""
@@ -109,8 +112,14 @@ async def parse(deal_id: str, attachment_ids: str = Form(""), files: Optional[li
             if f is not None and f.filename:
                 sub = tempfile.mkdtemp(dir=d)
                 paths.append((await _save_upload(f, sub), f.filename, None))
-        if not paths:
-            raise HTTPException(422, "Выберите файлы клиента (ТЗ) или загрузите их")
+        letter = text.strip()
+        if len(letter) > 150000:
+            raise HTTPException(422, "Текст письма длиннее 150 000 знаков — приложите его файлом")
+        if not paths and len(letter) < 8:
+            raise HTTPException(422, "Приложите файлы клиента или вставьте текст письма")
+        if letter:   # письмо или сообщение клиента без файла — такой же источник, как файл
+            segs.append({"file": ci.TEXT_FILE, "page": None, "sheet": "", "text": letter})
+            finfo.append({"name": ci.TEXT_FILE, "attachment_id": None})
         for path, name, aid in paths:
             s, u, info = _run(lambda: cr.read_segments(db, user.id, path, name))
             segs += s
@@ -118,27 +127,48 @@ async def parse(deal_id: str, attachment_ids: str = Form(""), files: Optional[li
             finfo.append({**info, "attachment_id": aid})
         if not segs:
             raise HTTPException(422, "Текст файлов не прочитан — заполните позиции вручную")
-        text = cr.pack(segs, unread)
+        packed = cr.pack(segs, unread)
         types = cr.machine_types(db)
-        raw = _run(lambda: cr.ai_parse(db, user.id, text, types))
+        note = ""
+        try:
+            raw = _run(lambda: cr.ai_parse(db, user.id, packed, types))
+        except HTTPException as e:   # ИИ отключён, заблокирован или не ответил — работа не останавливается
+            note = str(e.detail).split(" — ")[0][:200]   # причина без технических подробностей настройки
+            raw = ci.local_parse(segs, types)
+            ci.spot(db, raw["items"])
     finally:
         shutil.rmtree(d, ignore_errors=True)
     items, conflicts, total, tq = cr.build_items(raw, segs, types)
     prev = db.scalar(select(ClientRequest).where(ClientRequest.deal_id == deal.id, ClientRequest.status == "confirmed").order_by(ClientRequest.version.desc()))
+    shared = {"rows": ci.common(raw, segs), "state": ""}
+    if shared["rows"] and prev is not None and ((prev.analysis or {}).get("common") or {}).get("state") == "applied":
+        for it in items:   # в подтверждённой версии общие условия уже разнесены — иначе новая редакция показала бы их как «снятые»
+            have = {r["key"] for r in it["requirements"]}
+            it["requirements"] += [{**r, "shared": True} for r in shared["rows"] if r["key"] not in have]
+        shared.update(state="applied", by_name="как в подтверждённой версии")
+    for it in items:
+        it["profile"] = ci.profile(it, it.get("profile") or "")
+        if not it["profile"]:
+            it["flags"].append(ci.FLAG_PROFILE)
+        ci.canon(it["requirements"], it["profile"], db)
+    analysis = {"kind": ci.kind(segs, items), "journal": ci.journal(finfo, segs, unread), "ai": not raw.get("_local"), "note": note,
+                "terms": ci.terms(segs), "common": shared}
     last_v = db.scalar(select(ClientRequest.version).where(ClientRequest.deal_id == deal.id).order_by(ClientRequest.version.desc())) or 0
     changes: list[dict] = []
     if prev is not None:
         items, changes = cr.diff(items, list(prev.items))
     req = ClientRequest(deal_id=deal.id, version=last_v + 1, files=finfo, unread=unread, conflicts=conflicts, changes=changes, total_qty=total, total_quote=tq,
-                        summary=str(raw.get("summary") or "")[:600], model=raw.get("_model") or "", needs_approval=_approval_on(db), created_by=user.id)
+                        summary=str(raw.get("summary") or "")[:600], model=raw.get("_model") or "", needs_approval=_approval_on(db), created_by=user.id, analysis=analysis)
     for n, it in enumerate(items, 1):
         req.items.append(ClientRequestItem(no=n, client_text=it["client_text"], machine_type=it["machine_type"], proposed_model=it["proposed_model"], qty=it["qty"],
                                            site=it["site"], source=it["source"], flags=it["flags"], requirements=it["requirements"],
-                                           position_id=it.get("position_id"), origin_item_id=it.get("origin_item_id")))
+                                           position_id=it.get("position_id"), origin_item_id=it.get("origin_item_id"), profile=it.get("profile") or ""))
     db.add(req)
     db.flush()
+    ci.sync_disputes(req)   # одно поле с разными значениями — противоречие, а не выбор системы
     audit(db, user.id, deal.id, "client_request", req.id, "parse",
-          after={"version": req.version, "files": [f["name"] for f in finfo], "items": len(items), "unread": len(unread), "changes": len(changes)})
+          after={"version": req.version, "files": [f["name"] for f in finfo], "items": len(items), "unread": len(unread), "changes": len(changes),
+                 "ai": analysis["ai"], "kind": analysis["kind"]})
     db.commit()
     db.refresh(req)
     return _out(db, req, user)
@@ -159,7 +189,7 @@ def manual(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depe
         for n, it in enumerate(items, 1):
             req.items.append(ClientRequestItem(no=n, client_text=it["client_text"], machine_type=it["machine_type"], proposed_model=it["proposed_model"], qty=it["qty"],
                                                site=it["site"], source=it["source"], requirements=it["requirements"], position_id=it["position_id"],
-                                               origin_item_id=it["origin_item_id"]))
+                                               origin_item_id=it["origin_item_id"], profile=it.get("profile") or ""))
     db.add(req)
     db.flush()
     audit(db, user.id, deal.id, "client_request", req.id, "manual", after={"version": req.version})
@@ -175,7 +205,9 @@ class ItemIn(BaseModel):
     qty: Optional[int] = None
     site: Optional[str] = None
     removed: Optional[bool] = None
+    profile: Optional[str] = None
     requirements: Optional[list[dict[str, Any]]] = None
+    pick: Optional[str] = None      # модель из подбора: «m:<модель каталога>» или «p:<позиция прошлой сделки>»
 
 
 def _clean_reqs(lst: list[dict]) -> list[dict]:
@@ -190,11 +222,13 @@ def _clean_reqs(lst: list[dict]) -> list[dict]:
         seen.add(k)
         out.append({"key": k, "name": name, "unit": str(r.get("unit") or "")[:40], "value": val, "quote": str(r.get("quote") or "")[:500],
                     "file": str(r.get("file") or ""), "page": r.get("page"), "sheet": str(r.get("sheet") or ""), "required": bool(r.get("required")),
-                    "disputed": bool(r.get("disputed")), "verified": bool(r.get("verified")), "note": str(r.get("note") or "")[:300]})
+                    "disputed": bool(r.get("disputed")), "verified": bool(r.get("verified")), "note": str(r.get("note") or "")[:300],
+                    "field": str(r.get("field") or "")[:64], "unlinked": bool(r.get("unlinked")), **({"shared": True} if r.get("shared") else {})})
     return out
 
 
-def _apply_item(db: Session, it: ClientRequestItem, body: ItemIn) -> None:
+def _apply_item(db: Session, it: ClientRequestItem, body: ItemIn, deal_id: str, user: CurrentUser) -> None:
+    previous_type = it.machine_type
     if body.machine_type is not None:
         mt = body.machine_type.strip()
         if mt and mt not in cr.machine_types(db):
@@ -211,12 +245,43 @@ def _apply_item(db: Session, it: ClientRequestItem, body: ItemIn) -> None:
         v = getattr(body, f)
         if v is not None:
             setattr(it, f, v.strip()[:500 if f == "client_text" else 255])
+    chosen = (it.source or {}).get("pick")
+    if body.pick is not None:
+        profile = body.profile if body.profile is not None else it.profile
+        chosen = ci.pick(db, deal_id, it.machine_type, profile or "", body.pick, lambda d: can_see_deal(user, d)) if body.pick else None
+        if body.pick and chosen is None:
+            raise HTTPException(422, "Модель выбирается из подбора")
+        if chosen:
+            it.proposed_model = chosen["model"]
+    elif chosen and (previous_type != it.machine_type or (body.profile is not None and body.profile != it.profile)):
+        chosen = None
+        if body.proposed_model is None:
+            it.proposed_model = ""
+    elif chosen and (it.proposed_model or "").strip().lower() != (chosen.get("model") or "").strip().lower():
+        chosen = None   # модель изменена вручную — прежний выбор больше не действует
+    it.source = {k: v for k, v in (it.source or {}).items() if k != "pick"} | ({"pick": chosen} if chosen else {})
     if body.removed is not None:
         it.removed = body.removed
     if body.requirements is not None:
         it.requirements = _clean_reqs(body.requirements)
         if all(r["verified"] or not r["quote"] for r in it.requirements):
             it.flags = [f for f in (it.flags or []) if f != cr.FLAG_REQ]
+    if body.profile is not None:
+        from ..services.tech_profiles import PROFILES
+        if body.profile and body.profile not in PROFILES:
+            raise HTTPException(422, "Исполнение выбирается из списка")
+        it.profile = body.profile
+    elif not it.profile:
+        it.profile = ci.profile({"client_text": it.client_text, "machine_type": it.machine_type, "proposed_model": it.proposed_model,
+                                 "requirements": it.requirements or []})
+    it.flags = [f for f in (it.flags or []) if f != ci.FLAG_PROFILE] + ([] if it.profile else [ci.FLAG_PROFILE])
+    reqs = [dict(r) for r in it.requirements or []]
+    off = {r["key"] for r in reqs if r.get("unlinked")}   # менеджер снял привязку к полю карты — не предлагаем снова
+    ci.canon(reqs, it.profile, db)
+    for r in reqs:
+        if r["key"] in off:
+            r.update(field="", field_name="", unlinked=True)
+    it.requirements = reqs
 
 
 @router.post("/{deal_id}/client-requests/{rid}/items", status_code=201)
@@ -226,7 +291,7 @@ def add_item(deal_id: str, rid: str, body: ItemIn, db: Session = Depends(get_db)
     r = _get(db, deal, rid)
     _draft(r)
     it = ClientRequestItem(no=max([i.no for i in r.items] or [0]) + 1, client_text=(body.client_text or "").strip()[:500], source={"manual": True})
-    _apply_item(db, it, body)
+    _apply_item(db, it, body, deal.id, user)
     if not it.machine_type:
         it.flags = [cr.FLAG_TYPE]
     r.items.append(it)
@@ -246,11 +311,28 @@ def patch_item(deal_id: str, rid: str, iid: str, body: ItemIn, db: Session = Dep
     if it is None:
         raise HTTPException(404, "Строка не найдена")
     before = _item(it)
-    _apply_item(db, it, body)
+    _apply_item(db, it, body, deal.id, user)
+    ci.sync_disputes(r)
     audit(db, user.id, deal.id, "client_request", r.id, "item_edit", before=before, after=_item(it))
     db.commit()
     db.refresh(r)
     return _out(db, r, user)
+
+
+def _settle(db: Session, r: ClientRequest) -> None:
+    """После принятия отличий: исполнение, привязка к полям карты и спорные строки — заново по всей версии."""
+    db.flush()
+    for it in r.items:
+        if not it.profile:
+            it.profile = ci.profile({"client_text": it.client_text, "machine_type": it.machine_type, "proposed_model": it.proposed_model,
+                                     "requirements": it.requirements or []})
+        off = {x["key"] for x in it.requirements or [] if x.get("unlinked")}
+        reqs = ci.canon([dict(x) for x in it.requirements or []], it.profile, db)
+        for x in reqs:
+            if x["key"] in off:
+                x.update(field="", field_name="", unlinked=True)
+        it.requirements = reqs
+    ci.sync_disputes(r)
 
 
 class DecisionIn(BaseModel):
@@ -278,14 +360,86 @@ def decide_change(deal_id: str, rid: str, cid: str, body: DecisionIn, db: Sessio
     ch.update(decision="accepted" if body.decision == "accept" else "rejected", by=user.id, by_name=user.display_name, at=cr._now().isoformat(),
               comment=body.comment[:300])
     r.changes = lst
+    if body.decision == "accept":
+        _settle(db, r)
     audit(db, user.id, deal.id, "client_request", r.id, f"change_{body.decision}", after={"kind": ch["kind"], "title": ch.get("title"), "field": ch.get("field_title")})
     db.commit()
     db.refresh(r)
     return _out(db, r, user)
 
 
+@router.post("/{deal_id}/client-requests/{rid}/changes")
+def decide_plain(deal_id: str, rid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Принять разом однозначные отличия новой редакции: источник найден в файлах, ничего не удаляется.
+    Удаление машин и требований, спорные и неподтверждённые строки остаются на решение по одной."""
+    deal = get_deal_or_404(db, deal_id, user)
+    _can_edit(user, deal)
+    r = _get(db, deal, rid)
+    _draft(r)
+    lst = [dict(c) for c in r.changes or []]
+    done = 0
+    for ch in lst:
+        if ch["decision"] == "pending" and ci.plain(ch):
+            cr.apply_change(r, ch)
+            ch.update(decision="accepted", by=user.id, by_name=user.display_name, at=cr._now().isoformat(), comment="принято вместе с однозначными")
+            done += 1
+    if not done:
+        raise HTTPException(409, "Однозначных отличий нет — решите оставшиеся по одному")
+    r.changes = lst
+    _settle(db, r)
+    audit(db, user.id, deal.id, "client_request", r.id, "change_accept_plain", after={"count": done})
+    db.commit()
+    db.refresh(r)
+    return {**_out(db, r, user), "accepted": done}
+
+
+class CommonIn(BaseModel):
+    action: str   # apply — добавить во все машины; skip — оставить без переноса
+
+
+@router.post("/{deal_id}/client-requests/{rid}/common")
+def common_rows(deal_id: str, rid: str, body: CommonIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Общие условия объекта (названы один раз для всех машин): одним решением — во все машины или без переноса."""
+    deal = get_deal_or_404(db, deal_id, user)
+    _can_edit(user, deal)
+    r = _get(db, deal, rid)
+    _draft(r)
+    if body.action not in ("apply", "skip"):
+        raise HTTPException(422, "Решение: добавить во все машины или оставить без переноса")
+    info = dict(r.analysis or {})
+    shared = dict(info.get("common") or {})
+    if not shared.get("rows") or shared.get("state"):
+        raise HTTPException(409, "Общих условий без решения нет")
+    added = ci.spread(r, shared["rows"]) if body.action == "apply" else 0
+    shared.update(state="applied" if body.action == "apply" else "skipped", added=added, by_name=user.display_name, at=cr._now().isoformat())
+    r.analysis = {**info, "common": shared}
+    _settle(db, r)
+    audit(db, user.id, deal.id, "client_request", r.id, f"common_{body.action}", after={"rows": len(shared["rows"]), "added": added})
+    db.commit()
+    db.refresh(r)
+    return _out(db, r, user)
+
+
+@router.get("/{deal_id}/client-requests/{rid}/questions")
+def client_questions(deal_id: str, rid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Черновик вопросов клиенту: противоречия, недостающие количества и единицы, нечитаемые страницы. Не отправляется."""
+    deal = get_deal_or_404(db, deal_id, user)
+    return ci.questions(_get(db, deal, rid), db)
+
+
+@router.get("/{deal_id}/client-requests/{rid}/items/{iid}/models")
+def item_models(deal_id: str, rid: str, iid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Модели того же вида техники из каталога и прошлых сделок — подсказка для выбора, не ответ завода."""
+    deal = get_deal_or_404(db, deal_id, user)
+    it = next((i for i in _get(db, deal, rid).items if i.id == iid), None)
+    if it is None:
+        raise HTTPException(404, "Строка не найдена")
+    return ci.models(db, deal.id, it.machine_type, it.profile or "", it.requirements or [], lambda d: can_see_deal(user, d))
+
+
 class ConflictIn(BaseModel):
-    comment: str
+    comment: str = ""
+    value: Optional[str] = None      # автоматическое противоречие: какое из значений остаётся
 
 
 @router.post("/{deal_id}/client-requests/{rid}/conflicts/{cid}")
@@ -295,14 +449,24 @@ def resolve_conflict(deal_id: str, rid: str, cid: str, body: ConflictIn, db: Ses
     _can_edit(user, deal)
     r = _get(db, deal, rid)
     _draft(r)
-    if len(body.comment.strip()) < 3:
-        raise HTTPException(422, "Укажите решение по противоречию")
     lst = [dict(c) for c in r.conflicts or []]
     c = next((x for x in lst if x["id"] == cid), None)
     if c is None:
         raise HTTPException(404, "Противоречие не найдено")
-    c.update(resolved=True, comment=body.comment.strip()[:500], by=user.id, by_name=user.display_name, at=cr._now().isoformat())
+    note = body.comment.strip()[:500]
+    if body.value is not None:
+        if c.get("auto") != "dup" or c.get("resolved"):
+            raise HTTPException(409, "Выбор значения доступен только для нерешённого повтора одного поля")
+        gone = ci.choose(r, c, body.value)
+        if not gone:
+            raise HTTPException(422, "Такого значения в противоречии нет")
+        note = f"берём «{body.value.strip()[:200]}»" + (f": {note}" if note else "")
+        c.update(dropped=[{"name": g["name"], "value": g["value"], "quote": g.get("quote") or ""} for g in gone], values=[ci._norm(body.value)])
+    elif len(note) < 3:
+        raise HTTPException(422, "Укажите решение по противоречию")
+    c.update(resolved=True, comment=note, by=user.id, by_name=user.display_name, at=cr._now().isoformat())
     r.conflicts = lst
+    ci.sync_disputes(r)
     audit(db, user.id, deal.id, "client_request", r.id, "conflict_resolve", after={"text": c["text"], "comment": c["comment"]})
     db.commit()
     db.refresh(r)

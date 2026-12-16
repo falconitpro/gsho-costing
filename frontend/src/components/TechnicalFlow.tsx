@@ -110,7 +110,7 @@ export type Position = {
   canFinish?:boolean;
   preliminary?: SourceRow[] | null;
   intake?: { profile: string; count: number; warnings: { name: string; value: string; reason: string }[];
-    draft?:{source:number;hints:number;parameters:number;external:number;priorAnswers:number;priorDecisions:number;
+    draft?:{source:number;hints:number;prefilled?:number;prefillOrigin?:string;parameters:number;external:number;priorAnswers:number;priorDecisions:number;
       conditions?:{label:string;question:string;values:string[]}[];
       excluded:{name:string;reason:string}[];fields:{name:string;section:string;unit:string;requirement:string}[]} };
   id: string;

@@ -699,7 +699,13 @@ export default function TechWorkspace({
               <p>
                 {p.stale
                   ? "Проверьте новую редакцию перед выпуском документов."
-                  : "Сверьте требования и выберите изготовителя."}
+                  : (p.intake?.count
+                      ? `Из запроса клиента перенесено требований: ${p.intake.count}${p.intake.profile && desk.profiles[p.intake.profile] ? ` · исполнение: ${desk.profiles[p.intake.profile]}` : ""}. `
+                      : "Требований клиента пока нет — их можно внести в «Запросе клиента». ") +
+                    (p.intake?.draft?.prefilled
+                      ? `Из выбранной модели перенесено известных значений: ${p.intake.draft.prefilled}${p.intake.draft.prefillOrigin ? ` (${p.intake.draft.prefillOrigin})` : ""} — это подсказки, каждое подтверждает или меняет завод. `
+                      : "") +
+                    "Выберите изготовителя — карта соберётся без повторного ввода."}
               </p>
               {mayWrite ? (
                 <button
