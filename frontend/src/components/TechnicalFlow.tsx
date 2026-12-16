@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError, getDevUser } from "../api";
 import { askConfirm } from "./Dialogs";
 import TechRelease from "./TechRelease";
+import FactoryFormControl from "./FactoryFormControl";
 import CalculationBridge,{WorkingBatch} from "./CalculationBridge";
 import TechAiActions from "./TechAiActions";
 import TechnicalPilot from "./TechnicalPilot";
@@ -69,6 +70,7 @@ type Row = {
   requirement: string;
   hint: string;
   manual_by?: string;
+  hint_origin?: string;
   internal: boolean;
   blocked: boolean;
   original: string;
@@ -110,7 +112,7 @@ export type Position = {
   canFinish?:boolean;
   preliminary?: SourceRow[] | null;
   intake?: { profile: string; count: number; warnings: { name: string; value: string; reason: string }[];
-    draft?:{source:number;hints:number;prefilled?:number;prefillOrigin?:string;parameters:number;external:number;priorAnswers:number;priorDecisions:number;
+    draft?:{source:number;hints:number;prefilled?:number;prefillOrigin?:string;makerChoice?:{factory_id:string;factory:string;trademark:string}|null;parameters:number;external:number;priorAnswers:number;priorDecisions:number;
       conditions?:{label:string;question:string;values:string[]}[];
       excluded:{name:string;reason:string}[];fields:{name:string;section:string;unit:string;requirement:string}[]} };
   id: string;
@@ -1789,6 +1791,8 @@ function Panel({
   const [to, send] = useState(d?.recipient || p.factory || "");
   const [maker, plant] = useState(d?.manufacturer || to);
   const [card, fill] = useState<Card>(empty);
+  const choice = !d && p.intake?.draft?.makerChoice;
+  const [selectedBrand, setSelectedBrand] = useState("");
   const [loadedMaker, loaded] = useState("");
   const waitingCard = !!maker && loadedMaker !== maker;
   const requiredFields = (Object.keys(titles) as (keyof Card)[]).filter((k) => !card[k]?.trim());
@@ -1850,7 +1854,7 @@ function Panel({
           .get<Card>(base + "/factory/" + maker)
           .then((x) => {
             if (active) {
-              fill(x);
+              fill(selectedBrand ? {...x,brand:selectedBrand} : x);
               loaded(maker);
             }
           })
@@ -1879,7 +1883,7 @@ function Panel({
     return () => {
       active = false;
     };
-  }, [url, tab, base, maker, desk.editable]);
+  }, [url, tab, base, maker, desk.editable, selectedBrand]);
   const filtered =
     d?.rows.filter(
       (r) => !r.internal && !r.blocked && !r.key.startsWith("id.") && !(tab === 1 && r.derived),
@@ -1986,6 +1990,7 @@ function Panel({
   if (tab === 2)
     return (
       <div className="bhsection">
+        {d && !p.stale && desk.editable && <FactoryFormControl key={url+p.revision} url={url} revision={p.revision} gd={desk.gd} recipient={d.recipient_name}/>}
         {d && !p.stale && d.rows.some((r) => r.warning) && (
           <section className="bhrfq">
             <h3>Проверьте перед выгрузкой · {d.rows.filter((r) => r.warning).length}</h3>
@@ -2086,6 +2091,11 @@ function Panel({
         )}
         <details open={!d || p.stale}>
           <summary>{d ? "Пересобрать карту" : "Настройка запроса"}</summary>
+          {choice && desk.factories.some(f=>f.id===choice.factory_id) && !maker && !to && (
+            <button type="button" className="btn" onClick={()=>{
+              setSelectedBrand(choice.trademark); send(choice.factory_id); plant(choice.factory_id);
+            }}>Подставить из модели: {[choice.factory,choice.trademark].filter(Boolean).join(" · ")}</button>
+          )}
           {!d && (
             <p>
               {p.intake?.count || 0} требований из таблицы.{" "}
@@ -2113,6 +2123,7 @@ function Panel({
                 value={to}
                 onChange={(e) => {
                   send(e.target.value);
+                  if (maker !== e.target.value) setSelectedBrand("");
                   plant(e.target.value);
                 }}
               >
@@ -2122,7 +2133,7 @@ function Panel({
             </label>
             <label>
               Карточка изготовителя
-              <select value={maker} onChange={(e) => plant(e.target.value)}>
+              <select value={maker} onChange={(e) => {setSelectedBrand("");plant(e.target.value);}}>
                 <option value="">Выберите</option>
                 {factories}
               </select>

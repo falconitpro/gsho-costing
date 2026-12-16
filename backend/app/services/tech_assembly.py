@@ -202,6 +202,19 @@ def propose(db, pos, cmd, prior, user):
     raw = inputs(pos)
     if fresh:
         s = tc.setup(db, pos, cmd, prior, inputs=raw)
+        origins = {"position." + x.id: (getattr(x, "source_ref", None) or {}).get("prefill") or {}
+                   for x in pos.tech_param_rows}
+        for key, row in s["rows"].items():
+            if not row.get("hint"):
+                continue
+            if key.startswith("id."):
+                row["manual_by"] = user.display_name
+            else:
+                for source_key in [key, *row.get("legacy", [])]:
+                    info = origins.get(source_key, {})
+                    if info.get("value") == row["hint"]:
+                        row["hint_origin"] = info.get("origin") or "Выбранная модель"
+                        break
     else:
         tc.check(prior, "Сначала соберите карту")
         s = deepcopy(prior)

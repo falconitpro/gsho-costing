@@ -527,6 +527,12 @@ def questionnaire(s, follow, legacy=False, previous=False, prior=False, classic=
         field.update(required=True, hint=r.get("hint", ""), question=decision.get("note", "") if decision.get("kind") == "alternative" else "")
         if decision.get("kind")=="director":
             field["hint"]=decision["final"]
+        if not follow and not classic and not legacy and field["hint"] and not decision and not r.get("answer"):
+            from .tech_composite import usable
+            value = field["hint"]
+            if (usable(value) and not r.get("critical") and not r.get("follow_call")
+                    and not office_only(value) and not profiles.supplier_only(value)):
+                field.update(confirm_hint=True, question="Если K верно, укажите основание в I и подтвердите в J. Исправления в H. / 如 K 正确，请在 I 填写依据并在 J 确认；否则在 H 填写正确值。")
         if follow and not legacy and not previous:
             field["question"] = clarification(r, prior=prior)[1]
             if not prior and not classic:
@@ -587,13 +593,13 @@ def rfq(s, pid, follow):
     ws.row_dimensions[2].height = 44
     from .tech_rfq_layout import format_rfq
     format_rfq(book, s["model"], follow)
-    if follow:
+    if follow or any(f.get("confirm_hint") for f in fields):
         ws.column_dimensions["M"].width=34
         put(ws["M2"],"Действие / 操作")
         ws.auto_filter.ref=f"A2:M{ws.max_row}"
         total=0
         for i,f in enumerate(fields,3):
-            confirm=f.get("confirm_hint") or confirmation_only(s["rows"][f["key"]])
+            confirm=f.get("confirm_hint") or (follow and confirmation_only(s["rows"][f["key"]]))
             total+=int(confirm)
             put(ws[f"M{i}"],"2 · Подтвердить / 确认" if confirm else "1 · Ответить / 答复")
             ws[f"M{i}"].fill=PatternFill("solid",fgColor="DCF2EA" if confirm else "E7F0FA")
@@ -619,7 +625,7 @@ def inspect(s, pid, follow, content, summary=None):
     except ValueError as exc:
         if not str(exc).startswith("Файл не от этого опросника"):
             raise HTTPException(422, str(exc)) from exc
-        for variant in ([{"unlinked":True},{"classic":True},{"prior": True}, {"previous": True}, {"legacy": True}] if follow else [{"legacy": True}]):
+        for variant in ([{"unlinked":True},{"classic":True},{"prior": True}, {"previous": True}, {"legacy": True}] if follow else [{"classic": True}, {"legacy": True}]):
             try:
                 result = profiles.review(content, questionnaire(s, follow, **variant), pid)
                 break

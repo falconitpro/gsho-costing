@@ -185,6 +185,7 @@ def blueprint(pos, intake, previous):
     from .tech_profiles import preview
 
     profile = intake["profile"]
+    picked = (getattr(pos, "tech_params", None) or {}).get("_pick") or {}
     raw = inputs(pos)
     data = preview(profile, raw) if profile else None
     lines = (
@@ -218,7 +219,9 @@ def blueprint(pos, intake, previous):
         "external": sum(r["key"].startswith("position.") for r in lines),
         "excluded": [{"name": r["name"], "reason": r["reason"]} for r in excluded],
         "prefilled": sum(bool((getattr(r, "source_ref", None) or {}).get("prefill")) for r in getattr(pos, "tech_param_rows", None) or []),
-        "prefillOrigin": ((getattr(pos, "tech_params", None) or {}).get("_pick") or {}).get("origin", ""),
+        "prefillOrigin": picked.get("origin", ""),
+        "makerChoice": {k: picked.get(k) or "" for k in ("factory_id", "factory", "trademark")}
+            if picked.get("factory_id") and picked.get("model") == getattr(pos, "model", None) else None,
         "priorAnswers": sum(bool(r.get("answer")) for r in prior.values()),
         "priorDecisions": sum(bool(r.get("decision")) for r in prior.values()),
         "fields": [

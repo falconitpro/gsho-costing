@@ -374,7 +374,7 @@ export default function TechWorkspace({
           r.cross,
           r.missingParts,
           r.clientCheck,
-          r.hint,
+          r.hint && `Предварительно · ${r.manual_by || r.hint_origin || "Берг-Хаус"}: ${r.hint}`,
           r.passport &&
             "Из прошлой модели. Требуется новое подтверждение завода.",
           r.dependency_review &&

@@ -107,6 +107,9 @@ for r in (technical.router, technical.sites, technical.control, work_tasks.route
           execution.router, tech_params.router, catalog.router, images_options.router, team.router, documents.router, deal_trash.router, parts_setup.router, parts_catalog.router, parts_requests.router, parts_rfq.router, parts_po.router, parts_stock.router, parts_inventory.router, parts_fleet.router, parts_warranty.router, parts_reports.router, model_docs.router, acceptance.router, notifications.router, summary.router, legal_profiles.router, legal_templates.router, legal_packages.router, legal_poa.router, legal_contracts.router, legal_claims.router, workplace.router, fin_plan.router, entity_docs.router, finance.router, finance.deal_router, operations.router, security.router, support.router, briefing.router, assistant.router, competitors.router, logistics_workspace.router, logistics_workspace.refs, negotiation.router, public_quote.router, deal_feed.router, office.router, management.router, hr.router, hr_cases.router, hr_stage3.router, hr_stage4.router, hr_stage5.router, hr_personal.router, hr_admissions.router, hr_orders.router, contacts_review.router, search.router, ui_mode.router, ai_gateway.router, deal_spec.router, hr_import.router, data_quality.router, china.router, fleet.router, counterparties.router, wecom.router, client_requests.router, deviations.router, legal_remarks.router, plan_baseline.router, mail_inbound.router):
     app.include_router(r)
 
+from .api import factory_forms
+app.include_router(factory_forms.router)
+
 
 @app.exception_handler(Exception)
 async def unhandled(request: Request, exc: Exception):

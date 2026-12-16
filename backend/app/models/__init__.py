@@ -593,6 +593,17 @@ class Position(TimestampMixin, Base):
         return designation(self.trademark, self.model)
 
 
+class FactoryForm(Base):
+    __tablename__ = "technical_factory_forms"
+    position_id: Mapped[str] = mapped_column(ForeignKey("positions.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    digest: Mapped[Optional[str]] = mapped_column(String(64), unique=True)
+    expires: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    response: Mapped[Optional[bytes]] = mapped_column(BYTEA().with_variant(LargeBinary(), "sqlite"))
+    events: Mapped[list] = mapped_column(JSONType, default=list)
+
+
 class TechnicalRelease(Base):
     """Неизменяемый архив фактически выпущенных форм и ссылка на основание."""
     __tablename__ = "technical_releases"
