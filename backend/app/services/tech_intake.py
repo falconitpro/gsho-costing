@@ -136,9 +136,25 @@ def measurement(value, unit):
 def proposals(items, rows, learned=None):
     from .tech_phrases import EXACT
     names = {k: tc.norm(r["name"]) for k, r in rows.items() if eligible(k, r)}
+    chinese = {}
+    for key in names:
+        label = tc.norm(rows[key].get("zh") or "")
+        if re.search(r"[一-鿿]", label):
+            chinese.setdefault(label, set()).add(key)
     for item in items:
         name = tc.norm(item["name"])
         if item.get("internal") or item.get("ocr"):
+            continue
+        if name in chinese:
+            choices = chinese[name] | (learned or {}).get(name,set())
+            if item["key"]:
+                choices.add(item["key"])
+            if EXACT.get(name) in names:
+                choices.add(EXACT[name])
+            if len(choices)==1:
+                item.update(key=next(iter(choices)), method="dictionary")
+            else:
+                item.update(key="",conflict=True)
             continue
         if any(t in name for t in ("клети", "клеть", "выработ", "габариты груза", "тоннел", "стволу", "штрек", "пандус", "проезда", "габариты прохода")):
             item["key"] = ""

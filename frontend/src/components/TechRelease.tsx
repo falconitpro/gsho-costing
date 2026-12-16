@@ -48,6 +48,7 @@ export default function TechRelease({
   const [mode, toggle] = useState("offer");
   const [dual,language]=useState(false);
   const [report,show]=useState<{key:string;total:number;issues:string[]}>();
+  const [delta,compare]=useState<{id:string;changes:string[]}>();
   const [confirm, ask] = useState(false);
   const status = url + "status?pid=" + pid;
   useEffect(() => {
@@ -215,6 +216,11 @@ export default function TechRelease({
                 {h.bilingual?" · RU / 中文":""}
                 {h.changes.length>0&&<small> Изменились: {h.changes.join("; ")}</small>}
               </span>
+              <button onClick={()=>run(async()=>{
+                const diff=await api.get<{changes:string[]}>(url+"compare/"+h.id+"?pid="+pid);
+                compare({id:h.id,...diff});
+              })}>Сравнить с картой</button>
+              {delta?.id===h.id&&<div role="status">{delta.changes.length?delta.changes.map((line,n)=><p key={n}>{line}</p>):"В требованиях, ответах и решениях различий нет"}</div>}
               {h.orders.map(o=><details key={o.pid}><summary>Сверить задание · {o.model}</summary>
                 <p>Загрузите Excel этой редакции. Для каждой строки завод указывает в E «Да» или «是», замечания в F. Сверка не меняет карту.</p>
                 <input type="file" aria-label="Ответ по заданию" accept=".xlsx" onChange={e=>{

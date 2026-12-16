@@ -1536,6 +1536,50 @@ def issue(deal_id: str, body: Issue, db: Session = Depends(get_db), user: Curren
     return dict(id=item.id)
 
 
+@router.get("/release/compare/{key}")
+def compare_release(deal_id:str,key:str,pid:str="",db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
+    deal,_=scope(db,deal_id,user)
+    tc.check(release_access(deal,user),"Нет доступа к комплекту",403)
+    old=db.scalar(select(TechnicalRelease.info).where(TechnicalRelease.deal_id==deal.id,TechnicalRelease.id==key))
+    tc.check(old,"Выпуск не найден",404)
+    cases,_,info,_=release_state(db,deal,pid)
+    latest={p.id:rev for p,rev,_ in cases}
+    result=[]
+    for item in old["items"]:
+        ident=item["id"]
+        if pid and pid!=ident:
+            continue
+        before=db.get(Rev,(ident,item["revision"]))
+        after=latest.get(ident)
+        if not before or not after:
+            result.append(item["model"]+": нет актуальной карты или архивного снимка")
+            continue
+        left,right=before.snapshot["rows"],after.snapshot["rows"]
+        for code in dict.fromkeys([*left,*right]):
+            a,b=left.get(code,{}),right.get(code,{})
+            if (b or a).get("internal"):
+                continue
+            changes=[]
+            for title,read in (
+                ("ТЗ",lambda r:r.get("requirement")),
+                ("ед.",lambda r:r.get("unit")),
+                ("завод",lambda r:(r.get("answer") or {}).get("value")),
+                ("подтверждение",lambda r:"да" if (r.get("answer") or {}).get("confirmed") else "нет"),
+                ("КП",lambda r:(r.get("decision") or {}).get("final")),
+                ("решение",lambda r:tc.TITLES.get((r.get("decision") or {}).get("kind"))),
+                ("согласие",lambda r:(r.get("decision") or {}).get("client_method")),
+            ):
+                if read(a)!=read(b):
+                    changes.append(f"{title}: {read(a) or 'нет'} → {read(b) or 'нет'}")
+            if not a or not b:
+                changes.insert(0,"добавлено" if b else "удалено")
+            if changes:
+                result.append(item["model"]+" · "+(b or a)["name"]+": "+"; ".join(changes))
+    if info["kp"]!=old["kp"]:
+        result.append("Изменилось основание КП")
+    return dict(changes=result)
+
+
 @router.post("/release/order/{key}/{pid}")
 def check_order(deal_id:str,key:str,pid:str,file:UploadFile=File(...),db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
     from io import BytesIO

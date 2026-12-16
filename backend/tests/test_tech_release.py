@@ -137,6 +137,7 @@ def test_issue(client, tmp_path, limited):  # noqa: F811
             sheet["A2"]="Иная редакция"
             assert verify().status_code==422
     saved = _ok(issue(state["token"], "offer"))
+    assert not _ok(client.get(endpoint+"compare/"+saved["id"],headers=H(MGR)))["changes"]
     assert _ok(issue(state["token"], "offer")) == saved
     assert len(status()["history"]) == (1 if limited else 2)
     path = endpoint + "archive/" + saved["id"]
