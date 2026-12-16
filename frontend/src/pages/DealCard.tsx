@@ -1,3 +1,4 @@
+import { confirmLeave } from "../unsaved";
 import { useEffect, useRef, useState } from "react";
 import KpDeadline from "../components/KpDeadline";
 import DealSeller from "../components/DealSeller";
@@ -225,7 +226,14 @@ export default function DealCard({ me }: { me: Me }) {
   const nvAvail: Tab[] = [...new Set<Tab>(POST_WIN_STATUSES.includes(deal.status) ? [...saleTabs, ...contractTabs, "feed", "versions"] : [...saleTabs, ...historyTabs])];
   const nvGroups = TAB_GROUPS.map(([k, t, list]) => [k, t, list.filter((x) => nvAvail.includes(x))] as [string, string, Tab[]]).filter(([, , l]) => l.length > 0);
   const nvGroup = nvGroups.find(([, , l]) => l.includes(tab));
-  const nvPick = (t: Tab) => (t === "feed" || t === "versions" || (t === "documents" && !POST_WIN_STATUSES.includes(deal.status)) ? setTabState(t) : setTab(t));
+  // смена вкладки карточки — кнопка, а не ссылка: несохранённые правки (D-215) проверяем здесь, иначе вкладка размонтируется молча
+  const nvPick = (t: Tab) => {
+    void confirmLeave().then((ok) => {
+      if (!ok) return;
+      if (t === "feed" || t === "versions" || (t === "documents" && !POST_WIN_STATUSES.includes(deal.status))) setTabState(t);
+      else setTab(t);
+    });
+  };
   const missing = (t: Tab) => (["draft", "rework"].includes(deal.status) ? (deal.check_items || []).filter((x) => x.tab === t) : []);
   const entryOf = (t: Tab): Entry => {
     const miss = missing(t);
@@ -311,7 +319,7 @@ export default function DealCard({ me }: { me: Me }) {
       <OutcomePanel deal={deal} me={me} onDone={(m) => { setErr(m); load(); if (m.startsWith("Сделка выиграна")) setTab("execution"); }} />
       {phase === "sale" && <div className="dc-kp"><KpActions dealId={deal.id} status={deal.status} canAct={isOwner || has("cd", "gd", "admin")} canMark={isOwner || has("gd")} onDone={() => { load(); }} /></div>}
       {(editable || has("cd", "gd")) && ["draft", "rework"].includes(deal.status) && (deal.check_items || []).length > 0 &&
-        <ChecksPanel items={deal.check_items!} onTech={tab!=="technique"&&can(me,"tech_params")?(machine)=>{setSp({tab:"technique",machine});setTab("technique")}:undefined} onGo={(it) => { setTab(it.tab as Tab); if (it.position_id) openPos(it.position_id); }} />}
+        <ChecksPanel items={deal.check_items!} onTech={tab!=="technique"&&can(me,"tech_params")?(machine)=>{setSp({tab:"technique",machine});setTab("technique")}:undefined} onGo={(it) => { void confirmLeave().then((ok) => { if (!ok) return; setTab(it.tab as Tab); if (it.position_id) openPos(it.position_id); }); }} />}
       <RelatedDeals dealId={deal.id} me={me} />
 
       {POST_WIN_STATUSES.includes(deal.status) && <div className="dc-sale-sum"><SaleSummary now={deal.now} />
@@ -319,7 +327,7 @@ export default function DealCard({ me }: { me: Me }) {
       
       {<nav className="dc-nav" aria-label="Разделы сделки">
         <div className="dc-groups">
-          <button type="button" className={tab === "overview" ? "on" : ""} aria-current={tab === "overview" ? "page" : undefined} onClick={() => setTabState("overview")}>Обзор</button>
+          <button type="button" className={tab === "overview" ? "on" : ""} aria-current={tab === "overview" ? "page" : undefined} onClick={() => { void confirmLeave().then((ok) => { if (ok) setTabState("overview"); }); }}>Обзор</button>
           {nvGroups.map(([k, t, l]) => <button key={k} type="button" className={nvGroup?.[0] === k ? "on" : ""} aria-current={nvGroup?.[0] === k && l.length === 1 ? "page" : undefined}
             onClick={() => { if (nvGroup?.[0] !== k) nvPick(l[0]); }}>{t}{l.length > 1 && <span className="dc-gn">{l.length}</span>}</button>)}
         </div>

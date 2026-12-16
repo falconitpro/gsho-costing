@@ -169,6 +169,23 @@ def _check_batch_items(db: Session, deal: Deal, b: Batch, items: dict) -> dict:
     return {**items, "checks": checks}
 
 
+# страховка задаётся либо процентом, либо суммой: присланный способ заменяет прежний
+_EXCLUSIVE = (("insurance_pct", "insurance_amount"),)
+
+
+def _merge_items(old: dict, new: dict) -> dict:
+    """Статьи партии: присланные ключи заменяют прежние, остальные сохраняются (кроме пересчитываемых проверок)."""
+    keep = {k: v for k, v in old.items() if k not in new and k != "checks"}
+    for a, b_ in _EXCLUSIVE:
+        if a in new:
+            keep.pop(b_, None)
+        if b_ in new:
+            keep.pop(a, None)
+    if "freight_terms" not in new:
+        keep.pop("freight_terms", None)   # форма без условий оплаты — значит «100 % при отгрузке»
+    return {**keep, **new}
+
+
 @router.patch("/batches/{batch_id}")
 def update_batch(deal_id: str, batch_id: str, body: BatchIn, db: Session = Depends(get_db), user: CurrentUser = Depends(LOGIST)):
     deal = get_deal_or_404(db, deal_id, user)
@@ -177,17 +194,24 @@ def update_batch(deal_id: str, batch_id: str, body: BatchIn, db: Session = Depen
     if b is None or b.deal_id != deal.id:
         raise HTTPException(404)
     before = serialize(b)
-    data = body.model_dump()
-    pos_ids = data.pop("position_ids")
-    data["name"] = _batch_name(deal, (data.get("name") or "").strip(), own_id=b.id)
+    # правка партии меняет только присланные поля: дата границы (факт), масса, объём, сроки готовности и платежи,
+    # которых нет в форме логиста, не стираются; в статьях партии сохраняются ключи, которых форма не прислала
+    data = body.model_dump(exclude_unset=True)
+    pos_ids = data.pop("position_ids", None)
+    if "name" in data:
+        data["name"] = _batch_name(deal, (data.get("name") or "").strip(), own_id=b.id)
+    items_in = data.pop("items", None)
     for k, v in data.items():
         setattr(b, k, v)
-    b.items = _check_batch_items(db, deal, b, body.items)
-    for p in deal.positions:
-        if p.id in pos_ids:
-            p.batch_id = b.id
-        elif p.batch_id == b.id:
-            p.batch_id = None
+    if items_in is not None:
+        b.items = _check_batch_items(db, deal, b, _merge_items(b.items or {}, items_in))
+        data["items"] = items_in
+    if pos_ids is not None:
+        for p in deal.positions:
+            if p.id in pos_ids:
+                p.batch_id = b.id
+            elif p.batch_id == b.id:
+                p.batch_id = None
     audit(db, user.id, deal.id, "batch", b.id, "update", before, data)
     _finance_sync(db, b, user.id)
     db.commit()
@@ -321,6 +345,10 @@ def update_position_logistics(deal_id: str, pos_id: str, body: PositionLogistics
         checks["certification_rub"] = c
     data["checks"] = checks
     before = pos.logistics
+    # ключи, которых нет в форме (данные других экранов), при сохранении позиции не теряются
+    data = {**{k: v for k, v in (before or {}).items() if k not in data}, **data}
+    if "certifications" not in body.model_fields_set and (before or {}).get("certifications"):
+        data["certifications"] = before["certifications"]
     pos.logistics = data
     audit(db, user.id, deal.id, "position", pos.id, "logistics", before, data)
     db.commit()

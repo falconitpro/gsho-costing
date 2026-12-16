@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, ApiError, fmtDate, fmtRub, designation } from "../api";
 import { STATUS_TITLES, type Batch, type Deal, type Me } from "../types";
-import LogistRequests, { LogistAddresses, LogistFields, FieldsChooser, type Workspace, type Quote } from "../components/LogistWorkspace";
+import LogistRequests, { LogistAddresses, FieldsChooser, adrInit, saveAddresses, type AdrForm, type Workspace, type Quote } from "../components/LogistWorkspace";
+import { useUnsaved } from "../unsaved";
 import SpecTable from "../components/SpecTable";
 import { UndoButton, useUndoHistory } from "../undo";
 import { useQueryParam } from "../components/Levels";
@@ -30,13 +31,18 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
   const [chooser, setChooser] = useState(false);
   const loadWs = () => api.get<Workspace>(`/api/deals/${deal.id}/logistics/workspace`).then(setWs).catch(() => setWs(null));
   useEffect(() => { loadWs(); }, [deal.id]);
+  // адреса (раздел 1): форма живёт здесь и не сбрасывается при обновлении рабочего места, пока в ней есть правки
+  const [adr, setAdr] = useState<AdrForm | null>(null);
+  const [adrSaved, setAdrSaved] = useState("");
+  const adrDirty = !!adr && JSON.stringify(adr) !== adrSaved;
+  useEffect(() => { if (ws && !adrDirty) { const a = adrInit(ws); setAdr(a); setAdrSaved(JSON.stringify(a)); } }, [ws?.addresses]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const [note, setNote] = useState("");
   const [hs, setHs] = useState<{ code: string; description: string; duty_pct: number; vat_pct: number; certification: string[] }[]>([]);
   const batches = deal.batches || [];
   const positions = deal.positions || [];
   // читаемость (D-075): форма новой партии и заполненные позиции свёрнуты, сверху — сводка со ссылками
   const [showBatchForm, setShowBatchForm] = useState(batches.length === 0);
   const savedHs = (p: { logistics?: unknown }) => !!((p.logistics || {}) as { hs_code?: string }).hs_code;
-  const [openPos, setOpenPos] = useState<string[]>(() => positions.filter((p) => !savedHs(p)).map((p) => p.id));
   const emptyBatch = () => ({ name: `Партия ${batches.length + 1}`, route: "завод → Маньчжурия → Забайкальск → пункт поставки", transport_units: 1, transit_days: 14, customs_days: 5, rf_delivery_days: 5, border_planned: "", allocation: "cost",
     intl_freight: 0, intl_currency: "CNY", insurance_pct: 0.3, broker_rub: 0, rf_delivery_rub: 0, broker_vat: false, rf_vat: false, ft: null as FreightTerms | null, comment_freight: "", comment_broker: "", comment_rf: "", d2d: true, d2d_amount: 0, d2d_currency: "CNY" });
   // правка сохранённой партии: значения — в ту же форму, сохранение обновляет партию
@@ -69,12 +75,14 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
   const [borderPct, setBorderPct] = useState(10);   // единая стоимость доставки: доля до границы РФ (настройка КД / ЗГД)
   useEffect(() => { api.get<{ door_to_door_border_pct: number }>(`/api/deals/${deal.id}/logistics/defaults`).then((r) => setBorderPct(r.door_to_door_border_pct)).catch(() => undefined); }, [deal.id]);
   const [bc, setBc] = useState<Record<string, string>>({});   // комментарии к остальным полям партии
+  const [bcSaved, setBcSaved] = useState("{}");
   const startEdit = (b: Batch) => {
     const f = batchForm(b); setEditId(b.id); setBatch(f); setBatchSaved(JSON.stringify(f)); setShowBatchForm(true);
-    setBc(Object.fromEntries(Object.entries(((b.items || {}) as { comments?: Record<string, string> }).comments || {}).filter(([k]) => !["intl_freight", "door_to_door", "broker_rub", "rf_delivery_rub"].includes(k))));
+    const c0 = Object.fromEntries(Object.entries(((b.items || {}) as { comments?: Record<string, string> }).comments || {}).filter(([k]) => !["intl_freight", "door_to_door", "broker_rub", "rf_delivery_rub"].includes(k)));
+    setBc(c0); setBcSaved(JSON.stringify(c0));
     setPosSel(positions.filter((p) => p.batch_id === b.id).map((p) => p.id));
   };
-  const resetBatchForm = () => { const f = emptyBatch(); setEditId(null); setBatch(f); setBatchSaved(JSON.stringify(f)); setBc({}); setPosSel(freePositions()); };
+  const resetBatchForm = () => { const f = emptyBatch(); setEditId(null); setBatch(f); setBatchSaved(JSON.stringify(f)); setBc({}); setBcSaved("{}"); setPosSel(freePositions()); };
   // ответ логистической компании → в форму партии (сохранение — обычной кнопкой партии)
   const applyQuote = (q0: Quote) => {
     const nU = batchUnits(posSel), q = { ...q0, amount: Math.round(q0.amount / nU * 100) / 100 };   // ответ — на весь груз, в партию — на 1 машину
@@ -91,7 +99,8 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
     setErr(""); setShowBatchForm(true); setTimeout(() => document.getElementById("batch-form")?.scrollIntoView({ behavior: "smooth" }), 50);
   };
   const batchCost = batch.d2d ? batch.d2d_amount : batch.intl_freight + batch.rf_delivery_rub + batch.broker_rub;
-  const batchDirty = JSON.stringify(batch) !== batchSaved;
+  // форма партии с правками: новая партия — только если что-то введено (иначе пустая форма не считается несохранённой)
+  const batchDirty = showBatchForm && canEdit && (JSON.stringify(batch) !== batchSaved || JSON.stringify(bc) !== bcSaved);
   const bcc = (k: string) => <input value={bc[k] || ""} placeholder="комментарий" onChange={(e) => setBc({ ...bc, [k]: e.target.value })} />;
   const [forms, setForms] = useState<Record<string, PosForm>>(() => Object.fromEntries(positions.map((p) => {
     const l0 = (p.logistics || {}) as Partial<PosForm> & { per_unit?: boolean };
@@ -103,7 +112,7 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
     const cat = (p as { catalog_hs?: { code: string; description?: string; duty_pct?: number | null; vat_pct?: number | null } }).catalog_hs;   // код из карточки оборудования каталога
     return [p.id, { domestic_logistics: (l.domestic_logistics as Money) || { amount: 0, currency: "CNY" }, export_formalities: (l.export_formalities as Money) || { amount: 0, currency: "CNY" },
       hs_code: l.hs_code || cat?.code || "", duty_pct: l.duty_pct != null ? String(l.duty_pct) : cat?.duty_pct != null ? String(cat.duty_pct) : "",
-      vat_pct: l.vat_pct != null ? String(l.vat_pct) : cat?.vat_pct != null ? String(cat.vat_pct) : "22", hs_manual_comment: "",
+      vat_pct: l.vat_pct != null ? String(l.vat_pct) : cat?.vat_pct != null ? String(cat.vat_pct) : "22", hs_manual_comment: (l0 as { hs_manual_comment?: string }).hs_manual_comment || "",
       hs_description: (l as { hs_description?: string }).hs_description || cat?.description || "",
       util_fee_rub: l.util_fee_rub || 0, certification_rub: l.certification_rub || 0, cert_vat: !!((l0 as { vat_included?: Record<string, boolean> }).vat_included?.certification_rub), volume_m3: l.volume_m3 != null ? String(l.volume_m3) : "", comments: (l.comments as Record<string, string>) || {},
       util_applies: l.util_applies ?? null, util_base_rate_rub: l.util_base_rate_rub != null ? String(l.util_base_rate_rub) : "", util_coefficient: l.util_coefficient != null ? String(l.util_coefficient) : "" }];
@@ -117,8 +126,15 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
 
   // «Отменить последнее действие»: позиции, новая партия и комментарии
   const history = useUndoHistory({ forms, batch, bc }, (st) => { setForms(st.forms); setBatch(st.batch); setBc(st.bc); }, deal.id);
-  const onErr = (e: unknown) => { const d = (e as ApiError).detail as { message?: string; check?: { history_avg: number; deviation_pct: number } }; setErr((d?.message || (e as Error).message) + (d?.check ? ` (среднее по истории ${fmtRub(d.check.history_avg)}, отклонение ${d.check.deviation_pct} %)` : "")); };
+  const onErr = (e: unknown, where = "") => { const d = (e as ApiError).detail as { message?: string; check?: { history_avg: number; deviation_pct: number } }; setNote(""); setErr((where ? `${where}: не сохранено. ` : "") + (d?.message || (e as Error).message) + (d?.check ? ` (среднее по истории ${fmtRub(d.check.history_avg)}, отклонение ${d.check.deviation_pct} %)` : "")); };
+  async function saveAdr(): Promise<boolean> {
+    if (!adr || !adrDirty) return true;
+    try { const r = await saveAddresses(deal.id, adr); setAdrSaved(JSON.stringify(adr)); setErr("");
+      if (r.proposed) setNote("Новый адрес доставки отправлен в карточку клиента на утверждение ЗГД."); loadWs(); return true; }
+    catch (e) { onErr(e, "Адреса"); return false; }
+  }
 
+  const posName = (pid: string) => { const p = positions.find((x) => x.id === pid); return p ? `${p.machine_type} ${designation(p)}` : "позиция"; };
   async function saveBatch(silent = false): Promise<boolean> {
     if (!posSel.length && !silent && !(await askConfirm("В партии нет позиций — её расходы не попадут в себестоимость. Сохранить всё равно?"))) return false;
     try {
@@ -131,8 +147,8 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
         position_ids: posSel };
       if (editId) await api.patch(`/api/deals/${deal.id}/logistics/batches/${editId}`, body);
       else await api.post(`/api/deals/${deal.id}/logistics/batches`, body);
-      setBatchSaved(JSON.stringify(batch)); setErr("");
-      if (!silent) { setEditId(null); reload(); }
+      setBatchSaved(JSON.stringify(batch)); setBcSaved(JSON.stringify(bc)); setErr("");
+      if (!silent) { setEditId(null); if (batches.length > 0 || editId) setShowBatchForm(false); reload(); }
       return true;
     } catch (e) { onErr(e); return false; }
   }
@@ -148,11 +164,12 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
       setDirtyPos((d) => d.filter((x) => x !== pid)); setErr("");
       if (!silent) reload();
       return true;
-    } catch (e) { onErr(e); return false; }
+    } catch (e) { onErr(e, posName(pid)); return false; }
   }
   // «Отправить далее»: сначала сохраняем то, что введено, но не сохранено (партия и позиции), иначе в расчёт уйдут нули
   async function complete(noDeliveryCost = false) {
-    if (batchDirty && batchCost > 0 && !(await saveBatch(true))) return;
+    if (!(await saveAdr())) return;
+    if (batchDirty && (editId || batchCost > 0) && !(await saveBatch(true))) return;
     for (const pid of dirtyPos) if (!(await savePos(pid, true))) return;
     try { await api.post(`/api/deals/${deal.id}/logistics/complete`, { no_delivery_cost: noDeliveryCost }); setErr(""); reload(); }
     catch (e) {
@@ -191,42 +208,86 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
   const wizard = lstep !== "all";
   const step = wizard ? (["1", "2", "3"].includes(lstep || "") ? Number(lstep) : 1) : 0;
   const show = (n: number) => !wizard || step === n;
-  const stepDone = [!!ws?.addresses.delivery_address, batches.length > 0 && ws?.compare.chosen_status === "approved", positions.length > 0 && positions.every(savedHs)];
-  const STEPS = ["Адреса и маршрут", "Перевозка: партии и логистические компании", "Таможня и сборы по позициям"];
+  // раздел 2 готов, когда у партий есть стоимость: из выбранного перевозчика или введённая вручную
+  const hasCost = (b: Batch) => { const it = (b.items || {}) as Record<string, unknown>; const m = (k: string) => Number(((it[k] as Money | undefined)?.amount) ?? it[k] ?? 0) || 0;
+    return m("door_to_door") + m("intl_freight") + m("broker_rub") + m("rf_delivery_rub") > 0; };
+  const stepDone = [!!ws?.addresses.delivery_address, batches.length > 0 && (ws?.compare.chosen_status === "approved" || batches.every(hasCost)), positions.length > 0 && positions.every(savedHs)];
+  const STEPS = ["Адреса и маршрут", "Стоимость логистики и услуг", "Таможенное оформление"];
+  // одна кнопка «Сохранить» на раздел: сохраняет всё изменённое в разделе (в режиме «все шаги» — во всех разделах)
+  const dirtyBy = [adrDirty ? 1 : 0, batchDirty ? 1 : 0, dirtyPos.length];
+  const dirtyHere = step ? dirtyBy[step - 1] : dirtyBy.reduce((a, b) => a + b, 0);
+  const dirtyAll = dirtyBy.reduce((a, b) => a + b, 0);
+  useUnsaved(dirtyAll > 0, "логистика");
+  const [saving, setSaving] = useState(false);
+  // строка шагов и «Сохранить» прилипает под вкладками сделки (их высота зависит от ширины экрана)
+  const barRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const nav = document.querySelector(".dc-nav") as HTMLElement | null;
+    const set = () => { const top = nav ? parseFloat(getComputedStyle(nav).top) + nav.offsetHeight : 0; barRef.current?.style.setProperty("--lb-top", `${top || 0}px`); };
+    set(); const ro = nav ? new ResizeObserver(set) : null; if (nav) ro?.observe(nav);
+    return () => ro?.disconnect();
+  }, []);
+  async function saveHere() {
+    setSaving(true); setNote("");
+    try {
+      if ((!step || step === 1) && !(await saveAdr())) return;
+      if ((!step || step === 2) && batchDirty && !(await saveBatch())) return;
+      if (!step || step === 3) { const ids = [...dirtyPos]; for (const pid of ids) if (!(await savePos(pid, true))) return; if (ids.length) reload(); }
+      setNote("Сохранено");
+    } finally { setSaving(false); }
+  }
   const go = (n: number) => { setLstep(String(n)); window.scrollTo({ top: 0 }); };
+  const SaveBox = () => (
+    <div className="lb-save">
+      <span className={dirtyHere ? "lb-dirty" : "muted"}>{dirtyHere ? `Не сохранено: ${dirtyHere}` : note || "Изменений нет"}</span>
+      <button className="btn" disabled={!dirtyHere || saving} onClick={saveHere}>{saving ? "Сохранение…" : "Сохранить"}</button>
+    </div>);
   const stepNav = wizard && (
     <div className="row" style={{ justifyContent: "space-between", margin: "4px 0 16px", gap: 8, flexWrap: "wrap" }}>
       {step > 1 ? <button className="btn ghost" onClick={() => go(step - 1)}>← {STEPS[step - 2]}</button> : <span />}
-      {step < 3 ? <button className="btn secondary" onClick={() => go(step + 1)}>Далее: {STEPS[step]} →</button>
-        : canComplete ? <button className="btn" onClick={() => complete()}>Отправить далее на расчёт</button> : <span />}
+      {step < 3 ? <button className="btn secondary" onClick={() => go(step + 1)}>Далее: {STEPS[step]} →</button> : <span />}
     </div>);
   return (
     <>
       {lockReason && <div className="alert warn" role="status" style={{ marginBottom: 10 }}><b>Блок логистики только для просмотра.</b> {lockReason}</div>}
-      {err && <div className="alert error">{err}</div>}
       {chooser && <FieldsChooser dealId={deal.id} onClose={() => { setChooser(false); loadWs(); }} />}
       <div className="card lb-sum">
-        <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-          <span>Статус: <span className="badge accent">{STATUS_TITLES[deal.status] || deal.status}</span> · логистика: {deal.logistics_done ? <span className="badge ok">рассчитана, передана далее</span> : <span className="badge warn">в работе</span>}</span>
-          {canComplete && <button className="btn" onClick={() => complete()}>Отправить далее на расчёт</button>}
+        <div className="lb-head">
+          <div className="lb-box"><small>Завод</small><b>{ws?.addresses.pickup.map((x) => x.factory).join(", ") || "—"}</b><span>{ws?.addresses.pickup.map((x) => x.address).filter(Boolean).join("; ")}</span></div>
+          <div className="lb-box"><small>Клиент</small><b>{deal.client_name || "—"}</b><span>{deal.site}</span></div>
+          <div className="lb-box"><small>Доставка</small><b>{ws?.addresses.delivery_address || "адрес не указан"}</b><span>партий: {batches.length || "нет"} · позиций: {positions.length}</span></div>
+          <div className="lb-act">
+            <span>{deal.logistics_done ? <span className="badge ok">Рассчитана, передана далее</span> : <span className="badge warn">В работе</span>}</span>
+            {canComplete && <button className="btn" onClick={() => complete()}>Отправить далее на расчёт</button>}
+          </div>
         </div>
-        {wizard && <div className="lb-wiz" role="tablist" aria-label="Шаги логистики">
-          {STEPS.map((t, i) => (
-            <button key={t} type="button" role="tab" aria-selected={step === i + 1} className={`${step === i + 1 ? "on" : ""} ${stepDone[i] ? "done" : ""}`} onClick={() => go(i + 1)}>
-              <span className="n">{stepDone[i] ? "✓" : i + 1}</span>{t}</button>))}
-          <span className="lb-links muted" style={{ fontSize: 12, alignSelf: "center" }}>
-            <a href="#" onClick={(e) => { e.preventDefault(); setLstep("all"); }}>все шаги на одной странице</a> · <a href="?tab=positions">все характеристики позиций</a> · <a href="?tab=offers">ответы заводов</a></span>
-        </div>}
-        {!wizard && <div style={{ marginTop: 6 }}><a href="#" className="muted" style={{ fontSize: 12 }} onClick={(e) => { e.preventDefault(); setLstep("1"); }}>по шагам</a></div>}
-        {!wizard && <div className="lb-steps">
-          <a href="#lb-adr" className={ws?.addresses.delivery_address ? "done" : ""}>Адреса</a>
-          <a href="#lb-batches" className={batches.length ? "done" : ""}>Партии: {batches.length || "нет"}</a>
-          <a href="#lb-pos" className={positions.every(savedHs) ? "done" : ""}>Позиции, ТН ВЭД: {positions.filter(savedHs).length} из {positions.length}</a>
-          <a href="#lb-req" className={ws?.compare.chosen_status === "approved" ? "done" : ""}>Логистические компании: {ws?.compare.rows.length ? `ответов ${ws.compare.rows.length}` : "запросов " + (ws?.requests.length || 0)}{ws?.compare.chosen ? ` · выбрано: ${ws.compare.chosen}` : ""}</a>
-          <span className="lb-links muted">· <a href="?tab=positions">все характеристики позиций</a> · <a href="?tab=offers">ответы заводов</a></span>
-        </div>}
+        <div className="lb-links muted">
+          {wizard ? <a href="#" onClick={(e) => { e.preventDefault(); setLstep("all"); }}>все шаги на одной странице</a> : <a href="#" onClick={(e) => { e.preventDefault(); setLstep("1"); }}>по шагам</a>}
+          {" · "}<a href="?tab=positions">все характеристики позиций</a> · <a href="?tab=offers">ответы заводов</a>
+          {ws?.can_choose_fields && <> · <a href="#" onClick={(e) => { e.preventDefault(); setChooser(true); }}>поля в запросе перевозчикам</a></>}
+        </div>
       </div>
-      <div hidden={!show(1)}>{ws && <div id="lb-adr"><LogistAddresses dealId={deal.id} ws={ws} reload={loadWs} /></div>}{show(1) && stepNav}</div>
+      <div className="lb-sticky" ref={barRef}>
+        {wizard && <div className="lb-bar">
+          <div className="lb-wiz" role="tablist" aria-label="Шаги логистики">
+            {STEPS.map((t, i) => (
+              <button key={t} type="button" role="tab" aria-selected={step === i + 1} className={`${step === i + 1 ? "on" : ""} ${stepDone[i] ? "done" : ""}`} onClick={() => go(i + 1)}>
+                <span className="n">{stepDone[i] ? "✓" : i + 1}</span>{t}{dirtyBy[i] > 0 && <span className="lb-dot" title="есть несохранённые изменения" />}</button>))}
+          </div>
+          {canEdit && <SaveBox />}
+        </div>}
+        {!wizard && <div className="lb-bar">
+          <div className="lb-steps">
+            <a href="#lb-adr" className={ws?.addresses.delivery_address ? "done" : ""}>Адреса</a>
+            <a href="#lb-batches" className={stepDone[1] ? "done" : ""}>Партии: {batches.length || "нет"}</a>
+            <a href="#lb-pos" className={positions.every(savedHs) ? "done" : ""}>Позиции, ТН ВЭД: {positions.filter(savedHs).length} из {positions.length}</a>
+            <a href="#lb-req" className={ws?.compare.chosen_status === "approved" ? "done" : ""}>Логистические компании: {ws?.compare.rows.length ? `ответов ${ws.compare.rows.length}` : "запросов " + (ws?.requests.length || 0)}{ws?.compare.chosen ? ` · выбрано: ${ws.compare.chosen}` : ""}</a>
+          </div>
+          {canEdit && <SaveBox />}
+        </div>}
+        {err && <div className="alert error lb-err" role="alert">{err}</div>}
+      </div>
+      <div hidden={!show(1)}>{ws && adr && <div id="lb-adr"><LogistAddresses ws={ws} adr={adr} setAdr={setAdr} /></div>}{show(1) && stepNav}</div>
       <div hidden={!show(2)}>
       <div className="card" id="lb-batches">
         <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}><h2 style={{ margin: 0 }}>Доставка: партии <span className="muted" style={{ fontSize: 13, fontWeight: 400 }}>· суммы на 1 машину</span></h2>
@@ -289,10 +350,10 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
               <div className="row" style={{ flexWrap: "wrap", gap: 12 }}>{positions.map((p) => (
                 <label key={p.id}><input type="checkbox" checked={posSel.includes(p.id)} onChange={(e) => setPosSel(e.target.checked ? [...posSel, p.id] : posSel.filter((x) => x !== p.id))} />{" "}
                   {designation(p)}{p.batch_id && p.batch_id !== editId ? <span className="muted"> ({batches.find((b) => b.id === p.batch_id)?.name})</span> : null}</label>))}</div></div>
-            <div className="row" style={{ marginTop: 8 }}><button className="btn secondary" onClick={() => saveBatch()}>{editId ? "Сохранить партию" : "Создать партию"}</button>
+            <div className="row" style={{ marginTop: 8 }}><span className="muted">Партия сохраняется кнопкой «Сохранить» вверху раздела.</span>
               {editId && <button className="btn ghost" onClick={resetBatchForm}>Отменить правку</button>}
               {batches.length > 0 && <button className="btn ghost" onClick={() => { resetBatchForm(); setShowBatchForm(false); }}>Свернуть</button>}<UndoButton h={history} />
-              {batchDirty && batchCost > 0 && <span className="badge warn">не сохранено — сохранится при «Отправить далее»</span>}</div>
+</div>
           </>
         )}
       </div>
@@ -312,12 +373,8 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
           return <span className={c.needs_comment ? "badge warn" : "muted"} style={{ fontSize: 12 }}>ср. {fmtRub(c.history_avg)}{c.deviation_pct != null ? `, ${c.deviation_pct > 0 ? "+" : ""}${c.deviation_pct} %` : ""}</span>; };
         return (
           <div className="card" key={p.id} id={p.id === positions[0]?.id ? "lb-pos" : undefined}>
-            <h2 style={{ margin: 0, cursor: "pointer" }} onClick={() => setOpenPos(openPos.includes(p.id) ? openPos.filter((x) => x !== p.id) : [...openPos, p.id])}>
-              <span className="muted" style={{ fontSize: 14 }}>{openPos.includes(p.id) ? "▾" : "▸"}</span> {p.machine_type} {designation(p)} × {p.qty}{" "}
-              <span style={{ fontSize: 13, fontWeight: 400 }}>{savedHs(p) ? <span className="badge ok">ТН ВЭД {((p.logistics || {}) as { hs_code?: string }).hs_code}</span> : <span className="badge warn">не заполнена</span>}
-                {" "}<span className="muted">партия: {batches.find((b) => b.id === p.batch_id)?.name || "не распределена"}</span></span></h2>
-            {openPos.includes(p.id) && <div style={{ marginTop: 10 }}>
-            <LogistFields pos={ws?.fields.find((x) => x.position_id === p.id)} canChoose={!!ws?.can_choose_fields} onChoose={() => setChooser(true)} />
+            <h2 className="lb-pos-h">{p.machine_type} {designation(p)} × {p.qty}{!savedHs(p) && <span className="badge warn">не заполнена</span>}</h2>
+            <div className="lb-pos-b">
             {(p.qty || 1) > 1 && <div className="alert info" style={{ margin: "0 0 8px" }}>Расходы позиции (логистика, экспорт, сертификация, утилизационный сбор) — <b>на 1 машину</b>; в расчёт × {p.qty} шт. Пошлина и НДС — в процентах, от стоимости всех машин.</div>}
             <SpecTable refTitle="По истории / справочник" nameTitle="Статья" sections={[
               { title: "Китай: до границы", rows: [
@@ -349,7 +406,7 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
                   ref: hc?.found ? <span className={hc.mismatch ? "badge warn" : "muted"}>справочник: {hc.ref_duty_pct} %</span> : null,
                   value: <input type="number" value={f.duty_pct} disabled={!canEdit} onChange={(e) => upd(p.id, { duty_pct: e.target.value })} />,
                   comment: <input placeholder="обязателен при ручной ставке" disabled={!canEdit} value={f.hs_manual_comment} onChange={(e) => upd(p.id, { hs_manual_comment: e.target.value })} /> },
-                { key: "vat", name: "НДС при ввозе", unit: "%", filled: f.vat_pct !== "",
+                { key: "vat", name: "НДС (импорт)", unit: "%", filled: f.vat_pct !== "",
                   ref: hc?.found ? <span className={hc.mismatch ? "badge warn" : "muted"}>справочник: {hc.ref_vat_pct} %</span> : null,
                   value: <input type="number" value={f.vat_pct} disabled={!canEdit} onChange={(e) => upd(p.id, { vat_pct: e.target.value })} />, comment: ci("vat_pct") },
                 { key: "cert", name: "Сертификация (ТР ТС 010/2011, ЭПБ, ПСМ)", unit: <VatUnit v={f.cert_vat} disabled={!canEdit} on={(x) => upd(p.id, { cert_vat: x })} />, ref: hist("certification_rub"), filled: f.certification_rub > 0,
@@ -374,15 +431,14 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
                 ] : []),
               ] },
             ]} />
-            {canEdit && <div className="row" style={{ marginTop: 8 }}><button className="btn secondary" onClick={() => savePos(p.id)}>Сохранить позицию</button><UndoButton h={history} /><span className="muted">партия: {batches.find((b) => b.id === p.batch_id)?.name || "не распределена"}</span></div>}
-            </div>}
+            {canEdit && <div className="row lb-pos-f"><UndoButton h={history} /><span className="muted">партия: {batches.find((b) => b.id === p.batch_id)?.name || "не распределена"}</span></div>}
+            </div>
           </div>
         );
       })}
       {show(3) && stepNav}
       </div>
       {!wizard && ws && <div id="lb-req"><LogistRequests dealId={deal.id} ws={ws} reload={loadWs} onApplyChosen={canEdit ? applyChosen : undefined} /></div>}
-      {canComplete && !wizard && <div className="row"><button className="btn" onClick={() => complete()}>Отправить далее на расчёт</button><span className="muted">несохранённые данные партии и позиций сохранятся; позиции без партии войдут в первую партию</span></div>}
     </>
   );
 }
