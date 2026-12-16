@@ -3,6 +3,7 @@ import {api} from "../api";
 import type {Position} from "./TechnicalFlow";
 import {askConfirm} from "./Dialogs";
 import "./technicalPilot.css";
+import PilotRun,{runStatus,unavailable} from "./PilotRun";
 import {origin,participation,reviewDecisions} from "./techTasks";
 
 type Entry={aiOrigin?:string;semanticOrigin?:string;semantic?:string;name:string;key:string;section:string;zh:string;kind:string;label:string;risk:string;ai:boolean;technical:string;commercial:string;check:string;requirement:string;value:string;source:string;draft:string;offer:boolean;confirmed:boolean;warning:string;question:string;detail:string;related?:{name:string;value:string;source:string}};
@@ -16,7 +17,6 @@ export type Analysis=Result&{runMode?:string;permitted?:boolean;newGroups?:numbe
  configurations?:{battery:string;mass:number;payload:number;total:number;limit:number|null;delta:number|null}[]};
 type Detail=NonNullable<Result["items"]>[number]&{semantic?:string;previous?:string;specific?:string;route?:string;confidence?:string;delta?:string;number?:number};
 type Props={machines:Position[];base:string;gd:boolean;director:boolean;blocked:boolean;inspect:(p:Position,name:string,keys:string[])=>void};
-const status:Record<string,string>={idle:"Карта ещё не разобрана",pending:"В очереди · обновится автоматически",skipped:"Пропущено · проверьте режим и права",error:"Анализ не завершён. Повторите запуск.",done:"Разбор завершён"};
 const modes:Record<string,string>={off:"Только вручную",local:"Автоматически · локально",ai:"ИИ · коды",semantic:"ИИ · технический словарь и вторая проверка"};
 export default function TechnicalPilot({machines,base,gd,director,blocked,inspect,notify}:Props & {notify?:(data:Analysis)=>void}){
  const listener=useRef(notify);
@@ -42,16 +42,16 @@ export default function TechnicalPilot({machines,base,gd,director,blocked,inspec
         if(!alive)return;
         set(r);listener.current?.(r);fail("");
         if(r.state==="pending")timer=window.setTimeout(read,15000);
-      }catch{if(alive)fail("Не удалось получить разбор. Обновите карту.");}
+      }catch{if(alive){set(unavailable);listener.current?.(unavailable);fail("")}}
     };
     void read();
     return ()=>{alive=false;window.clearTimeout(timer)};
  },[url,p.revision,nonce]);
- const send=async(config?:object)=>{
+ const send=async(config:object)=>{
     wait(true);
     try{
       if(config && !await askConfirm("mode" in config&&config.mode==="semantic"?"Разрешить для всей CRM два дополнительных анализа через внешний шлюз? Передаются только термины из закрытого словаря по параметру, требованию, ответу и примечанию. Не передаются исходные строки, файлы, числа сделки и реквизиты. Возможны дополнительные расходы.":"Изменить настройки для всей CRM? Изменение действует для следующих запусков."))return;
-      await api.post(url+(config?"-config":""),{revision:p.revision,...(config?{version:result?.version,...config}:{})});
+      await api.post(url+"-config",{revision:p.revision,version:result?.version,...config});
       set(undefined);term("");link("");bump(n=>n+1);
     }catch(e){fail(e instanceof Error?e.message:"Не удалось выполнить запрос");}
     finally{wait(false)}
@@ -85,16 +85,20 @@ export default function TechnicalPilot({machines,base,gd,director,blocked,inspec
  const shown=(groups.find(g=>g[0]===filter)?.[2]||[]).filter(matches);
  const disabled=busy||blocked;
  return <section className="calcBridge cbBatch factDesk" aria-label="Технический разбор">
-   <div className="bhline">
-    <div className="cbTitle"><strong>Технический разбор · v{p.revision}</strong>
-     <small aria-live="polite">{result?status[result.state]+" · Настройка сейчас: "+modes[result.mode]:"Загрузка…"} {error}</small>
-     {result?.items&&<small>{participation(result)}</small>}
+   {!notify&&<div className="bhline">
+    <div className="cbTitle"><strong>Технический разбор</strong>
+     <small aria-live="polite">{runStatus(result)}</small>
     </div>
     {machines.length>1&&<select aria-label="Машина для разбора" value={p.id} disabled={busy} onChange={e=>{pick(e.target.value);set(undefined);term("");link("");find("");more(30)}}>
       {machines.map((m,i)=><option key={m.id} value={m.id}>{i+1}. {m.model}</option>)}</select>}
-    {result?.items&&<button aria-expanded={expanded} onClick={()=>expand(!expanded)}>{expanded?"Свернуть":"Разобрать исключения · "+(modern?decisions.length:groups[0][2].length)}</button>}
-    {(!result?.items||expanded)&&<button disabled={disabled||result?.state==="pending"} onClick={()=>void send()}>{result?.items?"Повторить разбор":"Разобрать карту"}</button>}
-   </div>
+    <PilotRun key={p.id} base={base} p={p} result={result} retry={()=>bump(n=>n+1)} blocked={disabled} fail={fail} started={()=>{set(r=>r&&{...r,state:"pending",items:undefined});expand(false);bump(n=>n+1)}}/>
+   </div>}
+   {error&&<p role="alert">{error} <button onClick={()=>bump(n=>n+1)}>Обновить статус</button></p>}
+   <details className="tpMore" key={p.id}>
+   <summary>Подробный отчёт и настройки</summary>
+   {result&&<small>Карта v{p.revision} · Настройка сейчас: {modes[result.mode]}</small>}
+   {result?.items&&<small>{participation(result)}</small>}
+   {result?.items&&<button aria-expanded={expanded} onClick={()=>expand(!expanded)}>{expanded?"Свернуть":"Разобрать исключения · "+(modern?decisions.length:groups[0][2].length)}</button>}
    {modern&&<div className="tpSummary">{[["risk","Отклонения",diff],["risk","Противоречия",decisions.length-diff],["ask","Групп вопросов",packets.length],["spec","Значений в проекте",items.filter(x=>x.draft).length]].map(([code,label,n],i)=>
      <button key={label} data-lane={i===0&&n?"diff":""} onClick={()=>{tab(String(code));expand(true);find("");more(30)}}><strong>{n}</strong>{label}</button>)}</div>}
    {result?.choice&&<small>Исполнений АКБ: {result.choice.options.length}. Сравните массу и нагрузку в разделе «Решения» нового вида.</small>}
@@ -167,5 +171,6 @@ export default function TechnicalPilot({machines,base,gd,director,blocked,inspec
       {p.data?.rows.filter(r=>!r.internal&&!/^(custom|position|id|site)\./.test(r.key)).map(r=><option key={r.key} value={r.key}>{r.section} · {r.name}</option>)}</select>
     {[false,true].map(remove=><button key={String(remove)} disabled={disabled||!key||!alias.trim()} onClick={()=>void send({key,alias:alias.trim(),remove})}>{remove?"Отозвать":"Утвердить связь"}</button>)}</div>
    </details>}
+ </details>
  </section>
 }

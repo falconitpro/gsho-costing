@@ -11,6 +11,7 @@ import { Icon } from "./SideNav";
 import "./techWorkspace.css";
 import { tasks, filters, origin } from "./techTasks";
 import { EditionPicker, DecisionBrief } from "./TechChoice";
+import PilotRun, { runStatus, unavailable } from "./PilotRun";
 
 type Props = {
   number: string;
@@ -132,7 +133,7 @@ export default function TechWorkspace({
           if (data.state === "pending") timer = window.setTimeout(read, 10000);
         })
         .catch(() => {
-          if (live) receive(undefined);
+          if (live) receive({ url, data: unavailable });
         });
     void read();
     return () => {
@@ -317,8 +318,8 @@ export default function TechWorkspace({
           </p>
         ))}
         {(r.insight || info) && (
-          <div className="wxTip">
-            <b>{r.insight?.title || "Подсказка по проверке"}</b>
+          <details className="wxTip">
+            <summary>{r.insight?.title || "Подсказка по проверке"}</summary>
             {info && <small>{origin(info)}</small>}
             <p>{checks.get(r.key) || r.insight?.text || info?.technical}</p>
             {info?.semantic && <p>{info.semantic}</p>}
@@ -326,7 +327,7 @@ export default function TechWorkspace({
             {!checks.has(r.key) && (r.insight?.question || info?.question) && (
               <p>{r.insight?.question || info?.question}</p>
             )}
-          </div>
+          </details>
         )}
         {[
           r.warning,
@@ -587,12 +588,31 @@ export default function TechWorkspace({
             <button aria-pressed={full} onClick={() => expand(!full)}>
               {full ? "Показать меню" : "На весь экран"}
             </button>
+            {mayWrite && ready && (tab === 0 || tab === 8) && (
+              <PilotRun
+                key={url}
+                base={base}
+                p={p}
+                result={analysisNow}
+                retry={() => recheck((n) => n + 1)}
+                blocked={locked}
+                fail={report}
+                started={() => {
+                  receive({
+                    url,
+                    data: {
+                      state: "pending",
+                      mode: analysisNow?.mode || "",
+                      version: "",
+                      aliases: 0,
+                    },
+                  });
+                  recheck((n) => n + 1);
+                }}
+              />
+            )}
             {mayWrite && ready && tab === 0 && (
-              <button
-                className="bhmain"
-                disabled={locked}
-                onClick={() => go(3)}
-              >
+              <button disabled={locked} onClick={() => go(3)}>
                 Загрузить ответ
               </button>
             )}
@@ -967,21 +987,29 @@ export default function TechWorkspace({
               {tab === 8 && (
                 <>
                   {undo}
-                  <div className="wxShortcuts">
-                    {[2, 5, 8, 7, 9]
-                      .filter((i) => counts[i])
-                      .map((i) => (
-                        <button
-                          key={i}
-                          disabled={locked}
-                          onClick={() => {
-                            go(0);
-                            setFilter(i);
-                          }}
-                        >
-                          {filters[i]} · {counts[i]} стр.
-                        </button>
-                      ))}
+                  <div className="wxReviewLine">
+                    {mayWrite && (
+                      <span role="status">{runStatus(analysisNow)}</span>
+                    )}
+                    <details>
+                      <summary>Фильтры карты</summary>
+                      <div className="wxShortcuts">
+                        {[2, 5, 8, 7, 9]
+                          .filter((i) => counts[i])
+                          .map((i) => (
+                            <button
+                              key={i}
+                              disabled={locked}
+                              onClick={() => {
+                                go(0);
+                                setFilter(i);
+                              }}
+                            >
+                              {filters[i]} · {counts[i]} стр.
+                            </button>
+                          ))}
+                      </div>
+                    </details>
                   </div>
                   {active ? (
                     <div className="wxQueue">
@@ -1005,7 +1033,7 @@ export default function TechWorkspace({
                           </button>
                         ))}
                       </div>
-                      <div className="wxArticle" key={issue.name}>
+                      <div className="wxArticle" key={issue.members[0].key}>
                         <strong>{issue.action}</strong>
                         {issue.choice && (
                           <EditionPicker
@@ -1029,7 +1057,7 @@ export default function TechWorkspace({
                             brief={issue.brief}
                           />
                         )}
-                        {issue.impact && <p>{issue.impact}</p>}
+                        {issue.impact && !issue.brief && <p>{issue.impact}</p>}
                         {issue.members.length > 1 && (
                           <div className="bhline">
                             {issue.members.map((x) => (
@@ -1043,7 +1071,14 @@ export default function TechWorkspace({
                             ))}
                           </div>
                         )}
-                        {article(active)}
+                        {issue.choice ? (
+                          <details>
+                            <summary>Исходные характеристики и решения</summary>
+                            {article(active)}
+                          </details>
+                        ) : (
+                          article(active)
+                        )}
                       </div>
                     </div>
                   ) : (
@@ -1054,7 +1089,7 @@ export default function TechWorkspace({
                   )}
                 </>
               )}
-              <fieldset disabled={busy}>
+              <fieldset key={tab === 8 ? revision : 0} disabled={busy}>
                 {tools(inspect, (data) => receive({ url, data }))}
               </fieldset>
             </div>

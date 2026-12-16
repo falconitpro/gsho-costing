@@ -12,12 +12,24 @@ def check(browser, deal, role):
     errors, writes, simulated = [], [], []
     mode_test = "edit"
     variants, saved = [], []
+    launches = []
+    expected = []
     page.on("pageerror", lambda e: errors.append(str(e)))
 
     def local_only(route):
         req = route.request
         if not req.url.startswith("http://localhost:5179/"):
             return route.abort()
+        if mode_test == "offline" and "/pilot?revision=" in req.url:
+            return route.abort()
+        if mode_test == "pilot" and req.url.endswith("/pilot") and req.method == "POST":
+            launches.append((req.url, req.post_data_json))
+            return route.fulfill(json={"ok": True})
+        if mode_test == "pilot" and "/pilot?revision=" in req.url:
+            if launches:
+                return route.fulfill(json=dict(state="pending", mode="semantic"))
+            return route.fulfill(json=dict(state="done", mode="semantic", items=[], failed=True,
+                ai=0, aiTrace=dict(codes=dict(attempts=1, replies=1, blocked=0, errors=0))))
         if mode_test == "edition" and req.url.endswith("/technical/batch/grid"):
             saved.append(req.post_data_json)
             return route.fulfill(json={})
@@ -33,6 +45,8 @@ def check(browser, deal, role):
         if req.url.endswith("/technical") and mode_test != "edit":
             data = route.fetch().json()
             pos = data["positions"][0]
+            if mode_test == "offline":
+                expected[:] = [(req.url + "/" + pos["id"] + "/pilot", {"revision": pos["revision"]})]
             if mode_test == "edition":
                 variants[:] = [r["key"] for r in pos["data"]["rows"] if not any(
                     r.get(prop) for prop in ("derived", "internal", "blocked", "decision",
@@ -74,6 +88,10 @@ def check(browser, deal, role):
         assert shell.locator(".wxRelated a").evaluate_all("els=>els.map(a=>a.search)") == [
             "?tab=request", "?tab=positions", "?tab=offers"]
         for label in ("На весь экран", "Показать меню"):
+            run_button = shell.locator(".wxHead .tpRun")
+            assert run_button.is_visible()
+            box = run_button.bounding_box()
+            assert box["x"] >= 0 and box["x"]+box["width"] <= w and box["y"]+box["height"] <= h
             logo = shell.locator(".wxLogo img")
             logo.wait_for()
             page.wait_for_function("()=>document.querySelector('.wxLogo img')?.naturalWidth>0")
@@ -93,6 +111,7 @@ def check(browser, deal, role):
     field = grid.locator('textarea[data-grid="factory"]').first
     before = field.input_value()
     field.fill("Отменяемая правка")
+    assert shell.locator(".tpRun").is_disabled()
     assert not shell.locator(".wxTrail a, .wxRelated a").count()
     shell.get_by_text("Отменить правки").click()
     assert field.input_value() == before
@@ -127,6 +146,7 @@ def check(browser, deal, role):
         shell.wait_for()
         shell.get_by_text("Только чтение" if mode_test == "readonly" else "Требования изменились").first.wait_for()
         assert not grid.locator("textarea").count()
+        assert not shell.locator(".tpRun").count()
         shell.get_by_text("Прежний вид").click()
     mode_test = "edition"
     page.reload()
@@ -141,6 +161,25 @@ def check(browser, deal, role):
     page.wait_for_load_state("networkidle")
     assert len(saved) == len(saved[0]) == 1
     assert saved[0][0]["edits"] == [dict(key=k, proposal="Исполнение 350") for k in variants]
+    mode_test = "offline"
+    page.reload()
+    shell.locator(".tpRun").filter(has_text="Обновить статус").wait_for()
+    mode_test = "pilot"
+    shell.locator(".tpRun").click()
+    shell.get_by_text("Повторить разбор", exact=True).click()
+    page.get_by_role("button", name="Отмена", exact=True).click()
+    assert not launches
+    shell.get_by_text("Прежний вид").click()
+    page.locator(".tpRun").filter(has_text="Повторить разбор").wait_for()
+    assert page.locator(".tpMore[open]").count() == 0
+    page.get_by_text("Новый вид · Техника", exact=True).click()
+    shell.locator(".wxNav>button").filter(has_text="Решения").click()
+    shell.get_by_text("Ответ ИИ не принят", exact=False).first.wait_for()
+    shell.get_by_text("Повторить разбор", exact=True).click()
+    page.get_by_role("button", name="Запустить разбор").click()
+    shell.locator(".tpRun").filter(has_text="Идёт разбор").wait_for()
+    assert shell.locator(".tpRun").is_disabled() and len(launches)==1
+    assert launches == expected
     assert not errors and not writes, (errors, writes)
     page.close()
 
