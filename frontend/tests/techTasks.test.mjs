@@ -36,6 +36,16 @@ const issue = (members, kind = "diff") => ({
   title: "Параметр",
   resolved: false,
 });
+test("связи не дублируют очередь и не переносят допуск",()=>{
+ const rows=["a","b","c","d","e","f"].map(k=>row(k,{offer:k==="f",answer:k==="b"?null:{value:"8"}}));
+ const items=rows.map(r=>({key:r.key,category:"Сверка",owner:"Завод"}));
+ const a={reviewDesk:{items},linkedReview:[{members:["a","b"],kind:"duplicate"},{members:["c","d"],kind:"choice"}],
+  decisions:[issue(["e","f"]),issue(["e","f"],"conflict")]};
+ const t=tasks(rows,a);
+ assert.deepEqual(t.queue.map(i=>i.members.map(r=>r.key)),[["e"],["c","d"],["a","b"]]);
+ assert.equal(t.lane(rows[1]),3);
+ assert.equal(rows[1].answer,null);
+});
 test("Разные вопросы не создают второй задачи и не разрешают массовое принятие",()=>{
  const rows=["a","b","c","d"].map(k=>row(k,{batch_match:true,answer:{value:"5",confirmed:true},offer:k==="d"}));
  const items=rows.map(r=>({key:r.key,disputed:true,category:"Режим",owner:"Завод"}));

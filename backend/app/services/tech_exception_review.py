@@ -258,20 +258,29 @@ def diagnose(x, row):
 
 
 def exceptions(stored, rows):
+    from .tech_linked_review import plan
+
+    linked = plan({"items": stored.get("items", [])}, rows)
     return {
         x["key"]
         for x in stored.get("items", [])
-        if x["key"] in rows and diagnose(x, rows[x["key"]])
+        if x["key"] in rows and (x["key"] in linked or diagnose(x, rows[x["key"]]))
     }
 
 
 def review(data, rows, cache, routes):
+    from .tech_linked_review import plan
+
+    linked = plan(data, rows)
+    drafts = {k: v for g in data["linkedReview"] for k, v in g["drafts"].items()}
     items = []
     for x in data["items"]:
         r = rows.get(x["key"])
         if not r or r.get("internal") or r.get("blocked"):
             continue
-        finding = diagnose(x, r)
+        finding = linked.get(x["key"]) or diagnose(x, r)
+        if finding and finding[0] == "Сверка":
+            finding = diagnose(x, r) or finding
         if not finding:
             continue
         title, reason = finding
@@ -313,6 +322,7 @@ def review(data, rows, cache, routes):
         items.append(
             {
                 "key": x["key"],
+                "preliminary": drafts.get(x["key"]),
                 "category": title,
                 "origin": x.get("origin") if source else None,
                 "reason": reason,

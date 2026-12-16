@@ -501,8 +501,10 @@ def clarification(row, prior=False):
     return "Нет подтверждения", "Укажите значение и источник повторно, подтвердите в J. / 请重新填写实际值及依据，并在 J 列确认。"
 
 
-def questionnaire(s, follow, legacy=False, previous=False, prior=False, classic=False):
+def questionnaire(s, follow, legacy=False, previous=False, prior=False, classic=False, unlinked=False):
     from .tech_language import translate
+    from .tech_linked_review import hints
+    linked=hints(s["rows"]) if follow and not (unlinked or legacy or previous or prior or classic) else {}
     fields = []
     for r in s["rows"].values():
         check(not r.get("blocked") or r.get("internal"), "Сначала разберите конфликт профиля", 409)
@@ -528,6 +530,11 @@ def questionnaire(s, follow, legacy=False, previous=False, prior=False, classic=
                         and not office_only(value) and not profiles.supplier_only(value)):
                     field.update(hint=value,confirm_hint=True,
                         question="Если K верно, заполните I и J. Если нет, укажите в H верное значение. / 如 K 正确，请填写 I 和 J 确认；否则在 H 填写正确值。")
+                if draft:=linked.get(r["key"]):
+                    candidate=dict(r,answer=dict(value=draft["value"]))
+                    if confirmation_only(candidate):
+                        field.update(hint=draft["value"],confirm_hint=True,
+                            question="Если K верно, проверьте методику по ТЗ, заполните I и J. Исправления в H. / 请核对测量方法；如 K 正确，填写 I 和 J，否则在 H 更正。")
         fields.append(field)
     check(fields, "Нет открытых вопросов", 409)
     return dict(title=profiles.PROFILES[s["profile"]][0], profile=s["profile"],
@@ -555,7 +562,7 @@ def rfq(s, pid, follow):
     from .tech_evidence import confirmation_only
     fields = data["fields"]
     if follow:
-        fields=sorted(fields,key=lambda f:confirmation_only(s["rows"][f["key"]]))
+        fields=sorted(fields,key=lambda f:bool(f.get("confirm_hint") or confirmation_only(s["rows"][f["key"]])))
     book = load_workbook(BytesIO(profiles.workbook(dict(data,fields=fields), pid)))
     ws = book.active
     # The importer checks the entire original set by key, independent of display order.
@@ -580,7 +587,7 @@ def rfq(s, pid, follow):
         ws.auto_filter.ref=f"A2:M{ws.max_row}"
         total=0
         for i,f in enumerate(fields,3):
-            confirm=confirmation_only(s["rows"][f["key"]])
+            confirm=f.get("confirm_hint") or confirmation_only(s["rows"][f["key"]])
             total+=int(confirm)
             put(ws[f"M{i}"],"2 · Подтвердить / 确认" if confirm else "1 · Ответить / 答复")
             ws[f"M{i}"].fill=PatternFill("solid",fgColor="DCF2EA" if confirm else "E7F0FA")
@@ -606,7 +613,7 @@ def inspect(s, pid, follow, content, summary=None):
     except ValueError as exc:
         if not str(exc).startswith("Файл не от этого опросника"):
             raise HTTPException(422, str(exc)) from exc
-        for variant in ([{"classic":True},{"prior": True}, {"previous": True}, {"legacy": True}] if follow else [{"legacy": True}]):
+        for variant in ([{"unlinked":True},{"classic":True},{"prior": True}, {"previous": True}, {"legacy": True}] if follow else [{"legacy": True}]):
             try:
                 result = profiles.review(content, questionnaire(s, follow, **variant), pid)
                 break
