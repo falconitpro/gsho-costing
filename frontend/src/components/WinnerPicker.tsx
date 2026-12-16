@@ -72,6 +72,7 @@ export default function WinnerPicker({ refs, value, onChange, compact, idp }: { 
           {refs.offers.map((o) => <option key={o.id} value={o.id}>{offerTitle(o)}</option>)}</select>
         {refs.can_price && <input className="oc-price" placeholder="итоговая цена, если другая" value={value.final_amount} onChange={(e) => set({ final_amount: e.target.value })}
           title="цена победы после переторжки — в той же валюте и с тем же НДС, что предложение" />}
+        {refs.can_price && chosen?.currency && <span className="muted">{chosen.currency} {chosen.vat_included ? "с НДС" : "без НДС"}</span>}
         {chosen && !refs.can_price && <span className="muted">цена зафиксируется из записи КД / ЗГД</span>}
       </div>}
       {value.mode === "manual" && <div className="oc-line">
