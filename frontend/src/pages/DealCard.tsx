@@ -474,7 +474,7 @@ export default function DealCard({ me }: { me: Me }) {
         </>
       )}
 
-      {tab === "technique" && can(me, "tech_params") && <TechDesk key={deal.id+":"+sp.get("machine")} id={deal.id} go={nvPick} open={openPos} reload={load} />}
+      {tab === "technique" && can(me, "tech_params") && <TechDesk key={deal.id+":"+sp.get("machine")} number={deal.number} id={deal.id} go={nvPick} open={openPos} reload={load} />}
       {tab === "request" && <ClientRequestTab key={me.id} deal={deal} reload={load} />}
       {tab === "logistics" && <LogisticsBlock key={me.id} deal={deal} me={me} reload={load} />}
       {tab === "service" && <ServiceBlock key={me.id+":"+sp.get("option")} deal={deal} me={me} reload={load} />}

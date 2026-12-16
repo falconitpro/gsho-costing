@@ -7,7 +7,7 @@ import "./technicalPilot.css";
 type Entry={name:string;key:string;section:string;zh:string;kind:string;label:string;risk:string;ai:boolean;technical:string;commercial:string;check:string;requirement:string;value:string;source:string;draft:string;offer:boolean;confirmed:boolean;warning:string;question:string;detail:string;related?:{name:string;value:string;source:string}};
 type Result={mode:string;state:string;version:string;aliases:number;items?:(Entry&{leads?:{name:string;source:string;value:string}[]})[];archive?:string[];notes?:string[];model?:string;failed?:boolean;ai?:number;reused?:number};
 type Decision={kind:string;title:string;members:string[];risk:string;impact:string;delta:string;resolved:boolean};
-type Analysis=Result&{format?:number;audit?:string[];decisions?:Decision[];packets?:{route:string;title:string;question:string;specifics:string[];suggestions?:string[];keys:string[]}[];
+export type Analysis=Result&{format?:number;audit?:string[];decisions?:Decision[];packets?:{route:string;title:string;question:string;specifics:string[];suggestions?:string[];keys:string[]}[];
  streams?:Record<string,number>;semanticStats?:{accepted:number;contested:number;skipped:number};
  configurations?:{battery:string;mass:number;payload:number;total:number;limit:number|null;delta:number|null}[]};
 type Detail=NonNullable<Result["items"]>[number]&{semantic?:string;previous?:string;specific?:string;route?:string;confidence?:string;delta?:string;number?:number};

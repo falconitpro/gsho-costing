@@ -324,7 +324,7 @@ export function useGrid(
       />
     ),
     dirty: (p: Position, r: GridRow) => entry(p, r).edit.factory !== undefined,
-    controls: (editable: boolean) => (
+    controls: (editable: boolean, workspace=false) => (
       <div
         className="bhline tgControls"
         onKeyDown={(e) => {
@@ -346,7 +346,7 @@ export function useGrid(
           }
         }}
       >
-        <label>
+        {!workspace&&<label>
           <input
             type="checkbox"
             role="switch"
@@ -362,7 +362,7 @@ export function useGrid(
             }}
           />{" "}
           Компактный режим
-        </label>
+        </label>}
         {editable && !call && (
           <label>
             Источник подтверждения{" "}
@@ -378,7 +378,7 @@ export function useGrid(
             </select>
           </label>
         )}
-        {editable && !compact && (
+        {editable && !compact && !workspace && (
           <small>
             Enter ↓ · Shift + Enter перенос строки · Ctrl / ⌘ + Enter сохранить
           </small>
@@ -432,6 +432,7 @@ export function useGrid(
       field: "factory" | "proposal",
       editable: boolean,
       director: boolean,
+      workspace=false,
     ) => {
       const factory = field === "factory",
         edit = entry(p, r).edit,
@@ -476,7 +477,8 @@ export function useGrid(
               }
               maxLength={factory ? 4000 : 1000}
               placeholder={factory ? "Ввести ответ" : "Ввести для КП"}
-              rows={compact ? 1 : 2}
+              rows={workspace || compact ? 1 : 2}
+              title={workspace?value:undefined}
               value={value}
               onCompositionStart={() => hold(true)}
               onCompositionEnd={() => hold(false)}
@@ -517,8 +519,8 @@ export function useGrid(
                   · {via[call ? "phone" : channel]}
                 </button>
               ) : (
-                !excluded && (
-                  <small>
+                !excluded && (!workspace||!!answer||a?.confirmation==="Нет / 否") && (
+                  <small data-confirmed={!!confirmed}>
                     {confirmed
                       ? "Подтверждено" +
                         (a?.checked_via ? " · " + a.checked_via : "")
@@ -546,7 +548,7 @@ export function useGrid(
                 )}
             </>
           ) : (
-            !excluded && (
+            !excluded && (!workspace||r.offer||r.decision||custom||edit.proposal==="") && (
               <small>
                 {r.offer
                   ? "Принято в КП"

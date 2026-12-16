@@ -1,0 +1,860 @@
+.wx .twMachine {
+  --paint0: #213449;
+  --paint1: #58411b;
+  --paint2: #f1aa22;
+  --paint3: #303b42;
+  --paint4: #cb7c11;
+  --paint5: #ffc342;
+  --paint6: #ffcf58;
+  --paint7: #e69914;
+  --paint8: #b27318;
+  --paint9: #384854;
+  --paint10: #8ca8ac;
+  --paint11: #232f37;
+  --paint12: #545b57;
+  --paint13: #ffefbb;
+  --paint14: #333c3b;
+  --paint15: #36464e;
+  --paint16: #9aafb2;
+  --paint17: #26343c;
+  --paint18: #515855;
+  --paint19: #eba329;
+  --paint20: #26343a;
+  --paint21: #1f282e;
+  --paint22: #444c50;
+  --paint23: #20282d;
+  --paint24: #111920;
+  --paint25: #efac2e;
+  --paint26: #725522;
+  --paint27: #f6b33a;
+  --paint28: #98641b;
+}
+.wx .ico-f {
+  fill: currentColor;
+  fill-opacity: 0.1;
+}
+.wx .wxNav button {
+  flex-shrink: 0;
+}
+.wx .wxQueue > div:first-child small {
+  display: block;
+}
+.wx .wxPage > fieldset {
+  border: 0;
+  padding: 0;
+  margin: 10px 0;
+}
+.wx .wxGrid textarea[data-grid]::placeholder {
+  color: #738799;
+  font-weight: 400;
+}
+.wx .wxMain .wxGrid td .tgConfirm {
+  white-space: normal;
+}
+.wx .wxMain .wxFilters button:nth-child(2) {
+  color: #b83131;
+}
+.wx .wxMain .wxFilters button:nth-child(2)[aria-pressed="true"] {
+  background: #fceeed;
+  color: #992e2e;
+}
+@media (min-width: 781px) {
+  .wx.tight .wxMain .wxGrid td {
+    height: 31px;
+    line-height: 14px;
+    padding-block: 0;
+  }
+  .wx.tight .wxMain .wxGrid td small,
+  .wx.tight .wxMain .wxGrid td .tgConfirm {
+    line-height: 12px;
+  }
+  .wx.roomy .wxMain .wxGrid td {
+    height: 49px;
+    padding-block: 5px;
+  }
+  .wx.roomy .wxMain .wxGrid textarea[data-grid]:not(:focus) {
+    height: 22px;
+  }
+}
+.wx .wxCard .wxFoot[hidden] {
+  display: none;
+}
+.wx .wxCard .tgSave {
+  margin: 0;
+  padding: 4px 10px;
+  font-size: 12px;
+  max-height: 35%;
+  overflow: auto;
+}
+.wx .wxCard .tgSave button {
+  padding: 4px;
+}
+body:has(.wxShell) {
+  overflow: hidden;
+}
+.wx.bhflow {
+  --ink: #203448;
+  --line: #dce5ea;
+  --sea: #08776f;
+  --muted: #5e7184;
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  margin: 0;
+  background: #f6f8fa;
+  font:
+    14px/1.4 Inter,
+    Arial,
+    sans-serif;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  outline: 0;
+}
+.wx * {
+  box-sizing: border-box;
+}
+.wx .wxShell {
+  display: grid;
+  height: 100%;
+  grid-template-columns: 188px minmax(0, 1fr);
+  grid-template-rows: 50px minmax(0, 1fr);
+  overflow: auto;
+}
+.wx .wxTop,
+.wx .wxHead,
+.wx .wxMachines,
+.wx .wxFoot,
+.wx .wxFilters,
+.wx .wxNote {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.wx .wxTop {
+  grid-column: 1/-1;
+  background: white;
+  border-bottom: 1px solid var(--line);
+  padding: 0 18px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.wxTop strong {
+  width: 170px;
+  color: var(--ink);
+  font-size: 17px;
+  letter-spacing: -0.5px;
+}
+.wxTop b {
+  color: var(--ink);
+  margin-right: auto;
+}
+.wx .wxNav {
+  background: white;
+  border-right: 1px solid var(--line);
+  padding: 20px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  overflow: auto;
+}
+.wx .wxNav button,
+.wx .wxTop button,
+.wx .wxFoot button,
+.wx .wxFilters button {
+  border: 0;
+  padding: 8px 10px;
+  font-weight: 520;
+  font-size: 13px;
+}
+.wx .wxNav button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  padding: 12px 9px;
+  color: #475e73;
+}
+.wx .wxNav button[aria-pressed="true"],
+.wx .wxQueue button[aria-pressed="true"] {
+  background: #e6f5f1;
+  color: #086961;
+  font-weight: 650;
+}
+.wxNav button b {
+  margin-left: auto;
+  font-size: 12px;
+}
+.wx .wxNav > small {
+  margin: auto 10px 6px;
+}
+.wx .wxStep {
+  padding: 15px 8px;
+  border-top: 1px solid var(--line);
+  margin-top: 18px;
+}
+.wx .wxStep button {
+  color: var(--sea);
+  padding: 4px 0;
+}
+.wx .ico {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.wx .wxMain {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 12px 18px;
+  overflow: auto;
+}
+.wx .wxHead {
+  flex: none;
+  font-size: 13px;
+}
+.wx .wxHead > select {
+  flex: 1;
+}
+.wx .wxHead > button {
+  white-space: nowrap;
+}
+.wx .wxMachines {
+  min-width: 0;
+  flex: 1;
+  margin-right: auto;
+  max-width: 800px;
+}
+.wx .wxMachines button {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 10px;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 49px;
+  border-radius: 9px;
+}
+.wx .wxMachines button[aria-pressed="true"] {
+  background: #effbf8;
+  border-color: #238e83;
+  color: #16384b;
+}
+.wx .wxMachines span {
+  min-width: 0;
+}
+.wx .wxMachines :is(small, b) {
+  display: block;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  margin: 0;
+  font-size: 13px;
+}
+.wx .wxMachines small {
+  font-size: 12px;
+}
+.wx .twMachine {
+  width: 76px;
+  max-width: 30%;
+  height: 35px;
+}
+.wx button.bhmain {
+  background: var(--sea);
+  color: white;
+  border-color: var(--sea);
+  font-weight: 600;
+}
+.wx button.bhmain:not(:disabled):hover {
+  background: #065b57;
+  color: white;
+}
+.wx .wxCard,
+.wx .wxPage {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: white;
+  flex: 1;
+  min-height: 260px;
+  overflow: auto;
+}
+.wx .wxCard {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.wx .wxFilters {
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  gap: 5px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--line);
+}
+.wx .wxFilters button {
+  padding: 7px 8px;
+}
+.wx .wxFilters button span {
+  font-size: 12px;
+  opacity: 0.85;
+}
+.wx .wxFilters input:not([type="checkbox"]) {
+  margin-left: auto;
+  width: 150px;
+  padding: 7px 9px;
+}
+.wx .wxFilters select {
+  padding: 7px;
+}
+.wx .wxOptions summary {
+  padding: 7px;
+}
+.wx .wxOptions[open] > div {
+  position: absolute;
+  right: 25px;
+  z-index: 5;
+  border: 1px solid var(--line);
+  background: white;
+  box-shadow: 0 12px 30px #17334f20;
+  border-radius: 10px;
+  padding: 15px;
+  width: min(330px, 90vw);
+  max-height: 52vh;
+  overflow: auto;
+}
+.wx .wxOptions label {
+  display: grid;
+  width: 100%;
+  gap: 6px;
+}
+.wx .wxOptions select {
+  width: 100%;
+  max-width: 100%;
+}
+.wx .wxOptions button {
+  border: 1px solid var(--line);
+}
+.wx .wxScroll {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #bacad6 transparent;
+}
+.wx .wxGrid {
+  min-width: 0;
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  line-height: 1.3;
+}
+.wx .wxGrid thead th {
+  background: #f7f9fb;
+  font-weight: 550;
+  color: #51687c;
+  padding: 8px 6px;
+  vertical-align: middle;
+  font-size: 12px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.wxGrid thead th:first-child {
+  width: 33px;
+}
+.wxGrid thead th:nth-child(2) {
+  width: 27%;
+}
+.wxGrid thead th:nth-child(3) {
+  width: 16%;
+}
+.wxGrid thead th:nth-child(4) {
+  width: 20%;
+}
+.wxGrid thead th:nth-child(5) {
+  width: 18%;
+}
+.wx .wxGrid td {
+  padding: 3px 6px;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  height: 40px;
+  color: var(--ink);
+  background: transparent;
+  border-bottom: 1px solid #e9edf1;
+}
+.wx .wxGrid td:first-child,
+.wx .wxGrid th:first-child {
+  text-align: center;
+}
+.wx .wxGrid input[type="checkbox"] {
+  appearance: auto;
+  accent-color: var(--sea);
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  vertical-align: middle;
+}
+.wx .wxGrid button,
+.wx .wxGrid button:not(:disabled):hover {
+  color: inherit;
+  background: none;
+  display: block;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  text-align: left;
+  font: inherit;
+  line-height: inherit;
+  overflow-wrap: anywhere;
+}
+.wx .wxGrid td button:not(:disabled):hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.wx .wxGroup th {
+  position: static;
+  background: #eff3f6;
+  color: #3f576d;
+  font-size: 12px;
+  padding: 4px 12px;
+}
+.wx .wxGroup button {
+  width: 100%;
+  font-weight: 620;
+}
+.wx .wxGrid tr[data-picked="true"],
+.wx .wxGrid tr[data-line]:hover {
+  background: #f1faf9;
+}
+.wx .wxGrid td:nth-child(2) {
+  font-weight: 550;
+}
+.wx .wxGrid td:nth-child(3) {
+  color: #4c6277;
+}
+.wx .wxGrid td:nth-child(5) {
+  font-weight: 560;
+}
+.wx .wxGrid td:last-child {
+  font-size: 12px;
+  color: #496378;
+}
+.wx .wxGrid td button[data-tone="1"],
+.wx .wxDiff {
+  color: #b83131;
+  font-weight: 600;
+}
+.wx .wxGrid td button[data-tone="2"] {
+  color: #865b16;
+}
+.wx .wxGrid td > span,
+.wx .wxGrid td:nth-child(2) button {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.wx .wxGrid textarea[data-grid] {
+  display: block;
+  width: 100%;
+  resize: none;
+  height: 19px;
+  min-height: 0;
+  line-height: 18px;
+  padding: 0 1px;
+  border: 0;
+  overflow: hidden;
+  background: transparent;
+  border-radius: 3px;
+  color: inherit;
+  font-weight: inherit;
+}
+.wx .wxGrid textarea[data-grid]:hover {
+  outline: 1px solid #cbdbe3;
+}
+.wx .wxGrid textarea[data-grid]:focus {
+  outline: 2px solid var(--sea);
+  background: white;
+  height: 70px;
+  overflow: auto;
+  padding: 4px;
+  resize: vertical;
+}
+.wx .wxGrid td .tgConfirm,
+.wx .wxGrid td small {
+  display: block;
+  color: #3f6983;
+  font-size: 11px;
+  font-weight: 450;
+  line-height: 14px;
+  margin: 0;
+}
+.wx .wxGrid td .tgConfirm:not(:disabled):hover {
+  font-size: 11px;
+  color: var(--sea);
+}
+.wx .wxGrid td small[data-confirmed="true"] {
+  color: #177963;
+}
+.wx.tight .wxGrid td {
+  padding-block: 1px;
+  height: 33px;
+  font-size: 13px;
+}
+.wx.tight .wxGrid td:last-child {
+  font-size: 12px;
+}
+.wx.tight .wxGrid textarea[data-grid]:not(:focus) {
+  height: 17px;
+  line-height: 16px;
+}
+.wx.tight .wxMain {
+  padding-block: 6px;
+  gap: 6px;
+}
+.wx.tight .wxFilters {
+  padding-block: 5px;
+}
+.wx.roomy .wxGrid td {
+  padding-block: 8px;
+  height: 54px;
+}
+.wx.roomy .wxGrid textarea[data-grid]:not(:focus) {
+  height: 36px;
+  overflow: auto;
+}
+.wx.roomy .wxGrid td > span,
+.wx.roomy .wxGrid td:nth-child(2) button {
+  -webkit-line-clamp: unset;
+}
+.wx .wxFoot {
+  padding: 4px 12px;
+  min-height: 34px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--muted);
+  justify-content: space-between;
+}
+.wx .wxFoot button {
+  padding: 4px;
+  color: var(--sea);
+}
+.wx .wxPage {
+  padding: 18px;
+  overflow-wrap: anywhere;
+}
+.wx .wxPage > fieldset {
+  min-inline-size: 0;
+}
+.wx .wxNote,
+.wx .wxTip {
+  background: #edf7f6;
+  padding: 9px 12px;
+  border-radius: 7px;
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+.wx .wxNote[role="alert"] {
+  background: #fff3dc;
+}
+.wx .wxQueue {
+  display: grid;
+  grid-template-columns: 30% 70%;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 15px;
+}
+.wx .wxQueue > div {
+  padding: 12px;
+  min-width: 0;
+  max-height: 60vh;
+  overflow: auto;
+}
+.wx .wxQueue > div:first-child {
+  background: #f7f9fb;
+}
+.wx .wxQueue > div:first-child button {
+  margin-top: 5px;
+  display: block;
+  text-align: left;
+  width: 100%;
+  border: none;
+  overflow-wrap: anywhere;
+}
+.wx .wxShade {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  justify-content: flex-end;
+  background: #142d4640;
+}
+.wx .wxDrawer {
+  background: white;
+  padding: 18px;
+  overflow: auto;
+  width: min(470px, 100%);
+  box-shadow: -10px 0 40px #17334f20;
+  overflow-wrap: anywhere;
+}
+.wx .wxClose {
+  position: sticky;
+  top: 0;
+  float: right;
+  z-index: 3;
+}
+.wx .wxArticle {
+  display: grid;
+  gap: 14px;
+  clear: both;
+  overflow-wrap: anywhere;
+}
+.wx .wxArticle :is(h2, dl, p) {
+  margin: 0;
+}
+.wx .wxArticle h2 {
+  font-size: 19px;
+}
+.wx .wxArticle dl {
+  display: grid;
+  grid-template-columns: 38% 1fr;
+  gap: 12px;
+  font-size: 14px;
+}
+.wx .wxArticle dd {
+  margin: 0;
+  font-weight: 570;
+}
+.wx .wxArticle dt {
+  color: var(--muted);
+}
+.wx .wxArticle details {
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+}
+.wx .wxArticle details > * {
+  margin-bottom: 9px;
+}
+.wx .wxArticle textarea {
+  width: 100%;
+}
+.wx.wxFull .wxShell {
+  display: flex;
+}
+.wx.wxFull .wxMain {
+  width: 100%;
+}
+.wx.wxFull :is(.wxTop, .wxNav) {
+  display: none;
+}
+@media (max-width: 1150px) {
+  .wx .wxShell {
+    grid-template-columns: 165px minmax(0, 1fr);
+  }
+  .wx .wxMain {
+    padding-inline: 10px;
+  }
+  .wx .wxNav button {
+    gap: 5px;
+    padding-inline: 5px;
+  }
+  .wx .wxGrid td {
+    font-size: 13px;
+  }
+  .wx .wxFilters button {
+    padding-inline: 6px;
+  }
+  .wx .wxMachines button {
+    gap: 6px;
+    padding-inline: 6px;
+  }
+  .wx .wxGrid thead th:nth-child(2) {
+    width: 25%;
+  }
+  .wx .wxGrid thead th:nth-child(4) {
+    width: 21%;
+  }
+}
+@media (max-width: 1000px) {
+  .wx .wxShell {
+    display: flex;
+    flex-direction: column;
+  }
+  .wx .wxMain {
+    flex: 1;
+  }
+  .wx .wxTop {
+    padding: 6px 10px;
+    gap: 5px;
+  }
+  .wx .wxNav {
+    flex-direction: row;
+    flex: none;
+    overflow: auto;
+    white-space: nowrap;
+    padding: 4px;
+    font-size: 13px;
+    border-bottom: 1px solid var(--line);
+  }
+  .wx .wxNav button {
+    white-space: nowrap;
+    padding: 6px 9px;
+  }
+  .wx .wxNav > small,
+  .wx .wxStep,
+  .wxTop strong {
+    display: none;
+  }
+  .wx .wxTop b {
+    margin-right: auto;
+  }
+  .wx .wxHead {
+    gap: 5px;
+  }
+  .wx .wxHead > button {
+    padding: 7px;
+  }
+  .wx .wxMachines {
+    gap: 5px;
+  }
+}
+@media (max-width: 780px) {
+  .wx .wxShell {
+    min-height: 0;
+  }
+  .wx .wxTop {
+    font-size: 12px;
+  }
+  .wx .wxTop button {
+    padding: 5px;
+    font-size: 12px;
+  }
+  .wx .wxTop b {
+    display: none;
+  }
+  .wx .wxTop span {
+    margin-right: auto;
+  }
+  .wx .wxNav .ico {
+    display: none;
+  }
+  .wx .wxHead {
+    flex-wrap: wrap;
+  }
+  .wx .wxMachines {
+    min-width: 100%;
+  }
+  .wx .wxHead > button {
+    flex: 1;
+    font-size: 12px;
+  }
+  .wx .wxMachines button {
+    min-height: 42px;
+  }
+  .wx .wxMachines :is(b, small) {
+    font-size: 11px;
+  }
+  .wx .wxMain {
+    padding: 6px;
+    gap: 5px;
+  }
+  .wx .wxFilters {
+    padding: 4px;
+    gap: 2px;
+  }
+  .wx .wxFilters button {
+    padding: 6px 4px;
+    font-size: 12px;
+  }
+  .wx .wxFilters input:not([type="checkbox"]) {
+    margin: 0;
+    flex: 1;
+    min-width: 115px;
+  }
+  .wx .wxGrid,
+  .wx .wxGrid tbody {
+    display: block;
+  }
+  .wx .wxGrid thead {
+    display: none;
+  }
+  .wx .wxGroup,
+  .wx .wxGroup th {
+    display: block;
+    width: 100%;
+  }
+  .wx .wxGrid tr[data-line] {
+    display: grid;
+    grid-template-columns: 20px repeat(3, minmax(0, 1fr));
+    border-bottom: 1px solid var(--line);
+    padding: 6px 3px;
+  }
+  .wx .wxGrid tr[data-line] td {
+    height: auto;
+    min-width: 0;
+    border: 0;
+    padding: 3px;
+    font-size: 12px;
+  }
+  .wx .wxGrid tr[data-line] td:nth-child(2) {
+    grid-column: 2/4;
+  }
+  .wx .wxGrid td:nth-child(3) {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .wx .wxGrid td:nth-child(4) {
+    grid-column: 3;
+    grid-row: 2;
+  }
+  .wx .wxGrid td:nth-child(5) {
+    grid-column: 4;
+    grid-row: 2;
+  }
+  .wx .wxGrid td:nth-child(3):before {
+    content: "ТЗ";
+  }
+  .wx .wxGrid td:nth-child(4):before {
+    content: "Завод";
+  }
+  .wx .wxGrid td:nth-child(5):before {
+    content: "В КП";
+  }
+  .wx .wxGrid td:before {
+    display: block;
+    font-size: 11px;
+    color: #617387;
+    font-weight: 400;
+  }
+  .wx .wxFoot {
+    padding-inline: 6px;
+  }
+  .wx .wxPage {
+    padding: 9px;
+  }
+  .wx .wxQueue {
+    display: block;
+  }
+  .wx .wxQueue > div {
+    max-height: none;
+    padding: 6px;
+  }
+  .wx .wxQueue > div:first-child {
+    max-height: 155px;
+  }
+  .wx .wxOptions[open] > div {
+    right: 6px;
+    max-height: 44vh;
+  }
+  .wx .wxCard,
+  .wx .wxPage {
+    min-height: 310px;
+  }
+}
