@@ -9,7 +9,7 @@ import type { Analysis } from "./TechnicalPilot";
 import Machine from "./TechMachine";
 import { Icon } from "./SideNav";
 import "./techWorkspace.css";
-import { tasks, filters, origin } from "./techTasks";
+import { tasks, filters, origin, coverage } from "./techTasks";
 import { EditionPicker, DecisionBrief } from "./TechChoice";
 import PilotRun, { runStatus, unavailable } from "./PilotRun";
 
@@ -494,6 +494,8 @@ export default function TechWorkspace({
         <div className="wxTop">
           {!full && trail(false)}
           <b>{names[tab]}</b>
+          {mayWrite && ready && tab===0 && analysisNow?.state==="done" &&
+            <span className="wxAiStatus" role="status" title={runStatus(analysisNow)}>{coverage(analysisNow, true) || runStatus(analysisNow)}</span>}
           <button
             disabled={locked}
             onClick={() => {

@@ -93,7 +93,7 @@ def test_t01_t02_t03_t18_t19_t22_truck(monkeypatch, mode, sizes, ok):
     class Fake:
         def complete_json(self, system, user, **kw):
             assert "PRIVATE" not in user + system
-            groups = [int(x[2]) for x in json.loads(user)]
+            groups = [int(x[3]) for x in json.loads(user)]
             calls.append(groups)
             data = codes(len(groups))
             if 19 in groups and (
@@ -134,7 +134,7 @@ def test_t08_to_t11_t17_loader(monkeypatch, case):
             self.side = second
 
         def complete_json(self, system, user, **kw):
-            groups = [x[0][0] for x in json.loads(user)]
+            groups = [x[0][0] for x in json.loads(user).values()]
             side = self.side
             calls[side].append(groups)
             vals = [int(side and case == "disagree")] * len(groups)
@@ -143,18 +143,23 @@ def test_t08_to_t11_t17_loader(monkeypatch, case):
                     vals.pop()
                 elif case in ("range", "second") and side == (case == "second"):
                     vals[14] = 7
-            return {"choices": vals}
+            return {
+                "choices": [
+                    [tag, v] for tag, v in zip(json.loads(user), vals, strict=False)
+                ]
+            }
 
     sem.analyze(r, rows, Fake, ["a", "b"], Recovery(case != "off"))
     assert r["ai"] == 393
     if case == "short":
-        assert list(map(len, calls[0])) == [32, 32, 32, 20, 16, 16]
+        assert list(map(len, calls[0])) == [32, 32, 32, 20, 1]
+        assert calls[0][-1] == [31]
     if case in ("range", "second"):
         assert calls[case == "second"][-1] == [14]
         assert len(calls[case != "second"]) == 4
     if case == "off":
-        assert r["semanticGroups"]["missing"] == 32
-        assert sum(map(len, calls[1])) == 84
+        assert r["semanticGroups"]["missing"] == 1
+        assert sum(map(len, calls[1])) == 115
     elif case == "cap":
         assert r["validation"]["stages"]["terms"]["finalReasons"] == {"STAGE_CAP": 1}
         assert r["semanticGroups"]["missing"] == 1
@@ -249,7 +254,9 @@ def test_t16_cache(monkeypatch):
     )
     monkeypatch.setattr(sem, "context", lambda r: [["a"]])
     r = dict(cache={}, items=[dict(key="a", route="review")], packets=[])
-    valid = lambda s: SimpleNamespace(complete_json=lambda *a, **k: {"choices": [0]})
+    valid = lambda s: SimpleNamespace(
+        complete_json=lambda p, u, **k: {"choices": [[tag, 0] for tag in json.loads(u)]}
+    )
     sem.analyze(r, rows, valid, [])
     r["cache"] = dict.fromkeys(r["cache"], [0, False])
     sem.analyze(r, rows, valid, [])

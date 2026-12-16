@@ -1,3 +1,4 @@
+.wx .wxTop button{white-space:nowrap}
 .tpSummary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:8px}
 .calcBridge .tpSummary button{display:flex;flex-direction:column;align-items:flex-start;padding:10px 14px;background:#f1f6fb;color:#21577d;border:1px solid #d5e3ea;white-space:normal;text-align:left}
 .calcBridge .tpSummary button:hover{background:#e2edf7}
@@ -15,6 +16,11 @@
 .bhflow .tpMore:not([open]){border:0}
 .bhflow .tpRun.bhmain{background:#203b60;color:white;white-space:nowrap;border-color:#203b60}
 .bhflow .tpRun.bhmain:hover:not(:disabled){background:#101b2d}
+.wx .wxAiStatus{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
+.bhflow .tpRun .tpCoverage{display:none}
+.wx.wxFull .tpRun .tpCoverage{display:block;color:inherit;max-width:230px;overflow:hidden;text-overflow:ellipsis;font-size:11px;font-weight:400}
+@media(max-width:780px){.wx .tpRun .tpCoverage,.wx.wxFull .tpRun .tpCoverage{display:block;color:inherit;max-width:100%;white-space:normal;font-size:12px;font-weight:400}}
+@media(max-width:780px){.wx .wxAiStatus{display:none}}
 .wx .wxReviewLine{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:5px;color:var(--muted);font-size:13px}
 .wx .wxReviewLine details[open]{flex-basis:100%}
 .wx .wxPage .factDesk:has(.tpMore:not([open])){border:0;background:transparent;padding:0;margin:0;box-shadow:none}

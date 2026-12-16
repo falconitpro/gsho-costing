@@ -12,6 +12,9 @@ export type Brief={level:string;delta:string;recommendation:string;offer:string;
 export type Choice={members:string[];options:{battery:string;mass:number;payload:number;total:number;delta:number|null;edits:{key:string;proposal:string}[]}[]};
 type Decision={brief?:Brief;kind:string;title:string;members:string[];risk:string;impact:string;delta:string;resolved:boolean};
 export type Analysis=Result&{runMode?:string;permitted?:boolean;newGroups?:number;pendingGroups?:number;semanticGroups?:{fresh:number;reused:number;missing:number};checks?:{members:string[];reason:string}[];format?:number;audit?:string[];decisions?:Decision[];packets?:{route:string;title:string;question:string;specifics:string[];suggestions?:string[];keys:string[]}[];
+ continuation?:string;reason?:string;reserveAvailable?:boolean;reserveApproved?:boolean;reserveModel?:string;recoveryEnabled?:boolean;
+ page?:{groups:number;waiting:number;resumed:number;awaitingSecond:number};
+ validation?:{outcome:string;stages:Record<string,{recovered?:number;extraCalls?:number;reserveCalls?:number;finalReasons?:Record<string,number>}>};
  choice?:Choice;aiTrace?:Record<string,{attempts:number;replies:number;blocked:number;errors:number}>;
  streams?:Record<string,number>;semanticStats?:{accepted:number;contested:number;skipped:number};
  configurations?:{battery:string;mass:number;payload:number;total:number;limit:number|null;delta:number|null}[]};
@@ -50,7 +53,7 @@ export default function TechnicalPilot({machines,base,gd,director,blocked,inspec
  const send=async(config:object)=>{
     wait(true);
     try{
-      if(config && !await askConfirm("mode" in config&&config.mode==="semantic"?"Разрешить для всей CRM два дополнительных анализа через внешний шлюз? Передаются только термины из закрытого словаря по параметру, требованию, ответу и примечанию. Не передаются исходные строки, файлы, числа сделки и реквизиты. Возможны дополнительные расходы.":"Изменить настройки для всей CRM? Изменение действует для следующих запусков."))return;
+      if(config && !await askConfirm("reserve" in config&&config.reserve?"Разрешить YandexGPT Lite для всей CRM только на последней попытке восстановления? Только коды и термины. Возможны расходы в пределах общих лимитов.":"mode" in config&&config.mode==="semantic"?"Разрешить для всей CRM два дополнительных анализа через внешний шлюз? Передаются только термины из закрытого словаря по параметру, требованию, ответу и примечанию. Не передаются исходные строки, файлы, числа сделки и реквизиты. Возможны дополнительные расходы.":"Изменить настройки для всей CRM? Изменение действует для следующих запусков."))return;
       await api.post(url+"-config",{revision:p.revision,version:result?.version,...config});
       set(undefined);term("");link("");bump(n=>n+1);
     }catch(e){fail(e instanceof Error?e.message:"Не удалось выполнить запрос");}
@@ -165,6 +168,8 @@ export default function TechnicalPilot({machines,base,gd,director,blocked,inspec
    {gd&&result&&<details><summary>ЗГД · автоматизация и словарь CRM</summary>
     <p>Для всей CRM. Расширенный режим передаёт шлюзу только коды и понятия из закрытого словаря. Без исходных строк, файлов, чисел сделки и реквизитов. Смена режима не запускает старые карты.</p>
     <div className="bhline">{Object.entries(modes).map(([mode,title])=><button key={mode} disabled={disabled||mode===result.mode} aria-pressed={mode===result.mode} onClick={()=>void send({mode})}>{title}</button>)}</div>
+    <small>Автоповторы: {result.recoveryEnabled?"включены":"отключены на сервере"}. Резерв применяется только на последней попытке. Смена режима отменяет разрешение.</small>
+    {(result.reserveAvailable||result.reserveApproved)&&<button disabled={disabled||(!result.recoveryEnabled&&!result.reserveApproved)} onClick={()=>void send({reserve:!result.reserveApproved})}>{result.reserveApproved?"Отозвать резерв":"Разрешить резерв"} · YandexGPT Lite</button>}
     <p>Проверенных связей: {result.aliases}. Только технические термины без имён и реквизитов. Для удаления повторите термин и поле в том же профиле.</p>
     <div className="bhline"><input placeholder="Синоним" aria-label="Синоним" value={alias} onChange={e=>term(e.target.value)}/>
     <select value={key} aria-label="Поле словаря" onChange={e=>link(e.target.value)}><option value="">Поле профиля</option>

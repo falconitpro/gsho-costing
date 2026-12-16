@@ -53,6 +53,47 @@ def integer(x, size):
     return type(x) is int and 0 <= x < size
 
 
+def tagged_choices(raw, tags, size):
+    """Only the current request's opaque tags can bind answers to groups."""
+    out = Checked()
+    if (
+        not isinstance(raw, dict)
+        or set(raw) != {"choices"}
+        or not isinstance(raw["choices"], list)
+    ):
+        return out.invalid("ENVELOPE_INVALID")
+    answers = raw["choices"]
+    out.count = len(answers)
+    seen = defaultdict(list)
+    for row in answers:
+        if (
+            not isinstance(row, list)
+            or not row
+            or not isinstance(row[0], str)
+            or row[0] not in tags
+        ):
+            out.reject("INDEX_INVALID")
+        else:
+            seen[row[0]].append(row)
+    if not seen:
+        return out.invalid("ALIGNMENT_UNSAFE")
+    for i, tag in enumerate(tags):
+        matches = seen[tag]
+        if not matches:
+            out.reject("INDEX_MISSING", i)
+        elif len(matches) != 1:
+            out.reject("INDEX_DUPLICATE", i)
+        elif len(matches[0]) != 2:
+            out.reject("ROW_SHAPE", i)
+        elif type(matches[0][1]) is not int:
+            out.reject("VALUE_TYPE", i)
+        elif not integer(matches[0][1], size):
+            out.reject("CHOICE_RANGE", i)
+        else:
+            out.good[i] = matches[0][1]
+    return out
+
+
 def validate(raw, batch, stage):
     out = Checked()
     name = "rows" if stage == "codes" else "choices"
@@ -143,6 +184,9 @@ class Recovery:
         self.remaining = 90.0
         self.stopped = None
         self.sequence = 0
+        self.depth = 0
+        self.reserve_used = False
+        self.checkpoint = None
         self.report = dict(version=1, stages={}, events=[], omitted=0)
 
     def limit(self):
@@ -180,10 +224,12 @@ class Recovery:
             self.sequence += 1
             seq = self.sequence
             data = [pending[k] for k in keys]
+            self.depth = depth
+            self.reserve_used = False
             start = self.clock()
             try:
                 raw = invoke(data, self.remaining if depth else None)
-                result = validate(raw, data, stage)
+                result = raw if isinstance(raw, Checked) else validate(raw, data, stage)
             except DuplicateKey:
                 result = Checked().invalid("ENVELOPE_INVALID")
             except LLMBadAnswer:
@@ -198,6 +244,8 @@ class Recovery:
             if self.stopped != "PROVIDER_BLOCKED":
                 attempted.update(keys)
                 stats["extraCalls" if depth else "primaryCalls"] += 1
+                if self.reserve_used:
+                    stats["reserveCalls"] = stats.get("reserveCalls", 0) + 1
                 if depth:
                     self.extra += 1
                     self.remaining -= elapsed
@@ -214,10 +262,13 @@ class Recovery:
                 final[k] = reason
             for i in result.good:
                 final.pop(keys[i], None)
+            if self.checkpoint and result.good:
+                self.checkpoint(stage, {keys[i]: v for i, v in result.good.items()})
             if len(self.report["events"]) < 100:
                 self.report["events"].append(
                     dict(
                         stage=stage,
+                        reserve=self.reserve_used,
                         batch=seq,
                         parent=parent,
                         depth=depth,

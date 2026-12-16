@@ -238,7 +238,7 @@ def test_t15_t19_t20_worker_and_status(client, monkeypatch):  # noqa: F811
         assert data["state"] == "done" and data["failed"] and "cache" not in data
         report = data["validation"]
         assert report["outcome"] == "fallback"
-        assert report["stages"]["terms"]["reason"] == "PREREQUISITE_FAILED"
+        assert "terms" in report["stages"] and "second" in report["stages"]
         assert report["stages"]["codes"]["extraCalls"] == 0
         with SessionLocal() as db:
             assert (
@@ -254,7 +254,7 @@ def test_t15_t19_t20_worker_and_status(client, monkeypatch):  # noqa: F811
         class Recover(Model):
             def complete_json(self, system, user, **kw):
                 if "choices" in system:
-                    return {"choices": [0] * len(json.loads(user))}
+                    return {"choices": [[k, 0] for k in json.loads(user)]}
                 result = super().complete_json(system, user, **kw)
                 if len(self.calls) == 1:
                     result["rows"][0][1] = 99
@@ -276,3 +276,115 @@ def test_t15_t19_t20_worker_and_status(client, monkeypatch):  # noqa: F811
         assert _ok(client.get(api, headers=h))["positions"][0]["revision"] == 2
     finally:
         change("local")
+
+
+def test_independent_passes_and_interrupted_worker(client, monkeypatch):  # noqa: F811
+    from app.db import SessionLocal
+    from app.services import tech_semantics as sem, tech_resolution as resolution
+
+    _, url, _, _ = fixture(client)
+    pid = url.split("/")[-1]
+    h = H(MGR)
+
+    def status():
+        return _ok(client.get(url + "/pilot?revision=2", headers=h))
+
+    def config(user, **kwargs):
+        return client.post(
+            url + "/pilot-config",
+            headers=H(user),
+            json=dict(version=status()["version"], revision=2, **kwargs),
+        )
+
+    def post(**kwargs):
+        return client.post(url + "/pilot", headers=h, json=dict(revision=2, **kwargs))
+
+    def work():
+        with SessionLocal() as db:
+            ticket = db.get(queue.Job, pid).ticket
+        queue.process_ticket(pid, ticket)
+        return status()
+
+    calls = []
+    failure = ["codes"]
+
+    class Mock:
+        def complete_json(self, system, user, **kw):
+            data = json.loads(user)
+            if isinstance(data, list):
+                calls.append("codes")
+                return dict(
+                    rows=[]
+                    if failure[0] == "codes"
+                    else [[i, r[-1][0], 0, 0] for i, r in enumerate(data)]
+                )
+            stage = "first" if next(iter(data)).startswith("A") else "second"
+            calls.append(stage)
+            if failure[0] == stage:
+                raise RuntimeError("SENSITIVE")
+            return dict(choices=[[tag, 0] for tag in data])
+
+    monkeypatch.delenv("TECH_PILOT_RECOVERY", raising=False)
+    monkeypatch.setattr(queue.ai_gateway, "llm_for", lambda *a: Mock())
+    actual = resolution.resolve
+
+    def force_review(result, *args):
+        actual(result, *args)
+        for item in result["items"]:
+            item["route"] = "review"
+
+    monkeypatch.setattr(resolution, "resolve", force_review)
+    monkeypatch.setattr(sem, "context", lambda row: [["масса"], [], [], []])
+    assert config(CD, reserve=True).status_code == 403
+    _ok(config(GD, mode="semantic"))
+    try:
+        _ok(post())
+        d = work()
+        assert d["failed"] and not d["ai"] and d["semanticStats"]["accepted"] > 0
+        assert calls[-2:] == ["first", "second"] and d["continuation"]
+        token = d["continuation"]
+        calls.clear()
+        failure[0] = None
+        _ok(post(continuation=token))
+        assert post(continuation=token).status_code == 409
+        d = work()
+        assert not d["failed"] and set(calls) == {"codes"} and "continuation" not in d
+        assert post(continuation=token).status_code == 409
+        # Invalidate scope and break the second pass after the first checkpoint commits.
+        _ok(config(GD, mode="semantic"))
+        failure[0] = "second"
+        _ok(post())
+        d = work()
+        assert d["state"] == "error" and "SENSITIVE" not in str(d)
+        assert "_carry" not in d and "cache" not in d
+        calls.clear()
+        failure[0] = None
+        _ok(post(continuation=d["continuation"]))
+        d = work()
+        assert calls == ["second"] and d["page"]["resumed"] == 1
+        assert (
+            d["validation"]["outcome"] == "complete"
+            and "_scope" not in d
+            and "_carry" not in d
+        )
+        assert config(GD, reserve=True).status_code == 409
+        monkeypatch.setenv("TECH_PILOT_RECOVERY", "1")
+        _ok(config(GD, reserve=True))
+        assert _ok(client.get(url + "/pilot?revision=2", headers=H(GD)))[
+            "reserveApproved"
+        ]
+        _ok(config(GD, reserve=False))
+        calls.clear()
+        _ok(post())
+        with SessionLocal() as db:
+            job = db.get(queue.Job, pid)
+            job.result = dict(job.result, _started=True)
+            db.commit()
+        interrupted = work()
+        assert (
+            interrupted["reason"] == "INTERRUPTED"
+            and not calls
+            and interrupted["continuation"]
+        )
+    finally:
+        _ok(config(GD, mode="local"))

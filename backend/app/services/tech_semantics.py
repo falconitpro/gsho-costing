@@ -108,32 +108,37 @@ def context(row):
     ]
 
 
-def request_terms(model, pack, second):
+def request_terms(model, pack, second, tags):
+    from .tech_validation import tagged_choices
+
     prompt = (
         "Независимый инженерный контроль: найди риск неверного сопоставления. "
         if second
         else "Сравни технический смысл требования и ответа. "
     ) + (
         "Для каждого набора [узел,требование,ответ,примечание,необязательные темы архивных подсказок] выбери самое важное уточнение. Подсказка не факт. Не делай выводов о соответствии. "
-        "Список с нуля: "
-        + json.dumps([t[0] for t in TIPS], ensure_ascii=False)
-        + '. Только JSON {"choices":[индекс для каждой записи в том же порядке]}.'
+        "Коды уточнений: "
+        + json.dumps(dict(enumerate(t[0] for t in TIPS)), ensure_ascii=False)
+        + '. Вход — объект: метка → набор. Верни только JSON {"choices":[["метка",код]]}. '
+        + f"Скопируй каждую из {len(tags)} меток ровно один раз. Код — целое число из списка."
+        + " Не добавляй новые метки, текст или оценки соответствия."
     )
-    return model.complete_json(
-        prompt, json.dumps(pack, ensure_ascii=False), max_tokens=700
+    raw = model.complete_json(
+        prompt,
+        json.dumps(dict(zip(tags, pack, strict=True)), ensure_ascii=False),
+        max_tokens=1200,
     )
+    return tagged_choices(raw, tags, len(TIPS))
 
 
 def call(model, pack, second):
-    from .tech_validation import validate
-
-    response = request_terms(model, pack, second)
-    if validate(response, pack, "terms").violations:
+    response = request_terms(model, pack, second, [f"G{i}" for i in range(len(pack))])
+    if response.violations:
         raise ValueError()
-    return response["choices"]
+    return list(response.good.values())
 
 
-def analyze(result, rows, provider, routing, recovery=None):
+def analyze(result, rows, provider, routing, recovery=None, carry=None):
     from .tech_validation import Recovery, integer, timed
 
     recovery = recovery or Recovery()
@@ -141,6 +146,10 @@ def analyze(result, rows, provider, routing, recovery=None):
     pending = {}
     cache = result["cache"]
     keys = {}
+    carry = carry or {}
+    partial = carry.get("first", {})
+    postponed = {k: i for i, k in enumerate(carry.get("postponed", []))}
+    tags = {}
     for x in result["items"]:
         if x["route"] in ("done", "confirm") or (
             x["route"] == "fill" and not x.get("leads")
@@ -151,7 +160,8 @@ def analyze(result, rows, provider, routing, recovery=None):
             data.append([terms(l["name"]) for l in x["leads"][:3]])
         if not any(data):
             continue
-        code = "context:" + tc.digest([routing, data, "v2"])
+        code = "context:" + tc.digest([routing, data, "keyed-v3"])
+        tags.setdefault(code, len(tags))
         keys[x["key"]] = code
         pair = cache.get(code)
         if (
@@ -162,29 +172,55 @@ def analyze(result, rows, provider, routing, recovery=None):
             cache.pop(code, None)
             pending[code] = data
     reused = len(set(keys.values())) - len(pending)
+    # A page includes both new first passes and unfinished second passes.
+    # Previously unattempted groups go first so a repeated defect cannot starve the tail.
+    ordered = sorted(pending, key=lambda k: postponed.get(k, -1))
+    page = ordered[:128]
+    held = {k: partial[k] for k in page if integer(partial.get(k), len(TIPS))}
+    payloads = {k: (tags[k], data) for k, data in pending.items()}
+
+    def request(pack, timeout, second):
+        prefix = "B" if second else "A"
+        labels = [prefix + str(tag) for tag, _ in pack]
+        return request_terms(
+            timed(provider(second), timeout), [data for _, data in pack], second, labels
+        )
+
     first = recovery.run(
         "terms",
-        pending,
-        reused,
-        lambda pack, timeout: request_terms(
-            timed(provider(False), timeout), pack, False
-        ),
-        cap=128,
+        {k: payloads[k] for k in ordered if k not in held},
+        reused + len(held),
+        lambda pack, timeout: request(pack, timeout, False),
+        cap=128 - len(held),
     )
+    first.update(held)
     second = recovery.run(
         "second",
-        {k: pending[k] for k in first},
+        {k: payloads[k] for k in first},
         reused,
-        lambda pack, timeout: request_terms(timed(provider(True), timeout), pack, True),
+        lambda pack, timeout: request(pack, timeout, True),
     )
     cache.update({k: [first[k], v] for k, v in second.items()})
+    unfinished = {
+        k: partial[k] for k in ordered[128:] if integer(partial.get(k), len(TIPS))
+    }
+    unfinished.update({k: v for k, v in first.items() if k not in second})
+    result["_carry"] = dict(
+        first=unfinished, postponed=ordered[128:] + [k for k in page if k not in second]
+    )
+    result["page"] = dict(
+        groups=len(page),
+        waiting=max(0, len(ordered) - len(page)),
+        resumed=len(held),
+        awaitingSecond=len(unfinished),
+    )
     if len(second) != len(pending):
         result["failed"] = True
     recovery.report["outcome"] = (
         "complete"
         if not result.get("failed")
         else "partial"
-        if result.get("ai") or second or reused
+        if result.get("ai") or second or reused or first
         else "fallback"
     )
     accepted = contested = 0
