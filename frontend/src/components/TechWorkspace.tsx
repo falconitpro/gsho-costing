@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { Link, useLocation } from "react-router-dom";
+import { BrandImg } from "./BrandLogo";
 import { api } from "../api";
 import type { Overview, Position, GridRow as Row } from "./TechnicalFlow";
 import type { useGrid } from "./TechGrid";
@@ -193,7 +195,7 @@ export default function TechWorkspace({
   const eligible = visible
     .filter(
       (r) =>
-        lane(r)===9 &&
+        lane(r) === 9 &&
         !r.internal &&
         !r.blocked &&
         !r.proposal_draft &&
@@ -416,6 +418,47 @@ export default function TechWorkspace({
     clear();
     setFilter(i);
   };
+  const dealPath = useLocation().pathname;
+  const route = (
+    to: string,
+    label: string,
+    body: ReactNode = label,
+    cls = "",
+  ) =>
+    locked ? (
+      <span
+        className={cls}
+        aria-disabled="true"
+        title="Завершите текущую операцию перед переходом"
+      >
+        {body}
+      </span>
+    ) : (
+      <Link className={cls} to={to} title={label} aria-label={label}>
+        {body}
+      </Link>
+    );
+  const trail = (short: boolean) => (
+    <nav
+      className={"wxTrail" + (short ? " wxTrailShort" : "")}
+      aria-label="Навигация по CRM"
+    >
+      {route(
+        "/",
+        "Берг-Хаус: на главную",
+        <BrandImg variant={short ? "mark" : "full-dark"} />,
+        "wxLogo",
+      )}
+      {route("/deals", "Сделки")}
+      <span aria-hidden="true">/</span>
+      {route(dealPath, "Обзор сделки " + number, number)}
+      {!short && (
+        <span className="wxCrumb" aria-current="page">
+          / Техника
+        </span>
+      )}
+    </nav>
+  );
   return createPortal(
     <div
       ref={root}
@@ -447,8 +490,7 @@ export default function TechWorkspace({
     >
       <div className="wxShell">
         <div className="wxTop">
-          <strong>Берг-Хаус</strong>
-          <span>{number} / Техника</span>
+          {!full && trail(false)}
           <b>{names[tab]}</b>
           <button
             disabled={locked}
@@ -482,6 +524,12 @@ export default function TechWorkspace({
               <button onClick={() => go(next)}>{names[next]} ›</button>
             </div>
           )}
+          <nav className="wxRelated" aria-label="Разделы сделки">
+            <small>В сделке</small>
+            {route(dealPath + "?tab=request", "Запрос клиента")}
+            {route(dealPath + "?tab=positions", "Состав и цены")}
+            {route(dealPath + "?tab=offers", "Условия заводов")}
+          </nav>
           <small>
             {desk.gd
               ? "ЗГД"
@@ -494,6 +542,7 @@ export default function TechWorkspace({
         </div>
         <div className="wxMain">
           <div className="wxHead">
+            {full && trail(true)}
             {desk.positions.length <= 2 ? (
               <div className="wxMachines">
                 {desk.positions.map((x, i) => (
@@ -768,7 +817,7 @@ export default function TechWorkspace({
                           >
                             <td>
                               {mayWrite &&
-                                lane(r)===9 &&
+                                lane(r) === 9 &&
                                 !r.internal &&
                                 !r.blocked &&
                                 !r.proposal_draft && (
@@ -1026,7 +1075,11 @@ export default function TechWorkspace({
                 ))}
                 <button
                   className="bhmain"
-                  disabled={locked || p.revision !== batch.revision || batch.rows.some(r=>lane(r)!==9)}
+                  disabled={
+                    locked ||
+                    p.revision !== batch.revision ||
+                    batch.rows.some((r) => lane(r) !== 9)
+                  }
                   onClick={() => {
                     close();
                     accept(batch.rows.map((r) => r.key));

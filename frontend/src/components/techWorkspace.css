@@ -1,16 +1,44 @@
-.wx .wxShortcuts{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px}
-.wx .wxShortcuts button{font-size:12px;padding:6px 9px}
-.wx .wxFilters .wxActions{width:144px;max-width:100%}
-.wx .wxMain .wxFilters > button:nth-child(2){white-space:nowrap}
-@media(max-width:1150px){
-  .wx .wxMain .wxFilters input:not([type=checkbox]){width:126px}
-  .wx .wxMain .wxFilters .wxActions{width:133px}
+.wx .wxShortcuts {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 0 0 12px;
 }
-@media(max-width:780px){
-  .wx .wxMain .wxFilters{justify-content:space-between}
-  .wx .wxMain .wxFilters select{padding:5px 3px;font-size:12px}
-  .wx .wxMain .wxFilters input:not([type=checkbox]){min-width:95px;width:105px;font-size:12px}
-  .wx .wxMain .wxFilters .wxActions{width:116px}
+.wx .wxShortcuts button {
+  font-size: 12px;
+  padding: 6px 9px;
+}
+.wx .wxFilters .wxActions {
+  width: 144px;
+  max-width: 100%;
+}
+.wx .wxMain .wxFilters > button:nth-child(2) {
+  white-space: nowrap;
+}
+@media (max-width: 1150px) {
+  .wx .wxMain .wxFilters input:not([type="checkbox"]) {
+    width: 126px;
+  }
+  .wx .wxMain .wxFilters .wxActions {
+    width: 133px;
+  }
+}
+@media (max-width: 780px) {
+  .wx .wxMain .wxFilters {
+    justify-content: space-between;
+  }
+  .wx .wxMain .wxFilters select {
+    padding: 5px 3px;
+    font-size: 12px;
+  }
+  .wx .wxMain .wxFilters input:not([type="checkbox"]) {
+    min-width: 95px;
+    width: 105px;
+    font-size: 12px;
+  }
+  .wx .wxMain .wxFilters .wxActions {
+    width: 116px;
+  }
 }
 .wx .twMachine {
   --paint0: #213449;
@@ -107,15 +135,17 @@ body:has(.wxShell) {
   overflow: hidden;
 }
 .wx.bhflow {
-  --ink: #203448;
-  --line: #dce5ea;
-  --sea: #08776f;
-  --muted: #5e7184;
+  --ink: #182230;
+  --line: #e1e4e7;
+  --sea: #203b60;
+  --muted: #5f6670;
+  --rail: 188px;
+  --navy: var(--nv-side, #101b2d);
   position: fixed;
   inset: 0;
   z-index: 65;
   margin: 0;
-  background: #f6f8fa;
+  background: #f4f5f7;
   font:
     14px/1.4 Inter,
     Arial,
@@ -130,7 +160,7 @@ body:has(.wxShell) {
 .wx .wxShell {
   display: grid;
   height: 100%;
-  grid-template-columns: 188px minmax(0, 1fr);
+  grid-template-columns: var(--rail) minmax(0, 1fr);
   grid-template-rows: 50px minmax(0, 1fr);
   overflow: auto;
 }
@@ -148,24 +178,109 @@ body:has(.wxShell) {
   grid-column: 1/-1;
   background: white;
   border-bottom: 1px solid var(--line);
-  padding: 0 18px;
+  padding: 0 18px 0 calc(var(--rail) + 18px);
   color: var(--muted);
   font-size: 13px;
 }
-.wxTop strong {
-  width: 170px;
-  color: var(--ink);
-  font-size: 17px;
-  letter-spacing: -0.5px;
+.wx .wxTrail {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.wx .wxTrail a {
+  color: var(--sea);
+  font-weight: 600;
+  text-decoration: none;
+}
+.wx .wxTrail a:hover,
+.wx .wxRelated a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.wx .wxTrail .wxLogo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--navy);
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: var(--rail);
+  height: 92px;
+  z-index: 2;
+}
+.wx .wxLogo img {
+  width: 125px;
+  height: auto;
+}
+.wx .wxLogo:hover img {
+  opacity: 0.88;
+}
+.wx .wxTrail .wxLogo:focus-visible,
+.wx .wxNav a:focus-visible,
+.wx .wxNav button:focus-visible {
+  outline: 2px solid white;
+  outline-offset: -3px;
+}
+.wx .wxTrailShort {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 1px 9px;
+  font-size: 12px;
+}
+.wx .wxTrailShort .wxLogo {
+  position: static;
+  width: 62px;
+  height: 43px;
+  border-radius: 7px;
+  grid-row: 1/3;
+}
+.wx .wxTrailShort .wxLogo img {
+  width: 52px;
+}
+.wx .wxTrailShort [aria-hidden] {
+  display: none;
+}
+.wx .wxRelated {
+  border-top: 1px solid var(--nv-side-line, #ffffff25);
+  display: grid;
+  gap: 8px;
+  padding: 12px 8px 8px;
+  margin-top: auto;
+}
+.wx .wxNav small,
+.wx .wxRelated span {
+  color: #b2bfd0;
+  font-size: 12px;
+}
+.wx .wxRelated a {
+  color: #e8ebf0;
+  text-decoration: none;
+  font-size: 13px;
+  padding-block: 2px;
+}
+.wx .wxTrail [aria-disabled="true"],
+.wx .wxRelated [aria-disabled="true"] {
+  cursor: not-allowed;
+}
+.wx .wxNav .wxStep {
+  border-color: var(--nv-side-line, #ffffff25);
+  margin-top: 8px;
+  padding-block: 9px;
+}
+.wx .wxNav .wxStep button {
+  color: white;
 }
 .wxTop b {
   color: var(--ink);
   margin-right: auto;
 }
 .wx .wxNav {
-  background: white;
-  border-right: 1px solid var(--line);
-  padding: 20px 10px;
+  background: var(--navy);
+  margin-top: 42px;
+  padding: 10px 10px 8px;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -186,12 +301,22 @@ body:has(.wxShell) {
   gap: 9px;
   text-align: left;
   padding: 12px 9px;
-  color: #475e73;
+  color: var(--nv-side-text, #e8ebf0);
+  background: transparent;
 }
-.wx .wxNav button[aria-pressed="true"],
+.wx .wxNav button:not(:disabled):hover {
+  color: white;
+  background: var(--nv-side-hover, #1d2d45);
+}
+.wx .wxNav button[aria-pressed="true"] {
+  color: white;
+  background: #2a405e;
+  font-weight: 650;
+  box-shadow: inset 3px 0 #b8cbe4;
+}
 .wx .wxQueue button[aria-pressed="true"] {
-  background: #e6f5f1;
-  color: #086961;
+  background: #e9eff7;
+  color: var(--sea);
   font-weight: 650;
 }
 .wxNav button b {
@@ -199,7 +324,7 @@ body:has(.wxShell) {
   font-size: 12px;
 }
 .wx .wxNav > small {
-  margin: auto 10px 6px;
+  margin: 6px 10px;
 }
 .wx .wxStep {
   padding: 15px 8px;
@@ -257,8 +382,8 @@ body:has(.wxShell) {
   border-radius: 9px;
 }
 .wx .wxMachines button[aria-pressed="true"] {
-  background: #effbf8;
-  border-color: #238e83;
+  background: #eef3fa;
+  border-color: #49668d;
   color: #16384b;
 }
 .wx .wxMachines span {
@@ -287,7 +412,7 @@ body:has(.wxShell) {
   font-weight: 600;
 }
 .wx button.bhmain:not(:disabled):hover {
-  background: #065b57;
+  background: var(--navy);
   color: white;
 }
 .wx .wxCard,
@@ -446,7 +571,7 @@ body:has(.wxShell) {
 }
 .wx .wxGrid tr[data-picked="true"],
 .wx .wxGrid tr[data-line]:hover {
-  background: #f1faf9;
+  background: #f2f6fb;
 }
 .wx .wxGrid td:nth-child(2) {
   font-weight: 550;
@@ -570,7 +695,7 @@ body:has(.wxShell) {
 }
 .wx .wxNote,
 .wx .wxTip {
-  background: #edf7f6;
+  background: #edf2f8;
   padding: 9px 12px;
   border-radius: 7px;
   justify-content: space-between;
@@ -669,8 +794,8 @@ body:has(.wxShell) {
   display: none;
 }
 @media (max-width: 1150px) {
-  .wx .wxShell {
-    grid-template-columns: 165px minmax(0, 1fr);
+  .wx.bhflow {
+    --rail: 165px;
   }
   .wx .wxMain {
     padding-inline: 10px;
@@ -696,6 +821,16 @@ body:has(.wxShell) {
     width: 21%;
   }
 }
+@media (min-width: 1001px) and (max-height: 650px) {
+  .wx .wxNav {
+    gap: 2px;
+    padding-top: 4px;
+  }
+  .wx .wxRelated {
+    gap: 3px;
+    padding-block: 6px;
+  }
+}
 @media (max-width: 1000px) {
   .wx .wxShell {
     display: flex;
@@ -709,6 +844,7 @@ body:has(.wxShell) {
     gap: 5px;
   }
   .wx .wxNav {
+    margin-top: 0;
     flex-direction: row;
     flex: none;
     overflow: auto;
@@ -723,8 +859,17 @@ body:has(.wxShell) {
   }
   .wx .wxNav > small,
   .wx .wxStep,
-  .wxTop strong {
+  .wx .wxRelated {
     display: none;
+  }
+  .wx .wxTrail:not(.wxTrailShort) .wxLogo {
+    position: static;
+    width: 82px;
+    height: 44px;
+    border-radius: 5px;
+  }
+  .wx .wxTrail:not(.wxTrailShort) .wxLogo img {
+    width: 68px;
   }
   .wx .wxTop b {
     margin-right: auto;
@@ -753,8 +898,36 @@ body:has(.wxShell) {
   .wx .wxTop b {
     display: none;
   }
-  .wx .wxTop span {
+  .wx .wxTop {
+    flex-wrap: wrap;
+    padding: 4px 6px;
+  }
+  .wx .wxTop .wxTrail {
+    gap: 5px;
+    font-size: 11px;
     margin-right: auto;
+  }
+  .wx .wxTop .wxTrail .wxCrumb {
+    display: none;
+  }
+  .wx .wxTop .wxTrail:not(.wxTrailShort) .wxLogo {
+    width: 60px;
+    height: 35px;
+  }
+  .wx .wxTop .wxTrail:not(.wxTrailShort) .wxLogo img {
+    width: 54px;
+  }
+  .wx .wxTrailShort {
+    display: flex;
+    width: 100%;
+    gap: 8px;
+  }
+  .wx .wxTrailShort .wxLogo {
+    width: 57px;
+    height: 30px;
+  }
+  .wx .wxTrailShort [aria-hidden] {
+    display: block;
   }
   .wx .wxNav .ico {
     display: none;

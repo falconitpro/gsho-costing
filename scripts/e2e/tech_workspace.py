@@ -52,6 +52,18 @@ def check(browser, deal, role):
     page.get_by_label("Действие по строке").select_option("0")
     for w, h in [(1137, 588), (1366, 768), (390, 844), (1440, 900)]:
         page.set_viewport_size({"width": w, "height": h})
+        path = f"/deals/{UUID(deal)}"
+        links = shell.locator(".wxTrail a")
+        assert links.evaluate_all("els=>els.map(a=>a.getAttribute('href'))") == ["/", "/deals", path]
+        assert shell.locator(".wxRelated a").evaluate_all("els=>els.map(a=>a.search)") == [
+            "?tab=request", "?tab=positions", "?tab=offers"]
+        for label in ("На весь экран", "Показать меню"):
+            logo = shell.locator(".wxLogo img")
+            logo.wait_for()
+            page.wait_for_function("()=>document.querySelector('.wxLogo img')?.naturalWidth>0")
+            assert links.count() == 3 and links.last.is_visible()
+            assert shell.evaluate("e=>e.scrollWidth<=e.clientWidth")
+            shell.get_by_text(label, exact=True).click()
         for mode in ("roomy", "compact", "tight"):
             page.get_by_label("Плотность таблицы").select_option(mode)
             count = grid.evaluate("""t => {
@@ -65,6 +77,7 @@ def check(browser, deal, role):
     field = grid.locator('textarea[data-grid="factory"]').first
     before = field.input_value()
     field.fill("Отменяемая правка")
+    assert not shell.locator(".wxTrail a, .wxRelated a").count()
     shell.get_by_text("Отменить правки").click()
     assert field.input_value() == before
     mode_test = "save"
