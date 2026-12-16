@@ -3776,3 +3776,30 @@ a.wt-row-main { text-decoration: none; }
 .cmp-reg dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 0; }
 .cmp-inn { gap: 6px; align-items: center; }
 .cmp-inn input { width: 150px; }
+
+/* D-330: оборудование конкурентов (каталог) и конкуренты (юридический блок) */
+.ce-head { justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 8px; }
+.ce-tools { gap: 6px; flex-wrap: wrap; align-items: center; }
+.ce-form { margin: 10px 0; }
+.ce-hint { font-size: 12px; margin-top: 4px; }
+.ce-q { width: 220px; }
+.ce-comment { min-width: 260px; }
+.ce-table { margin-top: 10px; font-size: 13px; }
+.ce-sel td { background: var(--accent-soft, rgba(20, 90, 160, .06)); }
+.ce-ours { margin-left: 6px; font-size: 11px; }
+.ce-card { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+.ce-card h4, .card > h4 { margin: 14px 0 0; }
+.ce-title { margin: 4px 0 2px; }
+.ce-grid { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(280px, 1fr); gap: 16px; margin-top: 10px; }
+@media (max-width: 800px) { .ce-grid { grid-template-columns: 1fr; } }
+.ce-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; align-content: start; }
+.ce-stats > div { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; }
+.ce-stats b { font-size: 20px; }
+.ce-stats span { color: var(--muted); font-size: 12px; }
+.ce-bad { color: var(--bad, #b42318); }
+.ce-good { color: var(--good, #1a7f37); }
+.ce-rel { display: inline-block; margin-right: 10px; }
+.ce-wrap { overflow-x: auto; }
+.ce-table select { max-width: 200px; }
+.ce-table td { vertical-align: top; }
+.ce-table td a { white-space: nowrap; }

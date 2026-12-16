@@ -366,3 +366,118 @@ def outcomes_report(date_from: Optional[date] = None, date_to: Optional[date] = 
         from datetime import timedelta
         t += timedelta(days=1)
     return oc.report(db, f, t)
+
+
+# ------------------------------------------------------------------ D-330: оборудование конкурентов (каталог) и вкладка «Конкуренты» (юридический блок)
+VIEWERS = require_roles(Role.CD, Role.GD, Role.FD, Role.LAWYER, Role.MANAGER, Role.ADMIN)
+EDITORS = require_roles(Role.CD, Role.GD, Role.LAWYER)
+
+
+def _can_price(user: CurrentUser) -> bool:
+    return user.has(Role.CD, Role.GD)
+
+
+@router.get("/api/catalog/competitor-equipment")
+def competitor_equipment(q: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(VIEWERS)):
+    """Марки и модели конкурентов: предложения, сделки, клиенты, победы; цены за единицу без НДС — только КД и ЗГД."""
+    from ..services.competitor_stats import equipment
+    return equipment(db, user, _can_price(user), q)
+
+
+@router.get("/api/catalog/competitor-equipment/item")
+def competitor_equipment_item(key: str, db: Session = Depends(get_db), user: CurrentUser = Depends(VIEWERS)):
+    from ..services.competitor_stats import equipment_item
+    r = equipment_item(db, user, key, _can_price(user))
+    if r is None:
+        raise HTTPException(404, "Модель не найдена")
+    return r
+
+
+class ModelTypeIn(BaseModel):
+    machine_type_id: Optional[str] = None
+
+
+@router.patch("/api/catalog/competitor-equipment/{mid}")
+def competitor_equipment_type(mid: str, body: ModelTypeIn, db: Session = Depends(get_db), user: CurrentUser = Depends(require_roles(Role.CD, Role.GD, Role.ADMIN))):
+    """Вид машины по классификатору для модели другого производителя."""
+    from ..models import MachineType, OtherMachineModel
+    m = db.get(OtherMachineModel, mid)
+    if m is None:
+        raise HTTPException(404, "Модель не найдена")
+    t = db.get(MachineType, body.machine_type_id) if body.machine_type_id else None
+    if body.machine_type_id and t is None:
+        raise HTTPException(422, "Вид машины не найден в классификаторе")
+    before = {"machine_type_id": m.machine_type_id, "machine_type": m.machine_type}
+    m.machine_type_id, m.machine_type = (t.id, t.name) if t else (None, m.machine_type)
+    audit(db, user.id, None, "other_machine_model", m.id, "update", before=before, after={"machine_type_id": m.machine_type_id, "machine_type": m.machine_type})
+    db.commit()
+    return {"id": m.id, "machine_type_id": m.machine_type_id, "machine_type": m.machine_type}
+
+
+@router.get("/api/legal/competitors")
+def legal_competitors(q: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(VIEWERS)):
+    """Справочник конкурентов со сводкой: сделки, клиенты, предложения, победы, наши победы; разница в цене — только КД и ЗГД."""
+    from ..services.competitor_stats import competitors_list
+    return {"items": competitors_list(db, user, _can_price(user), q), "can_price": _can_price(user), "can_edit": user.has(Role.CD, Role.GD, Role.LAWYER)}
+
+
+@router.get("/api/legal/competitors/{cid}")
+def legal_competitor(cid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(VIEWERS)):
+    from ..services.competitor_stats import competitor_card
+    c = db.get(Competitor, cid)
+    if c is None:
+        raise HTTPException(404, "Конкурент не найден")
+    return {**competitor_card(db, user, c, _can_price(user)), "can_edit": user.has(Role.CD, Role.GD, Role.LAWYER)}
+
+
+class NewCompetitorIn(BaseModel):
+    name: str = ""
+    inn: str = ""
+    comment: str = ""
+
+
+@router.post("/api/legal/competitors", status_code=201)
+def legal_competitor_create(body: NewCompetitorIn, db: Session = Depends(get_db), user: CurrentUser = Depends(EDITORS)):
+    """Новый конкурент вручную (без сделки): название и/или ИНН; по ИНН — реквизиты подтягиваются отдельной проверкой."""
+    from ..services.tender_winner import find_competitor
+    if not body.name.strip() and not body.inn.strip():
+        raise HTTPException(422, "Укажите название или ИНН")
+    inn = re.sub(r"\D", "", body.inn)
+    name = body.name.strip()
+    if not name and inn:   # только ИНН — название из реестра
+        from .references import _registry_lookup
+        found = _registry_lookup(db, inn, user)
+        name = (found[0].get("name") if found else "") or ""
+        if not name:
+            raise HTTPException(422, "По ИНН ничего не найдено — укажите название")
+    exists = db.scalar(select(Competitor).where(Competitor.inn == inn)) if inn else db.scalar(select(Competitor).where(Competitor.name_key == name_key(name)))
+    if exists is not None:
+        raise HTTPException(409, f"Конкурент «{exists.name}» уже есть в справочнике")
+    c = find_competitor(db, name, inn, user.id)
+    if body.comment.strip():
+        c.comment = body.comment.strip()
+    audit(db, user.id, None, "competitor", c.id, "create", after=_comp_dict(c))
+    db.commit()
+    return _comp_dict(c)
+
+
+@router.patch("/api/legal/competitors/{cid}")
+def legal_competitor_edit(cid: str, body: CompetitorIn, db: Session = Depends(get_db), user: CurrentUser = Depends(EDITORS)):
+    """Правка карточки конкурента юристом, КД или ЗГД — тот же порядок, что в «Торгах» (D-329)."""
+    return edit_competitor(cid, body, db, user)
+
+
+@router.post("/api/legal/competitors/{cid}/registry-check")
+def legal_competitor_recheck(cid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(EDITORS)):
+    """Проверка по ИНН в ЕГРЮЛ/ЕГРИП: реквизиты, статус, руководитель, ОКВЭД обновляются в карточке; изменения — в журнале действий."""
+    from .references import _registry_lookup
+    c = db.get(Competitor, cid)
+    if c is None:
+        raise HTTPException(404, "Конкурент не найден")
+    if not c.inn:
+        raise HTTPException(422, "У конкурента нет ИНН")
+    found = _registry_lookup(db, c.inn, user)
+    if not found:
+        raise HTTPException(404, "По ИНН ничего не найдено в реестре")
+    c = db.get(Competitor, cid)
+    return edit_competitor(cid, CompetitorIn(registry=found[0]), db, user)

@@ -2612,6 +2612,7 @@ class OtherMachineModel(TimestampMixin, Base):
     manufacturer: Mapped[str] = mapped_column(String(255))
     model: Mapped[str] = mapped_column(String(255))
     machine_type: Mapped[str] = mapped_column(String(255), default="")
+    machine_type_id: Mapped[Optional[str]] = mapped_column(ForeignKey("machine_types.id"), index=True)   # D-330: вид по классификатору
 
 
 class ClientSite(TimestampMixin, Base):

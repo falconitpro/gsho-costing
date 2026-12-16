@@ -65,6 +65,7 @@ export default function WinnerPicker({ refs, value, onChange, compact, idp }: { 
         <label><input type="radio" name={idp} checked={value.mode === "offer"} disabled={!refs.offers.length} onChange={() => set({ mode: "offer" })} /> из конкурентов сделки ({refs.offers.length})</label>
         <label><input type="radio" name={idp} checked={value.mode === "manual"} onChange={() => set({ mode: "manual" })} /> вручную</label>
         <label><input type="radio" name={idp} checked={value.mode === "unknown"} onChange={() => set({ mode: "unknown" })} /> неизвестен</label>
+        {value.mode ? <button type="button" className="linkbtn" onClick={() => onChange(emptyWinner())}>не указывать</button> : <span className="muted">необязательно</span>}
       </div>
       {value.mode === "offer" && <div className="oc-line">
         <select className="wp-offer" value={value.offer_id} onChange={(e) => set({ offer_id: e.target.value })} aria-label="предложение победителя">
