@@ -13,6 +13,7 @@ type State = {
   director: boolean;
   preview: boolean;
   items: {
+    deviations?:{key:string;name:string;requirement:string;value:string;level:string;assessed:boolean;impact:string;reason:string;method:string;offer:boolean;contract:boolean}[];
     linked: string[];
     id: string;
     model: string;
@@ -23,7 +24,8 @@ type State = {
     total: number;
     first: string;
   }[];
-  history: { id: string; at: string; author: string; models: string[]; mode: string; label: string }[];
+  missingZh:string[];
+  history: { id: string; at: string; author: string; models: string[]; mode: string; label: string; changes:string[]; bilingual:boolean; orders:{pid:string;model:string}[] }[];
 };
 export default function TechRelease({
   base,
@@ -44,6 +46,9 @@ export default function TechRelease({
   const [data, set] = useState<State>();
   const [error, fail] = useState("");
   const [mode, toggle] = useState("offer");
+  const [dual,language]=useState(false);
+  const [report,show]=useState<{key:string;total:number;issues:string[]}>();
+  const [delta,compare]=useState<{id:string;changes:string[]}>();
   const [confirm, ask] = useState(false);
   const status = url + "status?pid=" + pid;
   useEffect(() => {
@@ -70,13 +75,14 @@ export default function TechRelease({
       : "";
   const issues = [
     ...data.blockers,
+    ...(dual&&data.missingZh.length?["Добавьте китайские названия: "+data.missingZh.join(", ")]:[]),
     ...(full ? data.contract : []),
     ...(blocked ? ["Завершите разбор несохранённых данных"] : []),
   ];
   const download = (key: string) => api.download(url + "archive/" + key);
   const issue = () =>
     run(async () => {
-      const v = await api.post<{ id: string }>(url + "create", { mode, pid, token: data.token });
+      const v = await api.post<{ id: string }>(url + "create", { mode, pid, bilingual:dual, token: data.token });
       ask(false);
       set(await api.get<State>(status));
       await download(v.id);
@@ -85,6 +91,8 @@ export default function TechRelease({
     <section className="tw">
       <div className="bhline">
         <h3>Выпуск документов · {pid ? list[0].model : "вся сделка"}</h3>
+        <p>Оценка: {data.preview?"есть карты":"нужны карты"} · КП: {data.blockers.length?"проверить":"готово"} · Договор: {data.blockers.length||data.contract.length?"проверить":"готово"} · Задание заводу: {data.blockers.length||data.contract.length?"не готово":"можно выпустить, затем сверить ответ"}</p>
+        <label><input type="checkbox" checked={dual} onChange={e=>{language(e.target.checked);ask(false)}}/> Спецификация: названия на русском и китайском</label>
         <span>{data.label || "Нет связанного КП"}</span>
       </div>
       <div className="bhline">
@@ -133,6 +141,14 @@ export default function TechRelease({
               {i.factory} · v{i.revision}
             </small>
             <h3>{i.model}</h3>
+            {!!i.deviations?.length&&<details><summary>Отклонения · {i.deviations.length}</summary>
+              {i.deviations.map(row=><section key={row.key}>
+                <button onClick={()=>inspect(list.find(p=>p.id===i.id)!,row.name)}>{row.name}</button>
+                <p>{row.requirement} → {row.value} · {row.reason}</p>
+                <p>{row.assessed?"Оценка":"Предварительно"}: {row.level}. {row.impact}.</p>
+                <small>КП: {row.offer?"да":"нет"} · клиент: {row.method||"согласие не зафиксировано"} · договор: {row.contract?"допущено":"нет"}</small>
+              </section>)}
+            </details>}
             <small>
               {i.linked?.length ? "Варианты КП: " + i.linked.join(", ") : "Карта не найдена в текущем КП"}
             </small>
@@ -167,11 +183,11 @@ export default function TechRelease({
       )}
       <div className="bhline">
         <button
-          disabled={!data.preview || blocked}
+          disabled={!data.preview || blocked || (dual&&!!data.missingZh.length)}
           title={previewReason || undefined}
-          onClick={() => run(() => api.download(url + "draft?pid=" + pid + "&token=" + data.token))}
+          onClick={() => run(() => api.download(url + "draft?pid=" + pid + "&token=" + data.token+"&mode="+mode+"&bilingual="+dual))}
         >
-          Рабочая спецификация и черновики · ZIP
+          Предпросмотр комплекта · ZIP
         </button>
         {data.director && !confirm && (
           <button className="bhmain" disabled={!!issues.length} onClick={() => ask(true)}>
@@ -197,7 +213,24 @@ export default function TechRelease({
               </button>
               <span>
                 {h.label} · {h.models.join(", ")} · {h.author}
+                {h.bilingual?" · RU / 中文":""}
+                {h.changes.length>0&&<small> Изменились: {h.changes.join("; ")}</small>}
               </span>
+              <button onClick={()=>run(async()=>{
+                const diff=await api.get<{changes:string[]}>(url+"compare/"+h.id+"?pid="+pid);
+                compare({id:h.id,...diff});
+              })}>Сравнить с картой</button>
+              {delta?.id===h.id&&<div role="status">{delta.changes.length?delta.changes.map((line,n)=><p key={n}>{line}</p>):"В требованиях, ответах и решениях различий нет"}</div>}
+              {h.orders.map(o=><details key={o.pid}><summary>Сверить задание · {o.model}</summary>
+                <p>Загрузите Excel этой редакции. Для каждой строки завод указывает в E «Да» или «是», замечания в F. Сверка не меняет карту.</p>
+                <input type="file" aria-label="Ответ по заданию" accept=".xlsx" onChange={e=>{
+                  const file=e.target.files?.[0];e.target.value="";show(undefined);
+                  if(file)run(async()=>{const result=await api.upload<{total:number;issues:string[]}>(url+"order/"+h.id+"/"+o.pid,file);
+                    show({...result,key:h.id+o.pid})})
+                }}/>
+                {report?.key===h.id+o.pid&&<div role="status">Без замечаний: {report.total-report.issues.length} из {report.total}
+                  {report.issues.map((v,n)=><p key={n}>{v}</p>)}</div>}
+              </details>)}
             </div>
           ))}
         </details>

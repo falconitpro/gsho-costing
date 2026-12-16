@@ -122,7 +122,22 @@ def test_issue(client, tmp_path, limited):  # noqa: F811
         package = _ok(issue(state["token"]))
         with ZipFile(BytesIO(client.get(endpoint + "archive/" + package["id"], headers=h).content)) as z:
             assert len(z.namelist()) == 14
+            form=load_workbook(BytesIO(z.read(next(k for k in z.namelist() if k.endswith("factory.xlsx")))))
+            sheet=form.active
+            for i in range(4,sheet.max_row+1):
+                sheet.cell(i,5).value="是"
+            def verify():
+                return client.post(endpoint+"order/"+package["id"]+"/"+pid,headers=H(MGR),
+                                   files={"file":("order.xlsx",tc.save(form))})
+            assert not _ok(verify())["issues"]
+            sheet["E4"]=None
+            assert len(_ok(verify())["issues"])==1
+            sheet["D5"]="Исправлено"
+            assert len(_ok(verify())["issues"])==2
+            sheet["A2"]="Иная редакция"
+            assert verify().status_code==422
     saved = _ok(issue(state["token"], "offer"))
+    assert not _ok(client.get(endpoint+"compare/"+saved["id"],headers=H(MGR)))["changes"]
     assert _ok(issue(state["token"], "offer")) == saved
     assert len(status()["history"]) == (1 if limited else 2)
     path = endpoint + "archive/" + saved["id"]

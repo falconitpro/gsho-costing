@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError, getDevUser } from "../api";
 import { askConfirm } from "./Dialogs";
 import TechRelease from "./TechRelease";
+import FactoryFormControl from "./FactoryFormControl";
 import CalculationBridge,{WorkingBatch} from "./CalculationBridge";
 import TechAiActions from "./TechAiActions";
 import TechnicalPilot from "./TechnicalPilot";
@@ -69,6 +70,7 @@ type Row = {
   requirement: string;
   hint: string;
   manual_by?: string;
+  hint_origin?: string;
   internal: boolean;
   blocked: boolean;
   original: string;
@@ -83,7 +85,7 @@ type Row = {
   state: string;
   label: string;
   answer?: Answer;
-  decision?: { option?: string; final?: string; kind: string; by: string; note: string };
+  decision?: { option?: string; final?: string; kind: string; by: string; note: string; client_method?:string; materiality?:string };
   offer: boolean;
   contract: boolean;
 };
@@ -110,7 +112,7 @@ export type Position = {
   canFinish?:boolean;
   preliminary?: SourceRow[] | null;
   intake?: { profile: string; count: number; warnings: { name: string; value: string; reason: string }[];
-    draft?:{source:number;hints:number;prefilled?:number;prefillOrigin?:string;parameters:number;external:number;priorAnswers:number;priorDecisions:number;
+    draft?:{source:number;hints:number;prefilled?:number;prefillOrigin?:string;makerChoice?:{factory_id:string;factory:string;trademark:string}|null;parameters:number;external:number;priorAnswers:number;priorDecisions:number;
       conditions?:{label:string;question:string;values:string[]}[];
       excluded:{name:string;reason:string}[];fields:{name:string;section:string;unit:string;requirement:string}[]} };
   id: string;
@@ -1574,6 +1576,8 @@ function Decision({
 }) {
   const [kind, set] = useState("");
   const [deviation,markDifference]=useState(false);
+  const [method,methodSet]=useState(r.decision?.client_method||"");
+  const [level,levelSet]=useState(r.decision?.materiality||"");
   const canApprove=director && !r.derived && (["missing","verify","review"].includes(r.state)||!!r.proposal_draft) &&
     (!r.decision || ["alternative","director"].includes(r.decision.kind));
   const [option, link] = useState("");
@@ -1671,7 +1675,7 @@ function Decision({
         {!r.proposal_draft&&director && ["review", "diff"].includes(r.state) && (
           <>
             <option value="offer">Предложить отклонение</option>
-            <option value="agreed">Урегулировано с клиентом</option>
+            <option value="agreed">Допустить в договор после согласования</option>
           </>
         )}
         <option value="alternative">Дозапрос</option>
@@ -1698,6 +1702,21 @@ function Decision({
           {option && options[option]?.impact && <OptionImpact key={option+options[option].stamp} item={options[option]} url={impactUrl+option}/>}
         </>
       )}
+      {(kind==="offer"||kind==="agreed")&&<>
+        <label>Влияние отклонения
+          <select value={level} onChange={e=>levelSet(e.target.value)}>
+            <option value="">Оставить предварительную оценку</option>
+            {["Незначительное","Существенное","Критичное"].map(v=><option key={v}>{v}</option>)}
+          </select>
+        </label>
+        <label>Согласие клиента
+          <select value={method} onChange={e=>methodSet(e.target.value)}>
+            <option value="">{kind==="offer"?"Не зафиксировано · для КП не требуется":"Укажите способ"}</option>
+            {["Устно","Переписка","Встреча","Протокол","Иное"].map(v=><option key={v}>{v}</option>)}
+          </select>
+        </label>
+        <small>Письмо не обязательно. Укажите влияние на работу машины и основание оценки. При согласии укажите, с кем и когда договорились.</small>
+      </>}
       <textarea
         placeholder={
           kind === "confirm"
@@ -1715,7 +1734,7 @@ function Decision({
           {kind === "offer"
             ? "Закупка допускает предложение с отклонением"
             : kind === "agreed"
-              ? "Условие урегулировано с клиентом"
+              ? "Условие урегулировано с клиентом. Отдельно допускаю его в договор"
               : "Завод явно подтвердил это значение в оригинале"}
         </label>
       )}
@@ -1733,12 +1752,15 @@ function Decision({
         disabled={
           !kind ||
           (["offer", "agreed", "confirm"].includes(kind) && !terms) ||
+          (kind==="agreed"&&!method) ||
+          (["offer","agreed"].includes(kind)&&!!(method||level)&&!note.trim()) ||
           (["reject", "alternative", "local", "confirm"].includes(kind) && !note.trim())
         }
         title={!kind ? "Сначала выберите решение по строке" : undefined}
         onClick={() =>
           save({
             action: kind === "confirm" ? "confirm" : "decision",
+            ...(["offer","agreed"].includes(kind)?{client_method:method,materiality:level}:{}),
             keys: [r.key],
             kind,
             note,
@@ -1789,6 +1811,8 @@ function Panel({
   const [to, send] = useState(d?.recipient || p.factory || "");
   const [maker, plant] = useState(d?.manufacturer || to);
   const [card, fill] = useState<Card>(empty);
+  const choice = !d && p.intake?.draft?.makerChoice;
+  const [selectedBrand, setSelectedBrand] = useState("");
   const [loadedMaker, loaded] = useState("");
   const waitingCard = !!maker && loadedMaker !== maker;
   const requiredFields = (Object.keys(titles) as (keyof Card)[]).filter((k) => !card[k]?.trim());
@@ -1850,7 +1874,7 @@ function Panel({
           .get<Card>(base + "/factory/" + maker)
           .then((x) => {
             if (active) {
-              fill(x);
+              fill(selectedBrand ? {...x,brand:selectedBrand} : x);
               loaded(maker);
             }
           })
@@ -1879,7 +1903,7 @@ function Panel({
     return () => {
       active = false;
     };
-  }, [url, tab, base, maker, desk.editable]);
+  }, [url, tab, base, maker, desk.editable, selectedBrand]);
   const filtered =
     d?.rows.filter(
       (r) => !r.internal && !r.blocked && !r.key.startsWith("id.") && !(tab === 1 && r.derived),
@@ -1986,6 +2010,7 @@ function Panel({
   if (tab === 2)
     return (
       <div className="bhsection">
+        {d && !p.stale && desk.editable && <FactoryFormControl key={url+p.revision} url={url} revision={p.revision} gd={desk.gd} recipient={d.recipient_name}/>}
         {d && !p.stale && d.rows.some((r) => r.warning) && (
           <section className="bhrfq">
             <h3>Проверьте перед выгрузкой · {d.rows.filter((r) => r.warning).length}</h3>
@@ -2086,6 +2111,11 @@ function Panel({
         )}
         <details open={!d || p.stale}>
           <summary>{d ? "Пересобрать карту" : "Настройка запроса"}</summary>
+          {choice && desk.factories.some(f=>f.id===choice.factory_id) && !maker && !to && (
+            <button type="button" className="btn" onClick={()=>{
+              setSelectedBrand(choice.trademark); send(choice.factory_id); plant(choice.factory_id);
+            }}>Подставить из модели: {[choice.factory,choice.trademark].filter(Boolean).join(" · ")}</button>
+          )}
           {!d && (
             <p>
               {p.intake?.count || 0} требований из таблицы.{" "}
@@ -2113,6 +2143,7 @@ function Panel({
                 value={to}
                 onChange={(e) => {
                   send(e.target.value);
+                  if (maker !== e.target.value) setSelectedBrand("");
                   plant(e.target.value);
                 }}
               >
@@ -2122,7 +2153,7 @@ function Panel({
             </label>
             <label>
               Карточка изготовителя
-              <select value={maker} onChange={(e) => plant(e.target.value)}>
+              <select value={maker} onChange={(e) => {setSelectedBrand("");plant(e.target.value);}}>
                 <option value="">Выберите</option>
                 {factories}
               </select>

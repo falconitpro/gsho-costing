@@ -14,7 +14,7 @@ def format_rfq(book, model, follow):
     for validation in ws.data_validations.dataValidation:
         validation.showErrorMessage = True
         validation.error = "Выберите Да или Нет из списка / 请从列表选择是或否"
-    ready = 'AND(LEN(TRIM(H3))>0,LEN(TRIM(I3))>0,J3="Да / 是")'
+    ready = 'AND(OR(LEN(TRIM(H3))>0,AND(LEN(TRIM(K3))>0,LEFT(L3,12)="Если K верно")),LEN(TRIM(I3))>0,J3="Да / 是")'
     for formula, color in [(ready, "D5F2E5"), ('COUNTA(H3:J3)>0', "FFF1CC")]:
         ws.conditional_formatting.add(f"H3:J{ws.max_row}", FormulaRule(
             formula=[formula], stopIfTrue=True, fill=PatternFill("solid", fgColor=color)))

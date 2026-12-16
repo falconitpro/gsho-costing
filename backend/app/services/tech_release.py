@@ -147,6 +147,32 @@ def basis(db, deal):
     )
 
 
+def deviations(data):
+    """Оценка для внутренней сверки, не меняет решение и не уходит в документы клиента."""
+    from .tech_obligations import classify
+    result = []
+    for r in data:
+        d = r.get("decision") or {}
+        if not (r["state"] == "diff" or d.get("kind") in ("offer", "agreed") or d.get("deviation")):
+            continue
+        area = classify(r["name"], r["requirement"], r["key"], r.get("section"))[0]
+        if r.get("critical") or area == "safety":
+            level, impact = "Критичное", "Проверить обязательные ограничения и безопасность эксплуатации"
+        elif area == "conditions" or r["key"] in ("common.width","common.height","common.grade","common.clearance"):
+            level, impact = "Существенное", "Сверить с габаритами и условиями выработки"
+        elif r["key"] in ("common.payload","battery.energy","charger.duration","common.speed_grade"):
+            level, impact = "Существенное", "Проверить производительность за смену и рабочий цикл"
+        else:
+            level, impact = "На оценку", "Сверить с критериями оценки заявки и обязательностью условия"
+        result.append(dict(key=r["key"], name=r["name"], requirement=r["requirement"],
+                           value=values(r)[1] or (r.get("answer") or {}).get("value") or "Нет ответа",
+                           level=d.get("materiality") or level, assessed=bool(d.get("materiality")),
+                           impact=impact, reason=(r.get("preliminary") or {}).get("reason") or "",
+                           method=d.get("client_method") or ("Урегулировано" if d.get("kind")=="agreed" else ""),
+                           offer=r["offer"], contract=r["contract"]))
+    return result
+
+
 def prepare(db, deal, positions):
     target, kp = basis(db, deal)
     cases, items, causes, contracts = [], [], [], []
@@ -207,7 +233,7 @@ def prepare(db, deal, positions):
         target,
         info,
         dict(
-            items=items,
+            items=[dict(item, deviations=deviations(data)) for item, (_, _, data) in zip(items, cases)],
             blockers=causes,
             contract=contracts,
             label=kp.get("label", ""),
@@ -263,7 +289,7 @@ def trace(cases, info):
     return tc.save(wb)
 
 
-def book(cases, kind, label, issued):
+def book(cases, kind, label, issued, *, internal=True, bilingual=False):
     wb = Workbook()
     wb.remove(wb.active)
     for i, (p, rev, data) in enumerate(cases, 1):
@@ -287,17 +313,21 @@ def book(cases, kind, label, issued):
             "delta": ["Требование", "Предлагается", "Решение"],
             "control": ["Проверить", "Факт / дата", "Результат / подпись"],
             "supply": ["База завода", "Итог поставки", "Исполнитель"],
-            "factory": ["Значение / 数值", "Контроль / 检查", "Отметка / 备注"],
+            "factory": ["Значение / 数值", "Подтвердить: Да / 是", "Изменения / 修改说明"],
         }
-        working = not issued and kind=="spec"
+        working = internal and not issued and kind=="spec"
+        dual = bilingual and kind=="spec" and not working
+        if dual:
+            ws["B1"]="Техническая спецификация / 技术规格书"
+            heads["spec"]=["Раздел / 类别","Значение / 数值","Условие / 条件"]
         if working:
             ws["B1"]="Рабочая спецификация · внутренняя сверка"
             heads["spec"]=["ТЗ","Факт завода · статус","Предлагаем в КП · допуск"]
         ws.append(
             [
                 "№",
-                "Параметр / 参数" if factory else "Характеристика",
-                "Ед.",
+                "Параметр / 参数" if factory or dual else "Характеристика",
+                "Ед. / 单位" if dual or factory else "Ед.",
                 *heads.get(kind, ["Раздел", "Значение", "Условие"]),
             ]
         )
@@ -349,7 +379,20 @@ def book(cases, kind, label, issued):
                 cells = [fact, contract, "Завод + РФ" if local else "Завод"]
             else:
                 cells = [r["section"], offer if kind == "spec" else contract, note if delta or local or manual else ""]
-            title = r["name"] + (" / " + r.get("zh", "") if factory and r.get("zh") else "")
+            title = r["name"]
+            if factory or dual:
+                from .tech_language import translate, auto, valid
+                zh = translate(r)[0]
+                if zh:
+                    title += " / " + zh
+                if dual:
+                    tc.check(zh, "Нет китайского названия: "+r["name"])
+                    cn = auto(offer)
+                    if cn and cn != offer and valid(offer, cn):
+                        cells[1] += " / " + cn
+                    if cells[2]:
+                        cells[2] += " / " + ("需要制造商确认" if manual else "在俄罗斯加装" if local
+                                            else "已协商偏差" if contract else "仅供报价，有偏差")
             ws.append([ws.max_row - 2, title, r["unit"], *cells])
             if delta and kind in CLIENT:
                 ws.cell(ws.max_row, 6).font = Font(color="AF2332", bold=True)
@@ -391,7 +434,7 @@ def packet(cases, mode, info, issued=""):
         for kind in CLIENT if mode == "offer" else FORMS:
             groups = [[c] for c in cases] if kind == "factory" else [cases]
             for i, group in enumerate(groups, 1):
-                wb = book(group, kind, label, issued)
+                wb = book(group, kind, label, issued, internal=False, bilingual=info.get("bilingual",False))
                 prefix = (
                     f"Заводу/{i}-{group[0][0].id[:8]}/"
                     if kind == "factory"
@@ -400,3 +443,35 @@ def packet(cases, mode, info, issued=""):
                 z.writestr(prefix + kind + ".xlsx", tc.save(wb))
                 z.writestr(prefix + kind + ".docx", word(wb, issued))
     return stream.getvalue()
+
+
+def verify_order(original, reply):
+    """Сравнение с неизменяемым XLSX выпуска, без записи решений в карту."""
+    from openpyxl import load_workbook
+    with ZipFile(BytesIO(reply)) as z:
+        tc.check(len(z.infolist())<=160 and sum(i.file_size for i in z.infolist())<=12_000_000,"Слишком большой файл")
+    def read(raw):
+        wb = load_workbook(BytesIO(raw),read_only=True,keep_links=False)
+        try:
+            tc.check(len(wb.worksheets)==1,"Нужен один лист задания")
+            ws=wb.active
+            ws.reset_dimensions()
+            result=[]
+            for i,line in enumerate(ws.iter_rows(max_col=7)):
+                tc.check(i<5000 and not any(c.data_type in ("f","e") for c in line),"Проверьте строки и формулы")
+                cells=[str(c.value or "").strip() if c.value != 0 else "0" for c in line]
+                tc.check(not cells[6],"Лишние данные после столбца F")
+                result.append(cells[:6])
+            return result
+        finally:
+            wb.close()
+    a,b=read(original),read(reply)
+    tc.check(len(a)>3 and a[3][0] and a[:3]==b[:3] and len(a)==len(b),"Другая редакция, машина или состав строк")
+    issues=[]
+    for expected,got in zip(a[3:],b[3:]):
+        tc.check(expected[:3]==got[:3],"Изменён порядок или название: "+expected[1])
+        if not expected[3] or expected[3]!=got[3] or got[5]:
+            issues.append(expected[1]+": проверить изменение или замечание")
+        elif got[4].casefold() not in ("да","是","да / 是"):
+            issues.append(expected[1]+": нет подтверждения")
+    return dict(total=len(a)-3,issues=issues)
