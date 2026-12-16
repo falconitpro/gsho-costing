@@ -12,20 +12,39 @@ class Traced:
 
     def __init__(self, factory, trace, name):
         self.factory, self.trace, self.name = factory, trace, name
+        self.timeout = None
 
     def stage(self, name):
         self.name = name
         return self
 
     def complete_json(self, *args, **kwargs):
-        from .ai_gateway import AiBlocked
+        from .ai_gateway import AiBlocked, Metered
+        from .tech_validation import strict_json
 
         log = self.trace.setdefault(
             self.name, {"attempts": 0, "replies": 0, "blocked": 0, "errors": 0}
         )
         log["attempts"] += 1
         try:
-            result = self.factory().complete_json(*args, **kwargs)
+            gateway = self.factory()
+            if isinstance(gateway, Metered):
+                # Exactly one metered request; the pilot owns all recovery.
+                if self.timeout is not None:
+                    gateway._inner.timeout = min(gateway._inner.timeout, self.timeout)
+                system, user = args
+                response = gateway.complete(
+                    system + "\nОтвечай строго одним JSON без пояснений.",
+                    user,
+                    **kwargs,
+                )
+            else:
+                from ..adapters.llm import LLMBadAnswer
+
+                try:
+                    result = gateway.complete_json(*args, **kwargs)
+                except ValueError:
+                    raise LLMBadAnswer("JSON_INVALID") from None
         except AiBlocked:
             log["blocked"] += 1
             raise
@@ -33,7 +52,7 @@ class Traced:
             log["errors"] += 1
             raise
         log["replies"] += 1
-        return result
+        return strict_json(response.text) if isinstance(gateway, Metered) else result
 
 
 PAIR = re.compile(

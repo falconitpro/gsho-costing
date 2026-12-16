@@ -654,6 +654,8 @@ def pilot_status(deal_id:str,pid:str,revision:int,db:Session=Depends(get_db),use
     data=dict(state="idle",mode=config["mode"],version=config["version"],aliases=len(config["aliases"]))
     if job and job.revision==revision:
         data.update(state=job.state,at=job.at)
+        if job.state in ("error","skipped") and job.result.get("reason") in ("INTERNAL_ERROR","STALE_JOB","POLICY_CHANGED"):
+            data["reason"]=job.result["reason"]
         if job.state=="done" and job.result.get("base")==tc.fingerprint(p):
             data.update(pilot.presentation(db,p,rev,job.result))
         elif job.state=="done":
