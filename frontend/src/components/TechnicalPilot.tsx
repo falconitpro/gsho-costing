@@ -7,8 +7,11 @@ import {origin,participation,reviewDecisions} from "./techTasks";
 
 type Entry={aiOrigin?:string;semanticOrigin?:string;semantic?:string;name:string;key:string;section:string;zh:string;kind:string;label:string;risk:string;ai:boolean;technical:string;commercial:string;check:string;requirement:string;value:string;source:string;draft:string;offer:boolean;confirmed:boolean;warning:string;question:string;detail:string;related?:{name:string;value:string;source:string}};
 type Result={mode:string;state:string;version:string;aliases:number;items?:(Entry&{leads?:{name:string;source:string;value:string}[]})[];archive?:string[];notes?:string[];model?:string;failed?:boolean;ai?:number;reused?:number};
-type Decision={kind:string;title:string;members:string[];risk:string;impact:string;delta:string;resolved:boolean};
+export type Brief={level:string;delta:string;recommendation:string;offer:string;request:string;review:string;confirmed:boolean};
+export type Choice={members:string[];options:{battery:string;mass:number;payload:number;total:number;delta:number|null;edits:{key:string;proposal:string}[]}[]};
+type Decision={brief?:Brief;kind:string;title:string;members:string[];risk:string;impact:string;delta:string;resolved:boolean};
 export type Analysis=Result&{runMode?:string;permitted?:boolean;newGroups?:number;pendingGroups?:number;semanticGroups?:{fresh:number;reused:number;missing:number};checks?:{members:string[];reason:string}[];format?:number;audit?:string[];decisions?:Decision[];packets?:{route:string;title:string;question:string;specifics:string[];suggestions?:string[];keys:string[]}[];
+ choice?:Choice;aiTrace?:Record<string,{attempts:number;replies:number;blocked:number;errors:number}>;
  streams?:Record<string,number>;semanticStats?:{accepted:number;contested:number;skipped:number};
  configurations?:{battery:string;mass:number;payload:number;total:number;limit:number|null;delta:number|null}[]};
 type Detail=NonNullable<Result["items"]>[number]&{semantic?:string;previous?:string;specific?:string;route?:string;confidence?:string;delta?:string;number?:number};
@@ -94,6 +97,7 @@ export default function TechnicalPilot({machines,base,gd,director,blocked,inspec
    </div>
    {modern&&<div className="tpSummary">{[["risk","Отклонения",diff],["risk","Противоречия",decisions.length-diff],["ask","Групп вопросов",packets.length],["spec","Значений в проекте",items.filter(x=>x.draft).length]].map(([code,label,n],i)=>
      <button key={label} data-lane={i===0&&n?"diff":""} onClick={()=>{tab(String(code));expand(true);find("");more(30)}}><strong>{n}</strong>{label}</button>)}</div>}
+   {result?.choice&&<small>Исполнений АКБ: {result.choice.options.length}. Сравните массу и нагрузку в разделе «Решения» нового вида.</small>}
    {!!checks.length&&<details><summary>Сверка с заводом без явного противоречия · {checks.length}</summary>{checks.map(c=><p key={c.members[0]}>{c.reason} <button disabled={disabled} onClick={()=>inspect(p,"Уточнение",c.members)}>Проверить обе строки</button></p>)}</details>}
    {result?.items&&!modern&&<small>Сохранён прежний разбор. Для группировки откройте исключения и повторите анализ.</small>}
    {result?.items&&expanded&&<>

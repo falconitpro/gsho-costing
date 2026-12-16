@@ -28,6 +28,23 @@ const issue = (members, kind = "diff") => ({
   resolved: false,
 });
 
+test("Связанные параметры разных АКБ остаются одним выбором, не совпадением", () => {
+  const members = ["a", "b", "c", "d"];
+  const a = { choice: { members, options: [] }, items: [], decisions: [] };
+  const rows = members.map((k) => row(k));
+  const t = tasks(rows, a);
+  assert.equal(t.queue.length, 1);
+  assert.equal(t.queue[0].choice, a.choice);
+  assert.ok(rows.every((r) => t.lane(r) === 7));
+  assert.equal(tasks(rows.slice(1), a).queue.length, 0);
+  assert.match(
+    participation({
+      aiTrace: { codes: { attempts: 2, replies: 1, blocked: 1, errors: 0 } },
+    }),
+    /ответов шлюза 1 из 2, заблокировано 1/,
+  );
+});
+
 test("две машины, общие имена, сгруппированные отклонения", () => {
   for (const sets of [
     [["1"], ["2", "3"]],

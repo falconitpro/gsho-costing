@@ -314,6 +314,7 @@ body:has(.wxShell) {
   font-weight: 650;
   box-shadow: inset 3px 0 #b8cbe4;
 }
+.wx .wxTip button[aria-pressed="true"],
 .wx .wxQueue button[aria-pressed="true"] {
   background: #e9eff7;
   color: var(--sea);
@@ -694,6 +695,21 @@ body:has(.wxShell) {
   min-inline-size: 0;
 }
 .wx .wxNote,
+.wx .wxTip small {
+  display: block;
+  margin-block: 4px;
+  white-space: normal;
+}
+.wx .wxTip .bhline button {
+  flex: 1 1 165px;
+  white-space: normal;
+  text-align: left;
+  border: 1px solid var(--line);
+}
+.wx .wxTip .bhline button[aria-pressed="true"] {
+  border-color: var(--sea);
+  background: white;
+}
 .wx .wxTip {
   background: #edf2f8;
   padding: 9px 12px;

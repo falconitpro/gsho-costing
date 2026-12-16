@@ -150,6 +150,11 @@ def split(name, value):
     return []
 
 
+def model_code(value):
+    # Only typography at the letter-to-digit boundary, never suffixes or separators.
+    return re.sub(r"(?<=[a-zа-яё]) +(?=[0-9])", "", value.strip().casefold())
+
+
 def clarification(group):
     """Two representations of ONE cell. Still require verification, never transfer."""
     if len(group) != 2 or any(
@@ -164,7 +169,6 @@ def clarification(group):
             "requirement",
             "warning",
             "cross",
-            "proposal_draft",
         )
     ):
         return ""
@@ -187,11 +191,18 @@ def clarification(group):
                 label
                 and re.fullmatch(r"[A-Za-zА-Яа-я0-9.-]+(?: [A-Za-zА-Яа-я0-9.-]+)*", v)
                 and re.search(r"\d", v)
-                and v.casefold() == label[1].casefold()
+                and model_code(v) == model_code(label[1])
+                and not other.get("proposal_draft")
+                and (
+                    not r.get("proposal_draft")
+                    or model_code((r["proposal_draft"].get("value") or ""))
+                    == model_code(v)
+                )
             ):
                 return "Обозначение модели совпадает. Сверьте тип машины и исполнение с заводом."
         if (
             r["key"] == "battery.soc"
+            and not any(x.get("proposal_draft") for x in group)
             and r.get("unit") == "%"
             and "окно soc" in clean(other["name"])
             and "%" in (other.get("unit") or "")
@@ -533,6 +544,29 @@ def enrich(fields, s, archive, risks, blocked, eligible):
                 for r in group
             ],
         }
+        if (
+            isinstance(entry, tuple)
+            and not any(versions)
+            and len(group) == 2
+            and lane == "conflict"
+            and not any(f["state"] == "conflict" for f in items)
+        ):
+            hits = entry[1].get(loc, [])
+            if (
+                len(hits) == 1
+                and reason
+                in (
+                    "Проверить формулу, примечание или язык оригинала",
+                    "По одному источнику записаны разные значения. Сверьте версии.",
+                )
+                and any(
+                    r["key"] in ("common.payload", "common.curb_mass")
+                    and arc.norm(r["answer"]["value"])
+                    == arc.norm(hits[0][1].partition(" | ")[2])
+                    for r in group
+                )
+            ):
+                info["variantSource"] = True
         if parts and key in s.get("_fact_notes", {}):
             info["saved"] = s["_fact_notes"][key]
         safe = (

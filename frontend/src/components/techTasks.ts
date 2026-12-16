@@ -1,5 +1,5 @@
 import type { GridRow as Row } from "./TechnicalFlow";
-import type { Analysis } from "./TechnicalPilot";
+import type { Analysis, Brief, Choice } from "./TechnicalPilot";
 
 export const filters = [
   "Все",
@@ -94,6 +94,26 @@ export function participation(a: Analysis) {
         a.semanticStats.skipped,
     );
   if (a.failed) parts.push("часть обработки не завершена, проверьте вручную");
+  if (a.aiTrace) {
+    const labels: Record<string, string> = {
+      codes: "Коды",
+      terms: "Словарь",
+      second: "Перепроверка",
+    };
+    const entries = Object.entries(a.aiTrace);
+    if (!entries.length) parts.push("Обращений к шлюзу не было");
+    for (const [stage, t] of entries)
+      parts.push(
+        (labels[stage] || stage) +
+          ": ответов шлюза " +
+          t.replies +
+          " из " +
+          t.attempts +
+          (t.blocked ? ", заблокировано " + t.blocked : "") +
+          (t.errors ? ", ошибок " + t.errors : ""),
+      );
+  } else if (a.newGroups !== undefined)
+    parts.push("Журнал шлюза для запуска не сохранён");
   return parts.join(" · ");
 }
 
@@ -108,6 +128,7 @@ export function deviationGroups(rows: Row[], analysis?: Analysis) {
     name: string;
     members: Row[];
     impact?: string;
+    brief?: Brief;
     resolved: boolean;
   }[] = [];
   for (const d of analysis?.decisions || []) {
@@ -121,6 +142,7 @@ export function deviationGroups(rows: Row[], analysis?: Analysis) {
       name: d.title,
       members,
       impact: d.impact,
+      brief: d.brief,
       resolved: d.resolved,
     });
   }
@@ -140,6 +162,8 @@ export function deviationGroups(rows: Row[], analysis?: Analysis) {
 }
 
 type Issue = {
+  brief?: Brief;
+  choice?: Choice;
   name: string;
   members: Row[];
   impact?: string;
@@ -161,6 +185,30 @@ export function tasks(rows: Row[], a?: Analysis) {
   }
   for (const d of deviations.groups) {
     if (!d.resolved) add({ ...d, action: "Оценить отклонение", priority: 0 });
+  }
+  const choice = a?.choice;
+  const linked = new Set<string>();
+  if (choice) {
+    const members = choice.members.flatMap((k) => index.get(k) || []);
+    if (
+      members.length === choice.members.length &&
+      members.every(
+        (r) =>
+          !assigned.has(r.key) &&
+          !r.blocked &&
+          !r.decision &&
+          !r.dependency_review,
+      )
+    ) {
+      members.forEach((r) => linked.add(r.key));
+      add({
+        choice,
+        members,
+        name: "АКБ, масса и грузоподъёмность",
+        action: "Выбрать исполнение",
+        priority: 1,
+      });
+    }
   }
   for (const d of reviewDecisions(a)) {
     if (d.kind !== "conflict" || d.resolved) continue;
@@ -198,6 +246,7 @@ export function tasks(rows: Row[], a?: Analysis) {
   function lane(r: Row) {
     if (r.internal) return 4;
     if (deviations.keys.has(r.key)) return 1;
+    if (linked.has(r.key)) return 7;
     if (checks.has(r.key)) return 8;
     const info = byKey.get(r.key);
     if (

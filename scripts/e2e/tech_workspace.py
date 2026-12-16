@@ -11,18 +11,34 @@ def check(browser, deal, role):
     page.set_default_timeout(45000)
     errors, writes, simulated = [], [], []
     mode_test = "edit"
+    variants, saved = [], []
     page.on("pageerror", lambda e: errors.append(str(e)))
 
     def local_only(route):
         req = route.request
         if not req.url.startswith("http://localhost:5179/"):
             return route.abort()
+        if mode_test == "edition" and req.url.endswith("/technical/batch/grid"):
+            saved.append(req.post_data_json)
+            return route.fulfill(json={})
+        if mode_test == "edition" and "/pilot?revision=" in req.url:
+            options = [dict(battery=b, mass=12500, payload=15500, total=28000, delta=0,
+                            edits=[dict(key=k, proposal=f"Исполнение {b}") for k in variants])
+                       for b in ("215", "350")]
+            return route.fulfill(json=dict(state="done", mode="local", items=[], decisions=[],
+                                            choice=dict(members=variants, options=options)))
         if req.url.endswith("/technical/batch/grid") and mode_test == "save":
             simulated.append(req.post_data_json[0])
             return route.fulfill(json={})
         if req.url.endswith("/technical") and mode_test != "edit":
             data = route.fetch().json()
             pos = data["positions"][0]
+            if mode_test == "edition":
+                variants[:] = [r["key"] for r in pos["data"]["rows"] if not any(
+                    r.get(prop) for prop in ("derived", "internal", "blocked", "decision",
+                                             "dependency_review", "proposal_draft", "offer")
+                ) and r.get("state") != "diff" and not r.get("preliminary")][:4]
+                assert len(variants) == 4
             if mode_test == "readonly":
                 data["editable"] = False
             if mode_test == "stale":
@@ -112,6 +128,19 @@ def check(browser, deal, role):
         shell.get_by_text("Только чтение" if mode_test == "readonly" else "Требования изменились").first.wait_for()
         assert not grid.locator("textarea").count()
         shell.get_by_text("Прежний вид").click()
+    mode_test = "edition"
+    page.reload()
+    page.get_by_text("Новый вид · Техника", exact=True).first.click()
+    shell.locator(".wxNav>button").filter(has_text="Решения").click()
+    shell.locator(".wxQueue button").filter(has_text="Выбрать исполнение").first.click()
+    for battery in ("215", "350"):
+        shell.locator(".wxArticle button").filter(has_text=f"АКБ {battery}").click()
+        assert not saved and shell.locator(".wxArticle small").filter(has_text=f"Исполнение {battery}").count() == 4
+    with page.expect_request("**/technical/batch/grid"):
+        shell.get_by_text("Сохранить в черновик КП", exact=False).click()
+    page.wait_for_load_state("networkidle")
+    assert len(saved) == len(saved[0]) == 1
+    assert saved[0][0]["edits"] == [dict(key=k, proposal="Исполнение 350") for k in variants]
     assert not errors and not writes, (errors, writes)
     page.close()
 
