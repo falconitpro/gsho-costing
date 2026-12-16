@@ -1,6 +1,8 @@
 """One replaceable ticket per position. Never lock the deal during a model call."""
 
 from datetime import datetime, timezone
+import os
+from fastapi import HTTPException
 from uuid import uuid4
 from sqlalchemy import select, update, text
 from ..models import TechnicalPilot as Job, Position, RateSetting, User
@@ -202,16 +204,17 @@ def presentation(db, p, rev, stored):
     return data
 
 
-def analyze(db, job):
-    from ..api.technical import scope, current
-    from .access_service import acting_for, perms_for
-    from .tech_bridge import plan
+class Cancelled(Exception):
+    """Only non-sensitive reason codes are permitted."""
 
-    u = db.get(User, job.actor)
-    p = db.get(Position, job.position_id)
-    if not u or not u.is_active or u.password_must_change or not p:
+
+def actor(db, actor_id):
+    from .access_service import acting_for, perms_for
+
+    u = db.get(User, actor_id)
+    if not u or not u.is_active or u.password_must_change:
         return None
-    user = CurrentUser(
+    return CurrentUser(
         u.id,
         u.email,
         u.display_name,
@@ -220,6 +223,53 @@ def analyze(db, job):
         perms_for(db, u),
         acting_for(db, u),
     )
+
+
+def ensure_current(db, pid, ticket, revision, actor_id, version, base, publish=False):
+    from ..api.technical import current, scope
+
+    p = db.get(Position, pid)
+    user = actor(db, actor_id)
+    if not p or not user:
+        raise Cancelled("STALE_JOB")
+    try:
+        deal, editable = scope(db, p.deal_id, user, write=publish)
+        if publish:
+            db.refresh(p)
+        if (
+            not editable
+            or deal.archived_at
+            or p.deal_id != deal.id
+            or tc.fingerprint(p) != base
+        ):
+            raise Cancelled("STALE_JOB")
+        current(db, p, revision)
+    except HTTPException:
+        raise Cancelled("STALE_JOB") from None
+    if policy(db)["version"] != version:
+        raise Cancelled("POLICY_CHANGED")
+    if not db.scalar(
+        select(Job.ticket).where(
+            Job.position_id == pid,
+            Job.ticket == ticket,
+            Job.revision == revision,
+            Job.actor == actor_id,
+            Job.state == "pending",
+        )
+    ):
+        raise Cancelled("STALE_JOB")
+
+
+def analyze(db, job, publish=False):
+    from ..api.technical import scope, current
+    from .tech_bridge import plan
+    from .tech_validation import Recovery
+    from sqlalchemy.orm import Session
+
+    user = actor(db, job.actor)
+    p = db.get(Position, job.position_id)
+    if not user or not p:
+        return None
     deal, editable = scope(db, p.deal_id, user)
     if not editable or deal.archived_at:
         return None
@@ -251,28 +301,39 @@ def analyze(db, job):
     from .tech_choices import Traced
 
     trace = {}
+    guard_args = (
+        p.id,
+        job.ticket,
+        job.revision,
+        job.actor,
+        config["version"],
+        tc.fingerprint(p),
+    )
+    recovery = Recovery(enabled=os.getenv("TECH_PILOT_RECOVERY") == "1")
+    routes = [route, ai_gateway.route(ai_gateway.config(db), "deal_spec_layout")]
 
     def provider(second=False):
-        tc.check(
-            policy(db)["version"] == job.result.get("permit")
-            and db.scalar(select(Job.ticket).where(Job.position_id == p.id))
-            == job.ticket,
-            "Остановлено",
-        )
+        task = "deal_spec_layout" if second else TASK
+        with Session(db.get_bind()) as fresh:
+            ensure_current(fresh, *guard_args)
+            if ai_gateway.route(ai_gateway.config(fresh), task) != routes[int(second)]:
+                raise Cancelled("POLICY_CHANGED")
         return Traced(
-            lambda: ai_gateway.llm_for(
-                db, user.id, "deal_spec_layout" if second else TASK
-            ),
+            lambda: ai_gateway.llm_for(db, user.id, task),
             trace,
             "codes",
         )
 
+    old = job.result.get("cache")
+    if not isinstance(old, dict):
+        old = {}
     result = tech_pilot.build(
         rows,
-        job.result.get("cache", {}),
+        old,
         provider if permitted else None,
         route,
         linked,
+        recovery,
     )
     from . import tech_resolution, tech_semantics
     from ..models import TechnicalRevision
@@ -295,18 +356,20 @@ def analyze(db, job):
         and not result["failed"]
     ):
         result["cache"].update(
-            {
-                k: v
-                for k, v in job.result.get("cache", {}).items()
-                if k.startswith("context:")
-            }
+            {k: v for k, v in old.items() if k.startswith("context:")}
         )
         tech_semantics.analyze(
             result,
             rows,
             lambda second: provider(second).stage("second" if second else "terms"),
-            [route, ai_gateway.route(ai_gateway.config(db), "deal_spec_layout")],
+            routes,
+            recovery,
         )
+    elif mode == "semantic" and permitted:
+        for stage in ("terms", "second"):
+            recovery.report["stages"][stage] = dict(
+                status="skipped", reason="PREREQUISITE_FAILED"
+            )
     result.update(
         aiTrace=trace,
         checks=review_pairs(rev.snapshot["rows"], fields),
@@ -315,31 +378,57 @@ def analyze(db, job):
         model=ai_gateway.model_key(route["model"]) if result["ai"] else "",
         base=tc.fingerprint(p),
     )
+    if publish:
+        db.expire_all()
+        ensure_current(db, *guard_args, publish=True)
+        if permitted:
+            cfg = ai_gateway.config(db)
+            if [
+                ai_gateway.route(cfg, t) for t in (TASK, "deal_spec_layout")
+            ] != routes or cfg.get("stopped"):
+                raise Cancelled("POLICY_CHANGED")
     return result
+
+
+def process_ticket(pid, ticket):
+    from ..db import SessionLocal
+
+    with SessionLocal() as db:
+        # Serialize model calls per machine without locking edits or re-enqueue.
+        if not db.scalar(
+            text("SELECT pg_try_advisory_xact_lock(81523312, hashtext(:pid))"),
+            {"pid": pid},
+        ):
+            return
+        job = db.get(Job, pid)
+        if not job or job.ticket != ticket or job.state != "pending":
+            return
+        try:
+            result = analyze(db, job, publish=True)
+            state = "done" if result else "skipped"
+        except Cancelled as exc:
+            db.rollback()
+            state, result = "skipped", {"reason": exc.args[0]}
+        except Exception:  # noqa: BLE001 - do not persist any customer text in errors
+            db.rollback()
+            state, result = "error", {"reason": "INTERNAL_ERROR"}
+        db.execute(
+            update(Job)
+            .where(Job.position_id == pid, Job.ticket == ticket, Job.state == "pending")
+            .values(state=state, result=result or {}, at=datetime.now(timezone.utc))
+        )
+        db.commit()
 
 
 def drain():
     from ..db import SessionLocal
 
     with SessionLocal() as db:
-        jobs = db.scalars(
-            select(Job).where(Job.state == "pending").order_by(Job.at).limit(3)
+        tickets = db.execute(
+            select(Job.position_id, Job.ticket)
+            .where(Job.state == "pending")
+            .order_by(Job.at)
+            .limit(3)
         ).all()
-        tickets = [(j.position_id, j.ticket) for j in jobs]
     for pid, ticket in tickets:
-        with SessionLocal() as db:
-            job = db.get(Job, pid)
-            if not job or job.ticket != ticket or job.state != "pending":
-                continue
-            try:
-                result = analyze(db, job)
-                state = "done" if result else "skipped"
-            except Exception:  # noqa: BLE001 - do not persist any customer text in errors
-                db.rollback()
-                state, result = "error", None
-            db.execute(
-                update(Job)
-                .where(Job.position_id == pid, Job.ticket == ticket)
-                .values(state=state, result=result or {}, at=datetime.now(timezone.utc))
-            )
-            db.commit()
+        process_ticket(pid, ticket)

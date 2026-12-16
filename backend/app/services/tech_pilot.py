@@ -117,9 +117,12 @@ def engineering(rows):
             )
     for (_, file, _, _), g in groups.items():
         from .tech_consistency import checks
-        constrained={k:{"requirement":v,"unit":rows[k].get("unit","")} for k,v in g.items()}
+
+        constrained = {
+            k: {"requirement": v, "unit": rows[k].get("unit", "")} for k, v in g.items()
+        }
         for message in dict.fromkeys(v[0] for v in checks(constrained).values()):
-            notes.append(file+" · "+message)
+            notes.append(file + " · " + message)
 
         def n(key, unit):
             m = re.fullmatch(
@@ -157,8 +160,10 @@ def engineering(rows):
         if charge and p and e:
             lo, hi, minutes = map(int, charge.groups())
             if lo < hi <= 100 and minutes:
-                if e*(hi-lo)*.6/minutes>p:
-                    note("Средняя расчётная мощность выше номинала станции. Сверить энергию, интервал SOC, время и количество подключений.")
+                if e * (hi - lo) * 0.6 / minutes > p:
+                    note(
+                        "Средняя расчётная мощность выше номинала станции. Сверить энергию, интервал SOC, время и количество подключений."
+                    )
                 note(
                     f"Заряд {lo}–{hi} %: средняя мощность без потерь {e * (hi - lo) * 0.6 / minutes:.1f} кВт при номинале станции {p:g} кВт. Проверить кривую заряда."
                 )
@@ -277,40 +282,16 @@ def annotate(fields, rows, archive):
             )
 
 
-def classify(llm, batch):
+def request_codes(llm, batch):
     prompt = 'Проведи независимую проверку строк спецификации. Вход: категория, узел, риск, наличие требования, подтверждение, разрешённые вопросы. Верни только JSON {"rows":[[индекс,вопрос,коммерция,контроль]]}, одна запись на строку с нуля. Вопросы: 0 факт, 1 режим, 2 опция, 3 альтернатива, 4 конфликт, 5 протокол. Коммерция: 0 цена и срок, 1 тендер, 2 эксплуатация, 3 комплект. Контроль: 0 источник, 1 единицы, 2 режим, 3 опции, 4 доказательство. Не утверждай значения.'
-    raw = llm.complete_json(prompt, json.dumps(batch), max_tokens=1800)
-    out = {}
-    if (
-        not isinstance(raw, dict)
-        or set(raw) != {"rows"}
-        or not isinstance(raw["rows"], list)
-    ):
-        raise ValueError()
-    for row in raw["rows"]:
-        if (
-            not isinstance(row, list)
-            or len(row) != 4
-            or any(type(i) != int for i in row)
-        ):
-            raise ValueError()
-        i, q, c, t = row
-        if (
-            not 0 <= i < len(batch)
-            or i in out
-            or q not in batch[i][-1]
-            or not 0 <= c < len(COMMERCIAL)
-            or not 0 <= t < len(CHECKS)
-        ):
-            raise ValueError()
-        out[i] = [q, c, t]
-    if len(out) != len(batch):
-        raise ValueError()
-    return out
+    return llm.complete_json(prompt, json.dumps(batch), max_tokens=1800)
 
 
-def build(rows, old, provider=None, context="", links=None):
+def build(rows, old, provider=None, context="", links=None, recovery=None):
     from .tech_release import proposal_value
+    from .tech_validation import Recovery, validate, timed
+
+    recovery = recovery or Recovery()
 
     neighbors = tech_neighbors.cross_links(rows)
     notes = engineering(rows)
@@ -327,22 +308,36 @@ def build(rows, old, provider=None, context="", links=None):
         flags = [kind, topic, risk, bool(req), bool(a.get("confirmed")), opts]
         stamp = tc.digest([context, flags, "v1"])
         if provider:
-            if stamp in old:
+            if (
+                stamp in old
+                and isinstance(old[stamp], list)
+                and validate({"rows": [[0, *old[stamp]]]}, [flags], "codes").good
+            ):
                 cache[stamp] = old[stamp]
             else:
                 pending[stamp] = flags
         records.append((k, r, stamp, flags, detail, v, req, a))
     reused = len(cache)
     cached = set(cache)
-    failed = False
-    for i in range(0, len(pending), 40):
-        keys = list(pending)[i : i + 40]
-        try:
-            choices = classify(provider(), [pending[key] for key in keys])
-            cache.update({key: choices[j] for j, key in enumerate(keys)})
-        except Exception:  # noqa: BLE001 - fail closed on limits, transport or invalid schema
-            failed = True
-            break
+    if provider:
+        cache.update(
+            recovery.run(
+                "codes",
+                pending,
+                reused,
+                lambda batch, timeout: request_codes(timed(provider(), timeout), batch),
+            )
+        )
+    failed = len(cache) != reused + len(pending)
+    recovery.report["outcome"] = (
+        "local"
+        if not provider
+        else "complete"
+        if not failed
+        else "partial"
+        if cache
+        else "fallback"
+    )
     items = []
     for k, r, stamp, (
         kind,
@@ -379,7 +374,11 @@ def build(rows, old, provider=None, context="", links=None):
                 label=LANES[kind],
                 risk=risk,
                 ai=stamp in cache,
-                aiOrigin="cache" if stamp in cached else "model" if stamp in cache else "local",
+                aiOrigin="cache"
+                if stamp in cached
+                else "model"
+                if stamp in cache
+                else "local",
                 source=a.get("file") or (r.get("source") or {}).get("file", ""),
                 requirement=req,
                 value=v,
@@ -407,9 +406,10 @@ def build(rows, old, provider=None, context="", links=None):
         audit=audit_draft(rows, items),
         cache=cache,
         reused=reused,
-        newGroups=len(cache)-reused,
-        pendingGroups=len(pending)-(len(cache)-reused),
+        newGroups=len(cache) - reused,
+        pendingGroups=len(pending) - (len(cache) - reused),
         failed=failed,
+        validation=recovery.report,
         notes=notes,
         counts=dict(Counter(x["kind"] for x in items)),
         ai=sum(x["ai"] for x in items),

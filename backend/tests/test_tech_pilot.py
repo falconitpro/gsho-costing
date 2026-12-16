@@ -162,3 +162,117 @@ def test_queue_and_policy(client, monkeypatch):  # noqa: F811
         _ok(change("local", GD))
     with SessionLocal() as db:
         assert latest(db, pid).snapshot == before
+
+
+def test_t15_t19_t20_worker_and_status(client, monkeypatch):  # noqa: F811
+    """Interrupt a synthetic run between physical calls, and before publication."""
+    from app.db import SessionLocal
+    from app.services.technical_case import latest, fingerprint
+
+    api, url, _, _ = fixture(client)
+    pid = url.split("/")[-1]
+    h = H(MGR)
+
+    def status():
+        return _ok(client.get(url + "/pilot?revision=2", headers=h))
+
+    def change(mode):
+        _ok(
+            client.post(
+                url + "/pilot-config",
+                headers=H(GD),
+                json={"revision": 2, "version": status()["version"], "mode": mode},
+            )
+        )
+
+    def schedule():
+        _ok(client.post(url + "/pilot", headers=h, json={"revision": 2}))
+
+    with SessionLocal() as db:
+        before = deepcopy(latest(db, pid).snapshot)
+        pos = db.get(queue.Position, pid)
+        price = pos.unit_price
+        base = fingerprint(pos)
+    model = Model()
+    monkeypatch.delenv("TECH_PILOT_RECOVERY", raising=False)
+    change("semantic")
+    try:
+        schedule()
+        with SessionLocal() as db:
+            job = db.get(queue.Job, pid)
+            args = [pid, job.ticket, 2, job.actor, queue.policy(db)["version"], base]
+            for index, invalid in (
+                (1, "changed"),
+                (2, 1),
+                (3, "invalid"),
+                (4, "old"),
+                (5, "changed"),
+            ):
+                altered = list(args)
+                altered[index] = invalid
+                with pytest.raises(queue.Cancelled):
+                    queue.ensure_current(db, *altered)
+            with monkeypatch.context() as m:
+                m.setattr(queue, "actor", lambda *a: None)
+                with pytest.raises(queue.Cancelled):
+                    queue.ensure_current(db, *args)
+
+        class Replace:
+            def complete_json(self, *args, **kw):
+                schedule()
+                return model.complete_json(*args, **kw)
+
+        monkeypatch.setattr(queue.ai_gateway, "llm_for", lambda *a: Replace())
+        queue.process_ticket(pid, args[1])
+        assert len(model.calls) == 1 and status()["state"] == "pending"
+
+        class Bad:
+            def complete_json(self, *args, **kw):
+                return {"rows": []}
+
+        monkeypatch.setattr(queue.ai_gateway, "llm_for", lambda *a: Bad())
+        with SessionLocal() as db:
+            ticket = db.get(queue.Job, pid).ticket
+        queue.process_ticket(pid, ticket)
+        data = status()
+        assert data["state"] == "done" and data["failed"] and "cache" not in data
+        report = data["validation"]
+        assert report["outcome"] == "fallback"
+        assert report["stages"]["terms"]["reason"] == "PREREQUISITE_FAILED"
+        assert report["stages"]["codes"]["extraCalls"] == 0
+        with SessionLocal() as db:
+            assert (
+                latest(db, pid).snapshot == before
+                and db.get(queue.Position, pid).unit_price == price
+            )
+            job = db.get(queue.Job, pid)
+            job.result = {k: v for k, v in job.result.items() if k != "validation"}
+            db.commit()
+        assert "validation" not in status() and status()["state"] == "done"
+        monkeypatch.setenv("TECH_PILOT_RECOVERY", "1")
+
+        class Recover(Model):
+            def complete_json(self, system, user, **kw):
+                if "choices" in system:
+                    return {"choices": [0] * len(json.loads(user))}
+                result = super().complete_json(system, user, **kw)
+                if len(self.calls) == 1:
+                    result["rows"][0][1] = 99
+                return result
+
+        model = Recover()
+        monkeypatch.setattr(queue.ai_gateway, "llm_for", lambda *a: model)
+        schedule()
+        with SessionLocal() as db:
+            ticket = db.get(queue.Job, pid).ticket
+        queue.process_ticket(pid, ticket)
+        data = status()
+        assert data["state"] == "done" and not data["failed"] and data["ai"] > 0
+        codes = data["validation"]["stages"]["codes"]
+        assert codes["extraCalls"] == codes["recovered"] == 1
+        assert model.calls[-1] == [model.calls[0][0]]
+        with SessionLocal() as db:
+            assert latest(db, pid).snapshot == before
+        assert _ok(client.get(api, headers=h))["positions"][0]["revision"] == 2
+    finally:
+        change("local")

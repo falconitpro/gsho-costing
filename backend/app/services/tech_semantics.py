@@ -108,7 +108,7 @@ def context(row):
     ]
 
 
-def call(model, pack, second):
+def request_terms(model, pack, second):
     prompt = (
         "Независимый инженерный контроль: найди риск неверного сопоставления. "
         if second
@@ -119,22 +119,25 @@ def call(model, pack, second):
         + json.dumps([t[0] for t in TIPS], ensure_ascii=False)
         + '. Только JSON {"choices":[индекс для каждой записи в том же порядке]}.'
     )
-    response = model.complete_json(
+    return model.complete_json(
         prompt, json.dumps(pack, ensure_ascii=False), max_tokens=700
     )
-    if not isinstance(response, dict) or set(response) != {"choices"}:
-        raise ValueError()
-    vals = response["choices"]
-    if (
-        not isinstance(vals, list)
-        or len(vals) != len(pack)
-        or any(type(x) != int or not 0 <= x < len(TIPS) for x in vals)
-    ):
-        raise ValueError()
-    return vals
 
 
-def analyze(result, rows, provider, routing):
+def call(model, pack, second):
+    from .tech_validation import validate
+
+    response = request_terms(model, pack, second)
+    if validate(response, pack, "terms").violations:
+        raise ValueError()
+    return response["choices"]
+
+
+def analyze(result, rows, provider, routing, recovery=None):
+    from .tech_validation import Recovery, integer, timed
+
+    recovery = recovery or Recovery()
+    result["validation"] = recovery.report
     pending = {}
     cache = result["cache"]
     keys = {}
@@ -150,23 +153,45 @@ def analyze(result, rows, provider, routing):
             continue
         code = "context:" + tc.digest([routing, data, "v2"])
         keys[x["key"]] = code
-        if code not in cache:
+        pair = cache.get(code)
+        if (
+            not isinstance(pair, list)
+            or len(pair) != 2
+            or not all(integer(v, len(TIPS)) for v in pair)
+        ):
+            cache.pop(code, None)
             pending[code] = data
-    for start in range(0, min(len(pending), 128), 32):
-        ids = list(pending)[start : start + 32]
-        data = [pending[k] for k in ids]
-        try:
-            first = call(provider(False), data, False)
-            second = call(provider(True), data, True)
-            cache.update(
-                {k: [a, b] for k, a, b in zip(ids, first, second, strict=True)}
-            )
-        except Exception:  # noqa: BLE001 - timeout, permission change, budget, invalid schema
-            result["failed"] = True
-            break
+    reused = len(set(keys.values())) - len(pending)
+    first = recovery.run(
+        "terms",
+        pending,
+        reused,
+        lambda pack, timeout: request_terms(
+            timed(provider(False), timeout), pack, False
+        ),
+        cap=128,
+    )
+    second = recovery.run(
+        "second",
+        {k: pending[k] for k in first},
+        reused,
+        lambda pack, timeout: request_terms(timed(provider(True), timeout), pack, True),
+    )
+    cache.update({k: [first[k], v] for k, v in second.items()})
+    if len(second) != len(pending):
+        result["failed"] = True
+    recovery.report["outcome"] = (
+        "complete"
+        if not result.get("failed")
+        else "partial"
+        if result.get("ai") or second or reused
+        else "fallback"
+    )
     accepted = contested = 0
     bykey = {}
     for x in result["items"]:
+        x.pop("semantic", None)
+        x.pop("semanticOrigin", None)
         pair = cache.get(keys.get(x["key"]))
         if not pair:
             continue
