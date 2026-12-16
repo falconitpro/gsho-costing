@@ -150,6 +150,65 @@ def split(name, value):
     return []
 
 
+def clarification(group):
+    """Two representations of ONE cell. Still require verification, never transfer."""
+    if len(group) != 2 or any(
+        r.get(k)
+        for r in group
+        for k in (
+            "internal",
+            "blocked",
+            "decision",
+            "dependency_review",
+            "follow_call",
+            "requirement",
+            "warning",
+            "cross",
+            "proposal_draft",
+        )
+    ):
+        return ""
+    answers = [r.get("answer") or {} for r in group]
+    if any(not a.get("value") or a.get("confirmation") == "Нет / 否" for a in answers):
+        return ""
+    cells = {
+        (arc.location(a.get("file")), a.get("round"), a.get("upload")) for a in answers
+    }
+    if len(cells) != 1 or not next(iter(cells))[0]:
+        return ""
+    for i, r in enumerate(group):
+        other = group[1 - i]
+        v, w = answers[i]["value"].strip(), answers[1 - i]["value"].strip()
+        if r["key"] == "common.model" and clean(other["name"]) == "тип машины":
+            label = re.fullmatch(
+                r"(?:пдм\s*\(lhd\)|пдм|шахтный самосвал|самосвал|lhd)\s+(.+)", w, re.I
+            )
+            if (
+                label
+                and re.fullmatch(r"[A-Za-zА-Яа-я0-9.-]+(?: [A-Za-zА-Яа-я0-9.-]+)*", v)
+                and re.search(r"\d", v)
+                and v.casefold() == label[1].casefold()
+            ):
+                return "Обозначение модели совпадает. Сверьте тип машины и исполнение с заводом."
+        if (
+            r["key"] == "battery.soc"
+            and r.get("unit") == "%"
+            and "окно soc" in clean(other["name"])
+            and "%" in (other.get("unit") or "")
+        ):
+            pattern = r"(\d{1,3})\s*[-–—]\s*(\d{1,3})"
+            a = re.fullmatch(pattern + r"\s*%(?:\s*\(рекомендуемое окно\))?", v, re.I)
+            b = re.fullmatch(pattern + r"\s*%?", w)
+            if (
+                a
+                and b
+                and a.groups() == b.groups()
+                and 0 <= int(a[1]) < int(a[2]) <= 100
+            ):
+                return "Границы SOC совпадают. Уточните единицы, рабочий режим и отдельно полезную энергию в кВт·ч."
+    return ""
+
+
 def classify(group, name, value, parts):
     text = clean(
         " ".join(r["name"] + " " + (r.get("requirement") or "") for r in group)
@@ -170,6 +229,9 @@ def classify(group, name, value, parts):
             "existing",
             "Есть решение по отдельному требованию. Оно сохранено только в своей строке.",
         )
+    note = clarification(group)
+    if note:
+        return "ask", note
     if v == "есть" and all(
         clean(r["answer"]["value"])
         in ("есть", clean(name) + ": есть (без детализации)")
@@ -488,7 +550,13 @@ def enrich(fields, s, archive, risks, blocked, eligible):
             if (
                 f["state"] in ("draft", "working")
                 and (lane in ("conflict", "diff", "ask", "existing") or parts)
-            ) or (f["state"] == "fill" and lane in ("diff", "conflict")):
+            ) or (
+                f["state"] == "fill"
+                and (
+                    lane in ("diff", "conflict")
+                    or (lane == "ask" and clarification(group))
+                )
+            ):
                 f["state"] = "review"
                 f.pop("workId", None)
             if safe and f["state"] == "review":

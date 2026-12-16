@@ -1,0 +1,111 @@
+// Run with node --test tests/techTasks.test.mjs; no network, credentials or user data.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+
+const src = readFileSync(
+  new URL("../src/components/techTasks.ts", import.meta.url),
+  "utf8",
+);
+const js = ts.transpile(src, {
+  module: ts.ModuleKind.ESNext,
+  target: ts.ScriptTarget.ES2020,
+});
+const { tasks, origin, participation, reviewDecisions } = await import(
+  "data:text/javascript;base64," + Buffer.from(js).toString("base64")
+);
+const row = (key, extra = {}) => ({
+  key,
+  name: "Одинаковое имя",
+  answer: { value: "10" },
+  ...extra,
+});
+const issue = (members, kind = "diff") => ({
+  members,
+  kind,
+  title: "Параметр",
+  resolved: false,
+});
+
+test("две машины, общие имена, сгруппированные отклонения", () => {
+  for (const sets of [
+    [["1"], ["2", "3"]],
+    [["1"], ["2", "3"], ["4", "5"]],
+  ]) {
+    const rows = sets
+      .flat()
+      .map((k) =>
+        row(k, { batch_match: true, answer: { value: "10", confirmed: true } }),
+      );
+    const a = { decisions: sets.map((k) => issue(k)) };
+    const t = tasks(rows, a);
+    assert.equal(t.deviations.groups.length, sets.length);
+    assert.equal(t.deviations.keys.size, rows.length);
+    assert.equal(t.queue.length, sets.length);
+    assert.ok(rows.every((r) => t.lane(r) === 1));
+    assert.equal(tasks(rows).deviations.keys.size, 0);
+    a.decisions[0].resolved = true;
+    assert.equal(tasks(rows, a).queue.length, sets.length - 1);
+    assert.equal(tasks(rows, a).deviations.groups.length, sets.length);
+  }
+});
+test("дубли, пропуски в отчёте, внутренние строки и новые несовпадения", () => {
+  const rows = [
+    row("a"),
+    row("b", { state: "diff" }),
+    row("c", { internal: true, state: "diff" }),
+  ];
+  const t = tasks(rows, {
+    decisions: [issue(["a", "a", "missing", "c"]), issue(["a"])],
+  });
+  assert.deepEqual([...t.deviations.keys], ["a", "b"]);
+  assert.deepEqual(
+    t.queue.map((x) => x.members.length),
+    [1, 1],
+  );
+  assert.equal(t.lane(rows[2]), 4);
+});
+test("проверка не является решением, неподтверждённое совпадение не принимается", () => {
+  const rows = [
+    row("a", { batch_match: true }),
+    row("b", { answer: null }),
+    row("c", { insight: {} }),
+    row("d", { worklist: "resolve" }),
+    row("e", { batch_match: true, answer: { value: "10", confirmed: true } }),
+    row("f", { proposal_draft: { value: "8" } }),
+    row("g", { answer: { value: "10", confirmation: "Нет / 否" } }),
+  ];
+  const t = tasks(rows);
+  assert.deepEqual(rows.map(t.lane), [5, 3, 2, 5, 9, 7, 8]);
+  assert.deepEqual(
+    t.queue.map((x) => x.action),
+    ["Решить по КП", "Уточнить у завода"],
+  );
+});
+test("пара для уточнения не снимает другое противоречие", () => {
+  const rows = ["a", "b", "c", "d"].map((k) => row(k));
+  const a = {
+    decisions: [issue(["a", "b"], "conflict"), issue(["c", "d"], "conflict")],
+    checks: [{ members: ["b", "a"], reason: "Сверить единицы" }],
+  };
+  assert.equal(reviewDecisions(a).length, 1);
+  const t = tasks(rows, a);
+  assert.deepEqual(
+    t.queue.map((x) => x.action),
+    ["Сверить противоречие", "Уточнить у завода"],
+  );
+  assert.deepEqual(rows.map(t.lane), [8, 8, 2, 2]);
+});
+test("настройка модели не доказывает участие, кэш не равен новому вызову", () => {
+  assert.match(
+    participation({ mode: "semantic", ai: 0 }),
+    /история вызовов не сохранена/,
+  );
+  assert.match(
+    participation({ runMode: "semantic", permitted: false, ai: 0 }),
+    /нет разрешения/,
+  );
+  assert.match(origin({ aiOrigin: "cache" }), /ранее/);
+  assert.match(origin({ aiOrigin: "model" }), /новый/);
+});

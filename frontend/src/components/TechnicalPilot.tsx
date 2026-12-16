@@ -1,20 +1,23 @@
-import {useEffect,useState} from "react";
+import {useEffect,useState,useRef} from "react";
 import {api} from "../api";
 import type {Position} from "./TechnicalFlow";
 import {askConfirm} from "./Dialogs";
 import "./technicalPilot.css";
+import {origin,participation,reviewDecisions} from "./techTasks";
 
-type Entry={name:string;key:string;section:string;zh:string;kind:string;label:string;risk:string;ai:boolean;technical:string;commercial:string;check:string;requirement:string;value:string;source:string;draft:string;offer:boolean;confirmed:boolean;warning:string;question:string;detail:string;related?:{name:string;value:string;source:string}};
+type Entry={aiOrigin?:string;semanticOrigin?:string;semantic?:string;name:string;key:string;section:string;zh:string;kind:string;label:string;risk:string;ai:boolean;technical:string;commercial:string;check:string;requirement:string;value:string;source:string;draft:string;offer:boolean;confirmed:boolean;warning:string;question:string;detail:string;related?:{name:string;value:string;source:string}};
 type Result={mode:string;state:string;version:string;aliases:number;items?:(Entry&{leads?:{name:string;source:string;value:string}[]})[];archive?:string[];notes?:string[];model?:string;failed?:boolean;ai?:number;reused?:number};
 type Decision={kind:string;title:string;members:string[];risk:string;impact:string;delta:string;resolved:boolean};
-export type Analysis=Result&{format?:number;audit?:string[];decisions?:Decision[];packets?:{route:string;title:string;question:string;specifics:string[];suggestions?:string[];keys:string[]}[];
+export type Analysis=Result&{runMode?:string;permitted?:boolean;newGroups?:number;pendingGroups?:number;semanticGroups?:{fresh:number;reused:number;missing:number};checks?:{members:string[];reason:string}[];format?:number;audit?:string[];decisions?:Decision[];packets?:{route:string;title:string;question:string;specifics:string[];suggestions?:string[];keys:string[]}[];
  streams?:Record<string,number>;semanticStats?:{accepted:number;contested:number;skipped:number};
  configurations?:{battery:string;mass:number;payload:number;total:number;limit:number|null;delta:number|null}[]};
 type Detail=NonNullable<Result["items"]>[number]&{semantic?:string;previous?:string;specific?:string;route?:string;confidence?:string;delta?:string;number?:number};
 type Props={machines:Position[];base:string;gd:boolean;director:boolean;blocked:boolean;inspect:(p:Position,name:string,keys:string[])=>void};
 const status:Record<string,string>={idle:"Карта ещё не разобрана",pending:"В очереди · обновится автоматически",skipped:"Пропущено · проверьте режим и права",error:"Анализ не завершён. Повторите запуск.",done:"Разбор завершён"};
 const modes:Record<string,string>={off:"Только вручную",local:"Автоматически · локально",ai:"ИИ · коды",semantic:"ИИ · технический словарь и вторая проверка"};
-export default function TechnicalPilot({machines,base,gd,director,blocked,inspect}:Props){
+export default function TechnicalPilot({machines,base,gd,director,blocked,inspect,notify}:Props & {notify?:(data:Analysis)=>void}){
+ const listener=useRef(notify);
+ useEffect(()=>{listener.current=notify},[notify]);
  const [id,pick]=useState(machines[0].id);
  const p=machines.find(x=>x.id===id)||machines[0];
  const url=base+"/"+p.id+"/pilot";
@@ -34,7 +37,7 @@ export default function TechnicalPilot({machines,base,gd,director,blocked,inspec
       try{
         const r=await api.get<Result>(url+"?revision="+p.revision);
         if(!alive)return;
-        set(r);fail("");
+        set(r);listener.current?.(r);fail("");
         if(r.state==="pending")timer=window.setTimeout(read,15000);
       }catch{if(alive)fail("Не удалось получить разбор. Обновите карту.");}
     };
@@ -52,7 +55,9 @@ export default function TechnicalPilot({machines,base,gd,director,blocked,inspec
  };
  const items:Detail[]=result?.items||[];
  const index=new Map(items.map(x=>[x.key,x]));
- const decisions=result?.decisions||[];
+ const decisions=reviewDecisions(result);
+ const checks=result?.checks||[];
+ const clarified=new Set(checks.flatMap(x=>x.members));
  const packets=result?.packets||[];
  const modern=result?.format===2;
  const stats=result?.semanticStats;
@@ -69,7 +74,7 @@ export default function TechnicalPilot({machines,base,gd,director,blocked,inspec
  };
  const groups:[string,string,typeof items][]=[
    ["risk",director?"Решения КД / ЗГД":"Отклонения и споры",items.filter(x=>["diff","conflict"].includes(x.kind))],
-   ["review","Разбор",items.filter(x=>["mode","partial","word","fact"].includes(x.kind))],
+   ["review","Разбор",items.filter(x=>clarified.has(x.key)||["mode","partial","word","fact"].includes(x.kind))],
    ["missing","Нет ответа",items.filter(x=>x.kind==="missing")],
    ["ask","Дозапрос",items.filter(x=>x.question)],
    ["spec","Спецификация",items],
@@ -79,8 +84,8 @@ export default function TechnicalPilot({machines,base,gd,director,blocked,inspec
  return <section className="calcBridge cbBatch factDesk" aria-label="Технический разбор">
    <div className="bhline">
     <div className="cbTitle"><strong>Технический разбор · v{p.revision}</strong>
-     <small aria-live="polite">{result?status[result.state]+" · "+modes[result.mode]:"Загрузка…"} {error}</small>
-     {result?.items&&<small>{result.ai?"ИИ: "+result.model+" · строк: "+result.ai+" · повторно использовано групп: "+result.reused:"Локальные правила и поиск"}{result.failed?" · ИИ не завершил пакет, остальные рекомендации локальные":""}</small>}
+     <small aria-live="polite">{result?status[result.state]+" · Настройка сейчас: "+modes[result.mode]:"Загрузка…"} {error}</small>
+     {result?.items&&<small>{participation(result)}</small>}
     </div>
     {machines.length>1&&<select aria-label="Машина для разбора" value={p.id} disabled={busy} onChange={e=>{pick(e.target.value);set(undefined);term("");link("");find("");more(30)}}>
       {machines.map((m,i)=><option key={m.id} value={m.id}>{i+1}. {m.model}</option>)}</select>}
@@ -89,6 +94,7 @@ export default function TechnicalPilot({machines,base,gd,director,blocked,inspec
    </div>
    {modern&&<div className="tpSummary">{[["risk","Отклонения",diff],["risk","Противоречия",decisions.length-diff],["ask","Групп вопросов",packets.length],["spec","Значений в проекте",items.filter(x=>x.draft).length]].map(([code,label,n],i)=>
      <button key={label} data-lane={i===0&&n?"diff":""} onClick={()=>{tab(String(code));expand(true);find("");more(30)}}><strong>{n}</strong>{label}</button>)}</div>}
+   {!!checks.length&&<details><summary>Сверка с заводом без явного противоречия · {checks.length}</summary>{checks.map(c=><p key={c.members[0]}>{c.reason} <button disabled={disabled} onClick={()=>inspect(p,"Уточнение",c.members)}>Проверить обе строки</button></p>)}</details>}
    {result?.items&&!modern&&<small>Сохранён прежний разбор. Для группировки откройте исключения и повторите анализ.</small>}
    {result?.items&&expanded&&<>
     {stats&&<small>Две оценки по словарю · совпали: {stats.accepted} · различаются: {stats.contested} · без результата: {stats.skipped}. Совпадение не заменяет подтверждение.</small>}
@@ -132,7 +138,7 @@ export default function TechnicalPilot({machines,base,gd,director,blocked,inspec
     {modern&&filter==="spec"&&<button disabled={disabled} onClick={()=>void download("internal")}>Внутренний проект · КП, договор, изменения и контроль</button>}
     {!shown.length&&<small>Нет строк в этом списке.</small>}
     <div className="factList" key={filter+search}>{shown.slice(0,limit).map(x=><details className="factCard" key={x.key} data-lane={x.kind}>
-      <summary>{x.section} · {x.name} · {filter==="spec"?(x.draft||"Не заполнено"):x.label} {x.warning&&" · "+x.warning}</summary>
+      <summary>{x.section} · {x.name} · {filter==="spec"?(x.draft||"Не заполнено"):clarified.has(x.key)?"Уточнить у завода":x.label} {x.warning&&" · "+x.warning}</summary>
       <div className="cbSteps"><div>Требование<span>{x.requirement||"Не задано"}</span></div><div>Завод<span>{x.value||"Нет ответа"}</span><small>{x.confirmed?"Подтверждено":"Не подтверждено"} · {x.source}</small></div>
         <div>Предлагаем в КП<span>{x.draft||"Не заполнено"}</span><small>{x.offer?"По решению":"Только черновик"}</small></div></div>
       {x.related&&<p>Похожее поле, не переносить автоматически: {x.related.name} · {x.related.value} · {x.related.source}</p>}
@@ -141,9 +147,9 @@ export default function TechnicalPilot({machines,base,gd,director,blocked,inspec
       {x.route==="apply"&&<small>Проверить применимость. Отсутствие ответа не равно отсутствию узла.</small>}
       <p>{x.detail} {x.technical}</p>
       <small>{x.confidence} {x.semantic}</small>
-      <small>{x.ai?"Выбор ИИ":"Локально"} · {x.check}. {x.commercial} Приоритет: {x.risk==="high"?"повышенный":x.risk==="medium"?"обычный":"требует оценки"}.</small>
+      <small>{origin(x)} · {x.check}. {x.commercial} Приоритет: {x.risk==="high"?"повышенный":x.risk==="medium"?"обычный":"требует оценки"}.</small>
       {x.kind==="diff"&&<p>Варианты: раскрыть отличие в КП без допуска в договор, запросить альтернативу или исключить исполнение.</p>}
-      {x.question&&<p>{x.question}</p>}
+      {x.question&&<p>{checks.find(c=>c.members.includes(x.key))?.reason||x.question}</p>}
       <button disabled={disabled} onClick={()=>inspect(p,x.name,[x.key])}>{director?"К решению в карте":"Проверить в карте"}</button>
     </details>)}</div>
     {shown.length>limit&&<button onClick={()=>more(limit+30)}>Ещё строки · {shown.length-limit}</button>}</>}

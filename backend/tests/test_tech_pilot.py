@@ -44,7 +44,10 @@ def test_privacy_reuse_and_audit():
     model = Model()
     result = pilot.build(rows, {}, lambda: model)
     assert result["ai"] == 2 and len(model.calls[0]) == 1
-    assert pilot.build(rows, result["cache"], lambda: model)["reused"] == 1
+    cached = pilot.build(rows, result["cache"], lambda: model)
+    assert cached["reused"] == 1 and cached["newGroups"] == 0
+    assert {x["aiOrigin"] for x in cached["items"]} == {"cache"}
+    assert {x["aiOrigin"] for x in result["items"]} == {"model"}
     assert rows == orig and len(model.calls) == 1
     result["items"][0]["draft"] = "injected"
     assert pilot.audit_draft(rows, result["items"])

@@ -1,0 +1,295 @@
+import type { GridRow as Row } from "./TechnicalFlow";
+import type { Analysis } from "./TechnicalPilot";
+
+export const filters = [
+  "Все",
+  "Отклонения",
+  "Сверить",
+  "Нет ответа",
+  "Внутренние",
+  "Подтвердить",
+  "В КП",
+  "Решить",
+  "Уточнить",
+  "Совпадения",
+];
+
+export function reviewDecisions(a?: Analysis) {
+  const checks = a?.checks || [];
+  return (a?.decisions || []).filter(
+    (d) =>
+      d.kind !== "conflict" ||
+      !checks.some(
+        (c) =>
+          c.members.length === d.members.length &&
+          d.members.every((k) => c.members.includes(k)),
+      ),
+  );
+}
+
+export function origin(x: {
+  ai?: boolean;
+  aiOrigin?: string;
+  semanticOrigin?: string;
+  semantic?: string;
+}) {
+  const base =
+    x.aiOrigin === "cache"
+      ? "ИИ: ранее полученный результат"
+      : x.aiOrigin === "model"
+        ? "ИИ: новый ответ"
+        : x.ai
+          ? "ИИ: результат сохранён"
+          : "Локальные правила";
+  return (
+    base +
+    (x.semanticOrigin === "cache"
+      ? " · словарь из кэша"
+      : x.semanticOrigin === "model"
+        ? " · новая двойная проверка"
+        : x.semantic
+          ? " · сохранённая оценка по словарю"
+          : "")
+  );
+}
+
+export function participation(a: Analysis) {
+  const parts = [
+    a.ai
+      ? "ИИ: " + a.ai + " строк" + (a.model ? " · " + a.model : "")
+      : "Локальные правила: нет строк с классификацией ИИ",
+  ];
+  if (a.runMode && !a.permitted)
+    parts.push(
+      ["semantic", "ai"].includes(a.runMode)
+        ? "нет разрешения на ИИ для этого задания"
+        : "локальный запуск",
+    );
+  if (a.newGroups !== undefined)
+    parts.push(
+      "групп: новых " +
+        a.newGroups +
+        ", из кэша " +
+        (a.reused || 0) +
+        ", без результата " +
+        (a.pendingGroups || 0),
+    );
+  else parts.push("история вызовов не сохранена");
+  if (a.semanticGroups)
+    parts.push(
+      "словарь: новых групп " +
+        a.semanticGroups.fresh +
+        ", из кэша " +
+        a.semanticGroups.reused +
+        ", без результата " +
+        a.semanticGroups.missing,
+    );
+  if (a.semanticStats)
+    parts.push(
+      "двойная оценка строк: совпали " +
+        a.semanticStats.accepted +
+        ", разошлись " +
+        a.semanticStats.contested +
+        ", пропущено " +
+        a.semanticStats.skipped,
+    );
+  if (a.failed) parts.push("часть обработки не завершена, проверьте вручную");
+  return parts.join(" · ");
+}
+
+// Group only by a verified link from this revision. Names and values are not identities.
+export function deviationGroups(rows: Row[], analysis?: Analysis) {
+  const items = new Map(analysis?.items?.map((x) => [x.key, x]));
+  const external = new Map(
+    rows.filter((r) => !r.internal).map((r) => [r.key, r]),
+  );
+  const keys = new Set<string>();
+  const groups: {
+    name: string;
+    members: Row[];
+    impact?: string;
+    resolved: boolean;
+  }[] = [];
+  for (const d of analysis?.decisions || []) {
+    if (d.kind !== "diff") continue;
+    const members = [...new Set(d.members)].flatMap(
+      (k) => external.get(k) || [],
+    );
+    if (!members.some((r) => !keys.has(r.key))) continue;
+    members.forEach((r) => keys.add(r.key));
+    groups.push({
+      name: d.title,
+      members,
+      impact: d.impact,
+      resolved: d.resolved,
+    });
+  }
+  for (const r of external.values()) {
+    if (keys.has(r.key)) continue;
+    const state = r.axes?.compliance.result || r.preliminary?.result;
+    if (
+      items.get(r.key)?.kind === "diff" ||
+      state === "mismatch" ||
+      r.state === "diff"
+    ) {
+      keys.add(r.key);
+      groups.push({ name: r.name, members: [r], resolved: !!r.offer });
+    }
+  }
+  return { keys, groups };
+}
+
+type Issue = {
+  name: string;
+  members: Row[];
+  impact?: string;
+  action: string;
+  priority: number;
+};
+export function tasks(rows: Row[], a?: Analysis) {
+  const deviations = deviationGroups(rows, a);
+  const byKey = new Map(a?.items?.map((x) => [x.key, x]));
+  const index = new Map(rows.filter((r) => !r.internal).map((r) => [r.key, r]));
+  const queue: Issue[] = [];
+  const assigned = new Set<string>();
+  const checks = new Map<string, string>();
+  const conflicts = new Set<string>();
+  function add(x: Issue) {
+    if (!x.members.length) return;
+    queue.push(x);
+    x.members.forEach((r) => assigned.add(r.key));
+  }
+  for (const d of deviations.groups) {
+    if (!d.resolved) add({ ...d, action: "Оценить отклонение", priority: 0 });
+  }
+  for (const d of reviewDecisions(a)) {
+    if (d.kind !== "conflict" || d.resolved) continue;
+    const members = d.members.flatMap((k) => index.get(k) || []);
+    members.forEach((r) => conflicts.add(r.key));
+    add({
+      members,
+      name: d.title,
+      action: "Сверить противоречие",
+      priority: 1,
+      impact: d.impact,
+    });
+  }
+  for (const c of a?.checks || []) {
+    const members = c.members.flatMap((k) => index.get(k) || []);
+    if (
+      members.length !== 2 ||
+      members.some(
+        (r) =>
+          assigned.has(r.key) ||
+          r.dependency_review ||
+          r.answer?.confirmation === "Нет / 否",
+      )
+    )
+      continue;
+    members.forEach((r) => checks.set(r.key, c.reason));
+    add({
+      members,
+      name: members[0].name,
+      action: "Уточнить у завода",
+      priority: 4,
+      impact: c.reason,
+    });
+  }
+  function lane(r: Row) {
+    if (r.internal) return 4;
+    if (deviations.keys.has(r.key)) return 1;
+    if (checks.has(r.key)) return 8;
+    const info = byKey.get(r.key);
+    if (
+      r.blocked ||
+      conflicts.has(r.key) ||
+      info?.kind === "conflict" ||
+      r.cross ||
+      r.warning ||
+      r.dependency_review ||
+      r.clientCheck ||
+      r.quality?.some((x) => x.field !== "hint")
+    )
+      return 2;
+    if (
+      r.answer?.confirmation === "Нет / 否" ||
+      r.follow_call ||
+      r.missingParts ||
+      r.decision?.kind === "alternative"
+    )
+      return 8;
+    if (
+      r.proposal_draft ||
+      r.state === "review" ||
+      r.axes?.compliance.result === "variants" ||
+      r.preliminary?.result === "variants"
+    )
+      return 7;
+    if (r.offer) return 6;
+    if (!r.answer?.value?.trim()) return 3;
+    if (
+      r.batch_match &&
+      r.answer.confirmed &&
+      !r.decision &&
+      !r.insight &&
+      info?.kind !== "partial" &&
+      !info?.semantic?.includes("различаются")
+    )
+      return 9;
+    if (
+      r.insight ||
+      info?.kind === "word" ||
+      info?.semantic?.includes("различаются")
+    )
+      return 2;
+    if (info?.kind === "partial") return 8;
+    if (!r.answer.confirmed) return 5;
+    return r.worklist === "resolve" ? 7 : 2;
+  }
+  for (const r of index.values()) {
+    if (
+      assigned.has(r.key) ||
+      r.blocked ||
+      r.offer ||
+      r.batch_match ||
+      r.follow_call
+    )
+      continue;
+    const n = lane(r);
+    if (n === 7)
+      add({ name: r.name, members: [r], action: "Решить по КП", priority: 2 });
+    else if (
+      n === 2 &&
+      (r.cross ||
+        r.warning ||
+        r.clientCheck ||
+        r.dependency_review ||
+        byKey.get(r.key)?.kind === "conflict")
+    )
+      add({
+        name: r.name,
+        members: [r],
+        action: "Сверить источник",
+        priority: 3,
+      });
+    else if (
+      n === 8 &&
+      (r.answer?.confirmation === "Нет / 否" || r.missingParts)
+    )
+      add({
+        name: r.name,
+        members: [r],
+        action: "Уточнить у завода",
+        priority: 4,
+      });
+  }
+  queue.sort((x, y) => x.priority - y.priority);
+  const lanes = new Map(rows.map((r) => [r.key, lane(r)]));
+  return {
+    queue,
+    checks,
+    byKey,
+    deviations,
+    lane: (r: Row) => lanes.get(r.key) ?? 0,
+  };
+}

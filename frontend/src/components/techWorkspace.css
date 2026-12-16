@@ -1,3 +1,17 @@
+.wx .wxShortcuts{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px}
+.wx .wxShortcuts button{font-size:12px;padding:6px 9px}
+.wx .wxFilters .wxActions{width:144px;max-width:100%}
+.wx .wxMain .wxFilters > button:nth-child(2){white-space:nowrap}
+@media(max-width:1150px){
+  .wx .wxMain .wxFilters input:not([type=checkbox]){width:126px}
+  .wx .wxMain .wxFilters .wxActions{width:133px}
+}
+@media(max-width:780px){
+  .wx .wxMain .wxFilters{justify-content:space-between}
+  .wx .wxMain .wxFilters select{padding:5px 3px;font-size:12px}
+  .wx .wxMain .wxFilters input:not([type=checkbox]){min-width:95px;width:105px;font-size:12px}
+  .wx .wxMain .wxFilters .wxActions{width:116px}
+}
 .wx .twMachine {
   --paint0: #213449;
   --paint1: #58411b;
@@ -51,10 +65,10 @@
 .wx .wxMain .wxGrid td .tgConfirm {
   white-space: normal;
 }
-.wx .wxMain .wxFilters button:nth-child(2) {
+.wx .wxMain .wxFilters > button:nth-child(2) {
   color: #b83131;
 }
-.wx .wxMain .wxFilters button:nth-child(2)[aria-pressed="true"] {
+.wx .wxMain .wxFilters > button:nth-child(2)[aria-pressed="true"] {
   background: #fceeed;
   color: #992e2e;
 }

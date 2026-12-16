@@ -32,7 +32,8 @@ def check(browser, deal, role):
                 edit = simulated[0]["edits"][0]
                 row = next(r for r in pos["data"]["rows"] if r["key"] == edit["key"])
                 row["answer"] = dict(row.get("answer") or {}, value=edit["factory"], confirmed=False)
-                row["batch_match"] = True
+                confirmed = next(r for r in pos["data"]["rows"] if r != row and not r.get("internal") and not r.get("blocked") and not (r.get("answer") or {}).get("value"))
+                confirmed.update(batch_match=True, answer=dict(value="Тест", confirmed=True), state="match", quality=[], insight=None)
             return route.fulfill(json=data)
         if "/technical" in req.url and req.method != "GET":
             writes.append(req.method)
@@ -45,6 +46,10 @@ def check(browser, deal, role):
     shell = page.locator(".wxShell")
     grid = shell.locator(".wxGrid")
     grid.wait_for()
+    page.get_by_label("Действие по строке").select_option("5")
+    assert grid.locator("tr[data-line]").count() > 0
+    assert not grid.locator('[data-tone="1"]').count()
+    page.get_by_label("Действие по строке").select_option("0")
     for w, h in [(1137, 588), (1366, 768), (390, 844), (1440, 900)]:
         page.set_viewport_size({"width": w, "height": h})
         for mode in ("roomy", "compact", "tight"):
