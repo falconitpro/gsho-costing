@@ -161,7 +161,14 @@ export default function TechWorkspace({
     report("");
     pick("");
   }, [p.id, p.revision, tab]);
-  const { lane, checks, queue, byKey, deviations } = tasks(rows, result);
+  const { lane, checks, queue: allIssues, byKey, deviations, reviews } = tasks(rows, result);
+  const [focus, focusOn] = useState("");
+  useEffect(()=>focusOn(""),[url,tab]);
+  const disputed = [...reviews.values()].filter(v=>v.disputed);
+  const queue=allIssues.filter(issue=>!focus||issue.members.some(r=>{
+    const v=reviews.get(r.key);
+    return focus==="ai"?v?.disputed:v?.category===focus;
+  }));
   const counts = filters.map(
     (_, i) =>
       rows.filter((r) => (i === 0 ? !r.internal : lane(r) === i)).length,
@@ -210,7 +217,8 @@ export default function TechWorkspace({
   const issue =
     queue.find((x) => x.members.some((r) => r.key === selected)) || queue[0];
   const active =
-    issue?.members.find((r) => r.key === selected) || issue?.members[0];
+    issue?.members.find((r) => r.key === selected) ||
+    issue?.members.find(r=>focus==="ai"?reviews.get(r.key)?.disputed:reviews.get(r.key)?.category===focus) || issue?.members[0];
   function clear() {
     grid.clear();
     toggle([]);
@@ -271,7 +279,7 @@ export default function TechWorkspace({
         : "Без ТЗ";
   }
   const article = (r: Row) => {
-    const info = byKey.get(r.key),
+    const info = byKey.get(r.key), finding=reviews.get(r.key),
       a = r.answer;
     return (
       <div className="wxArticle" key={p.revision + r.key}>
@@ -302,6 +310,16 @@ export default function TechWorkspace({
             <small>{r.offer ? "Допущено в КП" : "Без допуска в КП"}</small>
           </dd>
         </dl>
+        {finding && !grid.dirty(p,r) && <div className="wxFinding">
+          <strong>{finding.category} · {finding.owner}</strong>
+          {finding.priority && <small>{finding.priority}</small>}
+          <p>{finding.reason}</p>
+          {finding.disputed && <small>ИИ выбрал разные вопросы{finding.tips.length===2?": "+finding.tips.join(" / "):""}. Это не заключение о соответствии.</small>}
+          {!!finding.parts.length && <details><summary>Проверить условия · {finding.parts.length}</summary>
+            <ul>{finding.parts.map((part,i)=><li key={i}>{part}</li>)}</ul></details>}
+          <small>ТЗ: {finding.request||"сверить источник"} · Ответ: {finding.source||"нет ссылки"}</small>
+          {!finding.approved && <details><summary>Черновик дозапроса</summary><p>{finding.question}</p></details>}
+        </div>}
         {r.axes?.compliance.reason && (
           <p className={lane(r) === 1 ? "wxDiff" : ""}>
             {r.axes.compliance.reason}
@@ -404,7 +422,7 @@ export default function TechWorkspace({
   const mayWrite = desk.editable;
   const next = !ready
     ? 2
-    : queue.length
+    : allIssues.length
       ? 8
       : rows.some((r) => !r.internal && !r.answer?.value)
         ? 2
@@ -519,7 +537,7 @@ export default function TechWorkspace({
             >
               <Icon k={k} />
               {names[i]}
-              {i === 8 && queue.length > 0 && <b>{queue.length}</b>}
+              {i === 8 && allIssues.length > 0 && <b>{allIssues.length}</b>}
             </button>
           ))}
           {next !== activeTab && allowed(next) && (
@@ -695,9 +713,10 @@ export default function TechWorkspace({
                   value={
                     !subset && [2, 5, 6, 7, 8, 9].includes(filter) ? filter : 0
                   }
-                  onChange={(e) => scope(Number(e.target.value))}
+                  onChange={(e) => e.target.value==="ai" ? inspect("Разные подсказки ИИ",disputed.map(v=>v.key)) : scope(Number(e.target.value))}
                 >
                   <option value={0}>Действия</option>
+                  {!!disputed.length&&<option value="ai">Разные подсказки ИИ · {disputed.length}</option>}
                   {[2, 5, 8, 7, 9, 6].map((i) => (
                     <option key={i} value={i}>
                       {filters[i]} · {counts[i]}
@@ -890,6 +909,7 @@ export default function TechWorkspace({
                             <td>
                               <button
                                 data-tone={grid.dirty(p, r) ? 0 : lane(r)}
+                                title={grid.dirty(p,r)?undefined:reviews.get(r.key)?.reason}
                                 onClick={() => open(r)}
                               >
                                 {status(r)}
@@ -990,6 +1010,11 @@ export default function TechWorkspace({
                 <>
                   {undo}
                   <div className="wxReviewLine">
+                    {!!reviews.size&&<select aria-label="Причина проверки" value={focus} onChange={e=>{focusOn(e.target.value);pick("");}}>
+                      <option value="">Все задачи · {allIssues.length}</option>
+                      <option value="ai">Разные подсказки ИИ</option>
+                      {Object.keys(result?.reviewDesk?.counts||{}).map(k=><option key={k} value={k}>{k}</option>)}
+                    </select>}
                     {mayWrite && (
                       <span role="status">{runStatus(analysisNow)}</span>
                     )}
@@ -1022,7 +1047,7 @@ export default function TechWorkspace({
                             key={x.members[0].key}
                             aria-pressed={issue === x}
                             onClick={() => {
-                              pick(x.members[0].key);
+                                pick((x.members.find(r=>focus==="ai"?reviews.get(r.key)?.disputed:reviews.get(r.key)?.category===focus)||x.members[0]).key);
                             }}
                           >
                             {x.name}
@@ -1037,6 +1062,10 @@ export default function TechWorkspace({
                       </div>
                       <div className="wxArticle" key={issue.members[0].key}>
                         <strong>{issue.action}</strong>
+                        {queue.length>1&&<button disabled={locked} onClick={()=>{
+                          const step=queue[(queue.indexOf(issue)+1)%queue.length];
+                          pick((step.members.find(r=>focus==="ai"?reviews.get(r.key)?.disputed:reviews.get(r.key)?.category===focus)||step.members[0]).key);
+                        }}>Следующий вопрос ›</button>}
                         {issue.choice && (
                           <EditionPicker
                             key={url}
@@ -1085,8 +1114,7 @@ export default function TechWorkspace({
                     </div>
                   ) : (
                     <p>
-                      Нет отдельных задач в очереди. Строки для сверки и
-                      подтверждения доступны через фильтры.
+                      {focus?"Нет открытых задач по этому фильтру.":"Нет отдельных задач в очереди. Строки для сверки и подтверждения доступны через фильтры."}
                     </p>
                   )}
                 </>

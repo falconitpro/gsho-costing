@@ -138,6 +138,13 @@ def call(model, pack, second):
     return list(response.good.values())
 
 
+def question_context(x, row, routing):
+    data = context(row)
+    if x.get("leads"):
+        data.append([terms(l["name"]) for l in x["leads"][:3]])
+    return "context:" + tc.digest([routing, data, "keyed-v3"]), data
+
+
 def analyze(result, rows, provider, routing, recovery=None, carry=None):
     from .tech_validation import Recovery, integer, timed
 
@@ -155,12 +162,9 @@ def analyze(result, rows, provider, routing, recovery=None, carry=None):
             x["route"] == "fill" and not x.get("leads")
         ):
             continue
-        data = context(rows[x["key"]])
-        if x.get("leads"):
-            data.append([terms(l["name"]) for l in x["leads"][:3]])
+        code, data = question_context(x, rows[x["key"]], routing)
         if not any(data):
             continue
-        code = "context:" + tc.digest([routing, data, "keyed-v3"])
         tags.setdefault(code, len(tags))
         keys[x["key"]] = code
         pair = cache.get(code)
@@ -228,11 +232,13 @@ def analyze(result, rows, provider, routing, recovery=None, carry=None):
     for x in result["items"]:
         x.pop("semantic", None)
         x.pop("semanticOrigin", None)
+        x.pop("tipPair", None)
         pair = cache.get(keys.get(x["key"]))
         if not pair:
             continue
         x["semanticOrigin"] = "model" if keys[x["key"]] in pending else "cache"
         if pair[0] != pair[1]:
+            x["tipPair"] = [TIPS[i][0] for i in pair]
             x["semantic"] = "Выводы ИИ различаются. Проверить вручную."
             contested += 1
         else:

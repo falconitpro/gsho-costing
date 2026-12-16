@@ -67,7 +67,7 @@ export function coverage(a?: Analysis, compact = false) {
   if (stats) {
     const checked = stats.accepted + stats.contested;
     if (checked + stats.skipped) parts.push(`Дважды: ${checked} из ${checked + stats.skipped}`);
-    if (stats.contested) parts.push(`Разногласия: ${stats.contested}`);
+    if (stats.contested) parts.push(`Разные подсказки: ${stats.contested}`);
   }
   if (a.page?.waiting) parts.push(`На следующий запуск: ${a.page.waiting} гр.`);
   return parts.join(" · ");
@@ -209,6 +209,7 @@ type Issue = {
 export function tasks(rows: Row[], a?: Analysis) {
   const deviations = deviationGroups(rows, a);
   const byKey = new Map(a?.items?.map((x) => [x.key, x]));
+  const reviews = new Map(a?.reviewDesk?.items.map((x)=>[x.key,x]));
   const index = new Map(rows.filter((r) => !r.internal).map((r) => [r.key, r]));
   const queue: Issue[] = [];
   const assigned = new Set<string>();
@@ -279,6 +280,22 @@ export function tasks(rows: Row[], a?: Analysis) {
       impact: c.reason,
     });
   }
+  const bundles = new Map<string, Issue>();
+  for (const v of reviews.values()) {
+    const r=index.get(v.key);
+    if (!r || r.blocked || r.offer || v.approved || assigned.has(v.key)) continue;
+    const group=v.origin&&v.origin!==v.key ? JSON.stringify([v.origin,v.category,v.owner]) : "";
+    const existing=group?bundles.get(group):undefined;
+    if (existing) {
+      existing.members.push(r);
+      assigned.add(r.key);
+      continue;
+    }
+    const task={name:r.name,members:[r],action:v.category+" · "+v.owner,
+      priority:v.category==="Риск"?0:v.category==="Вариант"?1:3};
+    if(group) bundles.set(group,task);
+    add(task);
+  }
   function lane(r: Row) {
     if (r.internal) return 4;
     if (deviations.keys.has(r.key)) return 1;
@@ -312,6 +329,7 @@ export function tasks(rows: Row[], a?: Analysis) {
       return 7;
     if (r.offer) return 6;
     if (!r.answer?.value?.trim()) return 3;
+    if (reviews.has(r.key)) return 2;
     if (
       r.batch_match &&
       r.answer.confirmed &&
@@ -372,6 +390,7 @@ export function tasks(rows: Row[], a?: Analysis) {
   const lanes = new Map(rows.map((r) => [r.key, lane(r)]));
   return {
     queue,
+    reviews,
     checks,
     byKey,
     deviations,
