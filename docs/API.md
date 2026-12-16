@@ -69,9 +69,11 @@
 | PATCH | `/deals/{id}/logistics/batches/{bid}` | логист | Изменить партию и состав |
 | DELETE | `/deals/{id}/logistics/batches/{bid}` | логист | Удалить лишнюю партию: её позиции становятся нераспределёнными, строки платежей выводятся из итогов |
 | GET | `/deals/{id}/competitors` | КД, ЗГД | Цены конкурентов по сделке (хронология, с удалёнными): без НДС / с НДС, RUB и валюта контракта по курсу ЦБ на дату сведений, отклонение нашего предложения; наши цены; валюта контракта |
-| POST / PATCH / DELETE | `/deals/{id}/competitors[/{oid}]` | КД, ЗГД | Цена конкурента: `competitor` (необязательно), `on`, `equipment`, `qty`, `amount`, `currency`, `vat_included`, `vat_pct`, `variant_id`, `source`, `comment`; удаление мягкое |
+| POST / PATCH / DELETE | `/deals/{id}/competitors[/{oid}]` | КД, ЗГД | Цена конкурента: `competitor` (необязательно), `on`, `equipment`, `qty`, `amount`, `currency`, `vat_included`, `vat_pct`, `variant_id`, `source`, `comment`, D-329: `competitor_inn`, `brand`, `model` (модель — в наш каталог или в модели других производителей); удаление мягкое |
 | GET | `/deals/{id}/competitors/{oid}/history` | КД, ЗГД | История правок записи |
-| GET | `/competitors?q=`, `/competitors/{cid}/offers` | КД, ЗГД | Справочник конкурентов; история предложений конкурента по всем сделкам с нашей ценой |
+| GET | `/competitors?q=`, `/competitors/{cid}/offers` | КД, ЗГД | Справочник конкурентов (поиск по названию или ИНН); история предложений конкурента по всем сделкам с нашей ценой, реквизиты, `wins` — где выиграл (D-329) |
+| GET | `/competitors/lookup?inn=` | КД, ЗГД | D-329: конкурент по ИНН — реквизиты ЕГРЮЛ/ЕГРИП и признак «уже в справочнике» |
+| PATCH | `/competitors/{cid}` | КД, ЗГД | D-329: `name`, `inn`, `comment`, `registry` (запись из поиска по ИНН) |
 | POST / PATCH | `/deals/{id}/positions[/{pid}]` | менеджер | Позиция: `factory_id`, `model`, `unit_price` могут быть пустыми до ответа завода; обязательное при создании — по настройке `request_required_fields` (422 со списком `missing`) |
 | GET / PUT | `/refs/request-header` | все / КД, ЗГД | Шапка заявки — общий для всех сделок перечень полей над таблицей характеристик |
 | POST | `/refs/machine-types/{id}/approve`, `/reject` | КД, ЗГД | Утвердить новый тип (можно исправить название) / отклонить с `replace_with` — позиции переводятся на другой тип |

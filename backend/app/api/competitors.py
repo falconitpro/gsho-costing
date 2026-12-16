@@ -80,6 +80,7 @@ def money(db: Session, amount: float, currency: str, vat_included: bool, vat_pct
 
 def _offer_dict(db: Session, o: CompetitorOffer, comp: Optional[Competitor], contract_ccy: str, names: dict[str, str]) -> dict:
     return {"id": o.id, "deal_id": o.deal_id, "variant_id": o.variant_id, "competitor_id": o.competitor_id, "competitor": comp.name if comp else "",
+            "competitor_inn": comp.inn if comp else "", "brand": o.brand or "", "model": o.model or "", "other_model_id": o.other_model_id, "equipment_model_id": o.equipment_model_id,
             "on": o.on.isoformat(), "equipment": o.equipment, "qty": o.qty, "amount": o.amount, "currency": o.currency, "vat_included": o.vat_included,
             "vat_pct": o.vat_pct, "delivery_term": o.delivery_term or "", "payment_terms": o.payment_terms or "", "fx_rate": o.fx_rate, "fx_on": o.fx_on.isoformat() if o.fx_on else None, "source": o.source, "comment": o.comment,
             "created_by": names.get(o.created_by or "", ""), "created_at": o.created_at.isoformat() if o.created_at else None,
@@ -88,7 +89,8 @@ def _offer_dict(db: Session, o: CompetitorOffer, comp: Optional[Competitor], con
 
 
 def _snapshot(o: CompetitorOffer, comp: Optional[Competitor]) -> dict:
-    return {"competitor": comp.name if comp else "", "on": o.on.isoformat(), "equipment": o.equipment, "qty": o.qty, "amount": o.amount,
+    return {"competitor": comp.name if comp else "", "inn": comp.inn if comp else "", "brand": o.brand or "", "model": o.model or "",
+            "on": o.on.isoformat(), "equipment": o.equipment, "qty": o.qty, "amount": o.amount,
             "currency": o.currency, "vat_included": o.vat_included, "vat_pct": o.vat_pct, "variant_id": o.variant_id, "source": o.source, "comment": o.comment,
             "delivery_term": o.delivery_term or "", "payment_terms": o.payment_terms or ""}
 
@@ -99,6 +101,9 @@ def _names(db: Session) -> dict[str, str]:
 
 class OfferIn(BaseModel):
     competitor: str = ""                   # название; пусто — «название неизвестно»
+    competitor_inn: str = ""               # D-329: необязательно; по ИНН — реквизиты и статистика по компании
+    brand: str = ""                        # D-329: марка и модель техники конкурента
+    model: str = ""
     on: date = Field(default_factory=date.today)
     equipment: str = ""
     qty: float = 1
@@ -113,7 +118,10 @@ class OfferIn(BaseModel):
     payment_terms: str = ""                # условия оплаты конкурента
 
 
-def _competitor(db: Session, name: str, user_id: str) -> Optional[Competitor]:
+def _competitor(db: Session, name: str, user_id: str, inn: str = "") -> Optional[Competitor]:
+    if inn.strip():
+        from ..services.tender_winner import find_competitor
+        return find_competitor(db, name, inn, user_id)
     key = name_key(name)
     if not key:
         return None
@@ -133,8 +141,13 @@ def _apply(db: Session, deal: Deal, o: CompetitorOffer, body: OfferIn, user: Cur
         raise HTTPException(422, "Цена конкурента должна быть больше нуля")
     if body.variant_id and body.variant_id not in {v.id for v in deal.variants}:
         raise HTTPException(422, "Наше предложение не найдено в сделке")
-    comp = _competitor(db, body.competitor, user.id)
+    comp = _competitor(db, body.competitor, user.id, body.competitor_inn)
     o.competitor_id = comp.id if comp else None
+    from ..services.tender_winner import find_model
+    o.brand, o.model = re.sub(r"\s+", " ", body.brand).strip()[:255], re.sub(r"\s+", " ", body.model).strip()[:255]
+    o.equipment_model_id, o.other_model_id = find_model(db, o.brand, o.model)
+    if not body.equipment.strip() and (o.brand or o.model):
+        body.equipment = " ".join(x for x in (o.brand, o.model) if x)
     o.on, o.equipment, o.qty, o.amount, o.currency = body.on, body.equipment.strip()[:500], body.qty or 1, body.amount, cur
     o.vat_included = body.vat_included
     o.vat_pct = body.vat_pct if body.vat_pct is not None else float(settings_service.get(db, "sales_vat_pct") or 22.0)
@@ -165,6 +178,7 @@ def _our(db: Session, deal: Deal, contract_ccy: str) -> list[dict]:
 
 @router.get("/api/deals/{deal_id}/competitors")
 def deal_competitors(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(CD_GD)):
+    from ..services.tender_winner import model_suggestions
     deal = get_deal_or_404(db, deal_id, user)
     ccy, ccy_src = contract_currency(db, deal)
     names = _names(db)
@@ -180,7 +194,9 @@ def deal_competitors(deal_id: str, db: Session = Depends(get_db), user: CurrentU
             o["diff_rub"] = round(ref["rub_net"] - o["rub_net"], 2)
             o["diff_pct"] = round((ref["rub_net"] - o["rub_net"]) / o["rub_net"] * 100, 1)
     return {"contract_currency": ccy, "contract_currency_source": ccy_src, "vat_pct": float(settings_service.get(db, "sales_vat_pct") or 22.0),
-            "our": our, "offers": offers, "competitors": sorted(c.name for c in comps.values())}
+            "our": our, "offers": offers, "competitors": sorted(c.name for c in comps.values()),
+            "competitor_list": sorted(({"id": c.id, "name": c.name, "inn": c.inn} for c in comps.values()), key=lambda x: x["name"].lower()),
+            "models": model_suggestions(db)}
 
 
 @router.post("/api/deals/{deal_id}/competitors", status_code=201)
@@ -243,7 +259,8 @@ def competitors(q: str = "", db: Session = Depends(get_db), user: CurrentUser = 
     counts: dict[str, int] = {}
     for cid in db.scalars(select(CompetitorOffer.competitor_id).where(CompetitorOffer.deleted_at.is_(None), CompetitorOffer.competitor_id.is_not(None))).all():
         counts[cid] = counts.get(cid, 0) + 1
-    return [{"id": c.id, "name": c.name, "offers": counts.get(c.id, 0)} for c in rows if not key or key in c.name_key]
+    return [{"id": c.id, "name": c.name, "inn": c.inn, "offers": counts.get(c.id, 0)} for c in rows
+            if not key or key in c.name_key or (q.strip() and q.strip() in c.inn)]
 
 
 @router.get("/api/competitors/{cid}/offers")
@@ -264,7 +281,79 @@ def competitor_offers(cid: str, db: Session = Depends(get_db), user: CurrentUser
         d.update(deal_number=deal.number, client=client.name if client else "", our_rub_net=v.price_rub if v else None,
                  our_variant=v.name if v else "", diff_pct=round((v.price_rub - d["rub_net"]) / d["rub_net"] * 100, 1) if v and v.price_rub and d["rub_net"] else None)
         out.append(d)
-    return {"competitor": {"id": c.id, "name": c.name}, "offers": out}
+    # D-329: где конкурент выиграл — итоги сделок и проигранные позиции частичных побед
+    from ..models import DealLostLine
+    wins = []
+    for d in db.scalars(select(Deal).where(Deal.outcome == "lost", Deal.winner["competitor_id"].as_string() == c.id)).all():
+        cl = db.get(Client, d.client_id) if d.client_id else None
+        wins.append({"deal_number": d.number, "client": cl.name if cl else "", "what": "сделка целиком", "at": d.outcome_at.isoformat() if d.outcome_at else None, **d.winner})
+    for ln in db.scalars(select(DealLostLine).where(DealLostLine.winner["competitor_id"].as_string() == c.id)).all():
+        d = db.get(Deal, ln.deal_id)
+        cl = db.get(Client, d.client_id) if d and d.client_id else None
+        wins.append({"deal_number": d.number if d else "", "client": cl.name if cl else "", "what": f"{ln.name} × {ln.qty}",
+                     "at": d.outcome_at.isoformat() if d and d.outcome_at else None, **(ln.winner or {})})
+    wins.sort(key=lambda x: x.get("at") or "", reverse=True)
+    return {"competitor": _comp_dict(c), "offers": out, "wins": wins}
+
+
+def _comp_dict(c: Competitor) -> dict:
+    return {"id": c.id, "name": c.name, "inn": c.inn, "kpp": c.kpp, "ogrn": c.ogrn, "full_name": c.full_name, "comment": c.comment,
+            "registry": c.registry_data or {}, "registry_checked_at": c.registry_checked_at.isoformat() if c.registry_checked_at else None}
+
+
+@router.get("/api/competitors/lookup")
+def competitor_lookup(inn: str, db: Session = Depends(get_db), user: CurrentUser = Depends(CD_GD)):
+    """D-329: конкурент по ИНН — реквизиты из ЕГРЮЛ/ЕГРИП (тот же источник, что у клиентов) и признак «уже есть в справочнике»."""
+    from ..adapters.company_registry import inn_valid
+    from .references import _registry_lookup
+    inn = re.sub(r"\D", "", inn or "")
+    if not inn_valid(inn):
+        raise HTTPException(422, "ИНН: 10 или 12 цифр с верными контрольными цифрами")
+    ex = db.scalar(select(Competitor).where(Competitor.inn == inn))
+    return {"inn": inn, "existing": _comp_dict(ex) if ex else None, "results": _registry_lookup(db, inn, user)}
+
+
+class CompetitorIn(BaseModel):
+    name: Optional[str] = None
+    inn: Optional[str] = None
+    comment: Optional[str] = None
+    registry: dict = Field(default_factory=dict)   # выбранная запись из поиска по ИНН — реквизиты переносятся в карточку
+
+
+@router.patch("/api/competitors/{cid}")
+def edit_competitor(cid: str, body: CompetitorIn, db: Session = Depends(get_db), user: CurrentUser = Depends(CD_GD)):
+    """D-329: ИНН (необязательно), реквизиты из реестра, название и комментарий конкурента; правки — в журнале действий."""
+    from ..adapters.company_registry import inn_valid
+    c = db.get(Competitor, cid)
+    if c is None:
+        raise HTTPException(404)
+    before = _comp_dict(c)
+    if body.inn is not None:
+        inn = re.sub(r"\D", "", body.inn)
+        if inn and not inn_valid(inn):
+            raise HTTPException(422, "ИНН: 10 или 12 цифр с верными контрольными цифрами")
+        if inn and (other := db.scalar(select(Competitor).where(Competitor.inn == inn, Competitor.id != c.id))):
+            raise HTTPException(409, f"Этот ИНН уже у конкурента «{other.name}»")
+        c.inn = inn
+    if body.name is not None and body.name.strip():
+        key = name_key(body.name)
+        if (other := db.scalar(select(Competitor).where(Competitor.name_key == key, Competitor.id != c.id))):
+            raise HTTPException(409, f"Конкурент «{other.name}» уже есть в справочнике")
+        c.name, c.name_key = re.sub(r"\s+", " ", body.name).strip()[:255], key[:255]
+    if body.comment is not None:
+        c.comment = body.comment.strip()
+    if body.registry:
+        r = body.registry
+        if re.sub(r"\D", "", str(r.get("inn") or "")) != c.inn:
+            raise HTTPException(422, "Реквизиты из реестра — по другому ИНН")
+        c.kpp, c.ogrn, c.full_name = str(r.get("kpp") or "")[:9], str(r.get("ogrn") or "")[:15], str(r.get("full_name") or "")[:1000]
+        c.registry_data = {k: r.get(k) for k in ("name", "full_name", "kpp", "ogrn", "address", "director", "status", "okved", "registered_on", "kind", "source")}
+        c.registry_checked_at = datetime.now(timezone.utc)
+    after = _comp_dict(c)
+    if after != before:
+        audit(db, user.id, None, "competitor", c.id, "update", before=before, after=after)
+    db.commit()
+    return after
 
 
 @router.get("/api/reports/outcomes")

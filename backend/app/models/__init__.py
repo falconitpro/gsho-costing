@@ -491,6 +491,8 @@ class Deal(TimestampMixin, Base):
     competitor_price: Mapped[Optional[float]] = mapped_column(Money)
     competitor_currency: Mapped[str] = mapped_column(String(3), default="")
     outcome_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    # D-329: победитель торгов — неизменяемая копия на момент итога {mode: offer|manual|unknown, competitor, inn, brand, model, amount…}
+    winner: Mapped[dict] = mapped_column(JSONType, default=dict, server_default="{}")
     closing_summary: Mapped[Optional[dict]] = mapped_column(JSONType)          # D-322: итоговая сводка план/факта при закрытии
     # ожидание результата после отправки КП: когда менеджер последний раз уточнял статус, что сказал клиент, когда ждём решение
     decision_expected_on: Mapped[Optional[date]] = mapped_column(Date)
@@ -1029,6 +1031,7 @@ class DealLostLine(TimestampMixin, Base):
     competitor: Mapped[str] = mapped_column(String(255), default="")
     competitor_price: Mapped[Optional[float]] = mapped_column(Money)
     currency: Mapped[str] = mapped_column(String(3), default="")
+    winner: Mapped[dict] = mapped_column(JSONType, default=dict, server_default="{}")   # D-329: кто выиграл эту позицию
     created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
 
 
@@ -3079,6 +3082,13 @@ class Competitor(TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(255))
     name_key: Mapped[str] = mapped_column(String(255), unique=True)          # нормализованное название (регистр, пробелы, кавычки)
     comment: Mapped[str] = mapped_column(Text, default="")
+    # D-329: ИНН необязателен; по ИНН — реквизиты из ЕГРЮЛ/ЕГРИП и статистика по компании
+    inn: Mapped[str] = mapped_column(String(12), default="", index=True)
+    kpp: Mapped[str] = mapped_column(String(9), default="")
+    ogrn: Mapped[str] = mapped_column(String(15), default="")
+    full_name: Mapped[str] = mapped_column(String(1000), default="")
+    registry_data: Mapped[dict] = mapped_column(JSONType, default=dict, server_default="{}")
+    registry_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[Optional[str]] = mapped_column(String(36))
 
 
@@ -3091,6 +3101,10 @@ class CompetitorOffer(TimestampMixin, Base):
     competitor_id: Mapped[Optional[str]] = mapped_column(ForeignKey("competitors.id"), index=True)   # пусто — название неизвестно
     on: Mapped[date] = mapped_column(Date)
     equipment: Mapped[str] = mapped_column(String(500), default="")          # что предлагает конкурент (марка, модель, комплектация)
+    brand: Mapped[str] = mapped_column(String(255), default="")              # D-329: марка и модель — в справочнике моделей
+    model: Mapped[str] = mapped_column(String(255), default="")
+    equipment_model_id: Mapped[Optional[str]] = mapped_column(ForeignKey("equipment_models.id"))   # наш каталог, если совпала
+    other_model_id: Mapped[Optional[str]] = mapped_column(ForeignKey("other_machine_models.id"))   # иначе — модели других производителей
     qty: Mapped[float] = mapped_column(Float, default=1)
     amount: Mapped[float] = mapped_column(Money)                             # как введено
     currency: Mapped[str] = mapped_column(String(3), default="RUB")

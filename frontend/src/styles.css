@@ -3762,3 +3762,17 @@ a.wt-row-main { text-decoration: none; }
 /* D-326: пакет ЗИП производителя, пометка наименования */
 .pc-pkg-res { margin-top: 6px; font-size: 13px; }
 .pc-name-ok { margin-left: 8px; }
+
+/* D-329: кто выиграл торги — выбор из цен конкурентов сделки, вручную или «неизвестен» */
+.wp { display: grid; gap: 4px; margin-top: 6px; width: 100%; }
+.wp-compact { flex: 1 1 100%; margin-top: 0; }
+.wp-modes { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; font-size: 13px; }
+.wp-modes label { display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
+.oc-line .wp-offer { flex: 1 1 360px; }
+.oc-line .wp-inn { width: 150px; }
+.oc-line .wp-brand, .oc-line .wp-model { width: 140px; }
+.cmp-reg { margin: 6px 0; font-size: 13px; }
+.cmp-reg dt { color: var(--muted); }
+.cmp-reg dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 0; }
+.cmp-inn { gap: 6px; align-items: center; }
+.cmp-inn input { width: 150px; }

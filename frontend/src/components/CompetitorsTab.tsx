@@ -5,19 +5,24 @@ import { askConfirm } from "./Dialogs";
 import { ErrorState, Loading } from "./States";
 
 type Offer = {
-  id: string; variant_id: string | null; competitor_id: string | null; competitor: string; on: string; equipment: string; qty: number;
+  id: string; variant_id: string | null; competitor_id: string | null; competitor: string; competitor_inn: string; brand: string; model: string; on: string; equipment: string; qty: number;
   amount: number; currency: string; vat_included: boolean; vat_pct: number; fx_rate: number; fx_on: string | null; source: string; comment: string; delivery_term: string; payment_terms: string;
   created_by: string; deleted: boolean; net: number; gross: number; rub_net: number; rub_gross: number; contract_net: number; contract_gross: number;
   our_variant?: string; our_rub_net?: number; diff_rub?: number; diff_pct?: number;
 };
 type Our = { variant_id: string; name: string; rub_net: number; rub_gross: number; currency: string; contract_net: number; contract_gross: number };
-type Data = { contract_currency: string; contract_currency_source: string; vat_pct: number; our: Our[]; offers: Offer[]; competitors: string[] };
+type Data = { contract_currency: string; contract_currency_source: string; vat_pct: number; our: Our[]; offers: Offer[]; competitors: string[];
+  competitor_list: { id: string; name: string; inn: string }[]; models: { brand: string; model: string; ours: boolean }[] };
+type Reg = { name?: string; full_name?: string; kpp?: string; ogrn?: string; address?: string; director?: string; status?: string; okved?: string; registered_on?: string; inn?: string };
+type CompCard = { id: string; name: string; inn: string; kpp: string; ogrn: string; full_name: string; comment: string; registry: Reg; registry_checked_at: string | null };
+type Win = { deal_number: string; client: string; what: string; at: string | null; brand?: string; model?: string; amount?: number; final_amount?: number; currency?: string; vat_included?: boolean };
 type Hist = { at: string; user: string; action: string; before: Record<string, unknown> | null; after: Record<string, unknown> | null };
-type CompHist = { competitor: { id: string; name: string }; offers: (Offer & { deal_number: string; client: string; our_rub_net: number | null; our_variant: string; diff_pct: number | null })[] };
+type CompHist = { competitor: CompCard; wins: Win[]; offers: (Offer & { deal_number: string; client: string; our_rub_net: number | null; our_variant: string; diff_pct: number | null })[] };
 
 const CURS = ["RUB", "CNY", "USD", "EUR"];
 const ACTION: Record<string, string> = { create: "добавлено", update: "изменено", delete: "удалено" };
-const empty = (vid: string) => ({ competitor: "", on: new Date().toISOString().slice(0, 10), equipment: "", qty: "1", amount: "", currency: "RUB", vat_included: true, vat_pct: "", variant_id: vid, source: "", comment: "", delivery_term: "", payment_terms: "" });
+const empty = (vid: string) => ({ competitor: "", competitor_inn: "", brand: "", model: "", on: new Date().toISOString().slice(0, 10), equipment: "", qty: "1", amount: "", currency: "RUB", vat_included: true, vat_pct: "", variant_id: vid, source: "", comment: "", delivery_term: "", payment_terms: "" });
+const STATUS: Record<string, string> = { ACTIVE: "действующая", LIQUIDATING: "ликвидируется", LIQUIDATED: "ликвидирована", BANKRUPT: "банкротство", REORGANIZING: "реорганизация" };
 const pct = (v?: number | null) => (v == null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(1)} %`);
 
 /** Цены конкурентов (D-066): ввод с НДС / без, валюта, справочно в рублях и валюте контракта; хронология, история правок,
@@ -31,6 +36,8 @@ export default function CompetitorsTab({ dealId, variants }: { dealId: string; v
   const [showDeleted, setShowDeleted] = useState(false);
   const [hist, setHist] = useState<Record<string, Hist[]>>({});
   const [comp, setComp] = useState<CompHist | null>(null);
+  const [regs, setRegs] = useState<Reg[] | null>(null);   // D-329: найденные по ИНН записи ЕГРЮЛ/ЕГРИП
+  const [innEdit, setInnEdit] = useState("");
 
   const load = () => api.get<Data>(`/api/deals/${dealId}/competitors`).then((d) => { setData(d); setErr(""); }).catch((e) => setErr(e.message));
   useEffect(() => { load(); }, [dealId]);
@@ -48,7 +55,7 @@ export default function CompetitorsTab({ dealId, variants }: { dealId: string; v
   }
   const startEdit = (o: Offer) => {
     setEditId(o.id);
-    setForm({ competitor: o.competitor, on: o.on, equipment: o.equipment, qty: String(o.qty), amount: String(o.amount), currency: o.currency, vat_included: o.vat_included,
+    setForm({ competitor: o.competitor, competitor_inn: o.competitor_inn || "", brand: o.brand || "", model: o.model || "", on: o.on, equipment: o.equipment, qty: String(o.qty), amount: String(o.amount), currency: o.currency, vat_included: o.vat_included,
       vat_pct: String(o.vat_pct), variant_id: o.variant_id || "", source: o.source, comment: o.comment,
       delivery_term: o.delivery_term || "", payment_terms: o.payment_terms || "" });
   };
@@ -60,7 +67,32 @@ export default function CompetitorsTab({ dealId, variants }: { dealId: string; v
     if (hist[id]) { const n = { ...hist }; delete n[id]; setHist(n); return; }
     api.get<Hist[]>(`/api/deals/${dealId}/competitors/${id}/history`).then((h) => setHist((x) => ({ ...x, [id]: h }))).catch((e) => setErr(e.message));
   };
-  const openComp = (cid: string) => api.get<CompHist>(`/api/competitors/${cid}/offers`).then(setComp).catch((e) => setErr(e.message));
+  const openComp = (cid: string) => api.get<CompHist>(`/api/competitors/${cid}/offers`).then((c) => { setComp(c); setRegs(null); setInnEdit(c.competitor.inn); }).catch((e) => setErr(e.message));
+  // D-329: ИНН конкурента — необязательно; по ИНН подтягиваются реквизиты из ЕГРЮЛ/ЕГРИП
+  const findInn = (inn: string) => api.get<{ existing: CompCard | null; results: Reg[] }>(`/api/competitors/lookup?inn=${encodeURIComponent(inn)}`);
+  async function formLookup() {
+    try {
+      const r = await findInn(form.competitor_inn);
+      const name = r.existing?.name || r.results[0]?.name;
+      if (name) setForm((f) => ({ ...f, competitor: name }));
+      else setErr("По этому ИНН ничего не найдено");
+    } catch (e) { setErr((e as Error).message); }
+  }
+  async function cardLookup() {
+    if (!comp) return;
+    try { setRegs((await findInn(innEdit)).results); } catch (e) { setErr((e as Error).message); }
+  }
+  async function saveInn(reg?: Reg) {
+    if (!comp) return;
+    try { await api.patch(`/api/competitors/${comp.competitor.id}`, { inn: innEdit, registry: reg || {} }); setRegs(null); openComp(comp.competitor.id); load(); }
+    catch (e) { setErr((e as Error).message); }
+  }
+  const brands = [...new Set(data.models.map((m) => m.brand))];
+  const modelsOf = data.models.filter((m) => !form.brand.trim() || m.brand.toLowerCase() === form.brand.trim().toLowerCase());
+  const pickName = (name: string) => {
+    const c = data.competitor_list.find((x) => x.name.toLowerCase() === name.trim().toLowerCase());
+    setForm({ ...form, competitor: name, competitor_inn: c?.inn || (c ? "" : form.competitor_inn) });
+  };
   const ccy = data.contract_currency;
   const rows = data.offers.filter((o) => showDeleted || !o.deleted);
   const chosen = data.offers.filter((o) => sel.includes(o.id) && !o.deleted);
@@ -74,10 +106,17 @@ export default function CompetitorsTab({ dealId, variants }: { dealId: string; v
 
       <h3 style={{ marginBottom: 4 }}>{editId ? "Изменение цены конкурента" : "Новая цена конкурента"}</h3>
       <div className="row" style={{ flexWrap: "wrap", gap: 8, alignItems: "flex-end" }}>
-        <label className="f">Конкурент (если известен)<input list="competitor-names" value={form.competitor} placeholder="название неизвестно" onChange={(e) => setForm({ ...form, competitor: e.target.value })} />
+        <label className="f">Конкурент (если известен)<input list="competitor-names" value={form.competitor} placeholder="название неизвестно" onChange={(e) => pickName(e.target.value)} />
           <datalist id="competitor-names">{data.competitors.map((n) => <option key={n} value={n} />)}</datalist></label>
+        <label className="f">ИНН (необязательно)<span className="row cmp-inn"><input inputMode="numeric" value={form.competitor_inn} placeholder="10 или 12 цифр"
+          onChange={(e) => setForm({ ...form, competitor_inn: e.target.value.replace(/\D/g, "").slice(0, 12) })} />
+          {form.competitor_inn.length >= 10 && <button type="button" className="linkbtn" onClick={formLookup}>найти</button>}</span></label>
+        <label className="f">Марка<input list="cmp-brands" value={form.brand} placeholder="напр. Sandvik" onChange={(e) => setForm({ ...form, brand: e.target.value })} />
+          <datalist id="cmp-brands">{brands.map((b) => <option key={b} value={b} />)}</datalist></label>
+        <label className="f">Модель<input list="cmp-models" value={form.model} placeholder="напр. LH410" onChange={(e) => setForm({ ...form, model: e.target.value })} />
+          <datalist id="cmp-models">{modelsOf.map((m) => <option key={m.brand + m.model} value={m.model}>{m.brand}{m.ours ? " · наш каталог" : ""}</option>)}</datalist></label>
         <label className="f">Дата сведений<input type="date" value={form.on} onChange={(e) => setForm({ ...form, on: e.target.value })} /></label>
-        <label className="f">Что предлагает<input value={form.equipment} placeholder="марка, модель, комплектация" onChange={(e) => setForm({ ...form, equipment: e.target.value })} /></label>
+        <label className="f">Комплектация, примечание<input value={form.equipment} placeholder="по умолчанию — марка и модель" onChange={(e) => setForm({ ...form, equipment: e.target.value })} /></label>
         <label className="f">Кол-во<input type="number" value={form.qty} style={{ width: 60 }} onChange={(e) => setForm({ ...form, qty: e.target.value })} /></label>
         <label className="f">Цена (за всё кол-во)<input type="number" value={form.amount} style={{ width: 140 }} onChange={(e) => setForm({ ...form, amount: e.target.value })} /></label>
         <label className="f">Валюта<select value={form.currency} onChange={(e) => setForm({ ...form, currency: e.target.value })}>{CURS.map((c) => <option key={c}>{c}</option>)}</select></label>
@@ -109,7 +148,7 @@ export default function CompetitorsTab({ dealId, variants }: { dealId: string; v
               <td>{!o.deleted && <input type="checkbox" checked={sel.includes(o.id)} onChange={(e) => setSel(e.target.checked ? [...sel, o.id] : sel.filter((x) => x !== o.id))} />}</td>
               <td>{fmtDate(o.on)}</td>
               <td>{o.competitor_id ? <a href="#" onClick={(e) => { e.preventDefault(); openComp(o.competitor_id!); }}>{o.competitor}</a> : <span className="muted">название неизвестно</span>}</td>
-              <td>{o.equipment || "—"}{o.qty !== 1 ? ` × ${o.qty}` : ""}{(o.delivery_term || o.payment_terms) ? <div className="muted">{[o.delivery_term && `срок: ${o.delivery_term}`, o.payment_terms && `оплата: ${o.payment_terms}`].filter(Boolean).join(" · ")}</div> : null}{o.source ? <div className="muted">{o.source}</div> : null}{o.comment ? <div className="muted">{o.comment}</div> : null}</td>
+              <td>{(o.brand || o.model) && <b>{[o.brand, o.model].filter(Boolean).join(" ")}</b>}{o.equipment && o.equipment !== [o.brand, o.model].filter(Boolean).join(" ") ? <div>{o.equipment}</div> : !(o.brand || o.model) ? "—" : null}{o.qty !== 1 ? ` × ${o.qty}` : ""}{(o.delivery_term || o.payment_terms) ? <div className="muted">{[o.delivery_term && `срок: ${o.delivery_term}`, o.payment_terms && `оплата: ${o.payment_terms}`].filter(Boolean).join(" · ")}</div> : null}{o.source ? <div className="muted">{o.source}</div> : null}{o.comment ? <div className="muted">{o.comment}</div> : null}</td>
               <td className="num">{fmtRub(o.amount)} {o.currency} <span className="muted">{o.vat_included ? "с НДС" : "без НДС"}</span></td>
               <td className="num">{fmtRub(o.net)} {o.currency}</td><td className="num">{fmtRub(o.gross)} {o.currency}</td>
               <td className="num">{fmtRub(o.rub_net)}{o.currency !== "RUB" && <div className="muted" style={{ fontSize: 11 }}>курс {o.fx_rate.toFixed(4)} на {fmtDate(o.fx_on)}</div>}</td>
@@ -144,9 +183,30 @@ export default function CompetitorsTab({ dealId, variants }: { dealId: string; v
         <div className="card" style={{ background: "#fafafa", marginTop: 12 }}>
           <div className="row" style={{ justifyContent: "space-between" }}><h3 style={{ margin: 0 }}>{comp.competitor.name}: история предложений по всем сделкам</h3>
             <button className="btn ghost" onClick={() => setComp(null)}>закрыть</button></div>
+          <div className="cmp-reg">
+            <div className="row cmp-inn">ИНН <input inputMode="numeric" value={innEdit} placeholder="не указан" onChange={(e) => setInnEdit(e.target.value.replace(/\D/g, "").slice(0, 12))} />
+              {innEdit.length >= 10 && <button className="btn ghost" onClick={cardLookup}>найти реквизиты</button>}
+              {innEdit !== comp.competitor.inn && <button className="btn ghost" onClick={() => saveInn()}>сохранить ИНН</button>}</div>
+            {regs && (regs.length ? regs.map((r, i) => <div key={i} className="row">{r.name} · {r.address || ""} <button className="btn ghost" onClick={() => saveInn(r)}>взять реквизиты</button></div>)
+              : <div className="muted">По этому ИНН ничего не найдено</div>)}
+            {comp.competitor.registry_checked_at && <dl>
+              <dt>Наименование</dt><dd>{comp.competitor.full_name || comp.competitor.registry.name}</dd>
+              <dt>КПП / ОГРН</dt><dd>{comp.competitor.kpp || "—"} / {comp.competitor.ogrn || "—"}</dd>
+              <dt>Статус</dt><dd>{STATUS[comp.competitor.registry.status || ""] || comp.competitor.registry.status || "—"}</dd>
+              <dt>Руководитель</dt><dd>{comp.competitor.registry.director || "—"}</dd>
+              <dt>Адрес</dt><dd>{comp.competitor.registry.address || "—"}</dd>
+              <dt>ОКВЭД</dt><dd>{comp.competitor.registry.okved || "—"}</dd>
+              <dt>Сверено</dt><dd>{fmtDate(comp.competitor.registry_checked_at)}</dd></dl>}
+          </div>
+          {comp.wins.length > 0 && <>
+            <h4>Где выиграл</h4>
+            <table><thead><tr><th>Дата итога</th><th>Сделка</th><th>Клиент</th><th>Что</th><th>Техника</th><th className="num">Цена победы</th></tr></thead>
+              <tbody>{comp.wins.map((w, i) => <tr key={i}><td>{fmtDate(w.at)}</td><td>{w.deal_number}</td><td>{w.client}</td><td>{w.what}</td>
+                <td>{[w.brand, w.model].filter(Boolean).join(" ") || "—"}</td>
+                <td className="num">{(w.final_amount ?? w.amount) != null ? `${fmtRub((w.final_amount ?? w.amount)!)} ${w.currency || ""} ${w.vat_included ? "с НДС" : "без НДС"}` : "—"}</td></tr>)}</tbody></table></>}
           <table><thead><tr><th>Дата</th><th>Сделка</th><th>Клиент</th><th>Что предлагал</th><th className="num">Введено</th><th className="num">RUB без НДС</th><th>Наше</th><th className="num">Мы дороже / дешевле</th></tr></thead>
             <tbody>{comp.offers.map((o) => (
-              <tr key={o.id}><td>{fmtDate(o.on)}</td><td>{o.deal_number}</td><td>{o.client}</td><td>{o.equipment || "—"}</td>
+              <tr key={o.id}><td>{fmtDate(o.on)}</td><td>{o.deal_number}</td><td>{o.client}</td><td>{[o.brand, o.model].filter(Boolean).join(" ") || o.equipment || "—"}</td>
                 <td className="num">{fmtRub(o.amount)} {o.currency} <span className="muted">{o.vat_included ? "с НДС" : "без НДС"}</span></td><td className="num">{fmtRub(o.rub_net)}</td>
                 <td>{o.our_variant || "—"}{o.our_rub_net != null && <div className="muted">{fmtRub(o.our_rub_net)} RUB</div>}</td><td className="num">{pct(o.diff_pct)}</td></tr>))}</tbody></table>
         </div>)}

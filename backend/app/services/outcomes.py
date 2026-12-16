@@ -48,7 +48,7 @@ def lost_lines(db: Session, deal: Deal) -> list[dict]:
     rows = db.scalars(select(DealLostLine).where(DealLostLine.deal_id == deal.id).order_by(DealLostLine.created_at)).all()
     return [{"id": r.id, "name": r.name, "qty": r.qty, "reason_code": r.reason_code, "reason_title": REASONS["lost"].get(r.reason_code, r.reason_code),
              "reason": r.reason, "competitor": r.competitor, "competitor_price": r.competitor_price, "currency": r.currency,
-             "request_item_id": r.request_item_id, "position_id": r.position_id} for r in rows]
+             "request_item_id": r.request_item_id, "position_id": r.position_id, "winner": r.winner or {}} for r in rows]
 
 
 def check_lines(lines: list[dict]) -> list[dict]:
@@ -71,7 +71,8 @@ def check_lines(lines: list[dict]) -> list[dict]:
             raise ValueError(f"Строка {i}: цена конкурента — число")
         out.append({"name": name, "qty": qty, "reason_code": code, "reason": str(x.get("reason") or "")[:2000],
                     "competitor": str(x.get("competitor") or "")[:255], "competitor_price": price,
-                    "currency": str(x.get("currency") or "")[:3].upper(), "request_item_id": x.get("request_item_id"), "position_id": x.get("position_id")})
+                    "currency": str(x.get("currency") or "")[:3].upper(), "request_item_id": x.get("request_item_id"), "position_id": x.get("position_id"),
+                    "winner_in": x.get("winner") if isinstance(x.get("winner"), dict) else None})
     return out
 
 
@@ -99,6 +100,13 @@ def report(db: Session, date_from: Optional[datetime], date_to: Optional[datetim
         b = by.setdefault(k, {"outcome": outcome, "code": code, "title": REASONS.get(outcome, {}).get(code, code), "deals": 0, "lines": 0})
         b["deals" if n == 1 else "lines"] += 1
 
+    eq: dict[str, set[str]] = {}
+
+    def win(name: str, w: dict):   # D-329: кому проиграли и на какой технике
+        comp[name] = comp.get(name, 0) + 1
+        if m := " ".join(x for x in (w.get("brand"), w.get("model")) if x):
+            eq.setdefault(name, set()).add(m)
+
     ids = [d.id for d in deals]
     lines = db.scalars(select(DealLostLine).where(DealLostLine.deal_id.in_(ids))).all() if ids else []
     for d in deals:
@@ -109,13 +117,13 @@ def report(db: Session, date_from: Optional[datetime], date_to: Optional[datetim
         for c in d.outcome_codes or ["other"]:
             bump(d.outcome, c)
         if d.competitor:
-            comp[d.competitor] = comp.get(d.competitor, 0) + 1
+            win(d.competitor, d.winner or {})
     for ln in lines:
         bump("lost", ln.reason_code, 0)
         if ln.competitor:
-            comp[ln.competitor] = comp.get(ln.competitor, 0) + 1
+            win(ln.competitor, ln.winner or {})
     return {"totals": totals, "reasons": sorted(by.values(), key=lambda b: -(b["deals"] + b["lines"])),
-            "competitors": sorted(({"name": k, "count": v} for k, v in comp.items()), key=lambda x: -x["count"])}
+            "competitors": sorted(({"name": k, "count": v, "equipment": sorted(eq.get(k, set()))} for k, v in comp.items()), key=lambda x: -x["count"])}
 
 
 def register_competitors(db: Session, names: list[str], user_id: Optional[str]) -> None:
