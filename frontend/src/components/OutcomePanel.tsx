@@ -45,7 +45,7 @@ export default function OutcomePanel({ deal, me, onDone }: { deal: Deal; me: Me;
   }, [deal.id, open, deal.outcome_partial, deal.status]);
   const num = (v: string) => (v.trim() ? Number(v.replace(",", ".").replace(/\s/g, "")) : null);
   const linesOk = !partial || (lines.length > 0 && lines.every((l) => l.name.trim() && l.qty > 0 && l.reason_code && (!l.winner.mode || winnerOk(l.winner))));
-  const winOk = open !== "lost" || winnerOk(win);
+  const winOk = open !== "lost" || !win.mode || winnerOk(win);   // D-330: победитель при проигрыше — необязательно
   const setLine = (i: number, patch: Partial<Line>) => setLines(lines.map((l, j) => (j === i ? { ...l, ...patch } : l)));
   useEffect(() => {
     let live=true;

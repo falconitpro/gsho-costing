@@ -9,6 +9,7 @@ import { api } from "../api";
 import type { Me } from "../types";
 import CatalogPage from "./CatalogPage";
 import PartsCatalog from "../components/PartsCatalog";
+import CompetitorEquipment from "../components/CompetitorEquipment";
 import { KitsBlock, OtherModelsBlock, WarehousesBlock } from "../components/CatalogExtra";
 import { HsCodes } from "./AdminPage";
 import { GroupSetupBlock } from "./PartsSetupPage";
@@ -17,8 +18,8 @@ import { GroupSetupBlock } from "./PartsSetupPage";
 // техника других производителей, склады, ТН ВЭД, компании группы и маршруты поставки. Выбранная вкладка — в адресе (?s=…).
 
 /** D-227: иконки разделов каталога в новом виде (двухцветный набор). */
-const CAT_ICONS: Record<string, IcoName> = { equipment: "machine", parts: "gear", applicability: "approve", assemblies: "gear", kits: "box", other: "machine", warehouses: "box", hs: "doc", entities: "clients", routes: "route" };
-type Sec = "equipment" | "parts" | "applicability" | "assemblies" | "kits" | "other" | "warehouses" | "hs" | "entities" | "routes";
+const CAT_ICONS: Record<string, IcoName> = { equipment: "machine", parts: "gear", applicability: "approve", assemblies: "gear", kits: "box", other: "machine", competitors: "machine", warehouses: "box", hs: "doc", entities: "clients", routes: "route" };
+type Sec = "equipment" | "parts" | "applicability" | "assemblies" | "kits" | "other" | "competitors" | "warehouses" | "hs" | "entities" | "routes";
 type Found = { models: { id: string; title: string; machine_type: string; match?: string }[]; parts: { id: string; article: string; name_ru: string; manufacturer: string; match?: string; exact?: boolean }[];
   other: { id: string; title: string; machine_type: string }[]; machines?: { id: string; title: string; serial: string; client_name: string; client_id: string; exact?: boolean }[] };
 
@@ -36,6 +37,7 @@ export default function CatalogHub({ me }: { me: Me }) {
     ["applicability", "Проверка применимости", partsReader],   // D-196: только новый вид
     ["kits", "Комплекты ТО", fleetReader],
     ["other", "Техника других производителей", true],
+    ["competitors", "Оборудование конкурентов", has("cd", "gd", "fd", "lawyer", "manager", "admin")],   // D-330
     ["assemblies", "Узлы и агрегаты", partsReader],   // D-200: только новый вид
     ["warehouses", "Склады", partsReader],
     ["hs", "ТН ВЭД", has("admin", "gd")],
@@ -48,7 +50,7 @@ export default function CatalogHub({ me }: { me: Me }) {
   const overview = !asked && !qs.get("model") && !qs.get("part");
   const sec: Sec | "" = overview ? "" : visible.some(([k]) => k === asked) ? asked : "equipment";
   const HINTS: Record<Sec, string> = { equipment: "модели и исполнения ГШО, характеристики, цены, документы", parts: "артикулы, OEM и кросс-номера, остатки, цены", applicability: "подтверждение связей «деталь — модель» с основанием", assemblies: "справочник узлов для применимости — на трёх языках", kits: "комплекты технического обслуживания по моделям",
-    other: "техника других производителей для заявок на запчасти", warehouses: "склады компании", hs: "коды ТН ВЭД, ставки пошлин и НДС", entities: "компании группы для цепочек поставки", routes: "маршруты поставки и их параметры" };
+    other: "техника других производителей для заявок на запчасти", competitors: "марки и модели конкурентов: предложения, сделки, победы", warehouses: "склады компании", hs: "коды ТН ВЭД, ставки пошлин и НДС", entities: "компании группы для цепочек поставки", routes: "маршруты поставки и их параметры" };
   const go = (s: Sec, extra = "") => nav(`/catalog?s=${s}${extra}`);   // смена раздела — новая запись истории («Назад» возвращает прежний)
   const [q, setQ] = useState("");
   const [found, setFound] = useState<Found | null>(null);
@@ -121,6 +123,7 @@ export default function CatalogHub({ me }: { me: Me }) {
       {sec === "assemblies" && <AssembliesBlock />}
       {sec === "kits" && <KitsBlock me={me} />}
       {sec === "other" && <OtherModelsBlock me={me} />}
+      {sec === "competitors" && <CompetitorEquipment me={me} />}
       {sec === "warehouses" && <WarehousesBlock me={me} />}
       {sec === "hs" && <div className="card"><HsCodes /></div>}
       {sec === "entities" && <GroupSetupBlock me={me} part="entities" />}
