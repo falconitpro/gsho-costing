@@ -62,6 +62,27 @@ def test_denial_and_no_limit():
     assert tc.view(dict(clearance(), blocked=True))["axes"]["compliance"]["result"] == "excluded"
 
 
+def test_consent_without_contract_and_recheck():
+    from app.services.tech_release import deviations
+    from fastapi import HTTPException
+    row = dict(clearance(), name="Клиренс")
+    s = dict(rows={"clearance": row}, round=0)
+    cmd = SimpleNamespace(keys=["clearance"], kind="offer", terms=True, note="Согласовано на встрече",
+                          materiality="Существенное", client_method="Устно")
+    with pytest.raises(HTTPException):
+        tc.decide(s, cmd, "Менеджер", False)
+    tc.decide(s, cmd, "КД", True)
+    item = deviations([tc.view(row)])[0]
+    assert item["method"] == "Устно" and item["offer"] and not item["contract"]
+    assert item["level"] == "Существенное" and item["assessed"] and cmd.note not in str(item)
+    cmd.kind = "agreed"
+    tc.decide(s, cmd, "КД", True)
+    assert deviations([tc.view(row)])[0]["contract"]
+    tc.apply_answer(s, [dict(key="clearance", answer=clearance("390")["answer"])], "а.xlsx", "Ответ")
+    item = deviations([tc.view(row)])[0]
+    assert not item["method"] and not item["offer"] and not item["contract"] and not item["assessed"]
+
+
 def test_retrofit_is_not_factory_compliance():
     row = clearance()
     row["decision"] = dict(kind="local", final="450", stamp="v1", option="1")

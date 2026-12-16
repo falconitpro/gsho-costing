@@ -455,6 +455,8 @@ def decide(s, cmd, by, manager):
         elif kind in ("offer", "agreed"):
             check(manager and state in ("review", "diff"), "Нужны подтверждение завода и виза КД или ЗГД", 403)
             check(cmd.terms, "Подтвердите допустимость отклонения или урегулирование с клиентом")
+            if getattr(cmd, "materiality", "") or getattr(cmd, "client_method", ""):
+                check(cmd.note.strip(), "Укажите основание оценки или договорённости")
         elif kind in ("reject", "local"):
             check(cmd.note.strip(), "Укажите причину или состав дооснащения")
         elif kind == "alternative":
@@ -467,6 +469,9 @@ def decide(s, cmd, by, manager):
             row.pop("dependency_review",None)
         row["decision"] = dict(kind=kind, by=by, authority="director" if manager else "specialist",
                                note=cmd.note, terms=cmd.terms, at=datetime.now(timezone.utc).isoformat())
+        if kind in ("offer", "agreed"):
+            row["decision"].update(client_method=getattr(cmd, "client_method", ""),
+                                   materiality=getattr(cmd, "materiality", ""))
 
 
 def needs_follow_up(row):

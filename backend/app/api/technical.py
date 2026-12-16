@@ -61,6 +61,8 @@ class Command(BaseModel):
     keys: list[str] = Field(default_factory=list, max_length=1000)
     kind: str = ""
     note: str = Field("", max_length=2000)
+    client_method: Literal["", "Устно", "Переписка", "Встреча", "Протокол", "Иное"] = ""
+    materiality: Literal["", "Критичное", "Существенное", "Незначительное"] = ""
     terms: bool = False
     origin: str = ""
     option: str = ""

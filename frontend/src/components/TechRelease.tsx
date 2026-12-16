@@ -13,6 +13,7 @@ type State = {
   director: boolean;
   preview: boolean;
   items: {
+    deviations?:{key:string;name:string;requirement:string;value:string;level:string;assessed:boolean;impact:string;reason:string;method:string;offer:boolean;contract:boolean}[];
     linked: string[];
     id: string;
     model: string;
@@ -133,6 +134,14 @@ export default function TechRelease({
               {i.factory} · v{i.revision}
             </small>
             <h3>{i.model}</h3>
+            {!!i.deviations?.length&&<details><summary>Отклонения · {i.deviations.length}</summary>
+              {i.deviations.map(row=><section key={row.key}>
+                <button onClick={()=>inspect(list.find(p=>p.id===i.id)!,row.name)}>{row.name}</button>
+                <p>{row.requirement} → {row.value} · {row.reason}</p>
+                <p>{row.assessed?"Оценка":"Предварительно"}: {row.level}. {row.impact}.</p>
+                <small>КП: {row.offer?"да":"нет"} · клиент: {row.method||"согласие не зафиксировано"} · договор: {row.contract?"допущено":"нет"}</small>
+              </section>)}
+            </details>}
             <small>
               {i.linked?.length ? "Варианты КП: " + i.linked.join(", ") : "Карта не найдена в текущем КП"}
             </small>

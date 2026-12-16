@@ -147,6 +147,32 @@ def basis(db, deal):
     )
 
 
+def deviations(data):
+    """Оценка для внутренней сверки, не меняет решение и не уходит в документы клиента."""
+    from .tech_obligations import classify
+    result = []
+    for r in data:
+        d = r.get("decision") or {}
+        if not (r["state"] == "diff" or d.get("kind") in ("offer", "agreed") or d.get("deviation")):
+            continue
+        area = classify(r["name"], r["requirement"], r["key"], r.get("section"))[0]
+        if r.get("critical") or area == "safety":
+            level, impact = "Критичное", "Проверить обязательные ограничения и безопасность эксплуатации"
+        elif area == "conditions" or r["key"] in ("common.width","common.height","common.grade","common.clearance"):
+            level, impact = "Существенное", "Сверить с габаритами и условиями выработки"
+        elif r["key"] in ("common.payload","battery.energy","charger.duration","common.speed_grade"):
+            level, impact = "Существенное", "Проверить производительность за смену и рабочий цикл"
+        else:
+            level, impact = "На оценку", "Сверить с критериями оценки заявки и обязательностью условия"
+        result.append(dict(key=r["key"], name=r["name"], requirement=r["requirement"],
+                           value=values(r)[1] or (r.get("answer") or {}).get("value") or "Нет ответа",
+                           level=d.get("materiality") or level, assessed=bool(d.get("materiality")),
+                           impact=impact, reason=(r.get("preliminary") or {}).get("reason") or "",
+                           method=d.get("client_method") or ("Урегулировано" if d.get("kind")=="agreed" else ""),
+                           offer=r["offer"], contract=r["contract"]))
+    return result
+
+
 def prepare(db, deal, positions):
     target, kp = basis(db, deal)
     cases, items, causes, contracts = [], [], [], []
@@ -207,7 +233,7 @@ def prepare(db, deal, positions):
         target,
         info,
         dict(
-            items=items,
+            items=[dict(item, deviations=deviations(data)) for item, (_, _, data) in zip(items, cases)],
             blockers=causes,
             contract=contracts,
             label=kp.get("label", ""),

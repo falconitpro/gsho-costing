@@ -85,7 +85,7 @@ type Row = {
   state: string;
   label: string;
   answer?: Answer;
-  decision?: { option?: string; final?: string; kind: string; by: string; note: string };
+  decision?: { option?: string; final?: string; kind: string; by: string; note: string; client_method?:string; materiality?:string };
   offer: boolean;
   contract: boolean;
 };
@@ -1576,6 +1576,8 @@ function Decision({
 }) {
   const [kind, set] = useState("");
   const [deviation,markDifference]=useState(false);
+  const [method,methodSet]=useState(r.decision?.client_method||"");
+  const [level,levelSet]=useState(r.decision?.materiality||"");
   const canApprove=director && !r.derived && (["missing","verify","review"].includes(r.state)||!!r.proposal_draft) &&
     (!r.decision || ["alternative","director"].includes(r.decision.kind));
   const [option, link] = useState("");
@@ -1673,7 +1675,7 @@ function Decision({
         {!r.proposal_draft&&director && ["review", "diff"].includes(r.state) && (
           <>
             <option value="offer">Предложить отклонение</option>
-            <option value="agreed">Урегулировано с клиентом</option>
+            <option value="agreed">Допустить в договор после согласования</option>
           </>
         )}
         <option value="alternative">Дозапрос</option>
@@ -1700,6 +1702,21 @@ function Decision({
           {option && options[option]?.impact && <OptionImpact key={option+options[option].stamp} item={options[option]} url={impactUrl+option}/>}
         </>
       )}
+      {(kind==="offer"||kind==="agreed")&&<>
+        <label>Влияние отклонения
+          <select value={level} onChange={e=>levelSet(e.target.value)}>
+            <option value="">Оставить предварительную оценку</option>
+            {["Незначительное","Существенное","Критичное"].map(v=><option key={v}>{v}</option>)}
+          </select>
+        </label>
+        <label>Согласие клиента
+          <select value={method} onChange={e=>methodSet(e.target.value)}>
+            <option value="">{kind==="offer"?"Не зафиксировано · для КП не требуется":"Укажите способ"}</option>
+            {["Устно","Переписка","Встреча","Протокол","Иное"].map(v=><option key={v}>{v}</option>)}
+          </select>
+        </label>
+        <small>Письмо не обязательно. Укажите влияние на работу машины и основание оценки. При согласии укажите, с кем и когда договорились.</small>
+      </>}
       <textarea
         placeholder={
           kind === "confirm"
@@ -1717,7 +1734,7 @@ function Decision({
           {kind === "offer"
             ? "Закупка допускает предложение с отклонением"
             : kind === "agreed"
-              ? "Условие урегулировано с клиентом"
+              ? "Условие урегулировано с клиентом. Отдельно допускаю его в договор"
               : "Завод явно подтвердил это значение в оригинале"}
         </label>
       )}
@@ -1735,12 +1752,15 @@ function Decision({
         disabled={
           !kind ||
           (["offer", "agreed", "confirm"].includes(kind) && !terms) ||
+          (kind==="agreed"&&!method) ||
+          (["offer","agreed"].includes(kind)&&!!(method||level)&&!note.trim()) ||
           (["reject", "alternative", "local", "confirm"].includes(kind) && !note.trim())
         }
         title={!kind ? "Сначала выберите решение по строке" : undefined}
         onClick={() =>
           save({
             action: kind === "confirm" ? "confirm" : "decision",
+            ...(["offer","agreed"].includes(kind)?{client_method:method,materiality:level}:{}),
             keys: [r.key],
             kind,
             note,
