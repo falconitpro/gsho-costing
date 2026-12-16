@@ -12,7 +12,7 @@ const js = ts.transpile(src, {
   module: ts.ModuleKind.ESNext,
   target: ts.ScriptTarget.ES2020,
 });
-const { tasks, origin, participation, reviewDecisions, coverage } = await import(
+const { tasks, origin, participation, reviewDecisions, coverage, machineStats, rowStatus, sharedReason } = await import(
   "data:text/javascript;base64," + Buffer.from(js).toString("base64")
 );
 test("охват не смешивает классификацию и двойную проверку", () => {
@@ -160,4 +160,46 @@ test("настройка модели не доказывает участие, 
   );
   assert.match(origin({ aiOrigin: "cache" }), /ранее/);
   assert.match(origin({ aiOrigin: "model" }), /новый/);
+});
+
+test("сводка машины считает только внешние строки и возвращает ключи для перехода", () => {
+  const rows=[
+    {key:"a",internal:false,answer:{value:"10",confirmed:true},offer:true,contract:true},
+    {key:"b",internal:false,answer:{value:" ",confirmed:false}},
+    {key:"c",internal:false,answer:{value:"7",confirmed:false},state:"diff"},
+    {key:"d",internal:false,answer:{value:"8",confirmed:true},axes:{compliance:{result:"mismatch"}}},
+    {key:"e",internal:true,answer:{value:"1",confirmed:true},offer:true},
+  ];
+  const s=machineStats(rows);
+  assert.equal(s.rows,4);
+  assert.deepEqual(s.unanswered,["b"]);
+  assert.deepEqual(s.unconfirmed,["c"]);
+  assert.deepEqual(s.confirmed,["a","d"]);
+  assert.deepEqual(s.deviations,["c","d"]);
+  assert.deepEqual(s.offer,["a"]);
+  assert.deepEqual(s.contract,["a"]);
+  const stale=machineStats(rows,true);
+  assert.equal(stale.rows,0);
+  assert.deepEqual(stale.unanswered,[]);
+});
+test("статус называет действие: предварительное значение не равно ответу завода", () => {
+  const r={key:"a",requirement:"6 м³"};
+  assert.equal(rowStatus(r,3,true),"Найдено · подтвердить");
+  assert.equal(rowStatus(r,3,false),"Запросить у завода");
+  assert.equal(rowStatus(r,3,true,true),"После записи");
+  assert.equal(rowStatus({...r,axes:{compliance:{result:"mismatch",preliminary:true}}},1),"Возможное отклонение");
+  assert.equal(rowStatus(r,1),"Отклонение");
+  assert.equal(rowStatus({...r,offer:true,contract:true},6),"КП и договор");
+  assert.equal(rowStatus({...r,offer:true},3,true),"Только КП");
+  assert.equal(rowStatus(r,5),"Ждём завод");
+  assert.equal(rowStatus(r,9),"Совпадает");
+  assert.equal(rowStatus(r,0),"Сверить");
+  assert.equal(rowStatus({key:"b"},0),"Без ТЗ");
+});
+test("общее пояснение группы показывается один раз", () => {
+  const reviews=new Map([["a",{reason:"Одно основание"}],["b",{reason:" Одно основание "}],["c",{reason:"Другое"}]]);
+  assert.equal(sharedReason([{key:"a"},{key:"b"}],reviews),"Одно основание");
+  assert.equal(sharedReason([{key:"a"},{key:"c"}],reviews),"");
+  assert.equal(sharedReason([{key:"a"}],reviews),"");
+  assert.equal(sharedReason([{key:"a"},{key:"x"}],reviews),"");
 });

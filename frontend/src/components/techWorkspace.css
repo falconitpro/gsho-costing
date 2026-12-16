@@ -588,6 +588,7 @@ body:has(.wxShell) {
   color: #496378;
 }
 .wx .wxGrid td button[data-tone="1"],
+.wx .wxBoard td[data-tone="1"] button,
 .wx .wxDiff {
   color: #b83131;
   font-weight: 600;
@@ -1060,4 +1061,100 @@ body:has(.wxShell) {
   .wx .wxPage {
     min-height: 310px;
   }
+}
+.wx .wxBoard {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.wx .wxBoard th,
+.wx .wxBoard td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+  vertical-align: top;
+}
+.wx .wxBoard th:first-child,
+.wx .wxBoard td:last-child,
+.wx .wxBoard thead th:last-child {
+  text-align: left;
+}
+.wx .wxBoard thead th {
+  font-weight: 600;
+  color: var(--muted);
+}
+.wx .wxBoard tbody th small {
+  display: block;
+  font-weight: 400;
+  color: var(--muted);
+}
+.wx .wxBoard button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.wx .wxBoard tr[aria-current] th:first-child {
+  box-shadow: inset 3px 0 0 var(--sea);
+}
+.wx .wxBoard tfoot th,
+.wx .wxBoard tfoot td {
+  border-bottom: 0;
+  font-weight: 600;
+}
+.wx .wxMark {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+.wx .wxDrawer fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.wx .wxDrawer fieldset > details > summary {
+  display: none;
+}
+.wx .wxBoard tbody th,
+.wx .wxBoard tfoot th {
+  background: none;
+}
+.wx .wxDrawer .bhengrow {
+  display: block;
+}
+.wx .wxDrawer .bhengrow > * {
+  display: block;
+  margin: 0 0 4px;
+}
+.wx .wxBoardWrap {
+  overflow-x: auto;
+}
+.wx .wxBoard th,
+.wx .wxBoard td {
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.wx .wxBoard thead th {
+  white-space: nowrap;
+}
+.wx .wxBoard td:last-child {
+  min-width: 150px;
+}
+.wx .wxBoard {
+  table-layout: auto;
+}
+.wx .wxBoard thead th {
+  overflow: visible;
+}
+.wx .wxBoard tbody th {
+  max-width: 240px;
 }
