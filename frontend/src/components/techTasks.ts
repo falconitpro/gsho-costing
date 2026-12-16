@@ -216,6 +216,7 @@ export function tasks(rows: Row[], a?: Analysis) {
   const checks = new Map<string, string>();
   const conflicts = new Set<string>();
   function add(x: Issue) {
+    x.members = x.members.filter(r=>!assigned.has(r.key) && !r.offer && !r.blocked);
     if (!x.members.length) return;
     queue.push(x);
     x.members.forEach((r) => assigned.add(r.key));
@@ -279,6 +280,17 @@ export function tasks(rows: Row[], a?: Analysis) {
       priority: 4,
       impact: c.reason,
     });
+  }
+  for (const group of a?.linkedReview || []) {
+    const members = group.members.flatMap(k=>index.get(k)||[]).filter(r=>
+      !assigned.has(r.key) && !r.offer && !r.blocked && !r.decision &&
+      !r.dependency_review && !reviews.get(r.key)?.approved);
+    if (members.length<2) continue;
+    const variant=group.kind==="choice";
+    const risk=members.some(r=>reviews.get(r.key)?.category==="Риск");
+    add({members,name:group.title,impact:group.reason,
+      action:variant?"Сравнить варианты":group.conflict?"Сверить источники":"Сверить повтор ТЗ",
+      priority:risk?0:variant||group.conflict?1:3});
   }
   const bundles = new Map<string, Issue>();
   for (const v of reviews.values()) {

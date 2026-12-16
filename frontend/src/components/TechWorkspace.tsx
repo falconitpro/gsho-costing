@@ -162,6 +162,14 @@ export default function TechWorkspace({
     pick("");
   }, [p.id, p.revision, tab]);
   const { lane, checks, queue: allIssues, byKey, deviations, reviews } = tasks(rows, result);
+  const sourceRows = new Map(rows.map(r=>[r.key,r]));
+  function linkedValue(r: Row) {
+    const draft=reviews.get(r.key)?.preliminary;
+    const from=draft && sourceRows.get(draft.fromKey);
+    if (!draft || !from || r.answer?.value || r.decision || r.offer ||
+        grid.dirty(p,r) || grid.dirty(p,from)) return null;
+    return <small title={draft.file}>Предварительно: {draft.value} · не подтверждено</small>;
+  }
   const [focus, focusOn] = useState("");
   useEffect(()=>focusOn(""),[url,tab]);
   const disputed = [...reviews.values()].filter(v=>v.disputed);
@@ -314,6 +322,7 @@ export default function TechWorkspace({
           <strong>{finding.category} · {finding.owner}</strong>
           {finding.priority && <small>{finding.priority}</small>}
           <p>{finding.reason}</p>
+          {finding.preliminary && linkedValue(r) && <p>Предварительно: <strong>{finding.preliminary.value}</strong> · {finding.preliminary.file}. Это не ответ завода по данной строке.</p>}
           {finding.disputed && <small>ИИ выбрал разные вопросы{finding.tips.length===2?": "+finding.tips.join(" / "):""}. Это не заключение о соответствии.</small>}
           {!!finding.parts.length && <details><summary>Проверить условия · {finding.parts.length}</summary>
             <ul>{finding.parts.map((part,i)=><li key={i}>{part}</li>)}</ul></details>}
@@ -895,6 +904,7 @@ export default function TechWorkspace({
                                 desk.director,
                                 true,
                               )}
+                              {linkedValue(r)}
                             </td>
                             <td>
                               {grid.cell(

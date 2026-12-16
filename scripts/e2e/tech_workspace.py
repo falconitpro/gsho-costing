@@ -27,6 +27,7 @@ def check(browser, deal, role):
             entries = [dict(key=k, category="Режим", owner="Завод", reason="Проверить базу измерения",
                             disputed=True, tips=["Режим", "Состав"], parts=["Пункт один", "Пункт два"],
                             question="Подтвердите длительность", approved=False) for k in review_keys]
+            entries[1]["preliminary"]=dict(value="7 м³",file="Demo · H8",fromKey=review_keys[0])
             return route.fulfill(json=dict(state="done", mode="semantic", items=[],
                 reviewDesk=dict(items=entries, counts={"Режим":len(entries)})))
         if mode_test in ("pilot","resume") and req.url.endswith("/pilot") and req.method == "POST":
@@ -58,6 +59,7 @@ def check(browser, deal, role):
             if mode_test=="questions":
                 review_keys[:] = [r["key"] for r in pos["data"]["rows"]
                                   if not any(r.get(k) for k in ("internal","blocked","offer","decision"))][:2]
+                next(r for r in pos["data"]["rows"] if r["key"]==review_keys[1]).pop("answer",None)
             if mode_test=="edit" and not any((r.get("answer") or {}).get("value") for r in pos["data"]["rows"]):
                 # A newly seeded two-machine stand may not yet have an imported workbook.
                 row=next(r for r in pos["data"]["rows"] if r["key"]=="common.width")
@@ -183,6 +185,7 @@ def check(browser, deal, role):
     page.reload()
     shell.get_by_label("Действие по строке").select_option("ai")
     assert grid.locator("tr[data-line]").count()==2
+    grid.get_by_text("Предварительно: 7 м³ · не подтверждено",exact=True).wait_for()
     shell.locator(".wxNav>button").filter(has_text="Решения").click()
     shell.get_by_label("Причина проверки").select_option("ai")
     shell.get_by_text("Проверить базу измерения", exact=True).first.wait_for()

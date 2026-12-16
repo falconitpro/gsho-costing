@@ -40,7 +40,9 @@ def changed_form(path, name, snapshot, pid, details):
                     data = tc.questionnaire(snapshot, follow)
                 except tc.HTTPException:
                     continue
-                if profiles.token(data, pid) == first[4].value:
+                if profiles.token(data, pid) == first[4].value or (
+                    follow and profiles.token(tc.questionnaire(snapshot, True, unlinked=True),pid)==first[4].value
+                ):
                     break
             else:
                 return [], [

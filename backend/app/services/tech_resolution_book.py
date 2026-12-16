@@ -195,7 +195,7 @@ def internal(result, revision):
                     or ("Разные подсказки" if r["disputed"] else ""),
                     "\n".join(r["parts"]),
                     r["request"] or "Сверить ТЗ",
-                    r["source"] or "Нет ссылки",
+                    r["source"] or ("Предварительно: "+r["preliminary"]["value"]+" · "+r["preliminary"]["file"] if r.get("preliminary") else "Нет ссылки"),
                     r["proposal"]
                     if index[r["key"]]["number"] not in duplicates
                     else "",

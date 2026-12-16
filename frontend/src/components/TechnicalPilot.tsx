@@ -12,7 +12,8 @@ export type Brief={level:string;delta:string;recommendation:string;offer:string;
 export type Choice={members:string[];options:{battery:string;mass:number;payload:number;total:number;delta:number|null;edits:{key:string;proposal:string}[]}[]};
 type Decision={brief?:Brief;kind:string;title:string;members:string[];risk:string;impact:string;delta:string;resolved:boolean};
 export type Analysis=Result&{runMode?:string;permitted?:boolean;newGroups?:number;pendingGroups?:number;semanticGroups?:{fresh:number;reused:number;missing:number};checks?:{members:string[];reason:string}[];format?:number;audit?:string[];decisions?:Decision[];packets?:{route:string;title:string;question:string;specifics:string[];suggestions?:string[];keys:string[]}[];
- reviewDesk?:{items:{key:string;category:string;reason:string;disputed:boolean;tips:string[];parts:string[];source:string;request:string;owner:string;question:string;approved:boolean;proposal:string;basis:string;priority?:string;origin?:string|null}[];counts:Record<string,number>};
+ linkedReview?:{kind:"duplicate"|"choice";members:string[];title:string;reason:string;conflict:boolean}[];
+ reviewDesk?:{items:{key:string;category:string;reason:string;disputed:boolean;tips:string[];parts:string[];source:string;request:string;owner:string;question:string;approved:boolean;proposal:string;basis:string;priority?:string;origin?:string|null;preliminary?:{value:string;file:string;fromKey:string}|null}[];counts:Record<string,number>};
  continuation?:string;reason?:string;reserveAvailable?:boolean;reserveApproved?:boolean;reserveModel?:string;recoveryEnabled?:boolean;
  page?:{groups:number;waiting:number;resumed:number;awaitingSecond:number};
  validation?:{outcome:string;stages:Record<string,{recovered?:number;extraCalls?:number;reserveCalls?:number;finalReasons?:Record<string,number>}>};
@@ -102,6 +103,7 @@ export default function TechnicalPilot({machines,base,gd,director,blocked,inspec
     <small>Разные подсказки ИИ означают разные вопросы, а не два решения о соответствии.</small>
     {result.reviewDesk.items.map(r=><details key={r.key}><summary>{r.category} · {index.get(r.key)?.name} · {r.owner}</summary>
       <p>{r.basis}</p>{r.tips.length===2&&<p>Вопросы ИИ: {r.tips.join(" / ")}</p>}
+      {r.preliminary&&<p>Предварительно: {r.preliminary.value} · {r.preliminary.file}. Требуется подтверждение завода.</p>}
       <small>{r.source||"Источник ответа не указан"}</small>
       <button disabled={disabled} onClick={()=>inspect(p,"Проверить перед КП",[r.key])}>К строке</button>
     </details>)}
