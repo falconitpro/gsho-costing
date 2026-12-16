@@ -251,6 +251,7 @@ async def add_quote(deal_id: str, carrier: str = Form(...), amount: float = Form
 @router.delete("/quotes/{qid}", status_code=204)
 def delete_quote(deal_id: str, qid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(LOGIST)):
     deal = get_deal_or_404(db, deal_id, user)
+    _editable(deal)   # после закрытия сделки ответы перевозчиков не удаляются
     if not lw.remove_quote(deal, qid):
         raise HTTPException(404)
     audit(db, user.id, deal.id, "deal", deal.id, "logistics_quote_delete", after={"id": qid})

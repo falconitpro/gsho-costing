@@ -68,21 +68,19 @@ export function FieldsChooser({ dealId, onClose }: { dealId: string; onClose: ()
     </div></div>);
 }
 
-/** Адреса отгрузки и доставки — вводимые данные, вверху блока. */
-export function LogistAddresses({ dealId, ws, reload }: { dealId: string; ws: Workspace; reload: () => void }) {
+/** Адреса отгрузки и доставки — вводимые данные раздела 1. Состояние хранит блок логистики: оно не сбрасывается при обновлении
+ *  рабочего места (выбор услуги, новый ответ перевозчика) и сохраняется общей кнопкой «Сохранить» раздела. */
+export type AdrForm = { pickup: Record<string, string>; delivery: string; propose: boolean };
+export const adrInit = (ws: Workspace): AdrForm => ({ pickup: Object.fromEntries(ws.addresses.pickup.map((p) => [p.factory_id, p.address])), delivery: ws.addresses.delivery_address, propose: true });
+export const saveAddresses = (dealId: string, adr: AdrForm) =>
+  api.put<{ proposed: boolean }>(`/api/deals/${dealId}/logistics/addresses`, { pickup: adr.pickup, delivery_address: adr.delivery, propose_to_client: adr.propose });
+
+export function LogistAddresses({ ws, adr, setAdr }: { ws: Workspace; adr: AdrForm; setAdr: (a: AdrForm) => void }) {
   const edit = ws.can_edit;
-  const init = () => ({ pickup: Object.fromEntries(ws.addresses.pickup.map((p) => [p.factory_id, p.address])), delivery: ws.addresses.delivery_address, propose: true });
-  const [adr, setAdr] = useState(init);
-  const [msg, setMsg] = useState<{ ok: boolean; t: string } | null>(null);
-  useEffect(() => { setAdr(init()); }, [ws.addresses]);
   const known = new Set(ws.addresses.client_addresses.map((a) => a.address.trim().toLowerCase()));
   const isNew = !!adr.delivery.trim() && !known.has(adr.delivery.trim().toLowerCase());
-  const saveAdr = () => api.put<{ proposed: boolean }>(`/api/deals/${dealId}/logistics/addresses`, { pickup: adr.pickup, delivery_address: adr.delivery, propose_to_client: adr.propose })
-    .then((r) => { setMsg({ ok: true, t: r.proposed ? "Адреса сохранены. Новый адрес доставки отправлен в карточку клиента на утверждение ЗГД." : "Адреса сохранены." }); reload(); })
-    .catch((e) => setMsg({ ok: false, t: (e as Error).message }));
   return (
     <div className="card lw">
-      {msg && <div className={"alert " + (msg.ok ? "ok" : "error")}>{msg.t}</div>}
       <h3 className="lw-h">Адреса</h3>
       <div className="lw-grid">
         {ws.addresses.pickup.map((p) => (
@@ -94,7 +92,6 @@ export function LogistAddresses({ dealId, ws, reload }: { dealId: string; ws: Wo
           <datalist id="lw-client-adr">{ws.addresses.client_addresses.map((a) => <option key={a.id} value={a.address}>{a.status === "pending" ? "на утверждении" : "из карточки клиента"}</option>)}</datalist>
           {edit && isNew && <label className="muted lw-sub"><input type="checkbox" checked={adr.propose} onChange={(e) => setAdr({ ...adr, propose: e.target.checked })} /> добавить в карточку клиента как адрес доставки (после утверждения ЗГД)</label>}</label>
       </div>
-      {edit && <div className="row" style={{ marginTop: 8 }}><button className="btn secondary" onClick={saveAdr}>Сохранить адреса</button></div>}
     </div>);
 }
 
