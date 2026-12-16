@@ -28,6 +28,7 @@ import Obligations, { type Register, type Obligation } from "./Obligations";
 import { useUnsaved } from "../unsaved";
 import "./technical.css";
 import {useGrid} from "./TechGrid";
+import TechWorkspace from "./TechWorkspace";
 
 type Card = { maker: string; site: string; country: string; brand: string };
 type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string; checked_via?:string;call?:string;contact?:string };
@@ -320,7 +321,8 @@ const stateName: Record<string, string> = {
   blocked: "Конфликт профиля",
 };
 
-export default function TechnicalFlow({ id, reloadDeal, openPosition }: { id: string; reloadDeal:()=>Promise<void>;openPosition:(id:string)=>void }) {
+export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: { id: string; number:string; reloadDeal:()=>Promise<void>;openPosition:(id:string)=>void }) {
+  const [modern,switchView]=useState(false);
   const base = "/api/deals/" + id + "/technical";
   const [desk, set] = useState<Overview>();
   const [focus, pick] = useState(()=>new URLSearchParams(window.location.search).get("machine") || "");
@@ -485,7 +487,7 @@ export default function TechnicalFlow({ id, reloadDeal, openPosition }: { id: st
           find("");
         }
       }
-      show(
+      show(modern && tab===8 && editRow ? 8 :
         ["setup", "preflight", "language", "translate_review", "site_questions"].includes(
           (body as { action: string }).action,
         )
@@ -564,8 +566,49 @@ export default function TechnicalFlow({ id, reloadDeal, openPosition }: { id: st
       keys: matches.filter((x) => x.p.id === p.id).map((x) => x.r.key),
     }))
     .filter((g) => g.keys.length);
+  if(modern && target){
+    const p=target;
+    const lock=busy||hasDraft||grid.saving||!!grid.call;
+    const ready=!!p.data&&!p.stale;
+    const reload=async()=>{await Promise.all([load(),reloadDeal()])};
+    return <TechWorkspace number={number} desk={desk} p={p} tab={tab} grid={grid} base={base} locked={lock}
+      discard={otherDraft&&!busy?async()=>{
+        if(await askConfirm("Сбросить несохранённый разбор? Сохранённая карта не изменится.",{ok:"Сбросить черновик",danger:false})){
+          buffers.delete(p.id+":"+p.revision+":"+tab);
+          markDraft(buffers.size>0);
+          select(p);
+        }
+      }:undefined}
+      busy={busy} message={err||notice} error={!!err} refresh={()=>run(load)}
+      leave={()=>{if(!lock){select(p);switchView(false)}}}
+      navigate={(next,t)=>{if(!lock){grid.clear();select(next,t)}}}
+      accept={keys=>run(async()=>{
+        await api.post(base+"/batch/accept",[{pid:p.id,revision:p.revision,keys}]);
+        grid.clear();await load();
+      },"Принято совпадений: "+keys.length)}
+      undo={undo?.pid===p.id&&undo.revision===p.revision&&desk.editable&&!lock?
+        <details><summary>Отменить решение: {undo.name}</summary>
+          <button onClick={()=>save(p,{action:"undo_decision",terms:true,keys:[undo.key]})}>Вернуть «{undo.prior}» в новой версии</button></details>:null}
+      decision={r=>p.data&&desk.editable&&!lock&&!r.batch_match&&!awaitingOnly(r)&&!(r.decision?.kind==="accept"&&r.offer)?
+        <Decision key={p.revision+r.key} data={p.data} revision={p.revision} row={r} options={p.options}
+          director={desk.director} adviceUrl={base+"/"+p.id+"/ai-row"} impactUrl={base+"/"+p.id+"/option-impact/"} save={b=>save(p,b)}/>:null}
+      tools={inspect=><>
+        {tab===8&&ready&&desk.editable&&<TechnicalPilot key={p.id+p.revision} machines={[p]} base={base} gd={desk.gd} director={desk.director} blocked={lock} inspect={(_,name,keys)=>inspect(name,keys)}/>}
+        {tab===9&&ready&&desk.calculation&&<CalculationBridge key={p.id+p.revision} p={p} base={base} blocked={lock} run={run} reload={reload} compare={()=>select(p,6)}
+          open={()=>{if(!lock){switchView(false);select(p);openPosition(p.id)}}} inspect={name=>inspect(name)}/>}
+        {tab===7&&ready&&<TechRelease key={p.id+p.revision} list={[p]} pid={p.id} base={base} blocked={hasDraft} run={run} inspect={(_,name)=>inspect(name)}/>}
+        {tab===6&&ready&&<FactoryMatrix key={p.id+p.revision} p={p} desk={desk} base={base} run={run} blocked={hasDraft&&!buffers.has(p.id+":"+p.revision+":6")} buffers={buffers} markDraft={markDraft} refresh={load} inspect={name=>inspect(name)}/>}
+        {[1,2,3,4,5].includes(tab)&&(ready||tab===2)&&<Panel downloaded={()=>rememberDownload({...downloaded,[p.id]:p.revision})}
+          followFirst={followFirst} key={p.id+":"+p.revision+":"+tab} buffers={buffers} markDraft={markDraft} desk={desk} p={p} tab={tab} base={base} id={id}
+          run={run} refresh={async()=>{await load();show(0);choose("")}} save={body=>save(p,body)}/>}
+        {ready&&[2,3].includes(tab)&&<DispatchLog key={p.id+":"+p.revision+":"+p.dispatch?.id} p={p} base={base} editable={!!p.canFinish&&(desk.editable||p.dispatch?.action==="sent")} blocked={busy||hasDraft} reload={load}/>}
+      </>}/>;
+  }
   return (
     <div className="bhflow" aria-busy={busy}>
+      {!!desk.positions.length&&<div className="bhline"><button type="button" className="bhmain" disabled={busy||hasDraft||grid.saving||!!grid.call||editingRegistry}
+        onClick={()=>{grid.clear();select(pos||desk.positions[0]);switchView(true)}}>Новый вид · Техника</button>
+        <small>Таблица на весь экран · прежний вид можно вернуть</small></div>}
       {!!list.length && <nav className="bhareas" aria-label="Разделы техники">
         {areas.map(a=>{
           const first=a.tabs.find(i=> (i>=6 ? rows.length : target || i<=1 || (i===2 && desk.editable)) && !unavailable(i));

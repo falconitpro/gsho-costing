@@ -1,0 +1,106 @@
+"""Проверка новой карты на локальном стенде с двумя подготовленными машинами."""
+import sys
+from uuid import UUID
+
+from playwright.sync_api import sync_playwright
+
+
+def check(browser, deal, role):
+    page = browser.new_page(viewport={"width": 1137, "height": 588},
+                            extra_http_headers={"X-Dev-User": role + "@example.com"})
+    page.set_default_timeout(45000)
+    errors, writes, simulated = [], [], []
+    mode_test = "edit"
+    page.on("pageerror", lambda e: errors.append(str(e)))
+
+    def local_only(route):
+        req = route.request
+        if not req.url.startswith("http://localhost:5179/"):
+            return route.abort()
+        if req.url.endswith("/technical/batch/grid") and mode_test == "save":
+            simulated.append(req.post_data_json[0])
+            return route.fulfill(json={})
+        if req.url.endswith("/technical") and mode_test != "edit":
+            data = route.fetch().json()
+            pos = data["positions"][0]
+            if mode_test == "readonly":
+                data["editable"] = False
+            if mode_test == "stale":
+                pos["stale"] = True
+            if mode_test == "save" and simulated:
+                pos["revision"] += 1
+                edit = simulated[0]["edits"][0]
+                row = next(r for r in pos["data"]["rows"] if r["key"] == edit["key"])
+                row["answer"] = dict(row.get("answer") or {}, value=edit["factory"], confirmed=False)
+                row["batch_match"] = True
+            return route.fulfill(json=data)
+        if "/technical" in req.url and req.method != "GET":
+            writes.append(req.method)
+            return route.abort()
+        route.continue_()
+
+    page.route("**/*", local_only)
+    page.goto(f"http://localhost:5179/deals/{UUID(deal)}?tab=technique")
+    page.get_by_text("Новый вид · Техника", exact=True).first.click()
+    shell = page.locator(".wxShell")
+    grid = shell.locator(".wxGrid")
+    grid.wait_for()
+    for w, h in [(1137, 588), (1366, 768), (390, 844), (1440, 900)]:
+        page.set_viewport_size({"width": w, "height": h})
+        for mode in ("roomy", "compact", "tight"):
+            page.get_by_label("Плотность таблицы").select_option(mode)
+            count = grid.evaluate("""t => {
+              const bottom=t.parentElement.getBoundingClientRect().bottom;
+              return [...t.querySelectorAll('tr[data-line]')].filter(r=>r.getBoundingClientRect().bottom<=bottom).length
+            }""")
+            print(role, w, mode, count, flush=True)
+            assert count and shell.evaluate("e=>e.scrollWidth<=e.clientWidth")
+            if w == 1137:
+                assert count >= {"roomy": 5, "compact": 7, "tight": 9}[mode]
+    field = grid.locator('textarea[data-grid="factory"]').first
+    before = field.input_value()
+    field.fill("Отменяемая правка")
+    shell.get_by_text("Отменить правки").click()
+    assert field.input_value() == before
+    mode_test = "save"
+    field.fill("Тестовый ответ")
+    assert shell.get_by_text("Прежний вид").is_disabled()
+    shell.locator(".tgSave").wait_for(state="hidden")
+    assert len(simulated) == 1 and field.input_value() == "Тестовый ответ"
+    assert field.evaluate("el=>el===document.activeElement")
+    assert not simulated[0]["edits"][0].get("confirm")
+    shell.get_by_text("Принять совпадения", exact=False).first.click()
+    page.locator(".wxDrawer").wait_for()
+    page.keyboard.press("Escape")
+    mode_test = "edit"
+    shell.locator(".wxMachines button").last.click()
+    grid.locator("tr[data-line] button").first.click()
+    page.locator(".wxDrawer").wait_for()
+    page.keyboard.press("Escape")
+    page.locator(".wxDrawer").wait_for(state="hidden")
+    page.get_by_label("Поиск по карте").fill("нетТакогоПараметра")
+    assert not grid.locator("tr[data-line]").count()
+    page.get_by_label("Поиск по карте").fill("")
+    for tab in shell.locator(".wxNav>button").all():
+        if tab.is_enabled():
+            tab.click()
+            assert tab.get_attribute("aria-pressed") == "true"
+    shell.get_by_text("Прежний вид").click()
+    shell.wait_for(state="hidden")
+    for mode_test in ("readonly", "stale"):
+        page.reload()
+        page.get_by_text("Новый вид · Техника", exact=True).first.click()
+        shell.wait_for()
+        shell.get_by_text("Только чтение" if mode_test == "readonly" else "Требования изменились").first.wait_for()
+        assert not grid.locator("textarea").count()
+        shell.get_by_text("Прежний вид").click()
+    assert not errors and not writes, (errors, writes)
+    page.close()
+
+
+if __name__ == "__main__":
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=sys.argv[2], args=["--no-sandbox"])
+        for role in sys.argv[3:] or ["manager"]:
+            check(browser, sys.argv[1], role)
+        browser.close()

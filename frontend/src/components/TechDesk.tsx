@@ -14,11 +14,13 @@ type Row = { id: string; name: string; unit: string; requirement: string; value:
 type Machine = { id: string; name: string; qty: number; rows: Row[] };
 
 export default function TechDesk({
+  number,
   reload,
   id,
   go,
   open,
 }: {
+  number: string;
   id: string;
   go: (tab: "request" | "positions" | "offers") => void;
   open: (id: string) => void;
@@ -67,7 +69,7 @@ export default function TechDesk({
           Коммерческие условия заводов
         </button>
       </div>
-      <TechnicalFlow id={id} reloadDeal={reload} openPosition={open} />
+      <TechnicalFlow id={id} number={number} reloadDeal={reload} openPosition={open} />
       {error && <p role="alert">Прежняя таблица: {error}</p>}
         <details onToggle={e=>{if(e.currentTarget.open) request(true)}}>
           <summary>Архив характеристик · только просмотр</summary>
