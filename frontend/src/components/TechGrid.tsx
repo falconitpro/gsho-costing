@@ -274,6 +274,16 @@ export function useGrid(
   const picked = ({ p, r }: Item) => selected.has(idOf(p, r));
   return {
     count,
+    saveProposals(p:Position,edits:{key:string;proposal:string}[]){
+      if(busy||saving||count||call||!desk?.editable||p.stale||!edits.length)return;
+      if(edits.some(e=>!p.data?.rows.some(r=>r.key===e.key&&!r.derived&&!r.internal&&!r.blocked&&!r.decision&&!r.proposal_draft&&!r.dependency_review)))return;
+      const groups:Batch[]=[{pid:p.id,revision:p.revision,edits:edits.map(({key,proposal})=>({key,proposal}))}];
+      return run(async()=>{
+        await api.post(base+"/batch/grid",groups);
+        remembered(groups);
+        await reload();
+      },"Исполнение перенесено в черновик КП. Подтверждения не изменены.");
+    },
     compact,
     picked,
     choose,

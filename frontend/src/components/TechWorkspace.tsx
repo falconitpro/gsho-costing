@@ -10,6 +10,7 @@ import Machine from "./TechMachine";
 import { Icon } from "./SideNav";
 import "./techWorkspace.css";
 import { tasks, filters, origin } from "./techTasks";
+import { EditionPicker, DecisionBrief } from "./TechChoice";
 
 type Props = {
   number: string;
@@ -1006,6 +1007,28 @@ export default function TechWorkspace({
                       </div>
                       <div className="wxArticle" key={issue.name}>
                         <strong>{issue.action}</strong>
+                        {issue.choice && (
+                          <EditionPicker
+                            key={url}
+                            choice={issue.choice}
+                            rows={issue.members}
+                            disabled={
+                              !mayWrite ||
+                              locked ||
+                              busy ||
+                              !!grid.count ||
+                              !!grid.call ||
+                              !ready
+                            }
+                            save={(edits) => grid.saveProposals(p, edits)}
+                          />
+                        )}
+                        {issue.brief && (
+                          <DecisionBrief
+                            key={url + issue.members[0].key}
+                            brief={issue.brief}
+                          />
+                        )}
                         {issue.impact && <p>{issue.impact}</p>}
                         {issue.members.length > 1 && (
                           <div className="bhline">

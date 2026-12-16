@@ -133,6 +133,24 @@ def presentation(db, p, rev, stored):
     data = {k: v for k, v in stored.items() if k not in ("base", "cache")}
     if "checks" not in data:
         data["checks"] = legacy_checks(db, p, rev, data)
+    elif any(
+        "common.model" in d["members"] and d["kind"] == "conflict" and not d["resolved"]
+        for d in data.get("decisions", [])
+        if not any("common.model" in c["members"] for c in data["checks"])
+    ):
+        data["checks"] = [
+            *data["checks"],
+            *(
+                c
+                for c in legacy_checks(db, p, rev, data)
+                if "common.model" in c["members"]
+            ),
+        ]
+    from .tech_choices import project
+
+    from .tech_bridge import plan
+
+    project(data, rev.snapshot["rows"], lambda: plan(db, p, rev)["fields"])
     if not data["checks"]:
         return data
     checks = {key: c for c in data["checks"] for key in c["members"]}
@@ -230,6 +248,10 @@ def analyze(db, job):
         "permit"
     )
 
+    from .tech_choices import Traced
+
+    trace = {}
+
     def provider(second=False):
         tc.check(
             policy(db)["version"] == job.result.get("permit")
@@ -237,7 +259,13 @@ def analyze(db, job):
             == job.ticket,
             "Остановлено",
         )
-        return ai_gateway.llm_for(db, user.id, "deal_spec_layout" if second else TASK)
+        return Traced(
+            lambda: ai_gateway.llm_for(
+                db, user.id, "deal_spec_layout" if second else TASK
+            ),
+            trace,
+            "codes",
+        )
 
     result = tech_pilot.build(
         rows,
@@ -276,10 +304,11 @@ def analyze(db, job):
         tech_semantics.analyze(
             result,
             rows,
-            provider,
+            lambda second: provider(second).stage("second" if second else "terms"),
             [route, ai_gateway.route(ai_gateway.config(db), "deal_spec_layout")],
         )
     result.update(
+        aiTrace=trace,
         checks=review_pairs(rev.snapshot["rows"], fields),
         runMode=mode,
         permitted=permitted,
