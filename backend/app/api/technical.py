@@ -1452,13 +1452,19 @@ def release_access(deal, user):
 @router.get("/release/status")
 def release_status(deal_id: str, pid: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     deal, _ = scope(db,deal_id,user)
-    status = release_state(db,deal,pid)[3]
+    cases,_,current_info,status = release_state(db,deal,pid)
+    status["missingZh"] = [r["name"] for _,_,rows in cases for r in rows if r["offer"] and not lang.translate(r)[0]]
     history = []
     if release_access(deal,user):
         for key,at,author,info in db.execute(select(TechnicalRelease.id,TechnicalRelease.at,TechnicalRelease.author,
                 TechnicalRelease.info).where(TechnicalRelease.deal_id==deal.id).order_by(TechnicalRelease.at.desc())):
             if not pid or any(i["id"]==pid for i in info["items"]):
+                now={i["id"]:i for i in current_info["items"]}
+                changes=[i["model"]+" v"+str(i["revision"])+" → "+("v"+str(now[i["id"]]["revision"]) if i["id"] in now else "нет актуальной карты")
+                         for i in info["items"] if (not pid or pid==i["id"]) and now.get(i["id"],{}).get("stamp")!=i["stamp"]]
                 history.append(dict(id=key,at=at,author=author,label=info["kp"]["label"],mode=info["mode"],
+                                    changes=changes,bilingual=info.get("bilingual",False),
+                                    orders=[dict(pid=i["id"],model=i["model"]) for i in info["items"] if info["mode"]=="full" and (not pid or pid==i["id"])],
                                     models=[i["model"]+" v"+str(i["revision"]) for i in info["items"]]))
     return dict(**status,history=history,canTrace=release_access(deal,user),director=user.has(Role.GD,Role.CD) and user.can("tech_params",2))
 
@@ -1487,14 +1493,15 @@ def working_spec(deal_id: str,pid: str,revision: int,db: Session=Depends(get_db)
 
 
 @router.get("/release/draft")
-def release_draft(deal_id: str, token: str, pid: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+def release_draft(deal_id: str, token: str, pid: str = "", bilingual: bool=False, mode: Literal["offer","full"]="full", db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     deal, _ = scope(db,deal_id,user)
     cases,_,info,status = release_state(db,deal,pid)
     tc.check(status["preview"] and token==status["token"],"Обновите состав комплекта",409)
-    return archive(release.packet(cases,"full",info))
+    return archive(release.packet(cases,mode,dict(info,bilingual=bilingual)))
 
 
 class Issue(BaseModel):
+    bilingual: bool=False
     pid: str = ""
     token: str
     mode: Literal["offer","full"]
@@ -1511,6 +1518,8 @@ def issue(deal_id: str, body: Issue, db: Session = Depends(get_db), user: Curren
     blockers = status["blockers"] + (status["contract"] if body.mode=="full" else [])
     tc.check(not blockers,"; ".join(blockers),409)
     info["mode"] = body.mode
+    if body.bilingual:
+        info["bilingual"]=True
     stamp = tc.digest(info)
     existing = db.scalar(select(TechnicalRelease.id).where(TechnicalRelease.deal_id==deal.id,TechnicalRelease.stamp==stamp))
     if existing:
@@ -1525,6 +1534,36 @@ def issue(deal_id: str, body: Issue, db: Session = Depends(get_db), user: Curren
     audit(db,user.id,deal.id,"technical_release",item.id,"issue",after=dict(mode=body.mode,stamp=stamp,kp=info["kp"]))
     db.commit()
     return dict(id=item.id)
+
+
+@router.post("/release/order/{key}/{pid}")
+def check_order(deal_id:str,key:str,pid:str,file:UploadFile=File(...),db:Session=Depends(get_db),user:CurrentUser=Depends(get_current_user)):
+    from io import BytesIO
+    from zipfile import ZipFile
+    deal,_=scope(db,deal_id,user)
+    tc.check(release_access(deal,user),"Нет доступа к комплекту",403)
+    item=db.scalar(select(TechnicalRelease).where(TechnicalRelease.deal_id==deal.id,TechnicalRelease.id==key))
+    tc.check(item and item.info["mode"]=="full","Не найден полный выпуск",404)
+    items=item.info["items"]
+    index=next((idx for idx,i in enumerate(items,1) if i["id"]==pid),0)
+    tc.check(index,"Позиции нет в комплекте",404)
+    _,_,info,status=release_state(db,deal,pid)
+    tc.check(not status["blockers"] and not status["contract"] and info["kp"]==item.info["kp"]
+             and info["items"][0]["stamp"]==items[index-1]["stamp"],"Задание устарело. Сверьте карту и КП",409)
+    with ZipFile(BytesIO(item.content)) as z:
+        original=z.read(f"Заводу/{index}-{pid[:8]}/factory.xlsx")
+    raw=file.file.read(2_000_001)
+    tc.check(len(raw)<=2_000_000,"Файл больше 2 МБ")
+    try:
+        result=release.verify_order(original,raw)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(422,"Нужен заполненный файл задания XLSX") from None
+    audit(db,user.id,deal.id,"technical_release",item.id,"check_order",
+          after=dict(pid=pid,total=result["total"],unresolved=len(result["issues"])))
+    db.commit()
+    return result
 
 
 @router.get("/release/archive/{key}")
