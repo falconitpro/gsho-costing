@@ -332,7 +332,8 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
   const base = "/api/deals/" + id + "/technical";
   const [desk, set] = useState<Overview>();
   const [focus, pick] = useState(()=>new URLSearchParams(window.location.search).get("machine") || "");
-  const [tab, show] = useState(0);
+  const [tabState, show] = useState(0);
+  const tab=tabState===10?0:tabState;
   const [libraryVersion,refreshLibrary]=useState(0);
   const [err, fail] = useState("");
   const [notice, tell] = useState("");
@@ -575,9 +576,12 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
       keys: matches.filter((x) => x.p.id === p.id).map((x) => x.r.key),
     }))
     .filter((g) => g.keys.length);
-  if(modern && target){
-    const p=target;
-    const lock=busy||hasDraft||grid.saving||!!grid.call;
+  if(modern && desk.positions.length){
+    const p=target||desk.positions[0];
+    const tab=!target&&tabState===0&&desk.positions.length>1?10:tabState;
+    const all=desk.positions, live=all.filter(x=>x.data&&!x.stale), lost=all.filter(x=>!x.data||x.stale);
+    const source=(x:Position,no?:number)=>{select(x,desk.editable?2:1);pointTo(no)};
+    const lock=busy||hasDraft||grid.saving||!!grid.call||editingRegistry;
     const ready=!!p.data&&!p.stale;
     const reload=async()=>{await Promise.all([load(),reloadDeal()])};
     return <TechWorkspace number={number} desk={desk} p={p} tab={tab} grid={grid} base={base} locked={lock}
@@ -601,14 +605,57 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
       decision={r=>p.data&&desk.editable&&!lock&&!r.batch_match&&!awaitingOnly(r)&&!(r.decision?.kind==="accept"&&r.offer)?
         <Decision key={p.revision+r.key} data={p.data} revision={p.revision} row={r} options={p.options}
           director={desk.director} adviceUrl={base+"/"+p.id+"/ai-row"} impactUrl={base+"/"+p.id+"/option-impact/"} save={b=>save(p,b)}/>:null}
-      tools={(inspect,notify)=><>
+      aside={(kind,inspect)=><>
+        {kind==="quick"&&ready&&<QuickReview expanded key={p.id+":"+p.revision} position={p} disabled={lock} save={body=>save(p,body)}/>}
+        {kind==="ai"&&ready&&desk.editable&&<TechAiActions key={p.id+":"+p.revision} base={base} position={p} run={run} blocked={lock}/>}
+        {kind==="handbook"&&<EngineeringHandbook key={libraryVersion} base={base} profiles={desk.profiles} initial={p.data?.profile||p.intake?.profile||""}/>}
+        {kind==="guide"&&<TechnicalGuide list={[p]} aliases={desk.aliases||[]} blocked={lock} editable={desk.editable}
+          source={source} open={(x,title,keys)=>inspect(title,keys,x)}/>}
+        {kind==="fields"&&desk.gd&&<ProfileFields base={base} profiles={desk.profiles} refresh={()=>refreshLibrary(x=>x+1)}/>}
+      </>}
+      tools={(inspect,notify,part)=><>
+        {part==="questions"&&<>
+          <DealQuestions desk={desk} blocked={lock} open={(x,key,no)=>key?inspect("Вопрос по сделке",[key],x):source(x,no)}/>
+          {desk.editable&&!lock&&<QuestionDrafts base={base} positions={all} download={path=>run(()=>api.download(base+path))}/>}
+          <TechnicalGuide list={all} aliases={desk.aliases||[]} blocked={lock} editable={desk.editable}
+            source={source} open={(x,title,keys)=>inspect(title,keys,x)}/>
+        </>}
+        {part==="terms"&&<>
+          {desk.editable&&live.length>1&&<SharedRequirements key={live.map(x=>x.id+":"+x.revision).join(",")} positions={live} disabled={lock}
+            submit={(body,n)=>run(async()=>{await api.post(base+"/batch/requirements",body);await load()},
+              "Перенесено требований: "+n+". Выгрузите новые запросы для изменённых машин.")}/>}
+          <Obligations editing={editing} positions={all} catalog={desk.register} editable={desk.editable} blocked={hasDraft}
+            download={()=>run(()=>api.download(base+"/register/obligations"))}
+            submit={async(body,n,done)=>run(async()=>{await api.post(base+"/batch/tracking",body);done();await load()},"Обновлено обязательств: "+n)}
+            inspect={(x,key)=>inspect(x.data?.rows.find(r=>r.key===key)?.name||"",[key],x)}/>
+        </>}
+        {part==="checks"&&<>
+          <TechQuality key={all.map(x=>x.id).join(",")} list={all} all={all} inspect={(x,key)=>inspect("Качество данных",[key],x)}/>
+          <EngineeringReview list={live.filter(x=>x.data?.engineering)}
+            extend={desk.editable&&!lock?x=>{pick(x.id);return save(x,{action:"site_questions",terms:true})}:undefined}
+            open={(x,title,keys)=>inspect(title,keys,x)}/>
+          {!!lost.length&&<SourceReview key={lost.map(x=>x.id).join(",")} mixed={!!live.length} positions={lost} desk={desk} blocked={lock}
+            prepare={x=>select(x,2)} align={x=>save(x,{action:"align",terms:true})}/>}
+          {!all.some(x=>x.data?.rows.some(r=>r.quality?.length))&&!live.some(x=>x.data?.engineering)&&!lost.length&&
+            <p>Замечаний нет: данные карт прошли автоматические проверки.</p>}
+        </>}
+        {part==="release"&&(live.length?<TechRelease key={all.map(x=>x.id+":"+x.revision).join(",")} list={all} pid="" base={base} blocked={hasDraft} run={run}
+          inspect={(x,name)=>inspect(name,undefined,x)}/>:<p>Выпуск станет доступен после сборки первой карты.</p>)}
+        {part==="run"&&<>
+          {desk.editable&&!!live.length?<TechnicalPilot key={live.map(x=>x.id+":"+x.revision).join()} machines={live} base={base}
+            gd={desk.gd} director={desk.director} blocked={lock} inspect={(x,name,keys)=>inspect(name,keys,x)}/>
+            :<p>{live.length?desk.restriction||"Доступен только просмотр.":"Разбор станет доступен после сборки первой карты."}</p>}
+          {desk.calculation&&live.length>1&&live.length===all.length&&all.length<=20&&
+            <WorkingBatch key={all.map(x=>x.id+":"+x.revision).join(",")} positions={all} base={base} blocked={lock} run={run} reload={reload}/>}
+        </>}
         {tab===8&&ready&&desk.editable&&<TechnicalPilot key={p.id+p.revision} notify={notify} machines={[p]} base={base} gd={desk.gd} director={desk.director} blocked={lock} inspect={(_,name,keys)=>inspect(name,keys)}/>}
+        {tab===9&&ready&&<ImpactSummary list={[p]} base={base}/>}
         {tab===9&&ready&&desk.calculation&&<CalculationBridge key={p.id+p.revision} p={p} base={base} blocked={lock} run={run} reload={reload} compare={()=>select(p,6)}
           open={()=>{if(!lock){switchView(false);select(p);openPosition(p.id)}}} inspect={name=>inspect(name)}/>}
         {tab===7&&ready&&<TechRelease key={p.id+p.revision} list={[p]} pid={p.id} base={base} blocked={hasDraft} run={run} inspect={(_,name)=>inspect(name)}/>}
         {tab===6&&ready&&<FactoryMatrix key={p.id+p.revision} p={p} desk={desk} base={base} run={run} blocked={hasDraft&&!buffers.has(p.id+":"+p.revision+":6")} buffers={buffers} markDraft={markDraft} refresh={load} inspect={name=>inspect(name)}/>}
         {[1,2,3,4,5].includes(tab)&&(ready||tab===2)&&<Panel downloaded={()=>rememberDownload({...downloaded,[p.id]:p.revision})}
-          followFirst={followFirst} key={p.id+":"+p.revision+":"+tab} buffers={buffers} markDraft={markDraft} desk={desk} p={p} tab={tab} base={base} id={id}
+          sourceNo={sourceNo} followFirst={followFirst} key={p.id+":"+p.revision+":"+tab} buffers={buffers} markDraft={markDraft} desk={desk} p={p} tab={tab} base={base} id={id}
           run={run} refresh={async()=>{await load();show(0);choose("")}} save={body=>save(p,body)}/>}
         {ready&&[2,3].includes(tab)&&<DispatchLog key={p.id+":"+p.revision+":"+p.dispatch?.id} p={p} base={base} editable={!!p.canFinish&&(desk.editable||p.dispatch?.action==="sent")} blocked={busy||hasDraft} reload={load}/>}
       </>}/>;
@@ -1437,7 +1484,7 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
   );
 }
 
-function QuickReview({position:p,disabled,save}:{position:Position;disabled:boolean;save:(body:object)=>void}) {
+function QuickReview({position:p,disabled,save,expanded}:{position:Position;disabled:boolean;save:(body:object)=>void;expanded?:boolean}) {
   const [selected,pick]=useState<string[]>([]);
   const [stage,mode]=useState<"draft"|"verify">("draft");
   const proposals=p.data?.composites||[];
@@ -1446,7 +1493,7 @@ function QuickReview({position:p,disabled,save}:{position:Position;disabled:bool
   const verify=stage==="verify"||!proposals.length;
   const candidates=verify?eligible:proposals;
   const rows=new Map(p.data?.rows.map(r=>[r.key,r]));
-  return <details className="bhdeltas">
+  return <details className="bhdeltas" open={expanded||undefined}>
     <summary>{p.model} · Собрано из нескольких строк: {proposals.length} · Можно сверить и принять: {eligible.length}</summary>
     {!!proposals.length && !!eligible.length && <div className="bhline">
       <button disabled={disabled} aria-pressed={!verify} onClick={()=>{mode("draft");pick([]);}}>Собранные ответы</button>

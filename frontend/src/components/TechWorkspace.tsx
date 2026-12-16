@@ -9,7 +9,8 @@ import type { Analysis } from "./TechnicalPilot";
 import Machine from "./TechMachine";
 import { Icon } from "./SideNav";
 import "./techWorkspace.css";
-import { tasks, filters, origin, coverage } from "./techTasks";
+import { tasks, filters, origin, coverage, rowStatus, sharedReason } from "./techTasks";
+import DealBoard from "./TechDealBoard";
 import { EditionPicker, DecisionBrief } from "./TechChoice";
 import PilotRun, { runStatus, unavailable } from "./PilotRun";
 
@@ -32,9 +33,11 @@ type Props = {
   undo: ReactNode;
   decision: (r: Row) => ReactNode;
   tools: (
-    inspect: (name: string, keys?: string[]) => void,
+    inspect: (name: string, keys?: string[], x?: Position) => void,
     notify: (data: Analysis) => void,
+    part: string,
   ) => ReactNode;
+  aside: (kind: string, inspect: (name: string, keys?: string[], x?: Position) => void) => ReactNode;
 };
 const names: Record<number, string> = {
   0: "Характеристики",
@@ -47,8 +50,25 @@ const names: Record<number, string> = {
   7: "Спецификация",
   8: "Решения",
   9: "Расчёт",
+  10: "Сделка",
+};
+const parts: [string, string][] = [
+  ["machines", "Машины"],
+  ["questions", "Вопросы и дозапросы"],
+  ["terms", "Требования и обязательства"],
+  ["checks", "Проверки"],
+  ["run", "Разбор и расчёт"],
+  ["release", "Выпуск по сделке"],
+];
+const sides: Record<string, string> = {
+  quick: "Быстрая сверка с оригиналом",
+  ai: "Вопросы заводу и черновик спецификации",
+  handbook: "Инженерный справочник",
+  guide: "Помощник по исходным строкам",
+  fields: "Поля профилей",
 };
 const menu: [number, string][] = [
+  [10, "deals"],
   [0, "board"],
   [2, "clients"],
   [8, "tasks"],
@@ -88,6 +108,7 @@ export default function TechWorkspace({
   undo,
   decision,
   tools,
+  aside,
   discard,
 }: Props) {
   const [density, dense] = useState(() => {
@@ -111,6 +132,9 @@ export default function TechWorkspace({
   const [bookError, report] = useState("");
   const [revision, recheck] = useState(0);
   const [selected, pick] = useState("");
+  const [part, partSet] = useState("machines");
+  const [side, sideSet] = useState("");
+  const drawer = useRef<HTMLDivElement>(null);
   const [hide, hideMessage] = useState(false);
   const root = useRef<HTMLDivElement>(null),
     scroll = useRef<HTMLDivElement>(null);
@@ -160,7 +184,12 @@ export default function TechWorkspace({
     review(undefined);
     report("");
     pick("");
+    sideSet("");
   }, [p.id, p.revision, tab]);
+  useEffect(() => {
+    const first = side && drawer.current?.querySelector<HTMLDetailsElement>("details:not([open])");
+    if (first) first.open = true;
+  }, [side]);
   const { lane, checks, queue: allIssues, byKey, deviations, reviews } = tasks(rows, result);
   const sourceRows = new Map(rows.map(r=>[r.key,r]));
   function linkedValue(r: Row) {
@@ -243,9 +272,9 @@ export default function TechWorkspace({
     report("");
     navigate(x, t);
   }
-  function inspect(name: string, keys?: string[]) {
+  function inspect(name: string, keys?: string[], x = p) {
     if (locked) return;
-    go(0);
+    go(0, x);
     if (keys?.length) limit({ name, keys });
     else search(name);
   }
@@ -254,39 +283,23 @@ export default function TechWorkspace({
     inspectRow(r.key);
   }
   function close() {
+    if (side) {
+      sideSet("");
+      if (key) return;
+    }
     inspectRow("");
     review(undefined);
     requestAnimationFrame(() => prior.current?.focus({ preventScroll: true }));
   }
-  const overlay = !!(batch || current);
+  const overlay = !!(batch || current || side);
   useEffect(() => {
     const bg = root.current?.querySelector<HTMLElement>(".wxShell");
     if (bg) bg.inert = overlay;
     if (overlay) root.current?.querySelector<HTMLElement>(".wxClose")?.focus();
   }, [overlay]);
-  function status(r: Row) {
-    if (grid.dirty(p, r)) return "После записи";
-    const n = lane(r),
-      v = r.axes?.compliance.result || r.preliminary?.result;
-    if (n === 1)
-      return r.axes?.compliance.preliminary
-        ? "Возможное отклонение"
-        : "Отклонение";
-    if (r.offer) return r.contract ? "КП и договор" : "Только КП";
-    if (n === 9) return "Совпадает";
-    if (n === 5) return "Ждём завод";
-    if (n === 6) return "Только КП";
-    if (n !== 0) return filters[n];
-    if (r.decision) return r.label;
-    if (r.batch_match || v === "match" || r.state === "match")
-      return "Совпадает";
-    return r.worklist === "resolve"
-      ? "Решить"
-      : r.requirement
-        ? "Сверить"
-        : "Без ТЗ";
-  }
-  const article = (r: Row) => {
+  const status = (r: Row) =>
+    rowStatus(r, lane(r), !!linkedValue(r), grid.dirty(p, r));
+  const article = (r: Row, known: string[] = []) => {
     const info = byKey.get(r.key), finding=reviews.get(r.key),
       a = r.answer;
     return (
@@ -321,7 +334,7 @@ export default function TechWorkspace({
         {finding && !grid.dirty(p,r) && <div className="wxFinding">
           <strong>{finding.category} · {finding.owner}</strong>
           {finding.priority && <small>{finding.priority}</small>}
-          <p>{finding.reason}</p>
+          {!known.includes(finding.reason?.trim()) && <p>{finding.reason}</p>}
           {finding.preliminary && linkedValue(r) && <p>Предварительно: <strong>{finding.preliminary.value}</strong> · {finding.preliminary.file}. Это не ответ завода по данной строке.</p>}
           {finding.disputed && <small>ИИ выбрал разные вопросы{finding.tips.length===2?": "+finding.tips.join(" / "):""}. Это не заключение о соответствии.</small>}
           {!!finding.parts.length && <details><summary>Проверить условия · {finding.parts.length}</summary>
@@ -428,6 +441,9 @@ export default function TechWorkspace({
     }
   };
   const activeTab = [1, 3, 4, 6].includes(tab) ? 2 : tab === 5 ? 7 : tab;
+  const fast = rows.filter((r) => r.fast).length + (p.data?.composites?.length || 0);
+  const flagged = rows.filter((r) => !r.internal && r.quality?.length);
+  const common = issue ? sharedReason(issue.members, reviews) : "";
   const mayWrite = desk.editable;
   const next = !ready
     ? 2
@@ -441,7 +457,7 @@ export default function TechWorkspace({
   const quick = [...menu].filter(([t]) => t !== 9 || desk.calculation);
   const allowed = (t: number) =>
     !locked &&
-    (ready || t === 0 || t === 2) &&
+    (ready || t === 0 || t === 2 || t === 10) &&
     (![1, 2, 3, 4].includes(t) || mayWrite || (ready && t === 2));
   const scope = (i: number) => {
     clear();
@@ -645,7 +661,7 @@ export default function TechWorkspace({
                 Загрузить ответ
               </button>
             )}
-            {tab !== 0 && (
+            {tab !== 0 && full && (
               <button disabled={locked} onClick={() => go(0)}>
                 К карте
               </button>
@@ -675,7 +691,7 @@ export default function TechWorkspace({
               <button onClick={discard}>Сбросить черновик</button>
             </div>
           )}
-          {!ready && tab !== 2 ? (
+          {!ready && tab !== 2 && tab !== 10 ? (
             <div className="wxPage">
               <h2>
                 {p.stale ? "Требования изменились" : "Карта ещё не собрана"}
@@ -722,10 +738,14 @@ export default function TechWorkspace({
                   value={
                     !subset && [2, 5, 6, 7, 8, 9].includes(filter) ? filter : 0
                   }
-                  onChange={(e) => e.target.value==="ai" ? inspect("Разные подсказки ИИ",disputed.map(v=>v.key)) : scope(Number(e.target.value))}
+                  onChange={(e) => e.target.value==="ai" ? inspect("Разные подсказки ИИ",disputed.map(v=>v.key))
+                    : e.target.value==="quality" ? inspect("Качество данных",flagged.map(r=>r.key))
+                    : e.target.value==="quick" ? sideSet("quick") : scope(Number(e.target.value))}
                 >
                   <option value={0}>Действия</option>
                   {!!disputed.length&&<option value="ai">Разные подсказки ИИ · {disputed.length}</option>}
+                  {mayWrite&&!!fast&&<option value="quick">Быстрая сверка · {fast}</option>}
+                  {!!flagged.length&&<option value="quality">Качество данных · {flagged.length}</option>}
                   {[2, 5, 8, 7, 9, 6].map((i) => (
                     <option key={i} value={i}>
                       {filters[i]} · {counts[i]}
@@ -799,6 +819,13 @@ export default function TechWorkspace({
                     {!!counts[4] && (
                       <button onClick={() => scope(4)}>
                         Внутри БХ · {counts[4]}
+                      </button>
+                    )}
+                    <button onClick={() => sideSet("handbook")}>Справочник</button>
+                    <button onClick={() => sideSet("guide")}>Помощник</button>
+                    {desk.gd && (
+                      <button onClick={() => sideSet("fields")}>
+                        Поля профилей
                       </button>
                     )}
                     {grid.controls(mayWrite, true)}
@@ -889,6 +916,14 @@ export default function TechWorkspace({
                               >
                                 {r.name} {r.unit}
                               </button>
+                              {!!r.quality?.length && (
+                                <i
+                                  className="wxMark"
+                                  role="img"
+                                  aria-label="Проверить данные"
+                                  title={r.quality.map((f) => f.reason).join(" · ")}
+                                />
+                              )}
                             </td>
                             <td>
                               <span title={r.requirement}>
@@ -961,7 +996,32 @@ export default function TechWorkspace({
               </div>
             </div>
           ) : (
-            <div key={p.id + ":" + tab} className="wxPage">
+            <div key={(tab === 10 ? "" : p.id) + ":" + tab} className="wxPage">
+              {tab === 10 && (
+                <>
+                  <div className="bhline">
+                    {parts.filter(([k]) => k !== "release" || desk.positions.length > 1).map(([k, label]) => (
+                      <button
+                        key={k}
+                        aria-pressed={part === k}
+                        onClick={() => partSet(k)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {part === "machines" && (
+                    <DealBoard
+                      positions={desk.positions}
+                      current={p.id}
+                      locked={locked}
+                      open={(x, name, keys) =>
+                        keys ? inspect(name || "", keys, x) : go(name && mayWrite ? 2 : 0, x)
+                      }
+                    />
+                  )}
+                </>
+              )}
               {activeTab === 2 && (
                 <div className="bhline">
                   {(mayWrite ? [1, 2, 3, 6, 4] : [6]).map((i) => (
@@ -1025,8 +1085,13 @@ export default function TechWorkspace({
                       <option value="ai">Разные подсказки ИИ</option>
                       {Object.keys(result?.reviewDesk?.counts||{}).map(k=><option key={k} value={k}>{k}</option>)}
                     </select>}
-                    {mayWrite && (
+                    {mayWrite && analysisNow?.state !== "pending" && (
                       <span role="status">{runStatus(analysisNow)}</span>
+                    )}
+                    {mayWrite && (
+                      <button disabled={locked} onClick={() => sideSet("ai")}>
+                        Вопросы заводу · ИИ
+                      </button>
                     )}
                     <details>
                       <summary>Фильтры карты</summary>
@@ -1099,6 +1164,7 @@ export default function TechWorkspace({
                           />
                         )}
                         {issue.impact && !issue.brief && <p>{issue.impact}</p>}
+                        {common && common !== issue.impact?.trim() && <p>{common}</p>}
                         {issue.members.length > 1 && (
                           <div className="bhline">
                             {issue.members.map((x) => (
@@ -1115,10 +1181,10 @@ export default function TechWorkspace({
                         {issue.choice ? (
                           <details>
                             <summary>Исходные характеристики и решения</summary>
-                            {article(active)}
+                            {article(active, [common, issue.impact?.trim() || ""])}
                           </details>
                         ) : (
-                          article(active)
+                          article(active, [common, issue.impact?.trim() || ""])
                         )}
                       </div>
                     </div>
@@ -1130,7 +1196,7 @@ export default function TechWorkspace({
                 </>
               )}
               <fieldset key={tab === 8 ? revision : 0} disabled={busy}>
-                {tools(inspect, (data) => receive({ url, data }))}
+                {tools(inspect, (data) => receive({ url, data }), tab === 10 ? part : "")}
               </fieldset>
             </div>
           )}
@@ -1145,12 +1211,13 @@ export default function TechWorkspace({
         >
           <div
             className="wxDrawer"
+            ref={drawer}
             role="dialog"
             aria-modal="true"
-            aria-label={batch ? "Принятие совпадений" : "Разбор характеристики"}
+            aria-label={batch ? "Принятие совпадений" : side ? sides[side] : "Разбор характеристики"}
           >
             <button className="wxClose" disabled={busy} onClick={close}>
-              Закрыть ×
+              {side && key ? "‹ К строке" : "Закрыть ×"}
             </button>
             {error && message && (
               <p className="wxNote" role="alert">
@@ -1186,8 +1253,25 @@ export default function TechWorkspace({
                   Подтвердить принятие · {batch.rows.length}
                 </button>
               </>
+            ) : side ? (
+              <div className="wxArticle">
+                <h2>{sides[side]}</h2>
+                <fieldset disabled={busy}>{aside(side, inspect)}</fieldset>
+              </div>
             ) : (
-              current && article(current)
+              current && (
+                <>
+                  {article(current)}
+                  <div className="bhline">
+                    <button onClick={() => sideSet("handbook")}>
+                      Справочник по профилю
+                    </button>
+                    <button onClick={() => sideSet("guide")}>
+                      Найти в исходных строках
+                    </button>
+                  </div>
+                </>
+              )
             )}
           </div>
         </div>

@@ -409,3 +409,52 @@ export function tasks(rows: Row[], a?: Analysis) {
     lane: (r: Row) => lanes.get(r.key) ?? 0,
   };
 }
+
+// Сводка по машине для экрана сделки. Считает только сохранённые данные карты.
+export function machineStats(rows: Row[], stale = false) {
+  const external = stale ? [] : rows.filter((r) => !r.internal);
+  const keys = (test: (r: Row) => unknown) =>
+    external.filter(test).map((r) => r.key);
+  return {
+    rows: external.length,
+    unanswered: keys((r) => !r.answer?.value?.trim()),
+    unconfirmed: keys((r) => r.answer?.value?.trim() && !r.answer.confirmed),
+    confirmed: keys((r) => r.answer?.confirmed),
+    deviations: keys(
+      (r) =>
+        (r.axes?.compliance.result || r.preliminary?.result) === "mismatch" ||
+        r.state === "diff",
+    ),
+    offer: keys((r) => r.offer),
+    contract: keys((r) => r.contract),
+  };
+}
+
+// Статус называет следующее действие. Предварительное значение не считается ответом завода.
+export function rowStatus(r: Row, n: number, found = false, dirty = false) {
+  if (dirty) return "После записи";
+  const v = r.axes?.compliance.result || r.preliminary?.result;
+  if (n === 1)
+    return r.axes?.compliance.preliminary ? "Возможное отклонение" : "Отклонение";
+  if (r.offer) return r.contract ? "КП и договор" : "Только КП";
+  if (n === 9) return "Совпадает";
+  if (n === 5) return "Ждём завод";
+  if (n === 6) return "Только КП";
+  if (n === 3) return found ? "Найдено · подтвердить" : "Запросить у завода";
+  if (n !== 0) return filters[n];
+  if (r.decision) return r.label || "Решено";
+  if (r.batch_match || v === "match" || r.state === "match") return "Совпадает";
+  return r.worklist === "resolve" ? "Решить" : r.requirement ? "Сверить" : "Без ТЗ";
+}
+
+// Одно пояснение на группу: общее основание показывается один раз над связанными строками.
+export function sharedReason(
+  members: { key: string }[],
+  reviews: Map<string, { reason?: string }>,
+) {
+  if (members.length < 2) return "";
+  const first = reviews.get(members[0].key)?.reason?.trim() || "";
+  return first && members.every((r) => reviews.get(r.key)?.reason?.trim() === first)
+    ? first
+    : "";
+}

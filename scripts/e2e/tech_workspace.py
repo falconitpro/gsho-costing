@@ -154,6 +154,29 @@ def check(browser, deal, role):
     page.get_by_label("Поиск по карте").fill("нетТакогоПараметра")
     assert not grid.locator("tr[data-line]").count()
     page.get_by_label("Поиск по карте").fill("")
+    # Сводка сделки: все машины на одном экране, число открывает именно эти строки другой машины.
+    shell.locator(".wxNav>button").filter(has_text="Сделка").click()
+    board = shell.locator(".wxBoard")
+    assert board.locator("tbody tr").count() == 2
+    cell = board.locator("tbody tr").first.locator("td button").first
+    amount = int(cell.inner_text())
+    cell.click()
+    grid.locator("tr[data-line]").first.wait_for()
+    assert grid.locator("tr[data-line]").count() == amount
+    assert shell.locator(".wxMachines button").first.get_attribute("aria-pressed") == "true"
+    shell.get_by_text("Все строки", exact=True).click()
+    shell.locator(".wxOptions summary").click()
+    shell.locator(".wxOptions").get_by_text("Справочник", exact=True).click()
+    page.locator(".wxDrawer h2").filter(has_text="Инженерный справочник").wait_for()
+    page.locator(".wxDrawer").get_by_label("Поиск в справочнике").wait_for()
+    page.locator(".wxDrawer .wxClose").click()
+    page.locator(".wxDrawer").wait_for(state="hidden")
+    shell.locator(".wxNav>button").filter(has_text="Сделка").click()
+    for label in ("Вопросы и дозапросы", "Требования и обязательства", "Проверки", "Разбор и расчёт", "Выпуск по сделке"):
+        shell.get_by_text(label, exact=True).click()
+        assert shell.evaluate("e=>e.scrollWidth<=e.clientWidth")
+    assert not errors, errors
+    shell.locator(".wxNav>button").filter(has_text="Характеристики").click()
     for tab in shell.locator(".wxNav>button").all():
         if tab.is_enabled():
             tab.click()
