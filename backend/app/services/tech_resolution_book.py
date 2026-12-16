@@ -53,27 +53,48 @@ def factory(snapshot, pid, result):
     coords = {form.cell(i, 1).value: i for i in range(3, form.max_row + 1)}
     records = []
     covered = set()
+    prompts = {
+        "Риск": "Проверьте предел и условия измерения. / 请核对限值和测量条件。",
+        "Вариант": "Разделите базу и опции, укажите цену и срок. / 请区分标配与选配并注明价格和交期。",
+        "Режим": "Укажите режим, нагрузку и длительность. / 请注明工况、负载及持续时间。",
+        "Состав": "Подтвердите каждый пункт отдельно. / 请逐项确认。",
+        "Сверка": "Приведите ссылку на паспорт. / 请提供技术资料依据。",
+        "Нет ответа": "Укажите значение и единицу. / 请提供数值及单位。",
+    }
+    extra = {
+        r["key"]: prompts[r["category"]]
+        for r in result.get("reviewDesk", {}).get("items", [])
+        if r["category"] in prompts and not r["approved"]
+    }
     for packet in result["packets"]:
-        keys = [k for k in packet["keys"] if k in coords]
+        keys = list(
+            dict.fromkeys(k for k in packet["keys"] if k in coords and k not in covered)
+        )
         if not keys:
             continue
         covered.update(keys)
-        records.append(
-            [
-                packet["title"],
-                ", ".join(str(coords[k]) for k in keys),
-                "\n".join(
-                    [
-                        packet["question"],
-                        *packet["specifics"],
-                        *packet.get("suggestions", []),
-                    ]
-                ),
-            ]
-        )
+        for start in range(0, len(keys), 8):
+            chunk = keys[start : start + 8]
+            records.append(
+                [
+                    packet["title"],
+                    ", ".join(str(coords[k]) for k in chunk),
+                    "\n".join(
+                        [
+                            packet["question"],
+                            *packet["specifics"],
+                            *packet.get("suggestions", []),
+                            *(f"{coords[k]}: {extra[k]}" for k in chunk if k in extra),
+                        ]
+                    ),
+                ]
+            )
     remaining = {}
     for key, n in coords.items():
         if key not in covered:
+            if key in extra:
+                records.append(["Сверка / 核对", str(n), extra[key]])
+                continue
             kind = "confirm" if form.cell(n, 11).value else "fill"
             remaining.setdefault(kind, []).append(str(n))
     for kind, indices in remaining.items():
@@ -143,6 +164,44 @@ def internal(result, revision):
                     x["source"],
                 ]
                 for x in subset
+            ],
+        )
+    review = result.get("reviewDesk", {}).get("items", [])
+    if review:
+        index = {x["key"]: x for x in items}
+        page(
+            book,
+            "Проверить перед КП",
+            [
+                "Строка",
+                "Причина",
+                "Кому",
+                "Основание",
+                "Вопросы ИИ",
+                "Условия по отдельности",
+                "Источник ТЗ",
+                "Источник ответа",
+                "Черновик · не допуск",
+                "Дозапрос · на проверку",
+            ],
+            [12, 18, 22, 66, 38, 48, 34, 34, 38, 68],
+            [
+                [
+                    index[r["key"]]["number"],
+                    r["category"],
+                    r["owner"],
+                    r["basis"],
+                    "\n".join(r["tips"])
+                    or ("Разные подсказки" if r["disputed"] else ""),
+                    "\n".join(r["parts"]),
+                    r["request"] or "Сверить ТЗ",
+                    r["source"] or "Нет ссылки",
+                    r["proposal"]
+                    if index[r["key"]]["number"] not in duplicates
+                    else "",
+                    "" if r["approved"] else r["question"],
+                ]
+                for r in review
             ],
         )
     page(

@@ -120,7 +120,17 @@ def persist(db, deal, pos, s, action, revision, user, commit=True):
     return {"revision": revision + 1}
 
 
-def public(s, approved=None, *, compact=False):
+def review_keys(db,pos,revision,s):
+    from ..services.tech_exception_review import exceptions
+    from ..services.tech_pilot_queue import Job
+    job=db.get(Job,pos.id)
+    if (job and job.revision==revision and job.state=="done"
+            and job.result.get("base")==tc.fingerprint(pos)):
+        return exceptions(job.result,s["rows"])
+    return set()
+
+
+def public(s, approved=None, *, compact=False, exceptions=()):
     from ..services.tech_next import recommend
     pending = pre.issues(s["rows"])
     cross = consistency(s["rows"], answers=True)
@@ -155,6 +165,9 @@ def public(s, approved=None, *, compact=False):
         row["bulk_reason"]=tech_interpret.batch_reason(row)
         if row["insight"]:
             row["batch_match"]=False
+        if row["key"] in exceptions:
+            row["batch_match"]=False
+            row["bulk_reason"]=row["bulk_reason"] or "Проверить индивидуально перед КП"
         if designation:
             row["designation"] = designation
         if not (row["insight"] or row["warning"] or row["cross"] or row["clientCheck"] or any(
@@ -266,7 +279,8 @@ def overview(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
                               revision=rev.revision if rev else 0, stale=stale,
                               align=bool(editable and stale and compare.aligns(pos, rev.snapshot)),
                               options=approved if editable and user.can("local_options") else {},
-                              data=public(rev.snapshot, approved) if rev else None))
+                              data=public(rev.snapshot, approved,exceptions=review_keys(db,pos,rev.revision,rev.snapshot)
+                                          if editable and not stale else ()) if rev else None))
     restriction = "" if editable else (
         "На этой стадии доступен просмотр. Для новой редакции обратитесь к КД или ЗГД. Менять стадию ради сверки не нужно."
         if deal.status not in OPEN else
@@ -645,7 +659,7 @@ def pilot_book(deal_id:str,pid:str,revision:int,kind:Literal["factory","internal
     rev=current(db,p,revision)
     job=db.get(pilot.Job,pid)
     tc.check(job and job.revision==revision and job.state=="done" and job.result.get("format")==2 and job.result.get("base")==tc.fingerprint(p),"Обновите разбор",409)
-    report=pilot.presentation(db,p,rev,job.result)
+    report=pilot.presentation(db,p,rev,job.result,pilot.routes_for(db))
     if kind=="factory":
         return excel(books.factory(rev.snapshot,pid,report),f"Дозапрос {p.model} v{revision}")
     return excel(books.internal(report,revision),f"Внутренний проект {p.model} v{revision}")
@@ -674,7 +688,7 @@ def pilot_status(deal_id:str,pid:str,revision:int,db:Session=Depends(get_db),use
         if job.state in ("error","skipped") and job.result.get("reason") in ("INTERNAL_ERROR","STALE_JOB","POLICY_CHANGED","INTERRUPTED"):
             data["reason"]=job.result["reason"]
         if job.state=="done" and job.result.get("base")==tc.fingerprint(p):
-            data.update(pilot.presentation(db,p,rev,job.result))
+            data.update(pilot.presentation(db,p,rev,job.result,routes))
         elif job.state=="done":
             data["state"]="idle"
     return data
@@ -1008,7 +1022,7 @@ def edit_grid(deal_id: str, groups: list[tech_grid.Group], db: Session = Depends
                      and len({e.confirm for e in confirmations})==1
                      and all(e.factory is None and e.proposal is None and not e.defer for e in confirmations),
                      "Подтвердите состав группы одной машины без правок")
-            allowed={r["key"] for r in public(s)["rows"] if r.get("bulk_reason")==""
+            allowed={r["key"] for r in public(s,exceptions=review_keys(db,pos,group.revision,s))["rows"] if r.get("bulk_reason")==""
                      and (not group.document or r["document"]==group.document)}
             tc.check(all(e.key in allowed for e in confirmations),"Есть исключения. Обновите список.",409)
         tech_grid.apply(s, group.edits, user.display_name, user.has(Role.CD, Role.GD),group)
@@ -1045,6 +1059,8 @@ def matches(deal_id: str, groups: list[Batch], db: Session = Depends(get_db), us
         pos = position(db, deal, group.pid, True)
         s = deepcopy(current(db, pos, group.revision).snapshot)
         tc.check(not batch_risks(s["rows"], group.keys), "Есть замечания к данным. Проверьте строки по отдельности", 409)
+        tc.check(not review_keys(db,pos,group.revision,s).intersection(group.keys),
+                 "Есть исключения в разборе. Сверьте строки по отдельности.",409)
         for key in group.keys:
             row = s["rows"].get(key)
             tc.check(row and tech_grid.eligible(row), "В пакете есть спорная или уже принятая строка", 409)

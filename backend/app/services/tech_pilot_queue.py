@@ -190,7 +190,7 @@ def legacy_checks(db, p, rev, data):
     ]
 
 
-def presentation(db, p, rev, stored):
+def presentation(db, p, rev, stored, routes=None):
     """Project both the UI and books without changing a stored analysis or approval."""
     from collections import Counter
 
@@ -219,6 +219,10 @@ def presentation(db, p, rev, stored):
     from .tech_bridge import plan
 
     project(data, rev.snapshot["rows"], lambda: plan(db, p, rev)["fields"])
+    from .tech_exception_review import review
+
+    if data.get("items"):
+        review(data, rev.snapshot["rows"], stored.get("cache") or {}, routes)
     if not data["checks"]:
         return data
     checks = {key: c for c in data["checks"] for key in c["members"]}

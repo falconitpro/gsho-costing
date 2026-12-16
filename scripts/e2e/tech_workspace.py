@@ -14,6 +14,7 @@ def check(browser, deal, role):
     variants, saved = [], []
     launches = []
     expected = []
+    review_keys = []
     page.on("pageerror", lambda e: errors.append(str(e)))
 
     def local_only(route):
@@ -22,6 +23,12 @@ def check(browser, deal, role):
             return route.abort()
         if mode_test == "offline" and "/pilot?revision=" in req.url:
             return route.abort()
+        if mode_test == "questions" and "/pilot?revision=" in req.url:
+            entries = [dict(key=k, category="Режим", owner="Завод", reason="Проверить базу измерения",
+                            disputed=True, tips=["Режим", "Состав"], parts=["Пункт один", "Пункт два"],
+                            question="Подтвердите длительность", approved=False) for k in review_keys]
+            return route.fulfill(json=dict(state="done", mode="semantic", items=[],
+                reviewDesk=dict(items=entries, counts={"Режим":len(entries)})))
         if mode_test in ("pilot","resume") and req.url.endswith("/pilot") and req.method == "POST":
             launches.append((req.url, req.post_data_json))
             return route.fulfill(json={"ok": True})
@@ -48,6 +55,9 @@ def check(browser, deal, role):
         if req.url.endswith("/technical"):
             data = route.fetch().json()
             pos = data["positions"][0]
+            if mode_test=="questions":
+                review_keys[:] = [r["key"] for r in pos["data"]["rows"]
+                                  if not any(r.get(k) for k in ("internal","blocked","offer","decision"))][:2]
             if mode_test=="edit" and not any((r.get("answer") or {}).get("value") for r in pos["data"]["rows"]):
                 # A newly seeded two-machine stand may not yet have an imported workbook.
                 row=next(r for r in pos["data"]["rows"] if r["key"]=="common.width")
@@ -169,6 +179,18 @@ def check(browser, deal, role):
     page.wait_for_load_state("networkidle")
     assert len(saved) == len(saved[0]) == 1
     assert saved[0][0]["edits"] == [dict(key=k, proposal="Исполнение 350") for k in variants]
+    mode_test = "questions"
+    page.reload()
+    shell.get_by_label("Действие по строке").select_option("ai")
+    assert grid.locator("tr[data-line]").count()==2
+    shell.locator(".wxNav>button").filter(has_text="Решения").click()
+    shell.get_by_label("Причина проверки").select_option("ai")
+    shell.get_by_text("Проверить базу измерения", exact=True).first.wait_for()
+    shell.get_by_text("Следующий вопрос ›",exact=True).click()
+    shell.get_by_text("Черновик дозапроса",exact=True).click()
+    shell.get_by_text("Подтвердите длительность",exact=True).wait_for()
+    assert not writes
+    shell.locator(".wxNav>button").filter(has_text="Характеристики").click()
     mode_test = "offline"
     page.reload()
     shell.locator(".tpRun").filter(has_text="Обновить статус").wait_for()

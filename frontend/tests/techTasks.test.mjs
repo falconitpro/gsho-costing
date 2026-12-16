@@ -19,7 +19,7 @@ test("охват не смешивает классификацию и двой�
   const a={state:"done",permitted:true,items:Array(393),ai:0,failed:true,
     semanticStats:{accepted:114,contested:1,skipped:32},page:{waiting:7}};
   assert.equal(coverage(a,true),"ИИ 0/393 · Дважды 115/147");
-  assert.equal(coverage(a),"ИИ: 0 из 393 строк · Дважды: 115 из 147 · Разногласия: 1 · На следующий запуск: 7 гр.");
+  assert.equal(coverage(a),"ИИ: 0 из 393 строк · Дважды: 115 из 147 · Разные подсказки: 1 · На следующий запуск: 7 гр.");
   assert.equal(coverage({...a,state:"pending"}),"");
   assert.equal(coverage({...a,validation:{outcome:"local"}}),"");
   assert.match(participation({...a,validation:{stages:{second:{finalReasons:{STAGE_CAP:7}}}}}),/следующая часть/);
@@ -35,6 +35,22 @@ const issue = (members, kind = "diff") => ({
   kind,
   title: "Параметр",
   resolved: false,
+});
+test("Разные вопросы не создают второй задачи и не разрешают массовое принятие",()=>{
+ const rows=["a","b","c","d"].map(k=>row(k,{batch_match:true,answer:{value:"5",confirmed:true},offer:k==="d"}));
+ const items=rows.map(r=>({key:r.key,disputed:true,category:"Режим",owner:"Завод"}));
+ const t=tasks(rows,{reviewDesk:{items},decisions:[issue(["a","b"])]});
+ assert.deepEqual(t.queue.map(i=>i.members.map(r=>r.key)),[["a","b"],["c"]]);
+ assert.equal(t.lane(rows[2]),2);
+ assert.equal(t.lane(rows[3]),6);
+});
+
+test("Общая ячейка группирует вопросы, но не выдаёт допуск",()=>{
+ const rows=["a","b","c"].map(k=>row(k));
+ const items=rows.map(r=>({key:r.key,origin:r.key==="c"?"other":"cell",category:"Состав",owner:"Завод"}));
+ const t=tasks(rows,{reviewDesk:{items}});
+ assert.deepEqual(t.queue.map(i=>i.members.map(r=>r.key)),[["a","b"],["c"]]);
+ assert.ok(rows.every(r=>t.lane(r)===2));
 });
 
 test("Связанные параметры разных АКБ остаются одним выбором, не совпадением", () => {

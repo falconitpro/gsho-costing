@@ -45,6 +45,34 @@ def test_inline_edit_and_bulk_release(client):  # noqa: F811
     grid(7, 409, factory="2100")
 
 
+def test_review_blocks_bulk_but_does_not_change_answers(client):  # noqa: F811
+    from app.db import SessionLocal
+    from app.services import tech_pilot_queue as pilot
+    from app.models import Position
+    api, url, _, _ = fixture(client)
+    pid=url.split("/")[-1]
+    key="common.width"
+    h=H(MGR)
+    _ok(client.post(api+"/batch/grid",headers=h,json=[dict(pid=pid,revision=2,
+        edits=[dict(key=key,factory="2400",confirm="message")])]))
+    def current_row():
+        pos=_ok(client.get(api,headers=h))["positions"][0]
+        assert pos["revision"]==3
+        return next(r for r in pos["data"]["rows"] if r["key"]==key)
+    before=current_row()
+    assert before["batch_match"]
+    with SessionLocal() as db:
+        job=db.get(pilot.Job,pid)
+        job.result={"base":pilot.tc.fingerprint(db.get(Position,pid)),
+                    "items":[dict(key=key,semantic="Выводы ИИ различаются.",value="2400")]}
+        job.state="done"
+        db.commit()
+    assert not current_row()["batch_match"]
+    response=client.post(api+"/batch/accept",headers=h,json=[dict(pid=pid,revision=3,keys=[key])])
+    assert response.status_code==409
+    assert current_row()["answer"]==before["answer"]
+
+
 def test_inline_proposal_never_becomes_answer(client):  # noqa: F811
     api, url, _, _ = fixture(client)
     pid = url.split("/")[-1]

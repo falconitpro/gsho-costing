@@ -54,6 +54,9 @@ HEADERS = {
         "技术要求",
     ),
     "factory": (
+        "factory response", "vendor reply", "manufacturer response", "offered specification",
+        "фактические параметры завода", "ответ изготовителя оборудования", "предложение изготовителя",
+        "供方答复", "厂家响应", "供应商回复",
         "данные поставщика", "предложение завода", "предложение", "по факту", "данные завода",
         "ответ производителя", "завод", "ответ участника", "manufacturer value", "supplier answer",
         "actual", "factory value", "reply", "response", "proposal", "供方响应", "响应值", "厂家参数", "回复",
@@ -119,6 +122,7 @@ def table(rows, label, requirements, details=None):
     target = "customer" if requirements else "factory"
     mapping = None
     note_index = None
+    notes = []
     layout = None
     blanks = 0
     section = ""
@@ -165,7 +169,7 @@ def table(rows, label, requirements, details=None):
             note = "" if requirements else get("note")
             if not value:
                 if note:
-                    errors.append({"file": where, "reason": "Только комментарий: " + note[:500]})
+                    errors.append({"file": where, "reason": "Только комментарий: " + note[:500] + (" · " + key[:120] if key else "")})
                 elif key:
                     blanks += 1
                 continue
@@ -192,9 +196,11 @@ def table(rows, label, requirements, details=None):
             if mapping is None and n <= 15 and not requirements:
                 lines.clear()
             pick = target if target in kinds else "both"
-            note_index = next((idx for idx, c in enumerate(cells) if tc.norm(c) in {
+            notes = [idx for idx, c in enumerate(cells) if tc.norm(c) in {
                 "примечание", "комментарий", "комментарий завода", "notes", "note", "comments", "comment",
-                "remarks", "remark", "备注", "примечание / 备注", "комментарий / 备注"}), None)
+                "remarks", "remark", "备注", "примечание / 备注", "комментарий / 备注",
+                "примечание завода", "условия поставщика", "factory remarks", "供应商备注"}]
+            note_index = notes[0] if notes else None
             if (
                 kinds.count("name") != 1
                 or kinds.count(pick) != 1
@@ -243,6 +249,13 @@ def table(rows, label, requirements, details=None):
         value = cells[j] if j < len(cells) else ""
         if not layout:
             unit = cells[u] if u is not None and u < len(cells) else ""
+            if not requirements and note_index is not None:
+                comments = [(idx, cells[idx]) for idx in notes if idx < len(cells) and cells[idx]]
+                if comments and not value:
+                    errors.append({"file": where, "reason": "Только комментарий: " +
+                                   " · ".join(f"{get_column_letter(idx+1)}{n}: {c[:300]}" for idx,c in comments)[:600] +
+                                   " · " + key[:120]})
+                    continue
         if not value:
             if requirements and key and re.search(r"\b(?:должн\w*|необходимо|обязан\w*)\b",key,re.I):
                 lines.append((where, "Условие строки "+str(n)+" | "+key))
@@ -277,8 +290,9 @@ def table(rows, label, requirements, details=None):
         address = f"{get_column_letter(i + 1)}{n} → {get_column_letter(j + 1)}{n}"
         origin = f"{label} · {address}" + (" · " + section if section else "")
         if not layout and not requirements and details is not None and note_index is not None and note_index < len(cells):
-            tc.check(len(key)+len(value)+len(cells[note_index]) <= 3900, f"{where}: слишком длинный комментарий")
-            details[origin] = dict(note=cells[note_index])
+            combined = " · ".join(c for _, c in comments)
+            tc.check(len(key)+len(value)+len(combined) <= 3900, f"{where}: слишком длинный комментарий")
+            details[origin] = dict(note=combined)
         if layout and details is not None:
             original = get(secondary) if selected == primary else ""
             tc.check(len(original) + len(note) + len(key) + len(value) <= 3900,
