@@ -43,13 +43,18 @@ def latest(db, pid):
     return db.scalar(select(Rev).where(Rev.position_id == pid).order_by(Rev.revision.desc()).limit(1))
 
 
+def known(r):
+    """Значение строки позиции либо подсказка, перенесённая из выбранной модели. Подсказка не является ответом завода."""
+    return (r.value_ru or "").strip() or (r.value_zh or "").strip() or str(((getattr(r, "source_ref", None) or {}).get("prefill") or {}).get("value") or "").strip()
+
+
 def source(pos):
     return [dict(id=r.id, name_ru=r.name_ru, name_zh=r.name_zh, unit=r.unit, section=r.section,
                  customer_requirement_ru=r.customer_requirement_ru or r.customer_requirement_zh,
-                 required=r.required, local_ru=r.local_ru, value=r.value_ru or r.value_zh,
-                 ref={k: v for k, v in (r.source_ref or {}).items() if k in ("file", "sheet", "page", "quote", "key")})
+                 required=r.required, local_ru=r.local_ru, value=r.value_ru or r.value_zh or known(r),
+                 ref={k: v for k, v in (r.source_ref or {}).items() if k in ("file", "sheet", "page", "quote", "key", "field")})
             for r in sorted(pos.tech_param_rows, key=lambda x: (x.no, x.id))
-            if r.required or r.customer_requirement_ru or r.customer_requirement_zh or r.local_ru]
+            if r.required or r.customer_requirement_ru or r.customer_requirement_zh or r.local_ru or (getattr(r, "source_ref", None) or {}).get("prefill")]
 
 
 def fingerprint(pos):
@@ -148,7 +153,8 @@ def merge_profile(rows, raw):
         if not key.startswith("position.") or field.get("internal") or field.get("blocked"):
             continue
         name = norm(field["name"])
-        alias = aliases.get(name)
+        # Поле карты, выбранное при проверке запроса клиента и подтверждённое вместе с ним.
+        alias = aliases.get(name) or (raw.get(key, {}).get("ref") or {}).get("field")
         section = norm(raw.get(key, {}).get("section") or "")
         if any(t in section for t in ("клети", "выработок", "тоннеля", "габариты груза")):
             continue

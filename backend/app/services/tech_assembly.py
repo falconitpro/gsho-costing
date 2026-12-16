@@ -46,7 +46,7 @@ def inputs(pos):
     old = {x["id"]: x for x in tc.source(pos)}
     result = []
     for r in sorted(pos.tech_param_rows, key=lambda x: (x.no, x.id)):
-        value = (r.value_ru or "").strip() or (r.value_zh or "").strip()
+        value = tc.known(r)
         req = (r.customer_requirement_ru or "").strip() or (
             r.customer_requirement_zh or ""
         ).strip()

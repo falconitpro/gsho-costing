@@ -1088,6 +1088,7 @@ class ClientRequest(TimestampMixin, Base):
     confirmed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     return_comment: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    analysis: Mapped[dict] = mapped_column(JSONType, default=dict)          # разбор пакета: {kind, journal, ai, note}
 
     items = relationship("ClientRequestItem", cascade="all, delete-orphan", order_by="ClientRequestItem.no")
 
@@ -1109,6 +1110,7 @@ class ClientRequestItem(TimestampMixin, Base):
     removed: Mapped[bool] = mapped_column(Boolean, default=False)           # исключена (клиент убрал машину в новой версии или менеджер)
     position_id: Mapped[Optional[str]] = mapped_column(ForeignKey("positions.id"))
     origin_item_id: Mapped[Optional[str]] = mapped_column(String(36))       # строка прежней версии
+    profile: Mapped[str] = mapped_column(String(32), default="")            # исполнение для карты «Техники»; пусто — выбрать
 
 
 class Task(TimestampMixin, Base):

@@ -38,6 +38,47 @@ def _now() -> datetime:
 
 # ------------------------------------------------------------------ чтение файлов по страницам и листам
 
+def _page_text(page) -> str:
+    """Текст страницы PDF. Таблица в PDF читается «ячейка на строку» и теряет связь параметра со значением —
+    такую страницу собираем обратно в строки «параметр | единица | требование» по координатам слов. Обычный текст не трогаем."""
+    plain = page.get_text() or ""
+    lines = [x for x in plain.splitlines() if x.strip()]
+    if len(lines) < 6 or sum(1 for x in lines if len(x.strip()) < 25) < 0.3 * len(lines):
+        return plain
+    rows: list[dict] = []
+    bands: list[dict] = []
+    for w in sorted(page.get_text("words"), key=lambda w: ((w[1] + w[3]) / 2, w[0])):
+        mid = (w[1] + w[3]) / 2
+        band = next((b for b in reversed(bands[-3:]) if b["top"] <= mid <= b["bottom"]), None)
+        if band is None:
+            bands.append({"top": w[1], "bottom": w[3], "words": [w]})
+        else:
+            band["words"].append(w)
+    for b in bands:
+        h = b["bottom"] - b["top"]
+        cells: list[dict] = []
+        for w in sorted(b["words"], key=lambda w: w[0]):
+            gap = w[0] - cells[-1]["x1"] if cells else 0
+            if cells and gap <= 1.1 * h:
+                cells[-1]["text"] += ("" if gap < 0.08 * h else " ") + w[4]
+                cells[-1]["x1"] = max(cells[-1]["x1"], w[2])
+            else:
+                cells.append({"x0": w[0], "x1": w[2], "text": w[4]})
+        prev = rows[-1] if rows else None
+        if prev and len(prev["cells"]) >= 2 and len(cells) < len(prev["cells"]) and b["top"] - prev["bottom"] < 0.35 * h:
+            hits = [[c for c in prev["cells"] if x["x0"] < c["x1"] + h and c["x0"] - h < x["x1"]] for x in cells]
+            if all(len(x) == 1 for x in hits):   # перенос строки внутри ячейки
+                for x, hit in zip(cells, hits):
+                    hit[0]["text"] += " " + x["text"]
+                    hit[0]["x1"] = max(hit[0]["x1"], x["x1"])
+                prev["bottom"] = b["bottom"]
+                continue
+        rows.append({"bottom": b["bottom"], "cells": cells})
+    if sum(1 for r in rows if len(r["cells"]) >= 2) < 3:
+        return plain
+    return "\n".join(" | ".join(c["text"] for c in r["cells"]) for r in rows)
+
+
 def read_segments(db, user_id: Optional[str], path: str, name: str) -> tuple[list[dict], list[dict], dict]:
     """→ (сегменты [{file, page, sheet, text}], непрочитанное [{file, page, sheet, reason}], сведения о файле {name, pages, sheets})."""
     ext = os.path.splitext(name or path)[1].lower()
@@ -59,7 +100,7 @@ def read_segments(db, user_id: Optional[str], path: str, name: str) -> tuple[lis
                     info["pages"] = len(pdf)
                     ocr_left = OCR_MAX_PAGES
                     for i, page in enumerate(pdf):
-                        t = page.get_text() or ""
+                        t = _page_text(page)
                         if len(t.strip()) >= SCAN_PAGE_CHARS:
                             segs.append({"file": name, "page": i + 1, "sheet": "", "text": t})
                             continue
@@ -157,6 +198,8 @@ PROMPT_RULES = (
 
 def ai_parse(db, user_id: Optional[str], text: str, machine_types: list[str]) -> dict:
     from . import ai_gateway as gw
+    from .tech_profiles import PROFILES
+    profiles = "; ".join(f"{k} — {v[0]}" for k, v in PROFILES.items())
     llm = gw.llm_for(db, user_id, "deal_spec")
     raw = llm.complete_json(
         PROMPT_RULES,
@@ -164,10 +207,14 @@ def ai_parse(db, user_id: Optional[str], text: str, machine_types: list[str]) ->
         "Верни JSON {\"items\": [{\"client_text\": как машина названа в ТЗ, \"machine_type\": точное название вида из каталога CRM или \"\", "
         "\"model\": модель, если клиент её назвал, иначе \"\", \"qty\": количество (число) или null, \"qty_quote\": фраза ТЗ с количеством, "
         "\"site\": объект или рудник, если указан для этой машины, \"quote\": фраза ТЗ, где названа машина, "
+        f"\"profile\": код исполнения из списка ({profiles}) или \"\", если по тексту его определить нельзя, "
         "\"requirements\": [{\"name\": параметр, \"unit\": единица, \"requirement\": требование кратко как в ТЗ (например «не менее 14 т»), "
         "\"quote\": дословная фраза ТЗ, \"required\": true если требование обязательное (не допускаются отклонения)}]}], "
         "\"total_qty\": общее количество машин, если оно прямо названо в ТЗ, иначе null, \"total_quote\": фраза с общим количеством, "
-        "\"conflicts\": [{\"text\": в чём противоречие, \"quotes\": [дословные фразы]}], \"summary\": 1–2 предложения — что нужно клиенту}. "
+        "\"conflicts\": [{\"text\": в чём противоречие, \"quotes\": [дословные фразы]}], "
+        "\"common\": [{\"name\", \"unit\", \"requirement\", \"quote\"}] — технические условия объекта, которые клиент назвал один раз для всех машин "
+        "(температура, высота над уровнем моря, сечение выработок, напряжение сети) и которые ты не отнёс к конкретной машине; если таких нет — [], "
+        "\"summary\": 1–2 предложения — что нужно клиенту}. "
         "В requirements — только технические требования к машине (не сроки, не оплата, не документы).",
         max_tokens=8000)
     if not isinstance(raw, dict):
@@ -198,8 +245,11 @@ def build_items(raw: dict, segs: list[dict], machine_types: list[str]) -> tuple[
         client_text = str(it.get("client_text") or "").strip()[:500]
         if not client_text:
             continue
-        flags: list[str] = []
+        flags: list[str] = [str(f)[:120] for f in it.get("_flags") or []] if raw.get("_local") else []
         mt = low.get(str(it.get("machine_type") or "").strip().lower(), "")
+        if not mt:   # модель назвала вид не по списку — подбираем по названию клиента, если совпадение одно
+            from .client_intake import machine_type as by_name
+            mt = by_name(client_text, machine_types)
         if not mt:
             flags.append(FLAG_TYPE)
         quote = str(it.get("quote") or "")[:500]
@@ -210,16 +260,22 @@ def build_items(raw: dict, segs: list[dict], machine_types: list[str]) -> tuple[
         qq = str(it.get("qty_quote") or "")[:300]
         if qty is not None and not (locate(qq, segs) and str(qty) in re.findall(r"\d+", qq)):
             flags.append(FLAG_QTY)
-        reqs, seen = [], set()
+        reqs, seen = [], {}
         for r in it.get("requirements") or []:
             if not isinstance(r, dict):
                 continue
             requirement = r.get("requirement")
             name, val = str(r.get("name") or "").strip()[:200], str("" if requirement is None else requirement).strip()[:500]
             k = _key(name)
-            if not name or not val or k in seen:
+            if not name or not val:
                 continue
-            seen.add(k)
+            if k in seen:
+                if _norm(val) in seen[k]:
+                    continue   # то же требование повторено дословно
+                seen[k].add(_norm(val))
+                k = f"{k} ·{len(seen[k])}"   # то же поле с другим значением — оставляем обе строки, противоречие покажет сверка
+            else:
+                seen[k] = {_norm(val)}
             rq = str(r.get("quote") or "")[:500]
             rs = locate(rq, segs)
             ok = rs is not None and _nums_ok(val, full)
@@ -230,7 +286,7 @@ def build_items(raw: dict, segs: list[dict], machine_types: list[str]) -> tuple[
         if any(not r["verified"] for r in reqs):
             flags.append(FLAG_REQ)
         items.append({"client_text": client_text, "machine_type": mt, "proposed_model": str(it.get("model") or "").strip()[:255], "qty": qty,
-                      "site": str(it.get("site") or "").strip()[:255],
+                      "site": str(it.get("site") or "").strip()[:255], "profile": str(it.get("profile") or "").strip()[:32],
                       "source": {**(src or {}), "quote": quote, "qty_quote": qq, "verified": src is not None},
                       "flags": flags, "requirements": reqs})
     conflicts = []
@@ -295,7 +351,7 @@ def diff(new: list[dict], old: list[ClientRequestItem]) -> tuple[list[dict], lis
         if o.removed:
             continue
         items.append({"client_text": o.client_text, "machine_type": o.machine_type, "proposed_model": o.proposed_model, "qty": o.qty, "site": o.site,
-                      "source": dict(o.source or {}), "flags": [], "requirements": [dict(r) for r in (o.requirements or [])],
+                      "profile": o.profile or "", "source": dict(o.source or {}), "flags": [], "requirements": [dict(r) for r in (o.requirements or [])],
                       "position_id": o.position_id, "origin_item_id": o.id})
     by_origin = {x["origin_item_id"]: x for x in items}
     for i, n in enumerate(new):
@@ -336,7 +392,7 @@ def apply_change(req: ClientRequest, ch: dict) -> None:
         n = ch["item"]
         req.items.append(ClientRequestItem(no=max([i.no for i in req.items] or [0]) + 1, client_text=n["client_text"], machine_type=n["machine_type"],
                                            proposed_model=n["proposed_model"], qty=n["qty"], site=n["site"], source=n["source"], flags=n["flags"],
-                                           requirements=n["requirements"]))
+                                           requirements=n["requirements"], profile=n.get("profile") or ""))
         return
     it = items.get(ch.get("origin_item_id"))
     if it is None:
@@ -368,11 +424,14 @@ def blockers(req: ClientRequest) -> list[str]:
         if not i.qty:
             out.append(f"строка {i.no}: не указано количество")
     if any(c.get("decision") == "pending" for c in req.changes or []):
-        out.append("есть отличия от прежней версии без решения — примените или отклоните каждое")
+        out.append("есть отличия от прежней версии без решения — примите или оставьте прежнее")
     if req.unread and not req.incomplete_ack_by:
         out.append("проверка неполная: часть файлов не прочитана — подтвердите, что проверили их вручную")
     if any(not c.get("resolved") for c in req.conflicts or []):
         out.append("есть противоречия в ТЗ без решения")
+    shared = (req.analysis or {}).get("common") or {}
+    if shared.get("rows") and not shared.get("state"):
+        out.append("общие условия объекта не разнесены — добавьте их в машины или оставьте без переноса")
     return out
 
 
@@ -402,7 +461,10 @@ def _find_row(rows: list[PositionTechParam], req: dict) -> Optional[PositionTech
         return idx[req["key"]]
     for k, r in idx.items():   # «Грузоподъёмность» ↔ «Грузоподъёмность номинальная»
         if len(req["key"]) >= 6 and len(k) >= 6 and (k.startswith(req["key"]) or req["key"].startswith(k)):
-            return r
+            tail = (k[len(req["key"]):] if k.startswith(req["key"]) else req["key"][len(k):]).split()
+            # Хвост — только уточняющее прилагательное. «Высота выработки» — не «Высота» машины.
+            if tail and all(re.search(r"(ая|яя|ый|ий|ой|ое|ее|ые|ие)$", w) for w in tail):
+                return r
     return None
 
 
@@ -418,7 +480,8 @@ def _put_requirement(db: Session, pos: Position, req: dict, ref: dict, user_id: 
     row.required = bool(req.get("required")) or row.required
     row.source = "client_import"
     row.filled_by = user_id
-    row.source_ref = {**ref, "key": req["key"], "file": req.get("file", ""), "page": req.get("page"), "sheet": req.get("sheet", ""), "quote": req.get("quote", "")}
+    row.source_ref = {**ref, "key": req["key"], "file": req.get("file", ""), "page": req.get("page"), "sheet": req.get("sheet", ""), "quote": req.get("quote", ""),
+                      **({"field": req["field"]} if req.get("field") else {})}
 
 
 def apply_to_positions(db: Session, deal: Deal, req: ClientRequest, user_id: Optional[str]) -> dict:
@@ -435,7 +498,7 @@ def apply_to_positions(db: Session, deal: Deal, req: ClientRequest, user_id: Opt
             continue
         if pos is None:
             pos = Position(deal_id=deal.id, machine_type=it.machine_type, model=it.proposed_model or "", qty=it.qty or 1, unit_price=0.0,
-                           tech_params={"_source_file": f"запрос клиента v{req.version}"})
+                           tech_params={"_source_file": f"запрос клиента v{req.version}", **({"_profile": it.profile} if it.profile else {})})
             db.add(pos)
             db.flush()
             init_position_rows(db, pos, user_id)
@@ -446,9 +509,18 @@ def apply_to_positions(db: Session, deal: Deal, req: ClientRequest, user_id: Opt
                 pos.qty = it.qty
             if it.proposed_model and not pos.model:
                 pos.model = it.proposed_model
+            if it.profile and (pos.tech_params or {}).get("_profile") != it.profile:
+                pos.tech_params = {**(pos.tech_params or {}), "_profile": it.profile}
             updated.append(pos)
         for r in it.requirements or []:
             _put_requirement(db, pos, r, ref, user_id)
+        chosen = (it.source or {}).get("pick")
+        if chosen and pos in created:   # известные значения выбранной модели — подсказка заводу, не ответ
+            from . import client_intake as ci
+            db.flush()
+            db.refresh(pos)
+            n = ci.prefill(db, pos, chosen, user_id)
+            pos.tech_params = {**(pos.tech_params or {}), "_pick": {**chosen, "carried": n}}
         # требования, которые клиент убрал в этой версии, — снимаем только те, что пришли из запроса
         keys = {r["key"] for r in it.requirements or []}
         for row in list(pos.tech_param_rows or []):

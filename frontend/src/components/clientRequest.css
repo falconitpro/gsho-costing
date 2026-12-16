@@ -1,0 +1,86 @@
+/* Запрос клиента: входящий пакет → проверка по исключениям → позиции. Красный — только отклонения, здесь его нет. */
+.creq {
+  --sea: #203b60;
+  --navy: var(--nv-side, #101b2d);
+  --soft: #f4f6f9;
+  display: grid;
+  gap: 14px;
+  color: var(--ink);
+  font-size: 14px;
+}
+.creq h2, .creq h3, .creq h4 { margin: 0; }
+.creq h2 { font-size: 20px; }
+.creq h3 { font-size: 16px; }
+.creq h4 { font-size: 14px; }
+.creq p { margin: 0; }
+.creqHead, .creqTitle, .creqBar, .creqFiles { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.creqHead { justify-content: space-between; }
+.creqHead select { max-width: 340px; }
+.creqIn, .creqCard { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.creqIn textarea, .creqLetter { width: 100%; min-height: 76px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font: inherit; resize: vertical; }
+.creqLetter { background: var(--soft); }
+.creqFiles label { display: inline-flex; align-items: center; gap: 6px; }
+.creqMain, .creqBtn, .creqLink { font: inherit; cursor: pointer; border-radius: 8px; }
+.creqMain { padding: 9px 16px; border: 0; background: var(--sea); color: #fff; font-weight: 600; }
+.creqMain:hover:not(:disabled) { background: var(--navy); }
+.creqBtn { padding: 7px 12px; border: 1px solid var(--sea); background: #fff; color: var(--sea); font-weight: 600; text-decoration: none; white-space: nowrap; }
+.creqBtn:hover:not(:disabled) { background: var(--soft); }
+.creqLink { padding: 2px 0; border: 0; background: none; color: var(--sea); text-decoration: underline; text-underline-offset: 3px; text-align: left; }
+.creq button:disabled { opacity: .5; cursor: default; }
+.creq button:focus-visible, .creq a:focus-visible, .creq summary:focus-visible { outline: 2px solid var(--sea); outline-offset: 2px; }
+.creqNote, .creqQuote { color: var(--muted); font-size: 13px; }
+.creqQuote { font-size: 12px; overflow-wrap: anywhere; }
+.creqChip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 13px; }
+.creqChip button { border: 0; background: none; cursor: pointer; font-size: 15px; line-height: 1; color: var(--muted); }
+.creqErr, .creqWarn { padding: 8px 12px; border-radius: 8px; background: var(--warn-bg); color: var(--warn); }
+.creqState { padding: 2px 10px; border-radius: 999px; background: var(--soft); color: var(--sea); font-size: 13px; font-weight: 600; }
+.creqState.confirmed { background: var(--ok-bg); color: var(--ok); }
+.creqState.approval { background: var(--warn-bg); color: var(--warn); }
+.creqStats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 0; }
+.creqStats div { padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); }
+.creqStats dt { color: var(--muted); font-size: 12px; }
+.creqStats dd { margin: 2px 0 0; font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.creqStats small { font-size: 12px; font-weight: 400; color: var(--muted); }
+.creqStats .creqTodo { background: var(--warn-bg); border-color: transparent; }
+.creqStats .creqTodo dd, .creqStats .creqTodo dt { color: var(--warn); }
+.creqFold { border: 1px solid var(--line); border-radius: 8px; padding: 0 12px; }
+.creqFold > summary { padding: 9px 0; cursor: pointer; font-weight: 600; color: var(--sea); }
+.creqFold[open] { padding-bottom: 12px; }
+.creqFold[open] > * + * { margin-top: 8px; }
+.creqQueue { display: grid; gap: 8px; padding: 12px; border-radius: 8px; background: var(--warn-bg); }
+.creqTask { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px 16px; padding: 10px 12px; border-radius: 8px; background: #fff; }
+.creqTask > div { flex: 1 1 320px; min-width: 0; }
+.creqScroll { overflow-x: auto; max-width: 100%; }
+.creq table { width: 100%; border-collapse: collapse; background: #fff; }
+.creq th { padding: 6px 8px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; font-weight: 600; text-align: left; white-space: nowrap; }
+.creq td { padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.creq .num { text-align: right; font-variant-numeric: tabular-nums; }
+/* Специфичность выше общего правила карточки сделки, которое сжимает поля таблиц до нуля. */
+.creq .creqScroll .creqMachines td :is(select, textarea, input:not([type="checkbox"]):not([type="radio"])) { width: 100%; min-width: 150px; max-width: none; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; background: #fff; }
+.creq .creqScroll .creqMachines td input.creqQty.creqQty { width: 72px; min-width: 72px; text-align: right; }
+.creqMachines { min-width: 1100px; }
+.creqMachines > thead > tr > th:nth-child(2) { width: 26%; }
+.creqMachines > thead > tr > th:nth-child(7) { width: 20%; }
+.creq .creqScroll .creqMachines td textarea { min-width: 220px; min-height: 0; resize: vertical; line-height: 1.35; }
+.creqFlag { margin-top: 3px; padding: 2px 8px; border-radius: 6px; background: var(--warn-bg); color: var(--warn); font-size: 12px; }
+.creqOk { color: var(--ok); font-size: 13px; }
+.creqOff td { opacity: .55; text-decoration: line-through; }
+.creqOff td.creqTools { opacity: 1; text-decoration: none; }
+.creqTools, .creqPair { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.creqTools, .creqPair > button { white-space: nowrap; }
+.creqSmall { font-size: 12px; }
+.creqReqs > td { padding: 10px 12px 14px 36px; background: var(--soft); }
+.creqReqs table { margin: 6px 0; }
+.creqCheck td { background: #fffaf0; }
+.creqDone { margin: 4px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+.creq .creqDev { color: #b42318; font-weight: 600; }
+.creqPick td { vertical-align: top; }
+.creqPick td:last-child { text-align: right; white-space: nowrap; }
+
+.creqDone li { font-size: 13px; }
+@media (max-width: 640px) {
+  .creqIn, .creqCard { padding: 12px; }
+  .creqReqs > td { padding-left: 12px; }
+  .creqMain, .creqBar .creqBtn { width: 100%; text-align: center; }
+}
+.creqTools > button { margin-right: 12px; }

@@ -40,9 +40,17 @@ ALIASES = {
 }
 
 
+def _same_kind(a, b):
+    from .offers_service import _UNITS
+    kinds = {k.casefold().replace("·", ""): v[0] for k, v in _UNITS.items()}
+    x, y = (kinds.get(u.casefold().replace("·", "")) for u in (a, b))
+    return bool(x) and x == y
+
+
 def issues(rows):
     groups = defaultdict(list)
     result = {}
+    shown = {}
     contexts = {}
     for key, row in rows.items():
         value = norm(row["requirement"])
@@ -89,6 +97,12 @@ def issues(rows):
             result[key] = (
                 f"Единица поля: {unit}, в тексте: {measured[1]}. Проверьте пересчёт"
             )
+            if _same_kind(measured[1], unit):
+                # Условие клиента не переписывается. Для единиц одной величины показываем готовый пересчёт.
+                from .tech_intake import measurement
+                ready = measurement(row["requirement"], row.get("unit") or "")
+                if ready.startswith("В единицах карты"):
+                    shown[key] = f"Единица поля: {unit}, в тексте: {measured[1]}. {ready}. Сверьте пересчёт"
     for (_, name), group in groups.items():
         if len(group) > 1:
             # Объединённая ячейка с названием узла часто охватывает разные условия.
@@ -135,8 +149,8 @@ def issues(rows):
         stamp = sha256(
             json.dumps([reason, sorted(context)], ensure_ascii=False).encode()
         ).hexdigest()
-        if row.get("checked", {}).get("stamp") != stamp:
-            pending[key] = {"reason": reason, "stamp": stamp}
+        if row.get("checked", {}).get("stamp") != stamp:   # отпечаток — по прежнему тексту: отмеченные проверки не всплывают заново
+            pending[key] = {"reason": shown.get(key, reason), "stamp": stamp}
     return pending
 
 
@@ -152,6 +166,9 @@ def summary(pos, source):
         for r in source
     }
     title = " ".join([pos.machine_type or "", pos.model or "", pos.designation or ""])
+    from .tech_profiles import PROFILES
+    chosen = (getattr(pos, "tech_params", None) or {}).get("_profile", "")   # исполнение из подтверждённого запроса клиента
+    chosen = chosen if chosen in PROFILES else ""
     descriptions = [
         re.split(
             r";|для работы с|для погрузки в|в сочетании с|совместно с",
@@ -161,7 +178,7 @@ def summary(pos, source):
         if norm(r["name"]) in {"тип машины", "тип техники", "исполнение"}
     ]
     return {
-        "profile": suggest(title) or suggest(" ".join([title, *descriptions])),
+        "profile": chosen or suggest(title) or suggest(" ".join([title, *descriptions])),
         "count": sum(bool(norm(r["requirement"])) for r in rows.values()),
         "warnings": [
             {

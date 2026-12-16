@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-24.04
     services:
       postgres:
-        image: postgres:16
+        image: public.ecr.aws/docker/library/postgres:16
         env: { POSTGRES_USER: gsho, POSTGRES_PASSWORD: gsho, POSTGRES_DB: gsho }
         ports: ["5432:5432"]
         options: >-
@@ -43,7 +43,7 @@ jobs:
           if [ ! -x /usr/lib/postgresql/16/bin/pg_dump ]; then
             sudo mkdir -p /usr/lib/postgresql/16/bin
             for t in pg_dump pg_restore psql createdb dropdb; do
-              printf '#!/bin/sh\nexec docker run --rm -i --network host -u "$(id -u):$(id -g)" -v /tmp:/tmp -v "$HOME:$HOME" -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$PWD" -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE -e PGPASSWORD -e PGPASSFILE -e PGOPTIONS postgres:16 %s "$@"\n' "$t" | sudo tee /usr/lib/postgresql/16/bin/$t >/dev/null
+              printf '#!/bin/sh\nexec docker run --rm -i --network host -u "$(id -u):$(id -g)" -v /tmp:/tmp -v "$HOME:$HOME" -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$PWD" -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE -e PGPASSWORD -e PGPASSFILE -e PGOPTIONS public.ecr.aws/docker/library/postgres:16 %s "$@"\n' "$t" | sudo tee /usr/lib/postgresql/16/bin/$t >/dev/null
               sudo chmod 0755 /usr/lib/postgresql/16/bin/$t
             done
           fi
@@ -101,7 +101,7 @@ jobs:
     runs-on: ubuntu-24.04
     services:
       postgres:
-        image: postgres:16
+        image: public.ecr.aws/docker/library/postgres:16
         env: { POSTGRES_USER: gsho, POSTGRES_PASSWORD: gsho, POSTGRES_DB: gsho }
         ports: ["5432:5432"]
         options: >-
