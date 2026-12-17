@@ -415,14 +415,16 @@ export function remainingWork(rows:Row[],lane:(r:Row)=>number,deviations:Set<str
   const groups = new Map<string,string[]>();
   for(const r of rows){
     if(r.internal||readyForOffer(r))continue;
-    const action = r.blocked || r.dependency_review || r.cross || r.clientCheck || r.warning || r.proposal_draft
+    const action = r.blocked || r.dependency_review || r.cross || r.clientCheck || r.warning || r.proposal_draft || r.quality?.some(x=>x.field!=="hint")
       ? "Проверить ограничение"
+      : r.decision?.kind==="local" ? "Сверить опцию БХ"
+      : r.decision?.kind==="alternative" || r.answer?.confirmation==="Нет / 否" || r.follow_call
+        ? "Дозапросить у завода"
       : deviations.has(r.key) ? "Оценить расхождение"
       : r.linked_draft ? "Есть связанный источник"
       : r.nearby?.length ? "Сопоставить похожие строки"
       : lane(r)===9 ? "Готовы к массовому приёму"
-      : r.decision?.kind==="alternative" || r.answer?.confirmation==="Нет / 否" || r.follow_call
-        ? "Дозапросить у завода"
+      : lane(r)===7 ? "Выбрать исполнение или решение"
       : r.decision || r.answer?.confirmed ? "Принять решение"
       : noFactoryValue(r) ? (r.requirement?.trim()?"Без ответа по ТЗ":"Без ответа по профилю")
       : r.preliminary?.result==="match" ? "Сверить совпадение с оригиналом"

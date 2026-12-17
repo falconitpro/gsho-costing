@@ -85,6 +85,11 @@ function positionLabel(p: Position) {
     "Без карты"
   );
 }
+function progress(p:Position) {
+  if(!p.data||p.stale)return "";
+  const rows=p.data.rows.filter(r=>!r.internal);
+  return rows.length ? "КП "+rows.filter(readyForOffer).length+"/"+rows.length+" · " : "";
+}
 function Figure({ p }: { p: Position }) {
   const type = (p.data?.profile || p.intake?.profile || "") + " " + p.model;
   if (/пдм|lhd|погрузочно-доставоч/i.test(type)) return <Machine m />;
@@ -621,7 +626,7 @@ export default function TechWorkspace({
                         {i + 1}. {x.model}
                       </b>
                       <small>
-                        {positionLabel(x)} · {x.qty} шт.
+                        {progress(x)}{x.qty} шт. · {positionLabel(x)}
                       </small>
                     </span>
                   </button>
@@ -641,7 +646,7 @@ export default function TechWorkspace({
               >
                 {desk.positions.map((x, i) => (
                   <option value={x.id} key={x.id}>
-                    {i + 1}. {x.model} × {x.qty} · {positionLabel(x)}
+                    {i + 1}. {x.model} × {x.qty} · {progress(x)}{positionLabel(x)}
                   </option>
                 ))}
               </select>

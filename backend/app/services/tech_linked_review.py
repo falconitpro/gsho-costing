@@ -263,6 +263,17 @@ def hints(rows):
     return {k: v for g in duplicate_sets(rows) for k, v in g["drafts"].items()}
 
 
+def different_subject(left, right):
+    """Общее место или условие измерения не означает общий объект."""
+    for pattern in (
+        r"шум|звуковое давление", r"вибрац", r"двигател", r"выключатель\W+масс",
+        r"с шапкой|с горкой", r"под нож|без шапки", r"окружающ", r"кузов", r"ковш",
+    ):
+        if bool(re.search(pattern, left)) != bool(re.search(pattern, right)):
+            return True
+    return False
+
+
 def related_sources(rows):
     """Только навигация по карте. Не используем сходство как доказательство."""
     from .tech_evidence import PARTIAL
@@ -294,7 +305,7 @@ def related_sources(rows):
             for score, k in index.rank(title)[:3]:
                 if score<0.64:
                     break
-                if incompatible(names[k],title) or len(terms(title)&terms(names[k]))<2:
+                if different_subject(names[k],title) or incompatible(names[k],title) or len(terms(title)&terms(names[k]))<2:
                     continue
                 if names[k]==title and rows[k].get("section")!=row.get("section"):
                     continue

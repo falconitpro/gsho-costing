@@ -258,6 +258,10 @@ def test_required_param_projection_and_change(client):  # noqa: F811
     assert x["count"] == 1 and x["pending"] >= 1, [
         i for i in x["fields"] if i["title"] == "Габаритная ширина"
     ]
+    assert client.post(path, headers=h, json={
+        "revision": 3, "token": x["token"], "identity_only": True
+    }).status_code == 409
+    assert _ok(client.get(path, headers=h)) == x
     _ok(client.post(path, headers=h, json={"revision": 3, "token": x["token"]}))
     assert _ok(client.get(path, headers=h))["pending"] == x["pending"] - 1
     with SessionLocal() as db:

@@ -185,6 +185,13 @@ def check(browser, deal, role):
     for label in ("Вопросы и дозапросы", "Требования и обязательства", "Проверки", "Разбор и расчёт", "Выпуск по сделке"):
         shell.get_by_text(label, exact=True).click()
         assert shell.evaluate("e=>e.scrollWidth<=e.clientWidth")
+    pending_link = shell.locator(".twlist article button").filter(has_text="До КП").last
+    left = int(pending_link.inner_text().split("·")[-1])
+    pending_link.click()
+    grid.locator("tr[data-line]").first.wait_for()
+    assert grid.locator("tr[data-line]").count() == left
+    assert shell.locator(".wxMachines button").last.get_attribute("aria-pressed") == "true"
+    shell.get_by_text("Все строки", exact=True).click()
     assert not errors, errors
     shell.locator(".wxNav>button").filter(has_text="Характеристики").click()
     for tab in shell.locator(".wxNav>button").all():

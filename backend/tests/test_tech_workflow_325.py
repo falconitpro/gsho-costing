@@ -11,6 +11,21 @@ from app.services import (
 from tests.test_tech_linked_review import sample
 
 
+@pytest.mark.parametrize(
+    "left,right",
+    [
+        ("Уровень шума на месте водителя", "Уровень вибрации на месте водителя"),
+        ("Выключатель массы снаружи", "Выключатель двигателя снаружи"),
+        ("Объем ковша с шапкой", "Объем ковша"),
+        ("Температура окружающего воздуха", "Температура воздуха"),
+    ],
+)
+def test_different_subject(left, right):
+    assert links.different_subject(left.lower(), right.lower())
+    assert links.different_subject(right.lower(), left.lower())
+    assert not links.different_subject(left.lower(), left.lower())
+
+
 def test_related_is_navigation_only():
     rows = dict(
         a=dict(
