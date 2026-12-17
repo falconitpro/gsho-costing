@@ -637,6 +637,7 @@ async def s10_claims_penalties(browser):
     cid = k["id"]
     upload(LAW, f"/api/legal/contracts/{cid}/files", "scan.pdf", b"%PDF-1.4 e2e", "signed_scan")
     api(LAW, "POST", f"/api/legal/contracts/{cid}/status", {"status": "active"})
+    api(CD, "POST", f"/api/legal/contracts/{cid}/confirm")   # D-331: внесённый юристом подписанный договор подтверждает ЗГД, ФД или КД
     av = api(LAW, "GET", f"/api/legal/contracts/{cid}/claims")["available_out"]
     pen = next((x for x in av if x["kind"] == "penalty"), None)
     check_true(scn, "просрочка оплаты 30 дней → долг и неустойка доступны для претензии", pen is not None and any(x["kind"] == "debt" for x in av), str(av)[:200])

@@ -39,6 +39,7 @@ def test_claims_ladder_and_lifecycle():
         cid = k["id"]
         c.post(f"/api/legal/contracts/{cid}/files", headers=H(LAW), files={"file": PDF}, data={"kind": "signed_scan"})
         assert c.post(f"/api/legal/contracts/{cid}/status", headers=H(LAW), json={"status": "active"}).json()["status"] == "active"
+        assert not c.post(f"/api/legal/contracts/{cid}/confirm", headers=H("cd@example.com")).json()["unconfirmed"]   # D-331: юрист вносит — КД подтверждает
 
     # лестница: просрочка 30 дней → уведомление и черновик претензии (один раз)
     from app.db import SessionLocal
