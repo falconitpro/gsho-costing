@@ -1,4 +1,4 @@
-"""Проекты документов рейса (вкладка «Поставка», этап 5а): 10 документов первой очереди.
+"""Проекты документов рейса (вкладка «Поставка», этапы 5а–5б): 10 документов первой очереди; данные — по машинам и местам рейса.
 
 CRM готовит проект из данных сделки и рейса; подписанный оригинал хранится отдельно и при пересборке проекта не меняется.
 Пустое поле в проекте — «____» и строка в списке «Не заполнено», чтобы логист видел пропуски до отправки.
@@ -34,16 +34,20 @@ L2 = {
 
 
 class Ctx:
-    def __init__(self, db: Session, deal: Deal, b: Batch, lang2: str = ""):
-        self.db, self.deal, self.b = db, deal, b
-        self.dd = dv.data(b)
+    def __init__(self, db: Session, deal: Deal, b: Batch, tid: str, lang2: str = ""):
+        self.db, self.deal, self.b, self.tid = db, deal, b, tid
+        self.dd = dv.trip_of(dv.data(b), tid) or {"trip": {}, "docs": {}, "places": []}
         self.trip = self.dd["trip"]
+        self.label = dv.trip_label(b, tid)
         self.p = dv.parties(db, deal, b)
-        self.pos = dv.batch_positions(deal, b)
-        self.ms = dv.machines(db, deal, b)
+        ms_all = dv.machines(db, deal, b)
+        self.lines = dv.trip_lines(db, deal, b, tid, ms_all)
+        self.pos = [p for p, _ in self.lines]
+        self.qty = {p.id: n for p, n in self.lines}
+        self.ms = [m for m in ms_all if m["trip_id"] == tid]
         self.places = self.dd["places"]
         self.tot = dv.place_totals(self.places)
-        self.miles = {m["key"]: m for m in dv.milestones(db, deal, b)}
+        self.miles = {m["key"]: m for m in dv.milestones(db, deal, b, tid)}
         self.lang2 = lang2 if lang2 in L2 else ""
         self.missing: list[str] = []
 
@@ -67,7 +71,7 @@ class Ctx:
         return m.get("fact") or m.get("forecast") or m.get("plan")
 
     def cargo(self) -> str:
-        return "; ".join(f"{p.machine_type} {p.designation} × {p.qty}" for p in self.pos)
+        return "; ".join(f"{p.machine_type} {p.designation} × {n}" for p, n in self.lines)
 
 
 def _doc(title: str, sub: str = "", landscape: bool = False):
@@ -98,7 +102,7 @@ def _sign(doc, *who: str):
 
 def _footer(doc, c: Ctx):
     p = doc.add_paragraph()
-    _run(p, f"Проект CRM от {today().strftime('%d.%m.%Y')}, сделка {c.deal.number}, {c.b.name}. "
+    _run(p, f"Проект CRM от {today().strftime('%d.%m.%Y')}, сделка {c.deal.number}, {c.label}. "
             "Подписанный оригинал хранится отдельно; проект не заменяет документ участника.", size=8)
 
 
@@ -120,7 +124,7 @@ def customs_request(c: Ctx):
     for p in c.pos:
         lg = p.logistics or {}
         kp = dv.kit_parent(p, c.deal.positions) if dv.is_zip(p) else None
-        rows.append([f"{p.machine_type} {p.designation}", str(p.qty), f"{p.unit_price:g} {p.currency}" if p.unit_price else BLANK,
+        rows.append([f"{p.machine_type} {p.designation}", str(c.qty.get(p.id, p.qty)), f"{p.unit_price:g} {p.currency}" if p.unit_price else BLANK,
                      f"в комплекте с {kp.designation}, одна строка ДТ" if kp else (lg.get("hs_code") or "просим подобрать"),
                      ((lg.get("conformity") or {}).get("type") or "—")])
     _table(doc, ["Товар", "Кол-во", "Цена за ед.", "Код ТН ВЭД (наш вариант)", "Документ соответствия"], rows)
@@ -147,7 +151,7 @@ def conformity_app(c: Ctx):
         conf = lg.get("conformity") or {}
         sn = ", ".join(m["serial"] for m in c.ms if m["position_id"] == p.id and m["serial"])
         rows.append([f"{p.machine_type} {p.designation}", lg.get("hs_code") or c.v("", f"{p.designation}: код ТН ВЭД"), conf.get("type") or c.v("", f"{p.designation}: вид документа"),
-                     conf.get("scheme") or c.v("", f"{p.designation}: схема"), str(p.qty), sn or "партия"])
+                     conf.get("scheme") or c.v("", f"{p.designation}: схема"), str(c.qty.get(p.id, p.qty)), sn or "рейс"])
     _table(doc, ["Продукция", "Код ТН ВЭД", "Вид", "Схема", "Кол-во", "Зав. номера"], rows)
     _sign(doc, "Заявитель")
     _footer(doc, c)
@@ -166,7 +170,7 @@ def _transport_rows(c: Ctx) -> list[tuple[str, str]]:
 
 
 def forwarder_order(c: Ctx):
-    doc = _doc("Поручение экспедитору", f"№ {c.deal.number}-{c.b.name} от {today().strftime('%d.%m.%Y')}")
+    doc = _doc("Поручение экспедитору", f"№ {c.deal.number}-{c.label} от {today().strftime('%d.%m.%Y')}")
     _kv(doc, [("Клиент", _party_line(c, c.p["own"], "Клиент экспедитора")), ("Экспедитор", c.v(c.trip.get("forwarder"), "Экспедитор")),
               *_transport_rows(c), ("Страхование", f"{(c.b.items or {}).get('insurance_pct') or 0} % от стоимости груза" + (f", полис {c.trip['insurance_policy']}" if c.trip.get("insurance_policy") else "")),
               ("Документы, передаваемые с грузом", "инвойс, упаковочный лист, CMR, экспортная декларация, документ соответствия"),
@@ -177,7 +181,7 @@ def forwarder_order(c: Ctx):
 
 
 def carrier_order(c: Ctx):
-    doc = _doc("Заявка перевозчику", f"№ {c.deal.number}-{c.b.name} от {today().strftime('%d.%m.%Y')}")
+    doc = _doc("Заявка перевозчику", f"№ {c.deal.number}-{c.label} от {today().strftime('%d.%m.%Y')}")
     fr = (c.b.items or {}).get("door_to_door") or (c.b.items or {}).get("intl_freight") or {}
     _kv(doc, [("Заказчик (грузоотправитель)", _party_line(c, c.p["own"], "Заказчик")), ("Перевозчик", c.v(c.trip.get("carrier"), "Перевозчик")),
               ("Договор", c.trip.get("contract") or "по договору перевозки"), *_transport_rows(c),
@@ -192,11 +196,11 @@ def carrier_order(c: Ctx):
 # ------------------------------------------------------------------ 12. упаковочный лист
 
 def packing_list(c: Ctx):
-    doc = _doc(c.t("Упаковочный лист"), f"№ PL-{c.deal.number}-{c.b.name} · {today().strftime('%d.%m.%Y')} · перевод заводского упаковочного листа; оригинал завода не меняется",
+    doc = _doc(c.t("Упаковочный лист"), f"№ PL-{c.deal.number}-{c.label} · {today().strftime('%d.%m.%Y')} · перевод заводского упаковочного листа; оригинал завода не меняется",
                landscape=True)
     _kv(doc, [(c.t("Продавец"), _party_line(c, c.p["factory"], "Продавец")), (c.t("Покупатель"), _party_line(c, c.p["own"], "Покупатель")),
               (c.t("Контракт"), c.v(c.p["factory_contract"], "Контракт с заводом: номер")),
-              (c.t("Инвойс"), f"{c.v(c.trip.get('invoice_no'), 'Инвойс: номер')} от {c.v(dv._d(c.trip.get('invoice_date')), 'Инвойс: дата')}"), (c.t("Рейс"), c.b.name)])
+              (c.t("Инвойс"), f"{c.v(c.trip.get('invoice_no'), 'Инвойс: номер')} от {c.v(dv._d(c.trip.get('invoice_date')), 'Инвойс: дата')}"), (c.t("Рейс"), c.label)])
     rows = []
     for i, pl in enumerate(c.places, 1):
         dims = "×".join(c.v(pl.get(k), f"Место {i}: габариты") for k in ("length_m", "width_m", "height_m"))
@@ -254,9 +258,9 @@ def cmr(c: Ctx):
 # ------------------------------------------------------------------ 20. опись пакета представителю
 
 def package_inventory(c: Ctx):
-    doc = _doc("Опись пакета документов для таможенного представителя", f"{c.b.name}. Кому: {c.trip.get('broker') or BLANK}")
+    doc = _doc("Опись пакета документов для таможенного представителя", f"{c.label}. Кому: {c.trip.get('broker') or BLANK}")
     rows, n_ok = [], 0
-    for r in dv.doc_rows(c.db, c.deal, c.b, c.ms):
+    for r in dv.doc_rows(c.db, c.deal, c.b, c.tid):
         if r["code"] in ("package_inventory", "transfer_act", "etrn_data") or r["status"] == "na":
             continue
         ok = bool(r["files"]) and r["status"] not in ("",)
@@ -275,12 +279,12 @@ def util_calc(c: Ctx):
     doc = _doc("Расчёт суммы утилизационного сбора", "Постановление Правительства РФ № 81 (форма расчёта). Один расчёт — на одну машину и одну ДТ; раздел ФТС не заполняется")
     _kv(doc, [("1.1 Таможенный орган", c.v(c.trip.get("customs_post"), "Таможня назначения")), ("1.2 Дата", today().strftime("%d.%m.%Y")),
               ("1.3–1.7 Плательщик", _party_line(c, c.p["own"], "Плательщик") + (f", ОГРН {c.p['own']['ogrn']}" if c.p["own"].get("ogrn") else "")),
-              ("1.8 ДТ", c.trip.get("dt_no") or "при наличии")])
+              ("1.8 ДТ", ", ".join(dv.dt_numbers(c.trip, c.ms)) or "при наличии")])
     for m in [x for x in c.ms if x["util_applies"]]:
         lbl = f"{m['designation']} №{m['unit_no']}"
         base, k = float(m["util_base_rate_rub"] or 172500), m["util_coefficient"]
         fee = round(base * float(k), 2) if k not in (None, "") else None
-        _run(doc.add_paragraph(), f"Машина: {m['machine_type']} {m['designation']}, единица {m['unit_no']}", bold=True)
+        _run(doc.add_paragraph(), f"Машина: {m['machine_type']} {m['designation']}, единица {m['unit_no']}" + (f", ДТ {m.get('dt_no') or c.trip.get('dt_no')}" if (m.get("dt_no") or c.trip.get("dt_no")) else ""), bold=True)
         _table(doc, ["Графа", "Значение"], [
             ["1 Код позиции перечня № 81", c.v(m["util_list_code"], f"{lbl}: строка перечня № 81")],
             ["2 Перевозочный документ", f"CMR {c.v(c.trip.get('cmr_no'), 'CMR: номер')} от {c.v(dv._d(c.trip.get('cmr_date')), 'CMR: дата')}"],
@@ -336,21 +340,21 @@ BUILDERS: dict[str, Callable[[Ctx], Any]] = {
 LANG_DOCS = {"packing_list", "cmr"}
 
 
-def preview(db: Session, deal: Deal, b: Batch, code: str, lang2: str = "") -> dict:
+def preview(db: Session, deal: Deal, b: Batch, tid: str, code: str, lang2: str = "") -> dict:
     """Проверка данных без файла: что не заполнено (и, для CMR, значения граф)."""
-    c = Ctx(db, deal, b, lang2)
+    c = Ctx(db, deal, b, tid, lang2)
     BUILDERS[code](c)
     out: dict[str, Any] = {"missing": c.missing}
     if code == "cmr":
-        out["fields"] = [{"no": n, "title": t, "value": v, "source": s} for n, t, v, s in cmr_fields(Ctx(db, deal, b))]
+        out["fields"] = [{"no": n, "title": t, "value": v, "source": s} for n, t, v, s in cmr_fields(Ctx(db, deal, b, tid))]
     return out
 
 
-def build(db: Session, deal: Deal, b: Batch, code: str, out_dir: str, lang2: str = "") -> tuple[str, list[str]]:
-    c = Ctx(db, deal, b, lang2)
+def build(db: Session, deal: Deal, b: Batch, tid: str, code: str, out_dir: str, lang2: str = "") -> tuple[str, list[str]]:
+    c = Ctx(db, deal, b, tid, lang2)
     doc = BUILDERS[code](c)
     ver = int(((c.dd["docs"].get(code) or {}).get("version") or 0)) + 1
-    name = f"{dv.DOC[code]['title']} — {deal.number} {b.name} v{ver}.docx".replace("/", "-")
+    name = f"{dv.DOC[code]['title']} — {deal.number} {c.label.replace(',', '')} v{ver}.docx".replace("/", "-")
     path = os.path.join(out_dir, name)
     doc.save(path)
     return path, c.missing

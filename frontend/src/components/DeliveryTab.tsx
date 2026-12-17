@@ -3,7 +3,7 @@ import { api, fmtDate } from "../api";
 import { askConfirm } from "./Dialogs";
 import { Loading } from "./States";
 
-// Вкладка «Поставка» (логистика, этап 5а): рейсы сделки — вехи с файлами, документы (проекты и сверка), машины и места, счета.
+// Вкладка «Поставка» (логистика, этапы 5а–5б): рейсы партий — состав машин, вехи с файлами, документы (проекты и сверка), места, счета.
 
 type FileRow = { id: string; name: string; url: string; links: string[]; comment: string; generated: boolean; at: string };
 type Milestone = { key: string; title: string; who: string; plan: string | null; forecast: string | null; fact: string | null; late: boolean;
@@ -16,18 +16,20 @@ type Place = Record<string, string | number | null> & { id: string };
 type Invoice = { id: string; kind: string; vendor: string; number: string; issued: string | null; amount: number; currency: string; due: string | null;
   paid_on: string | null; comment: string; overdue?: boolean };
 type Summary = { kind: string; title: string; currency: string; plan: number | null; invoiced: number; paid: number; other_currency: number };
-type Trip = { id: string; name: string; route: string; trip: Record<string, string | boolean>; milestones: Milestone[]; docs: Doc[]; machines: Machine[];
+type Unit = { position_id: string; unit_no: number; trip_id: string; serial: string; label: string; kit: string[] };
+type Trip = { id: string; batch_id: string; trip_id: string; name: string; batch_name: string; label: string; multi: boolean; shipped: boolean;
+  batch_trips: { id: string; name: string; units: number; shipped: boolean }[]; batch_machines: Unit[]; route: string; trip: Record<string, string | boolean>; milestones: Milestone[]; docs: Doc[]; machines: Machine[];
   places: Place[]; totals: { places: number; net_kg: number; gross_kg: number; volume_m3: number; incomplete: number };
   invoices: { invoices: Invoice[]; summary: Summary[]; kinds: Record<string, string> }; todo: number;
   next: { key: string; title: string; date: string | null; late: boolean } | null };
-type Data = { batches: Trip[]; groups: { key: string; title: string }[]; statuses: Record<string, string>; can_edit: boolean; status: string };
+type Data = { trips: Trip[]; multi_batch: boolean; groups: { key: string; title: string }[]; statuses: Record<string, string>; can_edit: boolean; status: string };
 type Panel = { kind: "gen" | "check" | "doc"; code: string } | null;
 
 const TRIP_FIELDS: [string, string, string?][] = [["carrier", "Перевозчик"], ["carrier_address", "Адрес перевозчика"], ["forwarder", "Экспедитор"],
   ["broker", "Таможенный представитель"], ["customs_post", "Таможня назначения"], ["svh", "СВХ"], ["vehicle", "Тягач, госномер"], ["trailer", "Прицеп"],
   ["driver", "Водитель"], ["cmr_no", "CMR №"], ["cmr_date", "CMR, дата", "date"], ["invoice_no", "Инвойс №"], ["invoice_date", "Инвойс, дата", "date"],
   ["insurance_policy", "Полис страхования"], ["loading_window", "Окно погрузки"], ["unloading_window", "Окно выгрузки"], ["special", "Особые условия"]];
-const MACHINE_COLS: [string, string][] = [["serial", "Заводской №"], ["engine_no", "№ двигателя"], ["engine_model", "Модель двигателя"], ["engine_type", "Тип двигателя"],
+const MACHINE_COLS: [string, string][] = [["serial", "Заводской №"], ["dt_no", "ДТ машины"], ["engine_no", "№ двигателя"], ["engine_model", "Модель двигателя"], ["engine_type", "Тип двигателя"],
   ["power_kw", "Мощность, кВт"], ["manufactured", "Изготовлена"], ["util_list_code", "Строка перечня № 81"]];
 const PLACE_COLS: [string, string, boolean?][] = [["marks", "Маркировка"], ["packaging", "Упаковка"], ["contents", "Содержимое"], ["length_m", "Д, м", true],
   ["width_m", "Ш, м", true], ["height_m", "В, м", true], ["net_kg", "Нетто, кг", true], ["gross_kg", "Брутто, кг", true]];
@@ -56,13 +58,16 @@ export default function DeliveryTab({ dealId }: { dealId: string }) {
   const [panel, setPanel] = useState<Panel>(null);
   const [all, setAll] = useState(false);
   const fail = (e: unknown) => setMsg((e as Error).message);
-  const load = () => api.get<Data>(base).then((d) => { setData(d); setCur((c) => c || d.batches[0]?.id || ""); }).catch(fail);
+  const load = () => api.get<Data>(base).then((d) => { setData(d); setCur((c) => c || d.trips[0]?.id || ""); }).catch(fail);
   useEffect(() => { load(); }, [dealId]);
   if (!data) return <Loading card msg={msg} />;
-  if (!data.batches.length) return <div className="card"><h2>Поставка</h2><p className="muted">Рейсов пока нет: партии формирует логист во вкладке «Логистика и таможня».</p></div>;
-  const t = data.batches.find((b) => b.id === cur) || data.batches[0];
-  const url = `${base}/${t.id}`;
-  const apply = (b: Trip) => setData({ ...data, batches: data.batches.map((x) => (x.id === b.id ? b : x)) });
+  if (!data.trips.length) return <div className="card"><h2>Поставка</h2><p className="muted">Рейсов пока нет: партии формирует логист во вкладке «Логистика и таможня».</p></div>;
+  const t = data.trips.find((b) => b.id === cur) || data.trips[0];
+  const url = `${base}/${t.batch_id}/t/${t.trip_id}`;
+  const apply = (b: Trip) => setData({ ...data, trips: data.trips.map((x) => (x.id === b.id ? b : x)) });
+  const setTrips = (r: { trips: Trip[]; current?: string }, ok = "") => { setData({ ...data, trips: r.trips }); if (r.current) setCur(r.current);
+    else if (!r.trips.some((x) => x.id === cur)) setCur(r.trips.find((x) => x.batch_id === t.batch_id)?.id || r.trips[0].id); setMsg(ok); };
+  const runTrips = (p: Promise<{ trips: Trip[]; current?: string }>, ok = "") => p.then((r) => setTrips(r, ok)).catch(fail);
   const run = (p: Promise<Trip>, ok = "") => p.then((b) => { apply(b); setMsg(ok); }).catch(fail);
   const upload = (fs: File[], milestone: string, doc: string) =>
     run(api.uploadMany<Trip>(`${url}/files`, fs, { milestone, doc }), `Приложено файлов: ${fs.length}`);
@@ -72,9 +77,9 @@ export default function DeliveryTab({ dealId }: { dealId: string }) {
   return (
     <div className="card dlv">
       <div className="dlv-trips">
-        {data.batches.map((b) => (
+        {data.trips.map((b) => (
           <button key={b.id} className={`dlv-trip${b.id === t.id ? " on" : ""}`} onClick={() => { setCur(b.id); setPanel(null); }}>
-            <b>{b.name}{b.next ? ` · ${b.next.title.toLowerCase()}` : " · закрыт"}</b>
+            <b>{data.multi_batch ? `${b.batch_name} · ` : ""}{b.name}{b.next ? ` · ${b.next.title.toLowerCase()}` : " · закрыт"}</b>
             <span className="muted">{[b.machines.map((m) => m.serial).filter(Boolean).join(", ") || `${b.machines.length} маш.`, b.totals.places ? `${b.totals.places} мест` : "",
               b.totals.gross_kg ? `${num(b.totals.gross_kg)} кг` : "", b.todo ? `к действию: ${b.todo}` : ""].filter(Boolean).join(" · ")}</span>
           </button>))}
@@ -114,7 +119,7 @@ export default function DeliveryTab({ dealId }: { dealId: string }) {
             <p className="muted dlv-note">CRM готовит проект документа из данных сделки и рейса. Подписанный оригинал хранится отдельно и при пересборке проекта не меняется.</p>
           </div>
         </div>)}
-      {sub === "trip" && <TripData t={t} url={url} ed={ed} run={run} />}
+      {sub === "trip" && <TripData t={t} url={url} batchUrl={`${base}/${t.batch_id}`} ed={ed} run={run} runTrips={runTrips} />}
       {sub === "inv" && <Invoices t={t} url={url} ed={ed} run={run} />}
       {panel && (() => {
         const d = t.docs.find((x) => x.code === panel.code);
@@ -153,7 +158,8 @@ function Milestones({ t, url, ed, run, upload, delFile }: { t: Trip; url: string
           <div className="dlv-m-b">
             <div className="dlv-m-r"><b>{m.title}</b>
               <span className={m.fact ? "" : m.late ? "dlv-late" : ""}>{m.fact ? <b>{short(m.fact)}</b> : m.forecast ? `прогноз ${short(m.forecast)}` : ""}</span></div>
-            <div className="dlv-m-r muted"><span title={m.linked ? "Факт этой вехи — это факт этапа во вкладке «Контракт, этапы и даты»" : ""}>{m.who}{m.linked ? " · этап" : ""}</span><span className="dlv-nw">{m.plan ? `план ${short(m.plan)}` : ""}</span></div>
+            <div className="dlv-m-r muted"><span title={m.linked ? (t.multi ? "Этап партии во вкладке «Контракт, этапы и даты» отмечается, когда веху прошли все рейсы партии"
+              : "Факт этой вехи — это факт этапа во вкладке «Контракт, этапы и даты»") : ""}>{m.who}{m.linked ? " · этап" : ""}</span><span className="dlv-nw">{m.plan ? `план ${short(m.plan)}` : ""}</span></div>
             {m.note && <div className="muted">{m.note}</div>}
             <div className="dlv-m-a">
               {m.files.length > 0 && <button className="dlv-link" onClick={() => setOpen({ ...open, [m.key]: !open[m.key] })}>Файлы: {m.files.length}</button>}
@@ -241,28 +247,65 @@ function Section({ title, children, right }: { title: string; children: ReactNod
   return <div className="dlv-sect"><div className="dlv-head"><h3>{title}</h3>{right}</div>{children}</div>;
 }
 
-function TripData({ t, url, ed, run }: { t: Trip; url: string; ed: boolean; run: (p: Promise<Trip>, ok?: string) => Promise<void> }) {
+type TripsRes = { trips: Trip[]; current?: string };
+function Composition({ t, batchUrl, ed, runTrips }: { t: Trip; batchUrl: string; ed: boolean; runTrips: (p: Promise<TripsRes>, ok?: string) => Promise<void> }) {
+  const [asg, setAsg] = useState<Record<string, string>>({});
+  useEffect(() => setAsg({}), [t]);
+  const key = (u: Unit) => `${u.position_id}:${u.unit_no}`;
+  const shipped = new Set(t.batch_trips.filter((x) => x.shipped).map((x) => x.id));
+  const changed = t.batch_machines.filter((u) => asg[key(u)] && asg[key(u)] !== u.trip_id);
+  const empty = !t.machines.length && t.multi;
+  const save = () => runTrips(api.put<TripsRes>(`${batchUrl}/assign`, { units: changed.map((u) => ({ position_id: u.position_id, unit_no: u.unit_no, trip_id: asg[key(u)] })) }),
+    "Состав рейсов сохранён. Проверьте грузовые места рейсов.");
+  const del = async () => { if (await askConfirm(`Удалить пустой «${t.name}»?`)) runTrips(api.del<TripsRes>(`${batchUrl}/t/${t.trip_id}`), "Рейс удалён"); };
+  return (
+    <Section title={`Состав рейсов: ${t.batch_name}`} right={ed ? (<div className="dlv-m-a">
+      <button className="btn ghost" onClick={() => runTrips(api.post<TripsRes>(`${batchUrl}/trips`, {}), "Рейс добавлен: выберите для него машины")}>Новый рейс</button>
+      {empty && <button className="btn ghost" onClick={del}>Удалить рейс</button>}
+      {changed.length > 0 && <button className="btn" onClick={save}>Сохранить состав</button>}</div>) : null}>
+      <p className="muted">Машины одной партии можно отправить разными рейсами. У каждого рейса свои вехи, документы, места и счета; ЗИП в комплекте едет со своей машиной.
+        Этап партии отмечается, когда веху прошли все рейсы. После «Забрано с завода» состав рейса не меняется.</p>
+      <table className="dlv-tbl"><thead><tr><th>Машина</th><th>Заводской №</th><th>Рейс</th></tr></thead>
+        <tbody>{t.batch_machines.map((u) => (<tr key={key(u)} className={u.trip_id === t.trip_id ? "dlv-cur" : ""}><td>{u.label}{u.kit.length ? <span className="muted"> · с ЗИП</span> : null}</td>
+          <td>{u.serial || "—"}</td>
+          <td><select disabled={!ed || shipped.has(u.trip_id)} value={asg[key(u)] || u.trip_id} onChange={(e) => setAsg({ ...asg, [key(u)]: e.target.value })}>
+            {t.batch_trips.map((x) => <option key={x.id} value={x.id} disabled={x.shipped && x.id !== u.trip_id}>{x.name}{x.shipped ? " (забран)" : ""}</option>)}</select></td></tr>))}</tbody></table>
+    </Section>);
+}
+
+function TripData({ t, url, batchUrl, ed, run, runTrips }: { t: Trip; url: string; batchUrl: string; ed: boolean; run: (p: Promise<Trip>, ok?: string) => Promise<void>;
+  runTrips: (p: Promise<TripsRes>, ok?: string) => Promise<void> }) {
   const [trip, setTrip] = useState(t.trip);
+  const [name, setName] = useState(t.name);
   const [ms, setMs] = useState(t.machines);
   const [pl, setPl] = useState(t.places);
-  useEffect(() => { setTrip(t.trip); setMs(t.machines); setPl(t.places); }, [t]);
+  useEffect(() => { setTrip(t.trip); setName(t.name); setMs(t.machines); setPl(t.places); }, [t]);
   const setM = (i: number, k: string, v: string) => setMs(ms.map((m, j) => (j === i ? { ...m, [k]: v } : m)));
   const setP = (i: number, k: string, v: string) => setPl(pl.map((p, j) => (j === i ? { ...p, [k]: v } : p)));
+  const saveTrip = async () => {
+    if (name.trim() && name.trim() !== t.name) await runTrips(api.put<TripsRes>(url, { name: name.trim() }));
+    await run(api.put<Trip>(`${url}/trip`, { trip }), "Данные рейса сохранены");
+  };
   return (<>
-    <Section title="Данные рейса" right={ed ? <button className="btn ghost" onClick={() => run(api.put<Trip>(`${url}/trip`, { trip }), "Данные рейса сохранены")}>Сохранить</button> : null}>
+    {(t.batch_machines.length > 1 || t.multi) && <Composition t={t} batchUrl={batchUrl} ed={ed} runTrips={runTrips} />}
+    <Section title="Данные рейса" right={ed ? <button className="btn ghost" onClick={saveTrip}>Сохранить</button> : null}>
       <div className="dlv-form">
+        {t.multi && <label className="dlv-f">Название рейса<input disabled={!ed} maxLength={40} value={name} onChange={(e) => setName(e.target.value)} /></label>}
         {TRIP_FIELDS.map(([k, l, type]) => (<label key={k} className="dlv-f">{l}<input type={type || "text"} disabled={!ed} value={String(trip[k] || "")}
           onChange={(e) => setTrip({ ...trip, [k]: e.target.value })} /></label>))}
         <label className="dlv-chk"><input type="checkbox" disabled={!ed} checked={!!trip.through_cmr} onChange={(e) => setTrip({ ...trip, through_cmr: e.target.checked })} />
           Сквозная CMR до клиента (накладная РФ не нужна)</label>
       </div>
     </Section>
-    <Section title="Машины рейса" right={ed ? <button className="btn ghost" onClick={() => run(api.put<Trip>(`${url}/machines`, { machines: ms }), "Машины сохранены")}>Сохранить</button> : null}>
-      <p className="muted">Заводской номер и номер двигателя подтягиваются из приёмки. ЗИП в комплекте едет с машиной одной строкой ДТ.</p>
+    <Section title="Машины рейса" right={ed ? <button className="btn ghost" onClick={() => run(api.put<Trip>(`${batchUrl}/machines`, { machines: ms, trip_id: t.trip_id }), "Машины сохранены")}>Сохранить</button> : null}>
+      <p className="muted">Заводской номер и номер двигателя подтягиваются из приёмки. ЗИП в комплекте едет с машиной одной строкой ДТ.
+        «ДТ машины» — только если машина оформляется не по ДТ рейса.</p>
+      {!ms.length && <p className="muted">В рейсе пока нет машин — выберите их в составе рейсов выше.</p>}
       <div className="dlv-scroll"><table className="dlv-tbl"><thead><tr><th>Машина</th>{MACHINE_COLS.map(([, l]) => <th key={l}>{l}</th>)}<th>Комплект ЗИП</th></tr></thead>
         <tbody>{ms.map((m, i) => (<tr key={`${m.position_id}-${m.unit_no}`}><td>{m.machine_type} {m.designation} №{m.unit_no}</td>
           {MACHINE_COLS.map(([k]) => (<td key={k}><input type={k === "manufactured" ? "date" : "text"} disabled={!ed} value={String(m[k] ?? "")}
-            title={m.from_acceptance.includes(k) ? "из приёмки" : ""} onChange={(e) => setM(i, k, e.target.value)} /></td>))}
+            title={m.from_acceptance.includes(k) ? "из приёмки" : ""} placeholder={k === "dt_no" ? String(t.trip.dt_no || "") : undefined}
+            onChange={(e) => setM(i, k, e.target.value)} /></td>))}
           <td>{m.kit.join("; ") || "—"}</td></tr>))}</tbody></table></div>
     </Section>
     <Section title="Грузовые места" right={ed ? (<div className="dlv-m-a">
