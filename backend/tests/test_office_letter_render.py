@@ -1,0 +1,165 @@
+"""Письмо Канцелярии на бланке: проект и зарегистрированное, адресат, «На № … от …», прощание, исполнитель, PDF."""
+import shutil
+from io import BytesIO
+
+import pytest
+from docx import Document
+from sqlalchemy import select
+
+from app.core.clock import today as msk_today
+from app.db import SessionLocal
+from app.models import HrEmployee, OfficeDoc, User
+from tests.test_api_flow import client, H, GD, MGR, _ok  # noqa: F401
+from tests.test_office import CLERK, _meta
+
+
+def _text(raw: bytes) -> tuple[str, list[str]]:
+    d = Document(BytesIO(raw))
+    paras = [p.text for p in d.paragraphs]
+    cells = [p.text for t in d.tables for row in t.rows for c in row.cells for p in c.paragraphs]
+    return "\n".join(paras + cells), paras + cells
+
+
+def _signer(client, ru):
+    meta = _ok(client.post("/api/office/signers", headers=H(GD), json={
+        "entity_id": ru, "full_name": "Бланков Пётр Сергеевич", "position": "Генеральный директор", "basis": "Устав"}), 201)
+    return next(s["id"] for s in meta["signers"] if s["full_name"] == "Бланков Пётр Сергеевич")
+
+
+def _reply(client, ru, parent_id, **extra):
+    body = {"entity_id": ru, "kind": "out", "subject": "О сроках поставки", "reply_to_id": parent_id,
+            "body": "Уважаемый Иван Иванович!\nПодтверждаем срок поставки — март 2027 года.\nС уважением,",
+            "allow_extra_reply": True, **extra}   # второй ответ на то же входящее — осознанно (после слияния этапа 1)
+    return _ok(client.post("/api/office/docs", headers=H(MGR), json=body), 201)
+
+
+def _set(did, **fields):
+    with SessionLocal() as db:
+        d = db.get(OfficeDoc, did)
+        for k, v in fields.items():
+            setattr(d, k, v)
+        db.commit()
+
+
+@pytest.fixture(scope="module")
+def letters(client):
+    ru = next(e["id"] for e in _meta(client)["entities"] if e["code"] == "ru")
+    mgr_id = next(u["id"] for u in _meta(client)["users"] if u["name"].startswith("Бочаров"))
+    with SessionLocal() as db:   # исполнитель: связанный сотрудник «Персонала» с ФИО, рабочий телефон
+        u = db.scalar(select(User).where(User.email == MGR))
+        u.contacts = {**(u.contacts or {}), "work_phone": "+7 (495) 287-42-95 доб. 105"}
+        if db.scalar(select(HrEmployee).where(HrEmployee.user_id == u.id)) is None:
+            db.add(HrEmployee(personnel_no="LTR-1", last_name="Бочаров", first_name="Егор", middle_name="Андреевич", user_id=u.id))
+        db.commit()
+    parent = _ok(client.post("/api/office/docs", headers=H(CLERK), json={
+        "entity_id": ru, "kind": "in", "letter_type": "request", "channel": "email", "subject": "Запрос о сроках",
+        "counterparty": "АО «СУЭК-Кузбасс»", "contact": "Иванов И.И., начальник отдела снабжения",
+        "address": "652507, Кемеровская обл., г. Ленинск-Кузнецкий, ул. Васильева, 1",
+        "sender_number": "СК-1234/12", "sender_date": "2026-12-15", "executor_id": mgr_id}), 201)
+    signer = _signer(client, ru)
+    project = _reply(client, ru, parent["id"])
+    _set(project["id"], signer_id=signer, contact="начальник отдела снабжения\nИванов И.И.")   # плановый подписант, без подписи
+    reg = _reply(client, ru, parent["id"], subject="О сроках поставки (рег.)", contact=parent["contact"])
+    _ok(client.post(f"/api/office/docs/{reg['id']}/sign", headers=H(CLERK), json={"signer_id": signer}))
+    return {"ru": ru, "parent": parent, "project": project, "reg": reg, "signer": signer}
+
+
+def _get(client, did, ext="docx"):
+    r = client.get(f"/api/office/docs/{did}/letter.{ext}", headers=H(CLERK))
+    assert r.status_code == 200, r.text[:300]
+    return r
+
+
+def test_project_letter_has_mark_no_number_no_date_and_planned_signer(client, letters):
+    text, parts = _text(_get(client, letters["project"]["id"]).content)
+    assert "ПРОЕКТ" in parts and "Исх. № —" in parts
+    assert msk_today().strftime("%d.%m.%Y") not in text            # дата пустая до регистрации
+    assert "[номер]" not in text and "[дд.мм.гггг]" not in text
+    assert "Генеральный директор" in parts and "П.С. Бланков" in parts   # плановый подписант
+    assert "[Должность подписанта]" not in text
+
+
+def test_registered_letter_number_date_and_ref_line(client, letters):
+    reg = _ok(client.get(f"/api/office/docs/{letters['reg']['id']}", headers=H(CLERK)))
+    assert reg["number"]
+    text, parts = _text(_get(client, reg["id"]).content)
+    assert "ПРОЕКТ" not in parts
+    assert f"Исх. № {reg['number']}" in parts
+    assert reg["reg_date"][8:10] + "." + reg["reg_date"][5:7] + "." + reg["reg_date"][:4] in parts
+    assert "На № СК-1234/12 от 15.12.2026" in parts                # реквизиты отправителя, без смешивания с нашим вх. номером
+
+
+def test_ref_line_falls_back_to_our_incoming_number_and_doc_fields(client, letters):
+    ru = letters["ru"]
+    parent = _ok(client.post("/api/office/docs", headers=H(CLERK), json={
+        "entity_id": ru, "kind": "in", "letter_type": "notice", "channel": "post", "subject": "Без исходящего номера",
+        "received_on": "2026-12-16", "sender_date": "2026-12-01"}), 201)
+    out = _ok(client.post("/api/office/docs", headers=H(CLERK), json={"entity_id": ru, "kind": "out", "subject": "Ответ",
+                                                                       "body": "Текст", "reply_to_id": parent["id"]}), 201)
+    _, parts = _text(_get(client, out["id"]).content)
+    assert f"На № {parent['number']} от 16.12.2026" in parts         # наш вх. номер + дата регистрации, не дата отправителя
+    from datetime import date
+    with SessionLocal() as db:
+        if not hasattr(OfficeDoc, "ref_number"):
+            pytest.skip("поля ref_number/ref_date появятся с миграцией 132")
+    _set(out["id"], ref_number="77-А", ref_date=date(2026, 12, 10))
+    _, parts = _text(_get(client, out["id"]).content)
+    assert "На № 77-А от 10.12.2026" in parts
+
+
+def test_addressee_contact_and_address(client, letters):
+    _, parts = _text(_get(client, letters["reg"]["id"]).content)
+    # «Иванов И.И., начальник отдела снабжения» → должность, организация, ФИО, адрес
+    i = parts.index("Начальник отдела снабжения")
+    assert parts[i:i + 4] == ["Начальник отдела снабжения", "АО «СУЭК-Кузбасс»", "Иванов И.И.",
+                              "652507, Кемеровская обл., г. Ленинск-Кузнецкий, ул. Васильева, 1"]
+    _, parts = _text(_get(client, letters["project"]["id"]).content)
+    i = parts.index("Начальник отдела снабжения")
+    assert parts[i + 1:i + 3] == ["АО «СУЭК-Кузбасс»", "Иванов И.И."]
+    assert "[Наименование организации]" not in parts and "[Фамилия И.О.]" not in parts
+
+
+def test_no_duplicate_farewell(client, letters):
+    _, parts = _text(_get(client, letters["reg"]["id"]).content)
+    assert sum(p.strip() == "С уважением," for p in parts) == 1
+    out = _ok(client.post("/api/office/docs", headers=H(CLERK), json={"entity_id": letters["ru"], "kind": "out", "subject": "Без прощания",
+                                                                       "body": "Сообщаем о смене адреса.", "counterparty": "Ростехнадзор"}), 201)
+    _, parts = _text(_get(client, out["id"]).content)
+    assert sum(p.strip() == "С уважением," for p in parts) == 1   # шаблонная строка на месте
+    out = _ok(client.post("/api/office/docs", headers=H(CLERK), json={"entity_id": letters["ru"], "kind": "out", "subject": "Другое прощание",
+                                                                       "body": "Благодарим за сотрудничество.\n\nС наилучшими пожеланиями\n\n"}), 201)
+    _, parts = _text(_get(client, out["id"]).content)
+    assert "С уважением," not in parts and parts.count("С наилучшими пожеланиями,") == 1
+
+
+def test_executor_full_name_without_brackets_phone_email(client, letters):
+    text, parts = _text(_get(client, letters["reg"]["id"]).content)
+    assert "Бочаров Егор Андреевич" in parts
+    assert "(менеджер)" not in text
+    assert "+7 (495) 287-42-95 доб. 105, manager@example.com" in parts
+    # без сотрудника «Персонала» — имя учётной записи без пояснения в скобках
+    out = _ok(client.post("/api/office/docs", headers=H(CLERK), json={"entity_id": letters["ru"], "kind": "out", "subject": "Исполнитель",
+                                                                       "body": "Текст"}), 201)
+    text, parts = _text(_get(client, out["id"]).content)
+    assert "Ланская Мария" in parts and "(офис-менеджер)" not in text
+
+
+def test_letter_pdf(client, letters):
+    out_in = _ok(client.post("/api/office/docs", headers=H(CLERK), json={"entity_id": letters["ru"], "kind": "in", "channel": "email",
+                                                                          "subject": "Входящее"}), 201)
+    assert client.get(f"/api/office/docs/{out_in['id']}/letter.pdf", headers=H(CLERK)).status_code == 422
+    if not (shutil.which("soffice") or shutil.which("libreoffice")):
+        pytest.skip("LibreOffice (soffice) не установлен")
+    r = _get(client, letters["reg"]["id"], "pdf")
+    assert r.headers["content-type"].startswith("application/pdf") and r.content.startswith(b"%PDF")
+    assert ".pdf" in r.headers["content-disposition"]
+
+
+def test_letter_pdf_failure_is_503(client, letters, monkeypatch):
+    from app.services import office_letter
+
+    def boom(*a, **k):
+        raise RuntimeError("Не удалось сформировать PDF")
+    monkeypatch.setattr(office_letter, "docx_to_pdf", boom)
+    r = client.get(f"/api/office/docs/{letters['reg']['id']}/letter.pdf", headers=H(CLERK))
+    assert r.status_code == 503 and r.json()["detail"] == "Не удалось сформировать PDF"
