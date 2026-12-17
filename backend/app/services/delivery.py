@@ -1,18 +1,20 @@
-"""Вкладка «Поставка» (логистика, этап 5а): исполнение рейса после контракта.
+"""Вкладка «Поставка» (логистика, этапы 5а–5б): исполнение рейсов после контракта.
 
-Рейс пока равен партии (разнесение машин одной позиции по рейсам и ДТ — этап 5б). Данные рейса — в Batch.delivery:
-  trip       — перевозчик, экспедитор, таможенный представитель, СВХ, номера CMR и ДТ, ТС и водитель;
-  milestones — {key: {forecast, fact, note}} для вех без этапа исполнения (у отгрузки, границы, выпуска ДТ и доставки
-               факт пишется в этап исполнения — он пересчитывает сроки и платежи);
-  machines   — данные машин для документов (зав. №, двигатель, строка перечня № 81 …), если их нет в приёмке;
-  places     — грузовые места рейса (упаковочный лист, графы 6–12 CMR);
-  docs       — {code: {status, number, date, comment, version, check: {items, result}}};
-  invoices   — счета перевозчика, экспедитора, представителя, СВХ и т. п.
-Файлы — Attachment(entity="delivery", entity_id=batch.id, category="<веха>|<документ>"): один файл виден и у вехи,
-и в документах рейса.
+Партия — единица расчёта и сроков; внутри неё рейсы (5б): машины одной позиции можно разнести по рейсам. Batch.delivery:
+  machines — данные машин по единицам (зав. №, двигатель, строка перечня № 81, ДТ, trip_id — рейс машины);
+  trips    — [{id, name, trip, milestones, docs, places, invoices}]:
+    trip       — перевозчик, экспедитор, таможенный представитель, СВХ, номера CMR и ДТ, ТС и водитель;
+    milestones — {key: {forecast, fact, note}}; при одном рейсе факт вех отгрузки, границы, выпуска и доставки — это факт
+                 этапа исполнения; при нескольких — факт рейса, а этап партии отмечается, когда веху прошли все рейсы;
+    places     — грузовые места рейса (упаковочный лист, графы 6–12 CMR);
+    docs       — {code: {status, number, date, comment, version, check: {items, result}}};
+    invoices   — счета перевозчика, экспедитора, представителя, СВХ и т. п.
+Данные 5а (рейс = партия, ключи trip/milestones/… в корне) читаются как «Рейс 1».
+Файлы — Attachment(entity="delivery", entity_id=batch.id, category="@<рейс>|<веха>|<документ>"); без «@» — первый рейс.
 """
 from __future__ import annotations
 
+import copy
 import re
 import uuid
 from datetime import date, timedelta
@@ -68,7 +70,9 @@ INVOICE_KINDS = {"freight": "Перевозка", "forwarding": "Экспеди�
                  "rf_delivery": "Доставка по РФ", "other": "Прочее"}
 TRIP_FIELDS = ("carrier", "carrier_address", "forwarder", "broker", "svh", "customs_post", "vehicle", "trailer", "driver",
                "cmr_no", "cmr_date", "dt_no", "insurance_policy", "through_cmr", "special", "loading_window", "unloading_window", "invoice_no", "invoice_date")
-MACHINE_FIELDS = ("serial", "engine_no", "engine_model", "engine_type", "power_kw", "displacement_cm3", "capacity_t", "manufactured", "util_list_code", "pin")
+MACHINE_FIELDS = ("serial", "engine_no", "engine_model", "engine_type", "power_kw", "displacement_cm3", "capacity_t", "manufactured", "util_list_code", "pin", "dt_no")
+TRIP_KEYS = {"trip": dict, "milestones": dict, "docs": dict, "places": list, "invoices": list}
+SHIPPED = "picked"      # после факта «Забрано с завода» состав рейса не меняется
 PLACE_FIELDS = ("marks", "packaging", "contents", "position_id", "qty", "length_m", "width_m", "height_m", "net_kg", "gross_kg")
 
 
@@ -82,14 +86,69 @@ def _d(v) -> Optional[date]:
 
 
 def data(b: Batch) -> dict:
-    d = dict(b.delivery or {})
-    for k, v in (("trip", {}), ("milestones", {}), ("machines", []), ("places", []), ("docs", {}), ("invoices", [])):
-        d.setdefault(k, v if not isinstance(v, (dict, list)) else type(v)())
+    """Копия Batch.delivery в форме 5б; данные 5а — один рейс «Рейс 1»."""
+    d = copy.deepcopy(b.delivery or {})
+    if not d.get("trips"):
+        t = {"id": "t1", "name": "Рейс 1"}
+        for k, f in TRIP_KEYS.items():
+            t[k] = d.pop(k, None) or f()
+        d["trips"] = [t]
+    for k in TRIP_KEYS:
+        d.pop(k, None)
+    d.setdefault("machines", [])
+    for t in d["trips"]:
+        for k, f in TRIP_KEYS.items():
+            if not isinstance(t.get(k), f):
+                t[k] = f()
     return d
+
+
+def trip_of(d: dict, tid: str) -> Optional[dict]:
+    return next((t for t in d["trips"] if t["id"] == tid), None)
+
+
+def new_trip_id(d: dict) -> str:
+    n = max([int(t["id"][1:]) for t in d["trips"] if t["id"][1:].isdigit()] or [0]) + 1
+    return f"t{n}"
+
+
+def multi(b: Batch) -> bool:
+    return len(data(b)["trips"]) > 1
+
+
+def trip_label(b: Batch, tid: str) -> str:
+    d = data(b)
+    t = trip_of(d, tid)
+    return f"{b.name}, {t['name']}" if t and len(d["trips"]) > 1 else b.name
 
 
 def batch_positions(deal: Deal, b: Batch) -> list[Position]:
     return [p for p in deal.positions if p.batch_id == b.id]
+
+
+def trip_lines(db: Session, deal: Deal, b: Batch, tid: str, ms: Optional[list[dict]] = None) -> list[tuple[Position, int]]:
+    """Позиции рейса и количество в рейсе: машины — по единицам рейса. ЗИП в комплекте: комплектов столько же, сколько машин, —
+    делится вместе с машинами; иначе весь едет с машиной №1 своей позиции."""
+    ms = ms if ms is not None else machines(db, deal, b)
+    first = {(m["position_id"], m["unit_no"]): m["trip_id"] for m in ms}
+    out = []
+    for p in batch_positions(deal, b):
+        if is_zip(p) and (kp := kit_parent(p, deal.positions)) is not None:
+            if (p.qty or 1) == (kp.qty or 1):
+                n = sum(1 for m in ms if m["position_id"] == kp.id and m["trip_id"] == tid)
+                if n:
+                    out.append((p, n))
+            elif first.get((kp.id, 1)) == tid:
+                out.append((p, p.qty or 1))
+            continue
+        n = sum(1 for m in ms if m["position_id"] == p.id and m["trip_id"] == tid)
+        if n:
+            out.append((p, n))
+    return out
+
+
+def trip_positions(db: Session, deal: Deal, b: Batch, tid: str, ms: Optional[list[dict]] = None) -> list[Position]:
+    return [p for p, _ in trip_lines(db, deal, b, tid, ms)]
 
 
 def _stages(db: Session, deal: Deal, b: Batch) -> dict[str, ExecutionStage]:
@@ -97,9 +156,9 @@ def _stages(db: Session, deal: Deal, b: Batch) -> dict[str, ExecutionStage]:
     return {s.code: s for s in rows}
 
 
-def _readiness_plan(db: Session, deal: Deal, b: Batch) -> tuple[Optional[date], Optional[date]]:
+def _readiness_plan(db: Session, deal: Deal, pos: list[Position]) -> tuple[Optional[date], Optional[date]]:
     """Готовность на заводе по позициям рейса: (план — самая поздняя, факт — когда готовы все)."""
-    ids = [p.id for p in batch_positions(deal, b)]
+    ids = [p.id for p in pos]
     if not ids:
         return None, None
     rows = db.scalars(select(ExecutionStage).where(ExecutionStage.deal_id == deal.id, ExecutionStage.code == "readiness",
@@ -109,11 +168,13 @@ def _readiness_plan(db: Session, deal: Deal, b: Batch) -> tuple[Optional[date], 
     return (max(plans) if plans else None), (max(a for a in acts if a) if acts and all(acts) else None)
 
 
-def milestones(db: Session, deal: Deal, b: Batch) -> list[dict]:
+def milestones(db: Session, deal: Deal, b: Batch, tid: str) -> list[dict]:
     """Вехи рейса: план (от этапов исполнения или от сроков партии), прогноз логиста, факт, нужный документ, файлы."""
     st = _stages(db, deal, b)
-    dm = data(b)["milestones"]
-    rp = _readiness_plan(db, deal, b)
+    d = data(b)
+    single = len(d["trips"]) == 1
+    dm = (trip_of(d, tid) or {}).get("milestones") or {}
+    rp = _readiness_plan(db, deal, trip_positions(db, deal, b, tid))
     plan: dict[str, Optional[date]] = {}
     plan["ready"] = rp[0]
     for k in ("picked", "border", "release", "delivered"):
@@ -132,15 +193,15 @@ def milestones(db: Session, deal: Deal, b: Batch) -> list[dict]:
     plan["dt_filed"] = plan["border"] + timedelta(days=1) if plan["border"] else None
     plan["dispatched"] = plan["release"] + timedelta(days=1) if plan["release"] else None
     plan["closed"] = plan["delivered"] + timedelta(days=10) if plan["delivered"] else None
-    files = attachments(db, b)
+    files = attachments(db, b, tid)
     out = []
     for m in MILESTONES:
         s = st.get(m["stage"]) if m["stage"] else None
         own = dm.get(m["key"]) or {}
-        fact = s.actual_on if s else _d(own.get("fact"))
+        fact = s.actual_on if (s and single) else _d(own.get("fact"))
         if m["key"] == "ready" and rp[1]:
             fact = fact or rp[1]
-        if m["key"] == "border" and not fact:
+        if m["key"] == "border" and not fact and single:
             fact = b.border_actual
         fc = _d(own.get("forecast"))
         fl = [f for f in files if m["key"] in f["links"]]
@@ -149,6 +210,7 @@ def milestones(db: Session, deal: Deal, b: Batch) -> list[dict]:
                     "late": not fact and (fc or plan.get(m["key"])) is not None and (fc or plan[m["key"]]) < _today(),
                     "shift_days": (fc - plan[m["key"]]).days if fc and plan.get(m["key"]) else None,
                     "stage_id": s.id if s else None, "linked": bool(m["stage"]), "note": own.get("note", ""),
+                    "stage_fact": s.actual_on if s else None,
                     "need": m["need"] if m["docs"] and need else ("" if m["docs"] else m["need"]), "files": fl})
     return out
 
@@ -158,16 +220,26 @@ def _today() -> date:
     return today()
 
 
+def shipped(db: Session, deal: Deal, b: Batch, tid: str) -> bool:
+    """Рейс забран с завода — состав машин менять нельзя."""
+    return any(m["key"] == SHIPPED and m["fact"] for m in milestones(db, deal, b, tid))
+
+
 # ------------------------------------------------------------------ файлы
 
 def _links(a: Attachment) -> list[str]:
-    return [x for x in (a.category or "").split("|") if x]
+    return [x for x in (a.category or "").split("|") if x and not x.startswith("@")]
 
 
-def attachments(db: Session, b: Batch) -> list[dict]:
+def file_trip(a: Attachment, first: str) -> str:
+    return next((x[1:] for x in (a.category or "").split("|") if x.startswith("@")), first)
+
+
+def attachments(db: Session, b: Batch, tid: Optional[str] = None) -> list[dict]:
+    first = data(b)["trips"][0]["id"]
     rows = db.scalars(select(Attachment).where(Attachment.entity == "delivery", Attachment.entity_id == b.id).order_by(Attachment.uploaded_at)).all()
-    return [{"id": a.id, "name": a.file_name, "url": f"/api/files/{a.storage_path}", "links": _links(a), "comment": a.comment,
-             "generated": a.scan_status == "generated", "at": a.uploaded_at} for a in rows]
+    return [{"id": a.id, "name": a.file_name, "url": f"/api/files/{a.storage_path}", "links": _links(a), "comment": a.comment, "trip_id": file_trip(a, first),
+             "generated": a.scan_status == "generated", "at": a.uploaded_at} for a in rows if tid is None or file_trip(a, first) == tid]
 
 
 # ------------------------------------------------------------------ стороны и машины
@@ -205,10 +277,13 @@ def parties(db: Session, deal: Deal, b: Batch) -> dict:
             "factory_contract_date": deal.factory_contract_signed_at}
 
 
-def machines(db: Session, deal: Deal, b: Batch) -> list[dict]:
-    """Машины рейса по единицам: из приёмки (зав. №, двигатель) и данных рейса; ЗИП в комплекте — не машина."""
+def machines(db: Session, deal: Deal, b: Batch, tid: Optional[str] = None) -> list[dict]:
+    """Машины партии по единицам (или только рейса tid): из приёмки (зав. №, двигатель) и данных рейса; ЗИП в комплекте — не машина."""
     pos = batch_positions(deal, b)
-    stored = {(m.get("position_id"), int(m.get("unit_no") or 1)): m for m in data(b)["machines"]}
+    d = data(b)
+    trips = {t["id"] for t in d["trips"]}
+    first = d["trips"][0]["id"]
+    stored = {(m.get("position_id"), int(m.get("unit_no") or 1)): m for m in d["machines"]}
     acc = {(u.position_id, u.unit_no): u for u in db.scalars(select(AcceptanceUnit).where(AcceptanceUnit.position_id.in_([p.id for p in pos] or ["-"]))).all()}
     out = []
     for p in pos:
@@ -219,7 +294,8 @@ def machines(db: Session, deal: Deal, b: Batch) -> list[dict]:
             s, u = stored.get((p.id, n)) or {}, acc.get((p.id, n))
             row = {"position_id": p.id, "unit_no": n, "designation": p.designation, "machine_type": p.machine_type, "model": p.model,
                    "trademark": p.trademark or "", "hs_code": lg.get("hs_code") or "", "util_applies": bool(lg.get("util_applies")),
-                   "util_base_rate_rub": lg.get("util_base_rate_rub"), "util_coefficient": lg.get("util_coefficient"), "from_acceptance": []}
+                   "util_base_rate_rub": lg.get("util_base_rate_rub"), "util_coefficient": lg.get("util_coefficient"), "from_acceptance": [],
+                   "trip_id": s.get("trip_id") if s.get("trip_id") in trips else first}
             for k in MACHINE_FIELDS:
                 row[k] = s.get(k, "")
             if u:
@@ -227,21 +303,25 @@ def machines(db: Session, deal: Deal, b: Batch) -> list[dict]:
                     if getattr(u, uk) and not row[k]:
                         row[k] = getattr(u, uk)
                         row["from_acceptance"].append(k)
-            row["kit"] = [f"{z.designation} × {z.qty}" for z in pos if is_zip(z) and (kp := kit_parent(z, deal.positions)) is not None and kp.id == p.id]
+            # ЗИП по одному на машину — у каждой; иначе весь комплект — у машины №1 (с ней и едет)
+            row["kit"] = [f"{z.designation} × {1 if (z.qty or 1) == (p.qty or 1) else z.qty}"
+                          for z in pos if is_zip(z) and (kp := kit_parent(z, deal.positions)) is not None and kp.id == p.id
+                          and ((z.qty or 1) == (p.qty or 1) or n == 1)]
             out.append(row)
-    return out
+    return [m for m in out if tid is None or m["trip_id"] == tid]
 
 
-def suggest_places(deal: Deal, b: Batch, ms: list[dict]) -> list[dict]:
-    """Места по умолчанию: машина — одно место без упаковки; ЗИП в комплекте — ящик к своей машине."""
+def suggest_places(db: Session, deal: Deal, b: Batch, tid: str) -> list[dict]:
+    """Места рейса по умолчанию: машина — одно место без упаковки; ЗИП в комплекте — ящик в рейсе машины №1 своей позиции."""
+    ms = machines(db, deal, b)
     out = []
-    for m in ms:
+    for m in [x for x in ms if x["trip_id"] == tid]:
         out.append({"id": uuid.uuid4().hex[:8], "marks": m["serial"] or f"{m['model']} №{m['unit_no']}", "packaging": "без упаковки",
                     "contents": f"{m['machine_type']} {m['designation']}".strip() + (f", зав. № {m['serial']}" if m["serial"] else ""),
                     "position_id": m["position_id"], "qty": 1, "length_m": None, "width_m": None, "height_m": None, "net_kg": None, "gross_kg": None})
-    for p in batch_positions(deal, b):
+    for p, n in trip_lines(db, deal, b, tid, ms):
         if is_zip(p):
-            out.append({"id": uuid.uuid4().hex[:8], "marks": f"{p.model} ЗИП", "packaging": "ящик", "contents": f"{p.designation} × {p.qty}",
+            out.append({"id": uuid.uuid4().hex[:8], "marks": f"{p.model} ЗИП", "packaging": "ящик", "contents": f"{p.designation} × {n}",
                         "position_id": p.id, "qty": 1, "length_m": None, "width_m": None, "height_m": None, "net_kg": None, "gross_kg": None})
     return out
 
@@ -254,31 +334,43 @@ def place_totals(places: list[dict]) -> dict:
             "incomplete": sum(1 for x in places if not x.get("gross_kg") or not x.get("length_m"))}
 
 
+def batch_place_totals(b: Batch) -> dict:
+    return place_totals([pl for t in data(b)["trips"] for pl in t["places"]])
+
+
+def dt_numbers(trip: dict, ms: list[dict]) -> list[str]:
+    """ДТ рейса: у машины может быть своя ДТ, иначе — ДТ рейса."""
+    return list(dict.fromkeys(x for x in [*(m.get("dt_no") for m in ms), trip.get("dt_no")] if x))
+
+
 # ------------------------------------------------------------------ документы
 
-def applicable(code: str, deal: Deal, b: Batch, ms: list[dict], dd: dict) -> Optional[str]:
+def applicable(code: str, deal: Deal, pos: list[Position], ms: list[dict], trip: dict) -> Optional[str]:
     """Пусто — документ нужен; иначе причина «не требуется»."""
-    pos = batch_positions(deal, b)
+    if not ms and not pos:
+        return "в рейсе нет машин"
     conf = {((p.logistics or {}).get("conformity") or {}).get("type") for p in pos if not (is_zip(p) and kit_parent(p, deal.positions))}
     if code == "conformity_app" and conf and conf <= {"none", "ДС"}:
         return "по позициям — ДС или не требуется; заявка в орган нужна для СС"
     if code == "conformity_doc" and conf == {"none"}:
         return "документ соответствия не требуется"
     if code == "util_calc" and not any(m["util_applies"] for m in ms):
-        return "утилизационный сбор по позициям рейса не начисляется"
-    if code == "etrn_data" and dd["trip"].get("through_cmr"):
+        return "утилизационный сбор по машинам рейса не начисляется"
+    if code == "etrn_data" and trip.get("through_cmr"):
         return "сквозная CMR до клиента — накладная РФ не нужна"
     return None
 
 
-def doc_rows(db: Session, deal: Deal, b: Batch, ms: Optional[list[dict]] = None) -> list[dict]:
-    dd = data(b)
-    ms = ms if ms is not None else machines(db, deal, b)
-    files = attachments(db, b)
+def doc_rows(db: Session, deal: Deal, b: Batch, tid: str, ms_all: Optional[list[dict]] = None) -> list[dict]:
+    t = trip_of(data(b), tid) or {}
+    ms_all = ms_all if ms_all is not None else machines(db, deal, b)
+    ms = [m for m in ms_all if m["trip_id"] == tid]
+    pos = trip_positions(db, deal, b, tid, ms_all)
+    files = attachments(db, b, tid)
     out = []
     for d in DOCS:
-        st = dict(dd["docs"].get(d["code"]) or {})
-        na = applicable(d["code"], deal, b, ms, dd)
+        st = dict(t.get("docs", {}).get(d["code"]) or {})
+        na = applicable(d["code"], deal, pos, ms, t.get("trip") or {})
         fl = [f for f in files if d["code"] in f["links"]]
         status = st.get("status") or ""
         if not status and na:
@@ -309,18 +401,21 @@ def _fmt(v: Any) -> str:
     return str(v)
 
 
-def check_template(db: Session, deal: Deal, b: Batch, code: str) -> list[dict]:
-    """Строки сверки входящего документа: что ожидаем по данным CRM; фактическое значение вносит логист."""
-    pos = batch_positions(deal, b)
-    ms = machines(db, deal, b)
-    dd = data(b)
-    tot = place_totals(dd["places"])
+def check_template(db: Session, deal: Deal, b: Batch, tid: str, code: str) -> list[dict]:
+    """Строки сверки входящего документа: что ожидаем по данным CRM для рейса; фактическое значение вносит логист."""
+    ms_all = machines(db, deal, b)
+    ms = [m for m in ms_all if m["trip_id"] == tid]
+    lines = trip_lines(db, deal, b, tid, ms_all)
+    pos = [p for p, _ in lines]
+    t = trip_of(data(b), tid) or {}
+    trip = t.get("trip") or {}
+    tot = place_totals(t.get("places") or [])
     serials = ", ".join(m["serial"] for m in ms if m["serial"]) or "—"
-    models = ", ".join(dict.fromkeys(f"{p.designation} × {p.qty}" for p in pos)) or "—"
-    plan = {m["key"]: m for m in milestones(db, deal, b)}
+    models = ", ".join(dict.fromkeys(f"{p.designation} × {n}" for p, n in lines)) or "—"
+    plan = {m["key"]: m for m in milestones(db, deal, b, tid)}
     if code == "invoice":
         cur = {p.currency for p in pos}
-        amount = sum(float(p.unit_price or 0) * (p.qty or 1) for p in pos)
+        amount = sum(float(p.unit_price or 0) * n for p, n in lines)
         rows = [("number", "Номер и дата инвойса", "внесите"), ("seller", "Продавец", parties(db, deal, b)["factory"]["name"]),
                 ("amount", "Сумма", f"{_fmt(amount)} {'/'.join(cur)}"), ("models", "Модели и количество", models),
                 ("serials", "Заводские номера", serials), ("contract", "Ссылка на контракт", deal.factory_contract_number or "—")]
@@ -335,7 +430,7 @@ def check_template(db: Session, deal: Deal, b: Batch, code: str) -> list[dict]:
                 ("gross", "Брутто, кг", _fmt(tot["gross_kg"])), ("models", "Товар и количество", models)]
     elif code == "dt":
         hs = ", ".join(dict.fromkeys(f"{p.designation}: {(p.logistics or {}).get('hs_code') or '—'}" for p in pos if not (is_zip(p) and kit_parent(p, deal.positions)))) or "—"
-        rows = [("number", "Номер ДТ", dd["trip"].get("dt_no") or "внесите"), ("release", "Дата выпуска", "внесите"), ("hs", "Коды ТН ВЭД по товарам", hs),
+        rows = [("number", "Номер ДТ", ", ".join(dt_numbers(trip, ms)) or "внесите"), ("release", "Дата выпуска", "внесите"), ("hs", "Коды ТН ВЭД по товарам", hs),
                 ("models", "Товары и количество", models), ("serials", "Заводские номера", serials), ("payments", "Пошлина, НДС, сбор за ДТ", "сверить с расчётом")]
     elif code == "dts":
         rows = [("method", "Метод определения стоимости", "1 — по стоимости сделки"), ("value", "Таможенная стоимость", "сверить с ДТ")]
@@ -343,18 +438,21 @@ def check_template(db: Session, deal: Deal, b: Batch, code: str) -> list[dict]:
         rows = [("number", "Номера выписок ЭПСМ", "внесите"), ("status", "Статус", "действующий"), ("serials", "Заводской номер (PIN) по машинам", serials)]
     else:
         rows = []
-    saved = {i.get("key"): i for i in ((dd["docs"].get(code) or {}).get("check") or {}).get("items", [])}
+    saved = {i.get("key"): i for i in (((t.get("docs") or {}).get(code) or {}).get("check") or {}).get("items", [])}
     return [{"key": k, "label": lbl, "expected": exp, "actual": (saved.get(k) or {}).get("actual", ""), "result": (saved.get(k) or {}).get("result", "")}
             for k, lbl, exp in rows]
 
 
 # ------------------------------------------------------------------ счета
 
-def invoice_plan(deal: Deal, b: Batch) -> dict[str, dict]:
-    """План по статьям счетов из расчёта партии (суммы на 1 машину × машин в партии)."""
+def invoice_plan(db: Session, deal: Deal, b: Batch, tid: str) -> dict[str, dict]:
+    """План по статьям счетов рейса: расчёт партии × доля машин рейса (суммы на 1 машину × машин рейса)."""
     it = b.items or {}
-    units = sum(max(1, p.qty or 1) for p in batch_positions(deal, b) if not is_zip(p)) or 1
-    k = units if it.get("per_unit") else 1
+    ms_all = machines(db, deal, b)
+    units_all = len(ms_all) or 1
+    units = sum(1 for m in ms_all if m["trip_id"] == tid)
+    share = units / units_all
+    k = units if it.get("per_unit") else share
     out: dict[str, dict] = {}
     d2d = it.get("door_to_door") or {}
     if d2d.get("amount"):
@@ -367,15 +465,15 @@ def invoice_plan(deal: Deal, b: Batch) -> dict[str, dict]:
             out["rf_delivery"] = {"amount": round(float(it["rf_delivery_rub"]) * k, 2), "currency": "RUB"}
     if it.get("broker_rub"):
         out["broker"] = {"amount": round(float(it["broker_rub"]) * k, 2), "currency": "RUB"}
-    util = sum(float((p.logistics or {}).get("util_fee_rub") or 0) * (p.qty or 1) for p in batch_positions(deal, b))
+    util = sum(float((m_pos.logistics or {}).get("util_fee_rub") or 0) * n for m_pos, n in trip_lines(db, deal, b, tid, ms_all))
     if util:
         out["util"] = {"amount": round(util, 2), "currency": "RUB"}
     return out
 
 
-def invoices_view(deal: Deal, b: Batch) -> dict:
-    inv = [dict(i) for i in data(b)["invoices"]]
-    plan = invoice_plan(deal, b)
+def invoices_view(db: Session, deal: Deal, b: Batch, tid: str) -> dict:
+    inv = [dict(i) for i in (trip_of(data(b), tid) or {}).get("invoices", [])]
+    plan = invoice_plan(db, deal, b, tid)
     kinds = list(dict.fromkeys([*plan.keys(), *[i.get("kind") or "other" for i in inv]]))
     summary = []
     for k in kinds:

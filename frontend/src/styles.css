@@ -3870,3 +3870,4 @@ a.wt-row-main { text-decoration: none; }
   .dlv-doc .dlv-st { grid-column: 1; }
 }
 .dlv-nw { white-space: nowrap; }
+.dlv-tbl tr.dlv-cur td { background: var(--bg); }
