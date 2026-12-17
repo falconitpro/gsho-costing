@@ -2747,6 +2747,10 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 }
 @media (prefers-reduced-motion: reduce) { .app-shell.collapsed .app-sidebar { transition: none; } }
 .office-ai-filled input, .office-ai-filled textarea, .office-ai-filled select { background: #fff8e6; border-color: #e0b44c; }
+/* D-334: «Заполнить по письму» в форме ответа — одна строка кнопки и короткие строки предложений */
+.office-reply-ai { display: flex; flex-direction: column; gap: 4px; }
+.office-reply-ai .alert { margin: 0; padding: 4px 8px; }
+.office-reply-ai .office-ai-replace { padding: 2px 8px; min-height: 0; font-size: 13px; }
 
 /* D-239: новая сделка — сначала файлы клиента, ИИ заполняет поля заявки */
 .nd-files { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); display: grid; gap: 4px; }

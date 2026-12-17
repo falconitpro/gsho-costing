@@ -142,7 +142,12 @@ def analyze(text: str, meta: dict, model: str = "", llm: Any = None) -> tuple[di
               "\"refs\": [\"номера договоров, счетов, писем из текста\"], \"suggested_role\": \"manager|logistician|service_head|lawyer|fd|cd|gd\", "
               "\"needs_reply\": true|false, "
               "\"card\": {\"counterparty\": \"организация-отправитель из бланка или подписи\", \"sender_number\": \"исходящий номер отправителя как в письме\", "
-              "\"sender_date\": \"ГГГГ-ММ-ДД — дата исходящего письма\", \"subject\": \"тема письма в 5–10 словах\"} (пусто, если в письме нет)}")
+              "\"sender_date\": \"ГГГГ-ММ-ДД — дата исходящего письма\", \"subject\": \"тема письма в 5–10 словах\", "
+              "\"contact_name\": \"ФИО подписавшего письмо или контактного лица как в письме\", \"contact_position\": \"его должность как в письме\", "
+              "\"address\": \"почтовый адрес отправителя как в письме\", \"email\": \"e-mail отправителя\", \"inn\": \"ИНН отправителя\", "
+              "\"reply_to\": {\"organization\": \"\", \"person\": \"\", \"position\": \"\", \"address\": \"\", \"email\": \"\"} "
+              "(заполни reply_to, только если в письме прямо просят направить ответ другому лицу, в другую организацию или по другому адресу)} "
+              "(пусто, если в письме нет; ничего не придумывай)}")
     data = llm.complete_json(SYS, prompt, max_tokens=1500)
     if not isinstance(data, dict):
         raise LLMProviderError("модель вернула не JSON")
@@ -185,7 +190,139 @@ def _card(card: Any, text: str) -> dict:
     subj = str(c.get("subject") or "").strip()[:200]
     if subj:
         out["subject"] = subj
+    # D-334: реквизиты для ответа — контакт, адрес, e-mail, ИНН, «ответ направить …»; только найденные в тексте письма
+    contact = _contact(c.get("contact_name"), c.get("contact_position"), flat)
+    if contact:
+        out["contact"] = contact
+    addr = _address(c.get("address"), flat)
+    mail = _email(c.get("email"), flat)
+    if addr or mail:
+        out["address"] = addr or mail
+    if mail:
+        out["email"] = mail
+    inn = re.sub(r"\D", "", str(c.get("inn") or ""))
+    if inn_ok(inn) and inn in re.sub(r"[\s\u00a0]", "", flat):
+        out["inn"] = inn
+    rt = c.get("reply_to") if isinstance(c.get("reply_to"), dict) else {}
+    r: dict = {}
+    org = str(rt.get("organization") or "").strip()[:255]
+    if org and _in_text(org, flat):
+        r["counterparty"] = org
+    rc = _contact(rt.get("person"), rt.get("position"), flat)
+    if rc:
+        r["contact"] = rc
+    ra, rm = _address(rt.get("address"), flat), _email(rt.get("email"), flat)
+    if ra or rm:
+        r["address"] = ra or rm
+    if r and any(r.get(k) and r.get(k) != out.get(k) for k in ("counterparty", "contact", "address")):
+        out["reply_to"] = r
     return out
+
+
+def _words(s: str) -> list[str]:
+    return [w for w in re.findall(r"[0-9a-zа-яё]+", (s or "").lower()) if len(w) >= 3 or w.isdigit()]
+
+
+def _in_text(value: str, flat: str) -> bool:
+    """Значение подтверждено письмом: дословно или (для адресов и названий) все числа и не меньше 3/4 слов есть в тексте."""
+    v = re.sub(r"\s+", " ", value or "").strip().lower()
+    if not v:
+        return False
+    if v in flat:
+        return True
+    # слова сравниваем по основе (первые 5 букв): «главный механик» подтверждается «главному механику»
+    stem = lambda w: w if w.isdigit() else w[:5]   # noqa: E731
+    words, src = [stem(w) for w in _words(v)], {stem(w) for w in _words(flat)}
+    if not words:
+        return False
+    nums = [w for w in words if w.isdigit()]
+    return all(n in src for n in nums) and sum(w in src for w in words) >= max(min(2, len(words)), round(len(words) * 0.75))
+
+
+def _contact(name: Any, position: Any, flat: str) -> str:
+    n = re.sub(r"\s+", " ", str(name or "")).strip()[:120]
+    surname = max(re.findall(r"[А-ЯЁA-Z][а-яёa-z-]{2,}", n), key=len, default="")
+    if not surname or surname.lower() not in flat:
+        return ""
+    pos = re.sub(r"\s+", " ", str(position or "")).strip()[:120]
+    if pos and not _in_text(pos, flat):
+        pos = ""
+    return f"{n}, {pos[:1].lower() + pos[1:]}" if pos else n
+
+
+def _address(value: Any, flat: str) -> str:
+    a = re.sub(r"\s+", " ", str(value or "")).strip()[:500]
+    return a if len(a) >= 8 and _in_text(a, flat) else ""
+
+
+def _email(value: Any, flat: str) -> str:
+    m = str(value or "").strip().lower()
+    return m if re.fullmatch(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", m) and m in flat else ""
+
+
+def inn_ok(inn: str) -> bool:
+    """Контрольная сумма ИНН юр. лица (10 цифр) или ИП/физлица (12 цифр)."""
+    if not re.fullmatch(r"\d{10}|\d{12}", inn or ""):
+        return False
+    d = [int(x) for x in inn]
+
+    def cs(ws: list[int]) -> int:
+        return sum(w * x for w, x in zip(ws, d)) % 11 % 10
+    if len(d) == 10:
+        return cs([2, 4, 10, 3, 5, 9, 4, 6, 8]) == d[9]
+    return cs([7, 2, 4, 10, 3, 5, 9, 4, 6, 8]) == d[10] and cs([3, 7, 2, 4, 10, 3, 5, 9, 4, 6, 8]) == d[11]
+
+
+_FORMS = re.compile(r"\b(ооо|оао|зао|пао|ао|нао|ип|фгуп|муп|гуп|общество с ограниченной ответственностью|акционерное общество|публичное акционерное общество)\b")
+
+
+def _core_name(name: str) -> str:
+    return re.sub(r"\s+", " ", _FORMS.sub(" ", re.sub(r"[«»\"'“”„.,()]", " ", (name or "").lower()))).strip()
+
+
+def match_client(db: Session, inn: str, name: str):
+    """Клиент из справочника: по ИНН, иначе по названию без организационно-правовой формы — только однозначное совпадение."""
+    from ..models import Client
+    if inn:
+        c = db.scalar(select(Client).where(Client.inn == inn))
+        if c is not None:
+            return c, "inn"
+    core = _core_name(name)
+    if len(core) < 3:
+        return None, ""
+    found = [c for c in db.scalars(select(Client).where(func.lower(Client.name).contains(core.split(" ")[0]) |
+                                                         func.lower(Client.full_name).contains(core.split(" ")[0])).limit(50))
+             if core in (_core_name(c.name), _core_name(c.full_name or ""))]
+    return (found[0], "name") if len(found) == 1 else (None, "")
+
+
+def reply_suggestions(db: Session, parent: OfficeDoc, card: dict) -> dict:
+    """D-334: реквизиты ответа по тексту входящего (ИИ) и справочнику клиентов. Ничего не сохраняет — применяет человек."""
+    rt = card.get("reply_to") or {}
+    fields: dict[str, dict] = {}
+
+    def put(key: str, value: Any, source: str) -> None:
+        if value and key not in fields:
+            fields[key] = {"value": value, "source": source}
+    for k in ("counterparty", "contact", "address"):
+        put(k, rt.get(k), "reply_to")
+    client, how = match_client(db, card.get("inn", ""), card.get("counterparty") or parent.counterparty)
+    for k in ("counterparty", "contact", "address"):
+        put(k, card.get(k), "letter")
+    if client is not None:
+        put("counterparty", client.name, "client")
+        if not rt.get("address"):
+            put("address", client.address, "client")
+    put("ref_number", card.get("sender_number") or parent.sender_number, "letter" if card.get("sender_number") else "card")
+    sd = card.get("sender_date") or (parent.sender_date.isoformat() if parent.sender_date else "")
+    put("ref_date", sd, "letter" if card.get("sender_date") else "card")
+    notes = []
+    if rt:
+        notes.append("В письме просят направить ответ: " + ", ".join(v for v in (rt.get("contact"), rt.get("counterparty"), rt.get("address")) if v))
+    return {"fields": fields, "reply_to": rt or None,
+            "client": {"id": client.id, "name": client.name, "full_name": client.full_name or "", "inn": client.inn,
+                       "address": client.address or "", "matched_by": how} if client is not None else None,
+            "inn": card.get("inn", ""), "email": card.get("email", ""), "notes": notes}
 
 
 def edit(text: str, mode: str, kind_title: str, model: str = "", llm: Any = None) -> tuple[str, list[str], Any]:
