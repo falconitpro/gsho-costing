@@ -274,6 +274,23 @@ export function useGrid(
   const picked = ({ p, r }: Item) => selected.has(idOf(p, r));
   return {
     count,
+    canUndo,revert,
+    applyGroup(p:Position,rows:GridRow[],kind:"source"|"facts"|"match"){
+      if(!desk?.editable||busy||saving||count||call||p.stale||!rows.length)return;
+      const keys=rows.map(r=>r.key);
+      const change={pid:p.id,revision:p.revision,keys};
+      return run(async()=>{
+        if(kind==="source"){
+          await api.post(base+"/batch/grid",[{pid:p.id,revision:p.revision,bulk:true,reviewed:true,
+            document:rows[0].document,source_id:rows[0].source_group,edits:keys.map(key=>({key,confirm:"document"}))}]);
+        }else{
+          await api.post(base+"/batch/accept",[{...change,facts:kind==="facts"}]);
+        }
+        setUndo([{...change,revision:p.revision+1}]);
+        select(new Set());
+        await reload();
+      },(kind==="source"?"Подтверждено по документу, без допуска в КП: ":kind==="facts"?"Принято параметров без предела ТЗ: ":"Принято совпадений: ")+keys.length);
+    },
     saveProposals(p:Position,edits:{key:string;proposal:string}[]){
       if(busy||saving||count||call||!desk?.editable||p.stale||!edits.length)return;
       if(edits.some(e=>!p.data?.rows.some(r=>r.key===e.key&&!r.derived&&!r.internal&&!r.blocked&&!r.decision&&!r.proposal_draft&&!r.dependency_review)))return;

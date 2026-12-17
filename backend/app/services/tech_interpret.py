@@ -92,6 +92,21 @@ def suggestion(row, rows):
     ):
         return None
     target = number(minimum[1], "кВт|kW")
+    explicit = re.fullmatch(
+        r"(?:тяговые двигатели|牵引电机)\s*[:：]?\s*([2-9]|1[0-6])\s*(?:шт\.?|台)\s*[;；,，]\s*"
+        r"(?:номинальная мощность каждого|单台额定功率)\s*[:：]?\s*(\d{1,5}(?:[.,]\d{1,3})?)\s*(?:кВт|kW|千瓦)"
+        r"(?:\s*[;；,，]\s*(?:пиковая мощность каждого|单台峰值功率)\s*[:：]?\s*(\d{1,5}(?:[.,]\d{1,3})?)\s*(?:кВт|kW|千瓦))?",
+        v.strip(),re.I)
+    if explicit and target:
+        nominal=number(explicit[2],"кВт")
+        peak=number(explicit[3],"кВт") if explicit[3] else None
+        if not nominal or (peak is not None and peak<nominal):
+            return None
+        total=int(explicit[1])*nominal
+        extra=f" Пик одного: {fmt(peak)} кВт, в расчёт не включён." if peak else ""
+        return dict(kind="power", title="Номинал одного и всего привода",
+                    text=f"По номиналу: {explicit[1]} × {fmt(nominal)} = {fmt(total)} кВт. ТЗ: {fmt(target)} кВт.{extra} Сумма расчётная, не подтверждение.",
+                    question="Подтвердите номинальную мощность всего привода при одновременной работе.")
     combined = re.fullmatch(r"Количество на машине:\s*([2-9]|1[0-6])(?:, интегрированы в КП)?;\s*Номинальная мощность:\s*(\d+(?:[.,]\d+)?)\s*кВт",v,re.I)
     if combined and target:
         power = number(combined[2],"кВт")

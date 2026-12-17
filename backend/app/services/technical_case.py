@@ -578,8 +578,11 @@ def rfq(s, pid, follow):
     data = questionnaire(s, follow)
     from .tech_evidence import confirmation_only
     fields = data["fields"]
+    def deviation(f):
+        row=s["rows"][f["key"]]
+        return follow and (status(row)=="diff" or (row.get("answer") or {}).get("confirmation")=="Нет / 否")
     if follow:
-        fields=sorted(fields,key=lambda f:bool(f.get("confirm_hint") or confirmation_only(s["rows"][f["key"]])))
+        fields=sorted(fields,key=lambda f:0 if deviation(f) else 2 if f.get("confirm_hint") or confirmation_only(s["rows"][f["key"]]) else 1)
     book = load_workbook(BytesIO(profiles.workbook(dict(data,fields=fields), pid)))
     ws = book.active
     # The importer checks the entire original set by key, independent of display order.
@@ -603,12 +606,13 @@ def rfq(s, pid, follow):
         put(ws["M2"],"Действие / 操作")
         ws.auto_filter.ref=f"A2:M{ws.max_row}"
         total=0
+        differences=sum(deviation(f) for f in fields)
         for i,f in enumerate(fields,3):
-            confirm=f.get("confirm_hint") or (follow and confirmation_only(s["rows"][f["key"]]))
+            confirm=not deviation(f) and (f.get("confirm_hint") or (follow and confirmation_only(s["rows"][f["key"]])))
             total+=int(confirm)
-            put(ws[f"M{i}"],"2 · Подтвердить / 确认" if confirm else "1 · Ответить / 答复")
-            ws[f"M{i}"].fill=PatternFill("solid",fgColor="DCF2EA" if confirm else "E7F0FA")
-        put(ws["M1"],f"Вопросы: {len(fields)-total} · Сверка: {total}")
+            put(ws[f"M{i}"],"3 · Отклонение / 偏差" if deviation(f) else "2 · Подтвердить / 确认" if confirm else "1 · Ответить / 答复")
+            ws[f"M{i}"].fill=PatternFill("solid",fgColor="FCE4E4" if deviation(f) else "DCF2EA" if confirm else "E7F0FA")
+        put(ws["M1"],f"Вопросы / 问题: {len(fields)-total-differences} · Сверка / 确认: {total} · Откл. / 偏差: {differences}")
         progress=book["Готовность 进度"]
         if any(f.get("confirm_hint") for f in fields):
             put(ws["H1"],"Сверьте K и L. Исправления в H / 请核对 K、L，修改填在 H")
@@ -618,8 +622,11 @@ def rfq(s, pid, follow):
             end=ws.max_row
             progress["B4"]=f"""=COUNTIFS('Опросник'!H3:H{end},"<>",'Опросник'!I3:I{end},"<>",'Опросник'!J3:J{end},"Да / 是")+COUNTIFS('Опросник'!H3:H{end},"",'Опросник'!I3:I{end},"<>",'Опросник'!J3:J{end},"Да / 是",'Опросник'!L3:L{end},"Если K верно,*")"""
             progress["B3"]=f"""=COUNTBLANK('Опросник'!H3:H{end})-COUNTIFS('Опросник'!H3:H{end},"",'Опросник'!I3:I{end},"<>",'Опросник'!J3:J{end},"Да / 是",'Опросник'!L3:L{end},"Если K верно,*")"""
-        progress.append(["Ответить / 答复",len(fields)-total])
+        progress.append(["Ответить / 答复",len(fields)-total-differences])
         progress.append(["Подтвердить / 确认",total])
+        progress.append(["Отклонение / 偏差",differences])
+        from .tech_rfq_groups import append
+        append(book,data,profiles.token(data,pid))
     return save(book)
 
 
@@ -658,6 +665,8 @@ def inspect(s, pid, follow, content, summary=None):
             continue
         check(len(r["value"]) <= 4000 and len(r["evidence"]) <= 4000, "Слишком длинное значение")
         a = {k: r[k] for k in ("value", "evidence", "confirmed", "confirmation")}
+        if r.get("supplier_group"):
+            a["supplier_group"]=r["supplier_group"]
         if all(old.get(k) == v for k, v in a.items()):
             counts["same"] += 1
             continue

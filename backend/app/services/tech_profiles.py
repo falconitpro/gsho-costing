@@ -221,10 +221,14 @@ def review(content: bytes, data: dict, position_id: str) -> dict:
         if seen != set(expected):
             lost = [expected[k]["name"] for k in expected if k not in seen]
             raise ValueError("В ответе отсутствуют строки опросника: " + "; ".join(lost[:5]) + ("…" if len(lost) > 5 else ""))
+        from .tech_rfq_groups import read
+        supplier_groups=read(wb,data,expected_token,by_key)
         result = [dict(key=f["key"], section=f["section"], name=f["name"], unit=f["unit"], requirement=f["requirement"],
                        required=f["required"], value=by_key[f["key"]][0], evidence=by_key[f["key"]][1]) for f in data["fields"]]
         for r in result:
             r["confirmation"] = by_key[r["key"]][2]
+            if r["key"] in supplier_groups:
+                r["supplier_group"]=supplier_groups[r["key"]]
             f=expected[r["key"]]
             if not r["value"] and f.get("confirm_hint") and r["evidence"] and r["confirmation"]=="Да / 是":
                 r["value"]=f["hint"]

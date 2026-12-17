@@ -29,7 +29,6 @@ type Props = {
   refresh: () => void;
   leave: () => void;
   navigate: (p: Position, t: number) => void;
-  accept: (keys: string[]) => void;
   linkDraft: (key:string)=>void;
   undo: ReactNode;
   decision: (r: Row) => ReactNode;
@@ -110,7 +109,6 @@ export default function TechWorkspace({
   refresh,
   leave,
   navigate,
-  accept,
   linkDraft,
   undo,
   decision,
@@ -130,11 +128,12 @@ export default function TechWorkspace({
   const [full, expand] = useState(false);
   const [filter, setFilter] = useState(0),
     [query, search] = useState("");
-  const [subset, limit] = useState<{ name: string; keys: string[] }>();
+  const [subset, limit] = useState<{ name: string; keys: string[]; source?:string; facts?:boolean; revision?:number }>();
+  const [attested,attest]=useState("");
   const [section, sectionSet] = useState("");
   const [fold, toggle] = useState<string[]>([]);
   const [key, inspectRow] = useState("");
-  const [batch, review] = useState<{ revision: number; rows: Row[] }>();
+  const [batch, review] = useState<{ revision: number; rows: Row[]; facts:boolean }>();
   const [analysis, receive] = useState<{ url: string; data: Analysis }>();
   const [bookError, report] = useState("");
   const [revision, recheck] = useState(0);
@@ -218,6 +217,20 @@ export default function TechWorkspace({
     i===1 ? deviations.keys.has(r.key) : lane(r)===i;
   const counts = filters.map((_, i) => rows.filter(r=>matchesFilter(r,i)).length);
   const work=remainingWork(rows,lane,deviations.keys);
+  const documents=new Map<string,Row[]>();
+  for(const r of rows)if(r.source_group){
+    if(!documents.has(r.source_group))documents.set(r.source_group,[]);
+    documents.get(r.source_group)!.push(r);
+  }
+  const facts=rows.filter(r=>r.batch_fact);
+  const sourceMode=!!subset?.source;
+  const factMode=!!subset?.facts;
+  const batchEligible=(r:Row)=>sourceMode ? r.source_group===subset?.source :
+    factMode ? !!r.batch_fact : lane(r)===9;
+  useEffect(()=>{
+    if(subset?.revision!==undefined&&subset.revision!==p.revision)limit(undefined);
+    attest("");
+  },[subset,p.revision,p.id,query,section,fold]);
   const choices = Array.from(new Set(rows.map(group)));
   const visible = rows.filter(
     (r) =>
@@ -247,7 +260,7 @@ export default function TechWorkspace({
   const eligible = visible
     .filter(
       (r) =>
-        lane(r) === 9 &&
+        batchEligible(r) &&
         !r.internal &&
         !r.blocked &&
         !r.proposal_draft &&
@@ -255,7 +268,8 @@ export default function TechWorkspace({
     )
     .map((r) => ({ p, r }));
   const checked = eligible.filter(grid.picked);
-  const matches = (checked.length ? checked : eligible).map((x) => x.r);
+  const matches = (sourceMode||checked.length ? checked : eligible).map((x) => x.r);
+  const signature=JSON.stringify([p.id,p.revision,subset?.source,matches.map(r=>r.key)]);
   const current = rows.find((r) => r.key === key);
   const issue =
     queue.find((x) => x.members.some((r) => r.key === selected)) || queue[0];
@@ -766,12 +780,22 @@ export default function TechWorkspace({
                     !subset && [2, 5, 6, 7, 8, 9].includes(filter) ? filter : 0
                   }
                   onChange={(e) => e.target.value.startsWith("work:") ? inspect(...work[Number(e.target.value.slice(5))])
+                    : e.target.value.startsWith("doc:") ? (() => {
+                        const source=e.target.value.slice(4),groupRows=documents.get(source);
+                        if(locked||!groupRows?.length)return;
+                        clear();limit({name:"Сверка: "+groupRows[0].document,source,revision:p.revision,keys:groupRows.map(r=>r.key)});
+                      })()
+                    : e.target.value==="facts" ? (()=>{if(!locked){clear();limit({name:"Завод подтвердил · без ограничения ТЗ",facts:true,revision:p.revision,keys:facts.map(r=>r.key)})}})()
                     : e.target.value==="pending" ? inspect("До КП",rows.filter(r=>!r.internal&&!readyForOffer(r)).map(r=>r.key))
                     : e.target.value==="ai" ? inspect("Разные подсказки ИИ",disputed.map(v=>v.key))
                     : e.target.value==="quality" ? inspect("Качество данных",flagged.map(r=>r.key))
                     : e.target.value==="quick" ? sideSet("quick") : scope(Number(e.target.value))}
                 >
                   <option value={0}>Все действия</option>
+                  {mayWrite&&documents.size>0&&<optgroup label="Сверить по документу · без допуска в КП">
+                    {[...documents].map(([id,rs])=><option disabled={locked} key={id} value={"doc:"+id}>{rs[0].document} · {rs.length}</option>)}
+                  </optgroup>}
+                  {mayWrite&&facts.length>0&&<option disabled={locked} value="facts">Принять факты без ограничения ТЗ · {facts.length}</option>}
                   {counts[0]>counts[6]&&<option value="pending">До КП · {counts[0]-counts[6]}</option>}
                   {!!disputed.length&&<option value="ai">Разные подсказки ИИ · {disputed.length}</option>}
                   {mayWrite&&!!fast&&<option value="quick">Быстрая сверка · {fast}</option>}
@@ -878,6 +902,7 @@ export default function TechWorkspace({
                 <div className="wxNote">
                   {subset?.name || section || "Внутри БХ"}{" "}
                   <button onClick={clear}>Все строки</button>
+                  {sourceMode&&<small> Отметьте только прямо подтверждённые заводом значения. Прочитанный ответ сам по себе не является подтверждением.</small>}
                 </div>
               )}
               <div className="wxScroll" ref={scroll}>
@@ -888,10 +913,10 @@ export default function TechWorkspace({
                         {mayWrite && !!eligible.length && (
                           <input
                             type="checkbox"
-                            aria-label="Выбрать доступные совпадения"
+                            aria-label={sourceMode?"Выбрать видимые ответы документа":factMode?"Выбрать подтверждённые факты":"Выбрать доступные совпадения"}
                             checked={checked.length === eligible.length}
                             onChange={(e) =>
-                              grid.choose(eligible, e.target.checked)
+                              {attest("");grid.choose(eligible, e.target.checked)}
                             }
                           />
                         )}
@@ -931,7 +956,7 @@ export default function TechWorkspace({
                           >
                             <td>
                               {mayWrite &&
-                                lane(r) === 9 &&
+                                batchEligible(r) &&
                                 !r.internal &&
                                 !r.blocked &&
                                 !r.proposal_draft && (
@@ -940,7 +965,7 @@ export default function TechWorkspace({
                                     aria-label={"Выбрать: " + r.name}
                                     checked={grid.picked({ p, r })}
                                     onChange={(e) =>
-                                      grid.choose([{ p, r }], e.target.checked)
+                                      {attest("");grid.choose([{ p, r }], e.target.checked)}
                                     }
                                   />
                                 )}
@@ -976,6 +1001,7 @@ export default function TechWorkspace({
                                 true,
                               )}
                               {linkedValue(r)}
+                              {sourceMode&&<small>{r.answer?.file} · {r.answer?.evidence}</small>}
                               {r.normalized_value&&!grid.dirty(p,r)&&<small>В карте: {r.normalized_value}</small>}
                             </td>
                             <td>
@@ -1016,15 +1042,22 @@ export default function TechWorkspace({
                   {visible.length} строк · v{p.revision}
                 </span>
                 {!mayWrite && <span>Только чтение</span>}
-                {mayWrite && !!matches.length && (
+                {mayWrite&&grid.canUndo&&!sourceMode&&<button disabled={locked} onClick={()=>grid.revert()}>Отменить запись</button>}
+                {mayWrite&&sourceMode&&!!matches.length&&<>
+                  <label><input type="checkbox" checked={attested===signature} disabled={locked}
+                    onChange={e=>attest(e.target.checked?signature:"")}/> Завод подтвердил выбранное в оригинале</label>
+                  <button disabled={locked||signature!==attested||subset?.revision!==p.revision}
+                    onClick={()=>{attest("");grid.applyGroup(p,matches,"source")}}>Зафиксировать · {matches.length}</button>
+                </>}
+                {mayWrite && !sourceMode && !!matches.length && (
                   <button
                     disabled={locked}
                     onClick={(e) => {
                       prior.current = e.currentTarget;
-                      review({ revision: p.revision, rows: matches });
+                      review({ revision: p.revision, rows: matches, facts:factMode });
                     }}
                   >
-                    {checked.length
+                    {factMode?"Принять факты":checked.length
                       ? "Принять выбранные"
                       : "Принять совпадения"}{" "}
                     · {matches.length}
@@ -1264,6 +1297,7 @@ export default function TechWorkspace({
             {batch ? (
               <>
                 <h2>Принятие · {batch.rows.length}</h2>
+                {batch.facts&&<p>Для этих параметров нет ограничения в ТЗ. Фиксируются подтверждённые значения, а не соответствие требованию.</p>}
                 <p>
                   Позиция: {p.model} · v{batch.revision}. Эти строки станут
                   доступны для КП и договора. Документы не отправляются.
@@ -1280,11 +1314,11 @@ export default function TechWorkspace({
                   disabled={
                     locked ||
                     p.revision !== batch.revision ||
-                    batch.rows.some((r) => lane(r) !== 9)
+                    batch.rows.some((r) => batch.facts?!sourceRows.get(r.key)?.batch_fact:lane(r) !== 9)
                   }
                   onClick={() => {
                     close();
-                    accept(batch.rows.map((r) => r.key));
+                    grid.applyGroup(p,batch.rows,batch.facts?"facts":"match");
                   }}
                 >
                   Подтвердить принятие · {batch.rows.length}
