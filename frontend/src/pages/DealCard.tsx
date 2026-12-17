@@ -14,7 +14,7 @@ import { DealWorkTasks } from "../components/WorkTasks";
 
 // D-127: вкладка сделки → раздел обсуждения (внизу вкладки — свёрнутое обсуждение раздела)
 const FEED_SECTION: Partial<Record<string, string>> = { main: "sale", request: "sale", technique: "sale", positions: "sale", offers: "sale", logistics: "logistics", service: "service",
-  pricing: "pricing", documents: "legal", legal: "legal", execution: "execution", acceptance: "execution", planfact: "finance" };
+  pricing: "pricing", documents: "legal", legal: "legal", execution: "execution", delivery: "logistics", acceptance: "execution", planfact: "finance" };
 const FEED_TITLE: Record<string, string> = { sale: "Продажа", logistics: "Логистика", service: "Сервис", pricing: "Расчёт и утверждение",
   legal: "Договор и юр.", execution: "Исполнение", finance: "Финансы" };
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -39,6 +39,7 @@ import LegalDocsTab from "../components/LegalDocsTab";
 import { ImagesBlock, LocalOptionsBlock, OffersBlock, RelatedDeals } from "../components/ImagesLocalOptions";
 import { ModelDocsBlock, ZipBlock } from "../components/PositionExtras";
 import AcceptanceTab from "../components/AcceptanceTab";
+import DeliveryTab from "../components/DeliveryTab";
 import CurrentOfferPanel from "../components/CurrentOfferPanel";
 import { payText } from "../components/PaymentTermsEditor";
 import { askConfirm, askPrompt } from "../components/Dialogs";
@@ -47,27 +48,28 @@ import ClientRequestTab from "../components/ClientRequestTab";
 import WaitingSummary from "../components/WaitingSummary";
 import DeviationsPanel from "../components/DeviationsPanel";
 
-type Tab = "overview" | "acceptance" | "main" | "request" | "technique" | "positions" | "offers" | "logistics" | "service" | "pricing" | "execution" | "planfact" | "documents" | "legal" | "catalog" | "feed" | "versions";
+type Tab = "overview" | "acceptance" | "main" | "request" | "technique" | "positions" | "offers" | "logistics" | "service" | "pricing" | "execution" | "delivery" | "planfact" | "documents" | "legal" | "catalog" | "feed" | "versions";
 const POST_WIN = ["contract", "execution", "closed"];
 type Phase = "sale" | "contract";
 const SALE_TABS: Tab[] = ["main", "request", "technique", "positions", "offers", "logistics", "service", "pricing", "catalog"];
-const CONTRACT_TABS: Tab[] = ["execution", "acceptance", "planfact", "documents", "legal"];
+const CONTRACT_TABS: Tab[] = ["execution", "delivery", "acceptance", "planfact", "documents", "legal"];
 // D-165 (ТЗ пакет B, B-03; решение владельца 25.11): «Новый вид» — разделы сделки сгруппированы по смыслу поверх фаз.
 // Набор вкладок, условия показа, права и адреса ?tab=… — прежние; группы только упорядочивают навигацию.
 const TAB_GROUPS: [string, string, Tab[]][] = [
   ["commerce", "Коммерция", ["main", "request", "technique", "positions", "offers", "pricing", "catalog"]],
-  ["exec", "Исполнение", ["logistics", "service", "execution", "acceptance"]],
+  ["exec", "Исполнение", ["logistics", "service", "execution", "delivery", "acceptance"]],
   ["fin", "Финансы", ["planfact"]],
   ["docs", "Документы", ["documents", "legal", "versions"]],
   ["talk", "Обсуждения", ["feed"]],
 ];
 const TAB_TITLES: Record<Tab, string> = { main: "Шапка и условия", request: "Запрос клиента", technique: "Техника", positions: "Состав и цены", offers: "Условия заводов", logistics: "Логистика и таможня",
-  service: "Сервис", pricing: "Расчёт и утверждение", catalog: "В каталог", execution: "Контракт, этапы и даты", acceptance: "Приёмка машин",
+  service: "Сервис", pricing: "Расчёт и утверждение", catalog: "В каталог", execution: "Контракт, этапы и даты", delivery: "Поставка", acceptance: "Приёмка машин",
   planfact: "Платежи и план/факт", documents: "Документы", legal: "Юридические документы", feed: "Лента и обсуждения", versions: "Версии и файлы", overview: "Обзор" };
 // что внутри раздела — видно на обзоре сразу, не во всплывающей подсказке
 const TAB_HINTS: Partial<Record<Tab, string>> = { main: "клиент, контакт, валюта, сервис, альтернативы, условия оплаты", technique: "Сверка по всем машинам, запрос заводу и очередь проверки", request: "ТЗ клиента → список машин с источниками, версии ТЗ, подтверждение позиций", positions: "техника, количество, сроки производства, технические характеристики, фото, опции, ЗИП",
   offers: "ответы заводов, цены, выбор предложения", logistics: "маршрут, перевозка, таможня, утилизационный сбор", service: "расчёт сервиса до наработки",
   pricing: "себестоимость, цена, условия оплаты, визы, КП и торги", catalog: "перенос моделей и характеристик сделки в каталог", execution: "реквизиты контрактов, сканы, этапы, ключевые сроки",
+  delivery: "рейсы: вехи с файлами, документы, машины и места, счета",
   acceptance: "готовность, предварительная и окончательная приёмка", planfact: "график платежей, поступления, отклонения", documents: "файлы клиента, проверка юриста, пакеты документов",
   legal: "договоры, спецификации, доверенности по сделке", feed: "обсуждения по разделам, вопросы и ответы, письма, события", versions: "версии расчёта, Excel, КП" };
 
@@ -220,7 +222,7 @@ export default function DealCard({ me }: { me: Me }) {
   // доступные разделы сделки — один список и для строки вкладок, и для обзора (условия показа прежние)
   const saleTabs = ([["main", true], ["request", true], ["technique", can(me, "tech_params")], ["positions", true], ["offers", true], ["logistics", has("logistician", "cd", "fd", "gd")], ["service", has("cd", "gd") || ((!!deal.service_flag || deal.positions.some(p => p.local_options?.length)) && has("service_head", "fd"))],
     ["pricing", isMgmt], ["catalog", ["kp_sent", ...POST_WIN_STATUSES, "lost"].includes(deal.status) && (isOwner || has("cd"))]] as [Tab, boolean][]).filter((x) => x[1]).map((x) => x[0]);
-  const contractTabs = ([["execution", true], ["acceptance", ["contract", "execution", "closed"].includes(deal.status) && has("manager", "service_head", "cd", "gd", "fd", "logistician")],
+  const contractTabs = ([["execution", true], ["delivery", has("logistician", "cd", "gd", "manager", "fd")], ["acceptance", ["contract", "execution", "closed"].includes(deal.status) && has("manager", "service_head", "cd", "gd", "fd", "logistician")],
     ["planfact", true], ["documents", can(me, "legal_docs")], ["legal", can(me, "legal_docs")]] as [Tab, boolean][]).filter((x) => x[1]).map((x) => x[0]);
   const historyTabs = ([["feed", true], ["versions", true], ["documents", !POST_WIN_STATUSES.includes(deal.status) && can(me, "legal_docs")]] as [Tab, boolean][]).filter((x) => x[1]).map((x) => x[0]);
   const nvAvail: Tab[] = [...new Set<Tab>(POST_WIN_STATUSES.includes(deal.status) ? [...saleTabs, ...contractTabs, "feed", "versions"] : [...saleTabs, ...historyTabs])];
@@ -488,6 +490,7 @@ export default function DealCard({ me }: { me: Me }) {
       {tab === "service" && <ServiceBlock key={me.id+":"+sp.get("option")} deal={deal} me={me} reload={load} />}
       {tab === "pricing" && <ApprovalScreen key={me.id} deal={deal} me={me} reload={load} />}
       {tab === "execution" && <ExecutionTab key={me.id} deal={deal} me={me} reload={load} />}
+      {tab === "delivery" && <DeliveryTab dealId={deal.id} />}
       {tab === "acceptance" && <AcceptanceTab dealId={deal.id} />}
       {tab === "planfact" && <PlanFactTab key={me.id} deal={deal} />}
       {tab === "documents" && <DocumentsTab deal={deal} me={me} onChanged={load} />}

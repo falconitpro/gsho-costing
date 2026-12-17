@@ -811,6 +811,7 @@ class Batch(TimestampMixin, Base):
     allocation: Mapped[str] = mapped_column(String(8), default="cost")
     items: Mapped[dict] = mapped_column(JSONType, default=dict)            # freight, insurance, broker, rf_delivery + comments
     payments: Mapped[list[dict]] = mapped_column(JSONType, default=list)   # график платежей перевозчику/брокеру
+    delivery: Mapped[dict] = mapped_column(JSONType, default=dict)         # вкладка «Поставка»: рейс, вехи, документы, машины, места, счета (5а)
 
     deal = relationship("Deal", back_populates="batches")
 
