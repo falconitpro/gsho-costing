@@ -1006,6 +1006,10 @@ a.lv-stat:hover { background: var(--accent-soft); }
 .office-form label.row { flex-direction: row; align-items: center; gap: 6px; }
 .office-form label.row input[type=checkbox] { width: auto; }
 .office-form .row input:not([type=checkbox]) { width: auto; flex: 1; min-width: 0; }
+.office-ref-row { align-items: center; gap: 6px; }
+.office-ref-row input[type=date] { flex: 0 0 auto; width: 150px; }
+.office-reg-row { flex-wrap: wrap; align-items: center; gap: 8px; }
+.office-date-compact { width: auto; max-width: 150px; }
 @media (max-width: 760px) { .office-form .grid2, .office-card .office-grid { grid-template-columns: 1fr; } }
 
 /* D-132: ссылка «Задать пароль» */
@@ -2717,9 +2721,6 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .cr-unverified td { background: #fff8e6; }
 .cr-quote { font-size: 12px; color: var(--muted, #666); max-width: 320px; }
 .cr-text { max-height: 260px; overflow: auto; white-space: pre-wrap; font-size: 12px; }
-
-/* D-233: поля формы регистрации, заполненные ИИ по скану — проверить */
-.office-ai-filled input, .office-ai-filled textarea { background: #fff8e6; border-color: #e0b44c; }
 
 /* D-238: боковая панель на ноутбуке.
    1) элементы панели не сжимаются по высоте — иначе на невысоком экране логотип наезжал на пункты меню (Safari, Chrome);
