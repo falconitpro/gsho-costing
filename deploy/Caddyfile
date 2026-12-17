@@ -1,4 +1,8 @@
 {
+	# D-332: без HTTP/3 (QUIC по UDP) — UDP 443 закрыт файрволом, а через VPN QUIC теряет крупные пакеты; браузер сразу идёт по HTTP/2
+	servers {
+		protocols h1 h2
+	}
 	# браузеры не передают SNI при входе по IP — отдаём сертификат запасного адреса
 	default_sni {$FALLBACK_HOST:localhost}
 }
