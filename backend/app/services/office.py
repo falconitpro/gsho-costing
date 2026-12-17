@@ -230,9 +230,12 @@ def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[di
                                "co_names": [ru.get(x, "") for x in r.get("co") or []], "kind_title": RESOLUTION_KINDS.get(r.get("kind"), "")}
                               for r in doc.resolutions or []]
         replies = db.scalars(select(OfficeDoc).where(OfficeDoc.reply_to_id == doc.id)).all()
-        out["replies"] = [{"id": r.id, "number": r.number, "status": r.status, "subject": r.subject} for r in replies if can_see(user, r)]
+        out["replies"] = [{"id": r.id, "number": r.number, "reg_date": r.reg_date.isoformat() if r.reg_date else None,
+                           "status": r.status, "subject": r.subject} for r in replies if can_see(user, r)]
         parent = db.get(OfficeDoc, doc.reply_to_id) if doc.reply_to_id else None
-        out["reply_to"] = {"id": parent.id, "number": parent.number, "subject": parent.subject} if parent and can_see(user, parent) else None
+        out["reply_to"] = ({"id": parent.id, "number": parent.number, "subject": parent.subject,
+                            "reg_date": parent.reg_date.isoformat() if parent.reg_date else None}
+                           if parent and can_see(user, parent) else None)
         out["contract"], out["claim"] = links_view(db, doc)
         au = {u.id: u.display_name for u in db.scalars(select(User).where(User.id.in_([a["user_id"] for a in doc.acks or []]))).all()} if doc.acks else {}
         out["acks"] = sorted([{"user_id": a["user_id"], "name": au.get(a["user_id"], ""), "at": a.get("at"), "acked_at": a.get("acked_at")} for a in doc.acks or []],

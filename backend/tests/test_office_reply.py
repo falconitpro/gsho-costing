@@ -44,6 +44,8 @@ def test_reply_from_employee(client, entities):
     answer = post(client, "", 201, MGR, entity_id=entity, kind="out", signer_id=sid, reply_to_id=parent["id"], subject=draft["subject"])
     assert answer["signer_planned"] and answer["signer_valid"] and answer["signer"] == "Директор Иванов Иван Иванович"
     assert answer["ref_number"] == "СК-25" and answer["ref_date"] == "2025-12-15"
+    assert answer["reply_to"]["reg_date"] == parent["reg_date"]
+    assert _ok(client.get(DOCS + src, headers=H(CLERK)))["replies"][0]["reg_date"] is None
     for key in ("contact", "address", "counterparty", "confidential"):
         assert parent[key] == draft[key] == answer[key]
     path = "/" + answer["id"]
@@ -64,6 +66,7 @@ def test_reply_from_employee(client, entities):
     registered = post(client, path + "/register")
     assert registered["status"] == "registered" and not registered["signed_on"] and registered["number"]
     assert registered["history"][-1]["action"] == "registered"
+    assert _ok(client.get(DOCS + src, headers=H(CLERK)))["replies"][0]["reg_date"] == registered["reg_date"]
     assert listed("in", parent["id"])["reply_numbers"] == [registered["number"]]
     assert _ok(client.get("/api/office/control", headers=H(CLERK)))["total"] == before
     post(client, path + "/action", 409, action="close")
