@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 from datetime import date
+from app.core.clock import today
 from typing import Any, Callable
 
 from docx import Document
@@ -97,7 +98,7 @@ def _sign(doc, *who: str):
 
 def _footer(doc, c: Ctx):
     p = doc.add_paragraph()
-    _run(p, f"Проект CRM от {date.today().strftime('%d.%m.%Y')}, сделка {c.deal.number}, {c.b.name}. "
+    _run(p, f"Проект CRM от {today().strftime('%d.%m.%Y')}, сделка {c.deal.number}, {c.b.name}. "
             "Подписанный оригинал хранится отдельно; проект не заменяет документ участника.", size=8)
 
 
@@ -165,7 +166,7 @@ def _transport_rows(c: Ctx) -> list[tuple[str, str]]:
 
 
 def forwarder_order(c: Ctx):
-    doc = _doc("Поручение экспедитору", f"№ {c.deal.number}-{c.b.name} от {date.today().strftime('%d.%m.%Y')}")
+    doc = _doc("Поручение экспедитору", f"№ {c.deal.number}-{c.b.name} от {today().strftime('%d.%m.%Y')}")
     _kv(doc, [("Клиент", _party_line(c, c.p["own"], "Клиент экспедитора")), ("Экспедитор", c.v(c.trip.get("forwarder"), "Экспедитор")),
               *_transport_rows(c), ("Страхование", f"{(c.b.items or {}).get('insurance_pct') or 0} % от стоимости груза" + (f", полис {c.trip['insurance_policy']}" if c.trip.get("insurance_policy") else "")),
               ("Документы, передаваемые с грузом", "инвойс, упаковочный лист, CMR, экспортная декларация, документ соответствия"),
@@ -176,7 +177,7 @@ def forwarder_order(c: Ctx):
 
 
 def carrier_order(c: Ctx):
-    doc = _doc("Заявка перевозчику", f"№ {c.deal.number}-{c.b.name} от {date.today().strftime('%d.%m.%Y')}")
+    doc = _doc("Заявка перевозчику", f"№ {c.deal.number}-{c.b.name} от {today().strftime('%d.%m.%Y')}")
     fr = (c.b.items or {}).get("door_to_door") or (c.b.items or {}).get("intl_freight") or {}
     _kv(doc, [("Заказчик (грузоотправитель)", _party_line(c, c.p["own"], "Заказчик")), ("Перевозчик", c.v(c.trip.get("carrier"), "Перевозчик")),
               ("Договор", c.trip.get("contract") or "по договору перевозки"), *_transport_rows(c),
@@ -191,7 +192,7 @@ def carrier_order(c: Ctx):
 # ------------------------------------------------------------------ 12. упаковочный лист
 
 def packing_list(c: Ctx):
-    doc = _doc(c.t("Упаковочный лист"), f"№ PL-{c.deal.number}-{c.b.name} · {date.today().strftime('%d.%m.%Y')} · перевод заводского упаковочного листа; оригинал завода не меняется",
+    doc = _doc(c.t("Упаковочный лист"), f"№ PL-{c.deal.number}-{c.b.name} · {today().strftime('%d.%m.%Y')} · перевод заводского упаковочного листа; оригинал завода не меняется",
                landscape=True)
     _kv(doc, [(c.t("Продавец"), _party_line(c, c.p["factory"], "Продавец")), (c.t("Покупатель"), _party_line(c, c.p["own"], "Покупатель")),
               (c.t("Контракт"), c.v(c.p["factory_contract"], "Контракт с заводом: номер")),
@@ -272,7 +273,7 @@ def package_inventory(c: Ctx):
 
 def util_calc(c: Ctx):
     doc = _doc("Расчёт суммы утилизационного сбора", "Постановление Правительства РФ № 81 (форма расчёта). Один расчёт — на одну машину и одну ДТ; раздел ФТС не заполняется")
-    _kv(doc, [("1.1 Таможенный орган", c.v(c.trip.get("customs_post"), "Таможня назначения")), ("1.2 Дата", date.today().strftime("%d.%m.%Y")),
+    _kv(doc, [("1.1 Таможенный орган", c.v(c.trip.get("customs_post"), "Таможня назначения")), ("1.2 Дата", today().strftime("%d.%m.%Y")),
               ("1.3–1.7 Плательщик", _party_line(c, c.p["own"], "Плательщик") + (f", ОГРН {c.p['own']['ogrn']}" if c.p["own"].get("ogrn") else "")),
               ("1.8 ДТ", c.trip.get("dt_no") or "при наличии")])
     for m in [x for x in c.ms if x["util_applies"]]:
