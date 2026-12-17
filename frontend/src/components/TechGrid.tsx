@@ -38,6 +38,7 @@ type Batch = {
   bulk?: boolean;
   reviewed?: boolean;
   document?: string;
+  source_id?: string;
 };
 type Undo = { pid: string; revision: number; keys: string[] }[];
 export function useGrid(
@@ -331,6 +332,7 @@ export function useGrid(
             bulk: true,
             reviewed: true,
             document,
+            source_id: !call && channel==="document" ? rows[0]?.source_group : undefined,
             call: call?.id,
             contact: call?.contact,
             edits: rows.map((r) => ({

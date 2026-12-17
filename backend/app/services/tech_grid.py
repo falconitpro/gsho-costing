@@ -144,13 +144,13 @@ def apply(s, edits, by, director, group=None):
                 r.pop("proposal_draft", None)
 
 
-def source_group(row):
+def source_group(row, *, legacy=False):
     """Одна загрузка, одна редакция ответа. Не присваивает допуск."""
     from .tech_interpret import source
     a = row.get("answer") or {}
     if (row.get("bulk_reason") != "" or not row.get("document")
             or a.get("origin") not in ("draft","xlsx")
-            or not (a.get("upload") or a.get("round"))
+            or not (legacy or a.get("upload") or a.get("round"))
             or (row.get("preliminary") or preview(row) or {}).get("result") in ("mismatch","variants","unknown")
             or row.get("previous") or row.get("insight")
             or not a.get("value") or a.get("confirmed")

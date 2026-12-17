@@ -19,7 +19,7 @@ from ..db import get_db
 from ..models import TechnicalRelease, Deal, Factory, Position, ProductionSite, TechnicalRevision as Rev
 from ..services import technical_case as tc, tech_compare as compare
 from ..services.tech_quality import batch_risks, diagnose, question
-from ..services import tech_grid, tech_interpret
+from ..services import tech_grid, tech_interpret, tech_legacy_sources
 from ..services import tech_preflight as pre
 from ..services import tech_composite as composite
 from ..services import tech_engineering as eng
@@ -204,6 +204,11 @@ def public(s, approved=None, *, compact=False, exceptions=()):
     return result
 
 
+def workspace_view(db,pos,revision,s,approved=None):
+    view=public(s,approved,exceptions=review_keys(db,pos,revision,s))
+    return tech_legacy_sources.project(db,pos.id,revision,view)
+
+
 def heads():
     return select(Rev.position_id, func.max(Rev.revision).label("last")).group_by(Rev.position_id).subquery()
 
@@ -301,8 +306,8 @@ def overview(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
                               revision=rev.revision if rev else 0, stale=stale,
                               align=bool(editable and stale and compare.aligns(pos, rev.snapshot)),
                               options=approved if editable and user.can("local_options") else {},
-                              data=public(rev.snapshot, approved,exceptions=review_keys(db,pos,rev.revision,rev.snapshot)
-                                          if editable and not stale else ()) if rev else None))
+                              data=(workspace_view(db,pos,rev.revision,rev.snapshot,approved)
+                                    if editable and not stale else public(rev.snapshot,approved)) if rev else None))
     restriction = "" if editable else (
         "На этой стадии доступен просмотр. Для новой редакции обратитесь к КД или ЗГД. Менять стадию ради сверки не нужно."
         if deal.status not in OPEN else
@@ -1049,7 +1054,11 @@ def edit_grid(deal_id: str, groups: list[tech_grid.Group], db: Session = Depends
                      and len({e.confirm for e in confirmations})==1
                      and all(e.factory is None and e.proposal is None and not e.defer for e in confirmations),
                      "Подтвердите состав группы одной машины без правок")
-            allowed={r["key"] for r in public(s,exceptions=review_keys(db,pos,group.revision,s))["rows"] if r.get("bulk_reason")==""
+            tc.check(confirmations[0].confirm!="document" or group.source_id,
+                     "Для сверки выберите одну загрузку документа",409)
+            view=workspace_view(db,pos,group.revision,s) if group.source_id else public(
+                s,exceptions=review_keys(db,pos,group.revision,s))
+            allowed={r["key"] for r in view["rows"] if r.get("bulk_reason")==""
                      and (not group.document or r["document"]==group.document)
                      and (not group.source_id or (r.get("source_group")==group.source_id
                           and group.document and confirmations[0].confirm=="document"))}
