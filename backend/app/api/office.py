@@ -760,6 +760,27 @@ def download_letter_docx(did: str, db: Session = Depends(get_db), user: CurrentU
     )
 
 
+@router.get("/docs/{did}/letter.pdf")
+def download_letter_pdf(did: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Письмо Канцелярии на фирменном бланке в PDF (DOCX → PDF через LibreOffice)."""
+    from ..services.office_letter import build_letter_docx, docx_to_pdf, letter_filename
+    doc = _get(db, did, user)
+    if doc.kind != "out" or not letterhead.is_ru(db, doc.entity_id):
+        raise HTTPException(422, "Бланк доступен только для исходящих писем ООО «Берг-Хаус»")
+    work = tempfile.mkdtemp(prefix="office-letter-")
+    try:
+        src = build_letter_docx(db, doc, os.path.join(work, "letter.docx"))
+        pdf = docx_to_pdf(src, work)
+    except RuntimeError:
+        shutil.rmtree(work, ignore_errors=True)
+        raise HTTPException(503, "Не удалось сформировать PDF")
+    except Exception:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+    return file_response(pdf, letter_filename(doc, "pdf"), inline=False,
+                         background=BackgroundTask(lambda p=work: shutil.rmtree(p, ignore_errors=True)))
+
+
 @router.get("/docs/{did}/files/{fid}")
 def download(did: str, fid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     doc = _get(db, did, user)

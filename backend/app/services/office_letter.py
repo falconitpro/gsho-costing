@@ -7,10 +7,13 @@ from datetime import date
 from typing import Optional
 
 from docx import Document
+from docx.shared import RGBColor
+from docx.text.paragraph import Paragraph
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..core.clock import today as msk_today
-from ..models import OfficeDoc, OfficeSigner, User
+from ..models import HrEmployee, OfficeDoc, OfficeSigner, User
 
 from .letterhead import FILES, active
 
@@ -49,7 +52,6 @@ def _remove_para(p) -> None:
 def _insert_para_before(ref_para, text: str) -> None:
     """Клонирует pPr и стиль ref_para (сохраняя все отступы и выравнивание) и вставляет абзац перед ref_para."""
     new_p = copy.deepcopy(ref_para._element)
-    from docx.text.paragraph import Paragraph
     ref_para._element.addprevious(new_p)
     _set_para(Paragraph(new_p, ref_para._parent), text)
 
@@ -80,6 +82,69 @@ def _split_contact(contact: str) -> tuple[str, str]:
     return "", c
 
 
+_NAME_WORD = re.compile(r"^(?:[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?|[А-ЯЁ]\.(?:\s?[А-ЯЁ]\.)?)$")
+_FAREWELL = re.compile(r"^(с\s+уважением|с\s+наилучшими\s+пожеланиями|искренне\s+ваш[аи]?|с\s+благодарностью|всего\s+доброго)\b", re.I)
+PROJECT_MARK = "ПРОЕКТ"
+GREY = RGBColor(0x80, 0x80, 0x80)
+
+
+def _looks_like_name(text: str) -> bool:
+    """«Иванов И.И.», «Иван Иванович Иванов», «И.И. Иванов» — ФИО; «начальник отдела снабжения» — нет."""
+    words = (text or "").replace(".", ". ").split()
+    return 1 < len(words) <= 4 and all(_NAME_WORD.match(w) for w in words)
+
+
+def ref_line(db: Session, doc: OfficeDoc) -> str:
+    """«На № … от …»: реквизиты из карточки исходящего (ref_number/ref_date), иначе из входящего-родителя —
+    пара берётся целиком либо из реквизитов отправителя (sender_number + sender_date), либо из нашего вх. номера + даты регистрации."""
+    num = (getattr(doc, "ref_number", "") or "").strip()
+    on = getattr(doc, "ref_date", None)
+    if not num and doc.reply_to_id:
+        parent = db.get(OfficeDoc, doc.reply_to_id)
+        if parent is not None:
+            if (parent.sender_number or "").strip():
+                num, on = parent.sender_number.strip(), parent.sender_date
+            else:
+                num, on = (parent.number or "").strip(), parent.reg_date
+    if not num:
+        return ""
+    return f"На № {num} от {_fmt_date(on)}" if on else f"На № {num}"
+
+
+def take_farewell(blocks: list[str]) -> str:
+    """Если текст заканчивается прощанием («С уважением,», «С наилучшими пожеланиями» …) — убирает его из абзацев
+    (вместе с пустыми строками в конце) и возвращает; шаблонная строка бланка тогда не дублируется."""
+    while blocks and not blocks[-1].strip():
+        blocks.pop()
+    if blocks and _FAREWELL.match(blocks[-1].strip()):
+        text = blocks.pop().strip()
+        while blocks and not blocks[-1].strip():
+            blocks.pop()
+        return text if text.endswith(",") else text.rstrip(".!") + ","
+    return ""
+
+
+def executor_lines(db: Session, user_id: Optional[str]) -> tuple[str, str]:
+    """Исполнитель: ФИО (из «Персонала», если учётная запись связана с сотрудником; иначе имя без пояснений в скобках),
+    рабочий телефон и e-mail."""
+    u = db.get(User, user_id) if user_id else None
+    if u is None:
+        return "", ""
+    emp = db.scalar(select(HrEmployee).where(HrEmployee.user_id == u.id))
+    if emp is not None and (emp.last_name or "").strip():
+        name = " ".join(x.strip() for x in (emp.last_name, emp.first_name, emp.middle_name) if (x or "").strip())
+    else:
+        name = re.sub(r"\s*\([^)]*\)", "", u.display_name or "").strip()
+    c = u.contacts or {}
+    phone = (c.get("work_phone") or c.get("mobile") or "").strip()
+    return name, ", ".join(x for x in (phone, (u.email or "").strip()) if x)
+
+
+def _grey(p) -> None:
+    for r in p.runs:
+        r.font.color.rgb = GREY
+
+
 def build_letter_docx(db: Session, doc: OfficeDoc, dst_path: str) -> str:
     """Формирует .docx письма на фирменном бланке из карточки OfficeDoc."""
     word = Document(FILES[active(db)])
@@ -87,45 +152,41 @@ def build_letter_docx(db: Session, doc: OfficeDoc, dst_path: str) -> str:
     # 1. Метаданные слева (дата, исходящий №, ссылка на входящий)
     t_meta = word.tables[0]
     c_left = t_meta.rows[0].cells[0]
-    dt_str = _fmt_date(doc.reg_date or doc.signed_on or msk_today())
-    _set_para(c_left.paragraphs[0], dt_str)
-    num_str = f"Исх. № {doc.number}" if (doc.number or "").strip() else "Исх. № [номер]"
-    _set_para(c_left.paragraphs[1], num_str)
+    registered = bool((doc.number or "").strip())
+    if registered:
+        _set_para(c_left.paragraphs[0], _fmt_date(doc.reg_date or doc.signed_on or msk_today()))
+        _set_para(c_left.paragraphs[1], f"Исх. № {doc.number}")
+    else:   # до регистрации: без даты и номера, пометка «ПРОЕКТ»
+        _set_para(c_left.paragraphs[0], PROJECT_MARK)
+        _grey(c_left.paragraphs[0])
+        _set_para(c_left.paragraphs[1], "Исх. № —")
 
-    reply_line = ""
-    if doc.reply_to_id:
-        parent = db.get(OfficeDoc, doc.reply_to_id)
-        if parent:
-            p_num = (parent.sender_number or parent.number or "").strip()
-            p_dt = _fmt_date(parent.sender_date or parent.reg_date)
-            if p_num and p_dt:
-                reply_line = f"На № {p_num} от {p_dt}"
-            elif p_num:
-                reply_line = f"На № {p_num}"
-    if reply_line:
-        _set_para(c_left.paragraphs[2], reply_line)
+    line = ref_line(db, doc)
+    if line:
+        _set_para(c_left.paragraphs[2], line)
     else:
         _remove_para(c_left.paragraphs[2])
 
     # 2. Блок адресата справа
     c_right = t_meta.rows[0].cells[2]
     role_str, person_str = _split_contact(doc.contact or "")
+    if _looks_like_name(role_str) and not _looks_like_name(person_str):   # «Иванов И.И., снабжение» → должность, ФИО
+        role_str, person_str = person_str, role_str
     company_str = (doc.counterparty or "").strip()
-    if role_str or company_str or person_str:
-        if role_str:
-            _set_para(c_right.paragraphs[0], role_str)
-        else:
-            _set_para(c_right.paragraphs[0], "")
-        _set_para(c_right.paragraphs[1], company_str)
-        if person_str:
-            _set_para(c_right.paragraphs[2], person_str)
-        else:
-            _remove_para(c_right.paragraphs[2])
-        if not role_str and len(c_right.paragraphs) > 1:
-            _remove_para(c_right.paragraphs[0])
-
+    address_str = " ".join((doc.address or "").split())
+    role_str = role_str[:1].upper() + role_str[1:]
+    lines = [x for x in (role_str, company_str, person_str, address_str) if x]
+    tpl = c_right.paragraphs[0]
+    for extra in c_right.paragraphs[1:]:
+        _remove_para(extra)
+    if not lines:
+        _set_para(tpl, "")
     else:
-        c_right.text = ""
+        for text in lines[1:]:
+            new_p = copy.deepcopy(tpl._element)
+            c_right.paragraphs[-1]._element.addnext(new_p)
+            _set_para(Paragraph(new_p, c_right), text)
+        _set_para(tpl, lines[0])
 
     # 3. Тема, обращение, текст, приложение
     p_subject = next((p for p in word.paragraphs if p.style.name == "БХ Заголовок к тексту"), None)
@@ -148,6 +209,11 @@ def build_letter_docx(db: Session, doc: OfficeDoc, dst_path: str) -> str:
             _set_para(p_salut, salutation)
         else:
             _remove_para(p_salut)
+
+    farewell = take_farewell(blocks)   # прощание из текста — в шаблонную строку (её стиль и отступ перед подписью), без дубля
+    if farewell:
+        for p in [p for p in word.paragraphs if p.style.name == "БХ С уважением"][:1]:
+            _set_para(p, farewell)
 
     if body_paras:
         ref = body_paras[0]
@@ -172,26 +238,43 @@ def build_letter_docx(db: Session, doc: OfficeDoc, dst_path: str) -> str:
             _set_para(t_sig.rows[0].cells[2].paragraphs[0], _short_fio(signer.full_name))
 
     # 5. Исполнитель (внизу первой страницы)
-    exec_user_id = doc.executor_id or doc.created_by
-    if exec_user_id and len(exec_paras) >= 2:
-        u = db.get(User, exec_user_id)
-        if u:
-            name_str = (u.display_name or "").strip()
-            contact_parts = [x for x in [(u.contacts or {}).get("work_phone"), u.email] if x]
-            if name_str:
-                _set_para(exec_paras[0], name_str)
-            if contact_parts:
-                _set_para(exec_paras[1], ", ".join(contact_parts))
-            else:
-                _set_para(exec_paras[1], "mail@berg-haus.com")
+    if len(exec_paras) >= 2:
+        name_str, contact_str = executor_lines(db, doc.executor_id or doc.created_by)
+        _set_para(exec_paras[0], name_str)
+        _set_para(exec_paras[1], contact_str or "mail@berg-haus.com")
+        if not name_str:
+            _remove_para(exec_paras[0])
 
     word.save(dst_path)
     return dst_path
 
 
-def letter_filename(doc: OfficeDoc) -> str:
+def letter_filename(doc: OfficeDoc, ext: str = "docx") -> str:
     """Аккуратное имя файла для скачивания письма на бланке."""
     num = re.sub(r"[^\w.\-]+", "_", (doc.number or "черновик").strip())
     cp = re.sub(r"[^\wА-Яа-яЁё.\-]+", "_", (doc.counterparty or "").strip())[:36].strip("_")
     base = f"Письмо_{num}_{cp}" if cp else f"Письмо_{num}"
-    return f"{base}.docx"
+    return f"{base}.{ext}"
+
+
+def docx_to_pdf(docx_path: str, out_dir: str, timeout: int = 60) -> str:
+    """DOCX → PDF через LibreOffice (отдельный профиль, макросы выключены). Ошибка — RuntimeError."""
+    import os
+    import shutil
+    import subprocess
+    from pathlib import Path
+    exe = shutil.which("soffice") or shutil.which("libreoffice")
+    if not exe:
+        raise RuntimeError("LibreOffice недоступен")
+    profile = Path(out_dir) / "lo-profile"
+    profile.mkdir(parents=True, exist_ok=True)
+    try:
+        subprocess.run([exe, "-env:UserInstallation=" + profile.as_uri(), "--headless", "--nologo", "--norestore", "--nodefault",
+                        "--convert-to", "pdf", "--outdir", out_dir, docx_path],
+                       cwd=out_dir, timeout=timeout, check=True, stdin=subprocess.DEVNULL, capture_output=True)
+    except (subprocess.SubprocessError, OSError) as e:
+        raise RuntimeError("Не удалось сформировать PDF") from e
+    pdf = os.path.join(out_dir, os.path.splitext(os.path.basename(docx_path))[0] + ".pdf")
+    if not os.path.isfile(pdf) or os.path.getsize(pdf) == 0:
+        raise RuntimeError("Не удалось сформировать PDF")
+    return pdf
