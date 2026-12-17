@@ -605,7 +605,8 @@ def _ready_for_number(db: Session, doc: OfficeDoc) -> None:
         raise HTTPException(409, "Документ на согласовании")
     if doc.status == "cancelled":
         raise HTTPException(409, "Документ отменён")
-    if doc.status not in ("draft", "approved") or doc.number:
+    # У кадровых приказов номер может быть присвоен ещё в черновике через /hr/orders.
+    if doc.status not in ("draft", "approved") or (doc.kind == "out" and doc.number):
         raise HTTPException(409, "Документ уже зарегистрирован")
     if doc.status == "draft" and svc.approval_required(db, doc):
         raise HTTPException(409, "Для этого документа согласование обязательно — отправьте его по типовой схеме или по своему маршруту")
