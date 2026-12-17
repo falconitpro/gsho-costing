@@ -104,7 +104,7 @@ def persist(db, deal, pos, s, action, revision, user, commit=True):
         prior = db.get(Rev,(pos.id,revision))
         if prior and prior.snapshot.get("series")==s.get("series"):
             invalidate_links(prior.snapshot,s)
-    if revision and action in {"draft","grid","answer","decision"}:
+    if revision and action in {"draft","grid","answer","decision","batch_accept"}:
         from ..services.tech_evidence import dependencies
         prior=db.get(Rev,(pos.id,revision))
         if prior:
@@ -188,10 +188,12 @@ def public(s, approved=None, *, compact=False, exceptions=()):
         if row["key"] in exceptions:
             row["batch_match"]=False
             row["bulk_reason"]=row["bulk_reason"] or "Проверить индивидуально перед КП"
+        row["source_group"]=tech_grid.source_group(row)
+        row["batch_fact"]=row["key"] not in exceptions and tech_grid.fact(row)
         if designation:
             row["designation"] = designation
         if not (row["insight"] or row["warning"] or row["cross"] or row["clientCheck"] or any(
-                i["field"] != "hint" for i in row["quality"])) and composite.fast(row):
+                i["field"] != "hint" for i in row["quality"])) and row["key"] not in exceptions and composite.fast(row):
             row["fast"] = True
             row["question"] = ("check", "Ответ найден. Сверьте с оригиналом перед принятием.")
     from ..services.tech_evidence import route
@@ -1042,13 +1044,15 @@ def edit_grid(deal_id: str, groups: list[tech_grid.Group], db: Session = Depends
         pos = position(db, deal, group.pid, True)
         s = deepcopy(current(db, pos, group.revision).snapshot)
         confirmations=[e for e in group.edits if e.confirm]
-        if group.bulk or len(confirmations)>1 or group.document:
+        if group.bulk or len(confirmations)>1 or group.document or group.source_id:
             tc.check(len(groups)==1 and group.bulk and group.reviewed and len(confirmations)==len(group.edits)
                      and len({e.confirm for e in confirmations})==1
                      and all(e.factory is None and e.proposal is None and not e.defer for e in confirmations),
                      "Подтвердите состав группы одной машины без правок")
             allowed={r["key"] for r in public(s,exceptions=review_keys(db,pos,group.revision,s))["rows"] if r.get("bulk_reason")==""
-                     and (not group.document or r["document"]==group.document)}
+                     and (not group.document or r["document"]==group.document)
+                     and (not group.source_id or (r.get("source_group")==group.source_id
+                          and group.document and confirmations[0].confirm=="document"))}
             tc.check(all(e.key in allowed for e in confirmations),"Есть исключения. Обновите список.",409)
         tech_grid.apply(s, group.edits, user.display_name, user.has(Role.CD, Role.GD),group)
         persist(db, deal, pos, s, "grid", group.revision, user, commit=False)
@@ -1063,7 +1067,7 @@ def undo_grid(deal_id: str, groups: list[Batch], db: Session = Depends(get_db), 
     for group in groups:
         pos=position(db,deal,group.pid,True)
         rev=current(db,pos,group.revision)
-        tc.check(rev.action=="grid" and rev.actor==user.id,"Можно отменить только свою последнюю правку",409)
+        tc.check(rev.action in ("grid","batch_accept") and rev.actor==user.id,"Можно отменить только свою последнюю правку",409)
         previous=db.get(Rev,(pos.id,rev.revision-1))
         tc.check(previous and previous.snapshot["series"]==rev.snapshot["series"],"Другая редакция карты",409)
         s=deepcopy(rev.snapshot)
@@ -1076,8 +1080,12 @@ def undo_grid(deal_id: str, groups: list[Batch], db: Session = Depends(get_db), 
     return {"restored":True}
 
 
+class Acceptance(Batch):
+    facts: bool = False
+
+
 @router.post("/batch/accept")
-def matches(deal_id: str, groups: list[Batch], db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+def matches(deal_id: str, groups: list[Acceptance], db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     deal, _ = scope(db, deal_id, user, True)
     tc.check(groups and len(groups) == len({g.pid for g in groups}), "Пустой набор или повтор позиции")
     for group in groups:
@@ -1086,12 +1094,12 @@ def matches(deal_id: str, groups: list[Batch], db: Session = Depends(get_db), us
         tc.check(not batch_risks(s["rows"], group.keys), "Есть замечания к данным. Проверьте строки по отдельности", 409)
         tc.check(not review_keys(db,pos,group.revision,s).intersection(group.keys),
                  "Есть исключения в разборе. Сверьте строки по отдельности.",409)
-        for key in group.keys:
-            row = s["rows"].get(key)
-            tc.check(row and tech_grid.eligible(row), "В пакете есть спорная или уже принятая строка", 409)
+        flag = "batch_fact" if group.facts else "batch_match"
+        allowed = {r["key"] for r in public(s)["rows"] if r.get(flag)}
+        tc.check(set(group.keys)<=allowed, "В пакете есть спорная или уже принятая строка", 409)
         cmd = Command(action="decision", kind="accept", revision=group.revision, keys=group.keys)
         tc.decide(s, cmd, user.display_name, False)
-        persist(db, deal, pos, s, "decision", group.revision, user, commit=False)
+        persist(db, deal, pos, s, "batch_accept", group.revision, user, commit=False)
     db.commit()
     return dict(accepted=sum(len(g.keys) for g in groups))
 
@@ -1207,6 +1215,8 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
     elif body.action == "verify_accept":
         tc.check(body.kind=="accept" and not body.recipient and not body.note and not body.option and not body.final,
                  "Для сверки доступны только совпадения")
+        allowed={r["key"] for r in public(s,exceptions=review_keys(db,pos,body.revision,s))["rows"] if r.get("fast")}
+        tc.check(set(body.keys)<=allowed,"Сверьте исключения отдельно",409)
         composite.verify(s,body,by)
     elif body.action == "manual_hint":
         tc.check(not body.recipient or body.recipient == s["recipient"], "Выберите основной завод", 409)
@@ -1239,6 +1249,9 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
         from ..services.tech_follow import restore
         restore(s, previous.snapshot, body.keys)
     elif body.action == "decision":
+        if body.kind=="accept" and len(body.keys)>1:
+            tc.check(not review_keys(db,pos,body.revision,s).intersection(body.keys),
+                     "Есть исключения в разборе. Сверьте строки по отдельности.",409)
         if body.recipient and body.recipient != s["recipient"]:
             tc.check(body.kind == "alternative", "Сначала выберите основной завод")
             bid = compare.project(s, body.recipient)

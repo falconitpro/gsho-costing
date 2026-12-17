@@ -18,6 +18,7 @@ class Edit(BaseModel):
 
 
 class Group(BaseModel):
+    source_id: str = Field("", max_length=64)
     pid: str
     revision: int = Field(ge=1)
     edits: list[Edit] = Field(min_length=1, max_length=1000)
@@ -141,6 +142,47 @@ def apply(s, edits, by, director, group=None):
                 r["proposal_draft"] = dict(value=v, by=by, at=at)
             else:
                 r.pop("proposal_draft", None)
+
+
+def source_group(row):
+    """Одна загрузка, одна редакция ответа. Не присваивает допуск."""
+    from .tech_interpret import source
+    a = row.get("answer") or {}
+    if (row.get("bulk_reason") != "" or not row.get("document")
+            or a.get("origin") not in ("draft","xlsx")
+            or not (a.get("upload") or a.get("round"))
+            or (row.get("preliminary") or preview(row) or {}).get("result") in ("mismatch","variants","unknown")
+            or row.get("previous") or row.get("insight")
+            or not a.get("value") or a.get("confirmed")
+            or row.get("dependency_review") or row.get("translation")
+            or row.get("key","").startswith("id.") or row.get("key")=="common.model"):
+        return ""
+    name, rnd, origin, _ = source(row)
+    return tc.digest([name,rnd,origin]) if name else ""
+
+
+def fact(row):
+    """Подтверждённый заводом параметр без предела клиента, не совпадение с ТЗ."""
+    from .tech_bounds import region, BOUND
+    from .tech_evidence import issue
+    a = row.get("answer") or {}
+    unit = row.get("unit") or ""
+    value = (a.get("value") or "").strip()
+    if (not unit or not a.get("confirmed") or not a.get("file")
+            or a.get("origin") not in ("draft","xlsx","manual_check")
+            or a.get("confirmation")=="Нет / 否" or len(value)>64 or issue(row)
+            or row.get("requirement") or tc.status(row)!="fact"
+            or row["key"].startswith(("id.","site.")) or row["key"]=="common.model"
+            or any(row.get(k) for k in ("critical","decision","derived","follow_call",
+                "proposal_draft","dependency_review","translation","missingParts","insight",
+                "cross","warning","clientCheck","previous"))
+            or any(i["field"]!="hint" for i in row.get("quality",[]))):
+        return False
+    match = BOUND.fullmatch(value)
+    if not match or match[1] or len(match[2])>18 or (not match[3] and a.get("origin")!="xlsx"):
+        return False
+    span, target = region(value,unit), region("1",unit)
+    return bool(span and target and span[0]==target[0] and span[1]==span[2] and span[1]>0)
 
 
 def eligible(row):

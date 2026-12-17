@@ -16,6 +16,7 @@ def check(browser, deal, role):
     expected = []
     review_keys = []
     release_rows = {}
+    document_ops = []
     page.on("pageerror", lambda e: errors.append(str(e)))
 
     def local_only(route):
@@ -58,9 +59,17 @@ def check(browser, deal, role):
         if req.url.endswith("/technical/batch/grid") and mode_test == "save":
             simulated.append(req.post_data_json[0])
             return route.fulfill(json={})
+        if mode_test=="document" and req.url.endswith(("/technical/batch/grid","/technical/batch/undo-grid")):
+            document_ops.append(req.post_data_json[0])
+            return route.fulfill(json={})
         if req.url.endswith("/technical"):
             data = route.fetch().json()
             pos = data["positions"][0]
+            if mode_test=="document":
+                pos["revision"]+=len(document_ops)
+                for r in [r for r in pos["data"]["rows"] if not any(r.get(k) for k in ("blocked","internal","decision","proposal_draft","derived"))][:2]:
+                    r.update(source_group="demo",document="Пример.xlsx",state="verify",
+                             answer=dict(value="20",file="Пример.xlsx",confirmed=False))
             if mode_test=="questions":
                 review_keys[:] = [r["key"] for r in pos["data"]["rows"]
                                   if not any(r.get(k) for k in ("internal","blocked","offer","decision"))][:2]
@@ -107,7 +116,7 @@ def check(browser, deal, role):
     page.get_by_label("Действие по строке").select_option("0")
     actions = shell.get_by_label("Действие по строке")
     pending = int(actions.locator('option[value="pending"]').inner_text().split("·")[-1])
-    groups = actions.locator("optgroup option").all_inner_texts()
+    groups = actions.locator('option[value^="work:"]').all_inner_texts()
     assert sum(int(title.split("·")[-1]) for title in groups) == pending
     actions.select_option("pending")
     assert grid.locator("tr[data-line]").count() == pending
@@ -230,6 +239,26 @@ def check(browser, deal, role):
     page.wait_for_load_state("networkidle")
     assert len(saved) == len(saved[0]) == 1
     assert saved[0][0]["edits"] == [dict(key=k, proposal="Исполнение 350") for k in variants]
+    mode_test="document"
+    page.reload()
+    shell.get_by_label("Действие по строке").select_option("doc:demo")
+    assert grid.locator("tr[data-line]").count()==2
+    grid.get_by_label("Выбрать видимые ответы документа").check()
+    attestation=shell.get_by_label("Завод подтвердил выбранное в оригинале")
+    record=shell.get_by_text("Зафиксировать · 2",exact=True)
+    assert record.is_disabled()
+    attestation.check()
+    assert record.is_enabled()
+    line=grid.locator('tr[data-line] td:first-child input').first
+    line.uncheck()
+    line.check()
+    assert not attestation.is_checked() and record.is_disabled()
+    attestation.check()
+    record.click()
+    shell.get_by_text("Отменить запись",exact=True).click()
+    page.wait_for_load_state("networkidle")
+    assert len(document_ops)==2 and document_ops[0]["source_id"]=="demo"
+    assert document_ops[1]["keys"]==[e["key"] for e in document_ops[0]["edits"]]
     mode_test = "questions"
     page.reload()
     shell.get_by_label("Действие по строке").select_option("ai")

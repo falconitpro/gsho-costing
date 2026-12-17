@@ -35,6 +35,8 @@ type Card = { maker: string; site: string; country: string; brand: string };
 type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string; checked_via?:string;call?:string;contact?:string };
 export type GridRow = Row;
 type Row = {
+  source_group?: string;
+  batch_fact?: boolean;
   normalized_value?: string;
   nearby?: {key:string;note:string}[];
   linked_draft?: {value:string;file:string;fromKey:string};
@@ -289,6 +291,8 @@ const actions: Record<string, string> = {
   manual_hint: "Данные Берг-Хаус для проверки заводом",
   verify_accept: "Сверено и принято",
   decision: "Решение",
+  batch_accept: "Массовое принятие",
+  undo_grid: "Отмена записи в таблице",
   undo_decision: "Отмена решения",
   answer: "Ответ Excel",
   site: "Площадка",
@@ -602,10 +606,6 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
       leave={()=>{if(!lock){select(p);switchView(false)}}}
       navigate={(next,t)=>{if(!lock){grid.clear();select(next,t)}}}
       linkDraft={key=>save(p,{action:"linked_draft",keys:[key],terms:true})}
-      accept={keys=>run(async()=>{
-        await api.post(base+"/batch/accept",[{pid:p.id,revision:p.revision,keys}]);
-        grid.clear();await load();
-      },"Принято совпадений: "+keys.length)}
       undo={undo?.pid===p.id&&undo.revision===p.revision&&desk.editable&&!lock?
         <details><summary>Отменить решение: {undo.name}</summary>
           <button onClick={()=>save(p,{action:"undo_decision",terms:true,keys:[undo.key]})}>Вернуть «{undo.prior}» в новой версии</button></details>:null}

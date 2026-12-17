@@ -421,6 +421,8 @@ export function remainingWork(rows:Row[],lane:(r:Row)=>number,deviations:Set<str
       : r.decision?.kind==="alternative" || r.answer?.confirmation==="Нет / 否" || r.follow_call
         ? "Дозапросить у завода"
       : deviations.has(r.key) ? "Оценить расхождение"
+      : r.batch_fact ? "Подтверждено без ограничения ТЗ"
+      : r.source_group ? "Сверить по документу завода"
       : r.linked_draft ? "Есть связанный источник"
       : r.nearby?.length ? "Сопоставить похожие строки"
       : lane(r)===9 ? "Готовы к массовому приёму"
