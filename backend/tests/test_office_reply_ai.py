@@ -49,10 +49,12 @@ def test_card_keeps_only_values_found_in_letter():
 def test_reply_ai_fills_from_letter_and_client_directory(client, monkeypatch):
     ru = next(e["id"] for e in _meta(client)["entities"] if e["code"] == "ru")
     with SessionLocal() as db:
-        if db.scalar(select(Client).where(Client.inn == "7707083893")) is None:
-            db.add(Client(name="ООО «Северный рудник»", full_name="Общество с ограниченной ответственностью «Северный рудник»", inn="7707083893",
-                          address="628000, г. Сургут, ул. Ленина, 5"))
-            db.commit()
+        c = db.scalar(select(Client).where(Client.inn == "7707083893"))   # ИНН может уже быть у клиента из других тестов
+        if c is None:
+            c = Client(name="ООО «Северный рудник»", full_name="Общество с ограниченной ответственностью «Северный рудник»", inn="7707083893")
+            db.add(c)
+        c.address = "628000, г. Сургут, ул. Ленина, 5"
+        db.commit()
     parent = _ok(client.post("/api/office/docs", headers=H(CLERK), json={"entity_id": ru, "kind": "in", "channel": "email", "letter_type": "request",
                                                                         "subject": "Запрос по фильтрам", "body": LETTER}), 201)
     url = f"/api/office/docs/{parent['id']}/reply-ai"
@@ -82,6 +84,9 @@ def test_reply_ai_fills_from_letter_and_client_directory(client, monkeypatch):
 
 def test_match_client_by_name_without_legal_form(client):
     with SessionLocal() as db:
-        c, how = office_ai.match_client(db, "", "Северный рудник")
+        if db.scalar(select(Client).where(Client.name == "АО «Восточный разрез Д334»")) is None:
+            db.add(Client(name="АО «Восточный разрез Д334»", inn="7701334004"))
+            db.commit()
+        c, how = office_ai.match_client(db, "", "Восточный разрез Д334")
         assert c is not None and how == "name"
-        assert office_ai.match_client(db, "", "Южный рудник")[0] is None
+        assert office_ai.match_client(db, "", "Западный разрез Д334")[0] is None
