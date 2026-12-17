@@ -197,7 +197,7 @@ class FinanceSettings(BaseModel):
     guarantee_rate_pct: float = 3.0          # % годовых от суммы гарантии (явные гарантии в строках графика)
     advance_guarantee: AdvanceGuarantee = Field(default_factory=AdvanceGuarantee)   # БГ на аванс (задача 1)
     vat_offset_days: int = 90                # не используется с D-121 (вычет — в квартале ввоза, платежи НДС — 28-го числа)
-    import_vat_in_cost: bool = False         # включать ли сумму ввозного НДС в статью 7 (иначе — вычет в квартале ввоза; стоимость денег — через ст. 11)
+    import_vat_in_cost: bool = False         # включать ли сумму ввозного НДС в статью 7 (иначе — вычет в квартале ввоза; стоимость денег — через ст. 13)
     cashflow_bucket_days: int = 7            # недельные корзины
     local_options_order_reserve_days: int = 14   # запас при заказе опций РФ (задача 6)
     trip_vat_pct: float = 22.0               # D-312: НДС в нормативах выездов (проезд, проживание) — входит в норматив, к вычету
@@ -244,7 +244,7 @@ class ServiceMonth(BaseModel):
 
 
 class ServiceSummary(BaseModel):
-    """Итог блока сервиса, попадает в статью 12."""
+    """Итог блока сервиса, попадает в статью 14."""
 
     cost_fx: Money = Field(default_factory=lambda: Money(amount=0.0, currency="CNY"))  # ЗИП, валютная часть
     cost_rub: float = 0.0   # работы, выезды, обучение, резервы — рублёвая часть
@@ -285,6 +285,7 @@ class PositionInput(BaseModel):
     util_fee_rub: float = 0.0
     certification_rub: float = 0.0
     certification_vat_rub: float = 0.0       # D-122: входящий НДС по сертификации (если введена с НДС) — к вычету
+    certification_fx: Optional[Money] = None  # сертификация в валюте (этап 4 логистики): в рубли по курсу на дату готовности
     # Для распределения общих статей партии
     weight_kg: float = 0.0
     volume_m3: float = 0.0
@@ -318,6 +319,7 @@ class BatchInput(BaseModel):
     insurance_amount: Money = Field(default_factory=lambda: Money(amount=0, currency="CNY"))
     broker_rub: float = 0.0
     rf_delivery_rub: float = 0.0
+    customs_fee_rub: Optional[float] = None   # таможенный сбор за ДТ (этап 4 логистики): None — по шкале от таможенной стоимости партии
     freight_terms: Optional[FreightTerms] = None   # D-124: нет — вся перевозка на дату отгрузки (как раньше)
     broker_vat_rub: float = 0.0              # D-122: входящий НДС брокера / доставки по РФ (суммы выше — без НДС)
     rf_delivery_vat_rub: float = 0.0
@@ -374,8 +376,9 @@ class DealCalcInput(BaseModel):
     commissioning_days: int = 30
     runtime_hours_per_month: float = 400.0     # интенсивность эксплуатации для события RUNTIME
     external_commission_pct: float = 0.0       # % от цены клиента (выплата вместе с оплатами клиента)
-    manager_commission_pct: float = 0.0        # % от себестоимости (статьи 1–15)
-    cd_commission_pct: float = 0.0             # % от себестоимости (статьи 1–15)
+    manager_commission_pct: float = 0.0        # % от себестоимости (статьи 1–17)
+    cd_commission_pct: float = 0.0             # % от себестоимости (статьи 1–17)
+    customs_fee_scale: list[dict] = Field(default_factory=list)   # таможенный сбор за ДТ: [{up_to_rub, fee_rub}]; пусто — сбор не считается
 
 
 # ----------------------------------------------------------------- результаты
@@ -388,17 +391,19 @@ COST_ITEMS: list[tuple[int, str, str]] = [
     (5, "insurance", "Страхование"),
     (6, "customs_duty", "Таможенная пошлина"),
     (7, "import_vat", "НДС (импорт)"),
-    (8, "broker_util", "Брокер, СВХ, утильсбор"),
-    (9, "certification", "Сертификация и разрешения"),
-    (10, "rf_delivery", "Доставка по РФ"),
-    (11, "finance", "Финансовые расходы"),
-    (12, "service", "Сервис до наработки"),
-    (13, "warranty_reserve", "Гарантийные случаи (резерв)"),
-    (14, "overhead", "Накладные компании"),
-    (15, "local_completion", "Доукомплектование в РФ"),
-    (16, "external_commission", "Внешняя комиссия (от цены клиента)"),
-    (17, "manager_commission", "Комиссия менеджера (от себестоимости)"),
-    (18, "cd_commission", "Комиссия КД (от себестоимости)"),
+    (8, "broker_util", "Брокер и СВХ"),                       # ключ прежний: до этапа 4 логистики в статье был и утильсбор
+    (9, "customs_fee", "Таможенный сбор за ДТ"),
+    (10, "util_fee", "Утилизационный сбор"),
+    (11, "certification", "Сертификация и разрешения"),
+    (12, "rf_delivery", "Доставка по РФ"),
+    (13, "finance", "Финансовые расходы"),
+    (14, "service", "Сервис до наработки"),
+    (15, "warranty_reserve", "Гарантийные случаи (резерв)"),
+    (16, "overhead", "Накладные компании"),
+    (17, "local_completion", "Доукомплектование в РФ"),
+    (18, "external_commission", "Внешняя комиссия (от цены клиента)"),
+    (19, "manager_commission", "Комиссия менеджера (от себестоимости)"),
+    (20, "cd_commission", "Комиссия КД (от себестоимости)"),
 ]
 COMMISSION_KEYS = ("external_commission", "manager_commission", "cd_commission")
 COST_KEYS = [k for _, k, _ in COST_ITEMS]

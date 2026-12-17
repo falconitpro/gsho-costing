@@ -297,8 +297,10 @@ def build_calc_input(db: Session, deal: Deal, calc_date: date | None = None, *, 
     wr = s["warranty_reserve_pct_by_type"]
 
     positions = []
+    from .logistics_kit import kit_parent
     for p in deal.positions:
         lg = p.logistics or {}
+        kit = kit_parent(p, deal.positions)   # ЗИП в комплекте с машиной: код и ставки машины, без утильсбора и сертификации
         # D-087: заполненные расходы позиции — на 1 машину (× количество). Прежние записи без флага — на всю позицию,
         # кроме утилизационного сбора по ставке × коэффициенту: он по закону за каждую единицу техники
         n = max(1, int(p.qty or 1))
@@ -317,7 +319,12 @@ def build_calc_input(db: Session, deal: Deal, calc_date: date | None = None, *, 
         n_days = dterm.get("base_plan_days")
         if type(n_days) is not int or not 1 <= n_days <= 3650:
             dterm.pop("base_plan_days", None)
-        _cert = lv.split(_num(lg.get("certification_rub")), lv.included(lg, "certification_rub"), vat_in_pct)
+        cert_ccy = (lg.get("certification_currency") or "RUB").upper()
+        _cert = lv.split(_num(lg.get("certification_rub")), lv.included(lg, "certification_rub"), vat_in_pct) if cert_ccy == "RUB" else (0.0, 0.0)
+        cert_fx = Money(amount=_num(lg.get("certification_rub")) * mult, currency=cert_ccy) if cert_ccy != "RUB" and _num(lg.get("certification_rub")) else None
+        klg = (kit.logistics or {}) if kit is not None else None
+        if klg is not None:
+            _cert, cert_fx = (0.0, 0.0), None
         positions.append(PositionInput(
             id=p.id, factory=p.factory_id or (trial_factories.get(p.id) if trial_factories else None), model=p.designation, machine_type=p.machine_type or "", qty=p.qty, unit_price=p.unit_price,
             options_price=_num(p.options_price), currency=p.currency, production_days=p.production_days or 90, delivery_days=p.delivery_days,
@@ -326,8 +333,10 @@ def build_calc_input(db: Session, deal: Deal, calc_date: date | None = None, *, 
             factory_payments_default=not fp, local_options=_local_options(p.local_option_rows or [], p.qty or 1, contracts, norms, crew, trip_rate),
             actual_events=_dates(p.actual_events),
             domestic_logistics=Money(**dl), export_formalities=Money(**ef),
-            hs_code=lg.get("hs_code") or "", duty_pct=_num(lg.get("duty_pct")), vat_pct=_num(lg.get("vat_pct"), 22.0),
-            util_fee_rub=_num(lg.get("util_fee_rub")) * util_mult, certification_rub=_cert[0] * mult, certification_vat_rub=_cert[1] * mult,
+            hs_code=(klg if klg is not None else lg).get("hs_code") or "", duty_pct=_num((klg if klg is not None else lg).get("duty_pct")),
+            vat_pct=_num((klg if klg is not None else lg).get("vat_pct"), 22.0),
+            util_fee_rub=0.0 if klg is not None else _num(lg.get("util_fee_rub")) * util_mult,
+            certification_rub=_cert[0] * mult, certification_vat_rub=_cert[1] * mult, certification_fx=cert_fx,
             weight_kg=_num(((p.logistics_params or {}).get("1.15") or (p.logistics_params or {}).get("1.14") or {}).get("value")) * p.qty,
             volume_m3=_num(lg.get("volume_m3")),
             warranty_reserve_pct=p.warranty_reserve_pct if p.warranty_reserve_pct is not None else wr.get(p.machine_type, wr.get("default", 1.5)),
@@ -350,6 +359,7 @@ def build_calc_input(db: Session, deal: Deal, calc_date: date | None = None, *, 
             intl_freight=Money(**it.get("intl_freight", {"amount": 0, "currency": "CNY"})),
             insurance_pct=it.get("insurance_pct"), insurance_amount=Money(**it.get("insurance_amount", {"amount": 0, "currency": "CNY"})),
             broker_rub=_br[0], rf_delivery_rub=_rf[0], broker_vat_rub=_br[1], rf_delivery_vat_rub=_rf[1],
+            customs_fee_rub=_num(it["customs_fee_rub"]) if it.get("customs_fee_rub") not in (None, "") else None,
             freight_terms=FreightTerms(**it["freight_terms"]) if it.get("freight_terms") else None,
             door_to_door=Money(**it["door_to_door"]) if (it.get("door_to_door") or {}).get("amount") else None,
             door_to_door_border_pct=float(s.get("door_to_door_border_pct") or 10.0),
@@ -405,6 +415,7 @@ def build_calc_input(db: Session, deal: Deal, calc_date: date | None = None, *, 
         runtime_hours_per_month=s["hours_per_month_by_type"].get("default", 400),
         external_commission_pct=float(s.get("external_commission_pct") or 0), manager_commission_pct=float(s.get("manager_commission_pct") or 0),
         cd_commission_pct=float(s.get("cd_commission_pct") or 0),
+        customs_fee_scale=list(s.get("customs_fee_scale") or []),
     )
     if deal.execution_started:
         apply_expected_events(db, deal, inp)

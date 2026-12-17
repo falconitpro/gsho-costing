@@ -62,7 +62,7 @@ def defaults(deal_id: str, pos_id: str, db: Session = Depends(get_db), user: Cur
         "spare_parts": (pos.service_calc or {}).get("spare_parts", []),
         "rates": s["labour_rates_rub_per_hour"], "region_norms": s["region_norms"].get(deal.region, s["region_norms"]["default"]),
         "unplanned_reserve_pct": s["unplanned_reserve_pct"], "training_rfq": (pos.tech_params or {}).get("14.8", {}).get("value"),
-        # гарантийные случаи: % от цены завода (статья 13 себестоимости) — по позиции или по типу машины из настроек
+        # гарантийные случаи: % от цены завода (статья 15 себестоимости) — по позиции или по типу машины из настроек
         "warranty": _warranty(pos, s),
         "engineer_pay_mode": ((pos.service_calc or {}).get("input") or {}).get("engineer_pay_mode") or s.get("engineer_pay_mode") or "salary",
         "engineer_hour_rate_rub": ((pos.service_calc or {}).get("input") or {}).get("engineer_hour_rate_rub") or s.get("engineer_hour_rate_rub") or 0,

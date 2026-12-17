@@ -127,9 +127,10 @@ def test_full_flow(client, tmp_path):
     calc = _ok(client.get(f"/api/deals/{did}/calc", headers=H(CD)))
     base = calc["result"]["variants"][var["id"]]["base"]
     assert set(base["items_rub"]) == {"factory_price", "domestic_logistics", "export_formalities", "intl_freight", "insurance", "customs_duty",
-                                      "import_vat", "broker_util", "certification", "rf_delivery", "finance", "service", "warranty_reserve", "overhead",
+                                      "import_vat", "broker_util", "customs_fee", "util_fee", "certification", "rf_delivery", "finance", "service", "warranty_reserve", "overhead",
                                       "local_completion", "external_commission", "manager_commission", "cd_commission"}
     assert base["items_rub"]["service"] > 0 and base["items_rub"]["customs_duty"] > 0 and base["cash_gap"]["amount_rub"] < 0
+    assert base["items_rub"]["util_fee"] > 0 and base["items_rub"]["customs_fee"] == 73860     # этап 4: утильсбор и сбор за ДТ — отдельными статьями
     assert calc["result"]["fx_components"] and calc["threshold_pct"] == 3.0
     assert base["defaults_used"]["client_payments"] is True and any("типовой схеме" in w for w in calc["warnings"])
     assert calc["terms"][var["id"]][0]["delivery_term"]["promised"] % 7 == 0           # задача 3: срок клиенту кратен неделе

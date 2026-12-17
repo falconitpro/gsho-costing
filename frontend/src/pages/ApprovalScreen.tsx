@@ -516,7 +516,7 @@ function DealCurrencyRow({ dealId, dc, fallback, curs, canEdit, onDone }: { deal
 const COST_GROUPS: [string, string[]][] = [
   ["Закупка у завода", ["factory_price", "domestic_logistics", "export_formalities"]],
   ["Доставка", ["intl_freight", "insurance", "rf_delivery"]],
-  ["Таможня и разрешения", ["customs_duty", "import_vat", "broker_util", "certification"]],
+  ["Таможня и разрешения", ["customs_duty", "import_vat", "broker_util", "customs_fee", "util_fee", "certification"]],
   ["Финансы, сервис и гарантия", ["finance", "service", "warranty_reserve"]],
   ["Накладные, доукомплектование, комиссии", ["overhead", "local_completion", "external_commission", "manager_commission", "cd_commission"]],
 ];

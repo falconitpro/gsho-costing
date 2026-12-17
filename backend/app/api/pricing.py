@@ -1598,7 +1598,7 @@ def _base_summary(res, vid: str) -> dict:
     return {"cost_total_rub": round(b.cost_total_rub, 2), "price_rub": b.price_rub, "margin_pct": b.margin_pct, "markup_pct": b.markup_pct,
             "profit_rub": b.profit_rub, "cash_gap_rub": round(b.cash_gap.amount_rub, 2), "cash_gap_days": b.cash_gap.days,
             "factory_price_rub": round((b.items_rub or {}).get("factory_price", 0.0), 2), "finance_rub": round((b.items_rub or {}).get("finance", 0.0), 2),
-            "customs_rub": round(sum((b.items_rub or {}).get(k, 0.0) for k in ("customs_duty", "import_vat", "broker_util")), 2)}
+            "customs_rub": round(sum((b.items_rub or {}).get(k, 0.0) for k in ("customs_duty", "import_vat", "broker_util", "customs_fee", "util_fee")), 2)}
 
 
 def _variant_poss(deal: Deal, v: Variant) -> list[Position]:

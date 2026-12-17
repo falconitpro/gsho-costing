@@ -101,7 +101,7 @@ def test_recognition_and_deal_economy():
     with TestClient(app) as c:
         did, var_id, pos_id = _deal(c)
         eco = c.get(f"/api/finance/deals/{did}/economy", headers=H(FD)).json()
-        assert eco["scenarios"] == ["base", "pessimistic", "optimistic"] and len(eco["items"]) == 18
+        assert eco["scenarios"] == ["base", "pessimistic", "optimistic"] and len(eco["items"]) == 20
         assert eco["plan"]["base"]["revenue"] == 10_000_000 and eco["plan"]["optimistic"]["cash_gap"]["amount_rub"] == -1_600_000
         assert eco["pnl_fact"]["revenue"] is None and eco["cash_fact"]["status"] == "insufficient" and eco["cash_gap"]["fact"] is None
         codes = {g["code"] for g in eco["data_gaps"]}

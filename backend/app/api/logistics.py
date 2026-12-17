@@ -57,7 +57,11 @@ class PositionLogisticsIn(BaseModel):
     util_applies: Optional[bool] = None       # начисляется ли утилизационный сбор; None — по справочнику ТН ВЭД
     util_base_rate_rub: Optional[float] = None    # базовая ставка, ₽
     util_coefficient: Optional[float] = None      # коэффициент по виду техники и коду ТН ВЭД
-    certification_rub: float = 0.0
+    util_exempt_reason: str = ""              # основание, если сбор не начисляется (этап 4)
+    certification_rub: float = 0.0            # сумма сертификации на 1 машину — в валюте certification_currency (имя поля прежнее)
+    certification_currency: str = "RUB"       # этап 4: RUB | CNY | USD | EUR; «с НДС» — только для рублей
+    conformity: dict = Field(default_factory=dict)   # этап 4: документ соответствия {type: ДС|СС|none, scheme, comment}
+    kit_with: Optional[str] = None            # этап 4: ЗИП — id машины (в комплекте) | "separate"; None — по умолчанию
     vat_included: dict[str, bool] = Field(default_factory=dict)   # D-122: {"certification_rub": true} — сумма введена с НДС
     certifications: list[str] = Field(default_factory=list)
     volume_m3: Optional[float] = None
@@ -153,6 +157,14 @@ def _check_batch_items(db: Session, deal: Deal, b: Batch, items: dict) -> dict:
         items["freight_terms"] = {"prepay_pct": pre, "prepay_days_before": bd, "post_event": ev, "post_days": pd_}
     else:
         items.pop("freight_terms", None)
+    if "customs_fee_rub" in items:   # этап 4: сбор за ДТ вручную; пусто — по шкале от таможенной стоимости партии
+        v = items.get("customs_fee_rub")
+        try:
+            items["customs_fee_rub"] = None if v in (None, "") else round(float(v), 2)
+        except (TypeError, ValueError):
+            raise HTTPException(422, "Таможенный сбор за ДТ: число или пусто")
+        if items["customs_fee_rub"] is not None and items["customs_fee_rub"] < 0:
+            raise HTTPException(422, "Таможенный сбор за ДТ не может быть отрицательным")
     for key in ("intl_freight", "broker_rub", "rf_delivery_rub"):
         val = items.get(key)
         amount = val.get("amount") if isinstance(val, dict) else val
@@ -272,6 +284,27 @@ def update_position_logistics(deal_id: str, pos_id: str, body: PositionLogistics
         raise HTTPException(404)
     thr = settings_service.get(db, "logistics_deviation_pct")
     data = body.model_dump()
+    if "kit_with" not in body.model_fields_set:
+        data.pop("kit_with")
+    # этап 4: машина и ЗИП одним комплектом
+    from ..services.logistics_kit import SEPARATE, is_zip, kit_parent
+    if body.kit_with not in (None, SEPARATE):
+        parent = db.get(Position, body.kit_with)
+        if parent is None or parent.deal_id != deal.id or parent.id == pos.id or is_zip(parent):
+            raise HTTPException(422, {"message": "Комплект: выберите машину этой сделки"})
+    probe = type("P", (), {"id": pos.id, "logistics": {**(pos.logistics or {}), **({"kit_with": body.kit_with} if "kit_with" in body.model_fields_set else {})},
+                           "machine_type": pos.machine_type, "model": pos.model, "designation": pos.designation, "factory_id": pos.factory_id})()
+    in_kit = kit_parent(probe, [probe if q.id == pos.id else q for q in deal.positions]) is not None
+    cur = (body.certification_currency or "RUB").upper()
+    if cur not in ("RUB", "CNY", "USD", "EUR"):
+        raise HTTPException(422, {"message": "Сертификация: валюта RUB, CNY, USD или EUR"})
+    data["certification_currency"] = cur
+    conf = body.conformity or {}
+    ctype = conf.get("type") or ""
+    if ctype not in ("", "ДС", "СС", "none"):
+        raise HTTPException(422, {"message": "Документ соответствия: ДС, СС или «не требуется»"})
+    data["conformity"] = {"type": ctype, "scheme": str(conf.get("scheme") or "").strip()[:20], "comment": str(conf.get("comment") or "").strip()[:500]}
+    data["util_basis"] = "81"   # решение владельца от 16.12.2026: только постановление № 81
     # ТН ВЭД: подстановка ставок из справочника, ручная ставка — с комментарием
     ref = None
     if body.hs_code:
@@ -299,6 +332,11 @@ def update_position_logistics(deal_id: str, pos_id: str, body: PositionLogistics
             m.default_hs_code = code_
             m.hs_info = {"code": code_, "description": body.hs_description.strip() or (ref_row.description if ref else ""),
                          "duty_pct": body.duty_pct, "vat_pct": body.vat_pct, "util_applies": body.util_applies, "on": msk_today().isoformat(), "deal": deal.number}
+    if in_kit:   # ЗИП в комплекте: код, ставки, утильсбор и сертификация — у машины
+        data.update(hs_code="", duty_pct=0.0, hs_check={}, util_applies=False, util_fee_rub=0.0, util_base_rate_rub=None, util_coefficient=None,
+                    certification_rub=0.0, util_exempt_reason="")
+        ref = None
+        body = body.model_copy(update={"hs_code": "", "duty_pct": None, "util_applies": False, "util_fee_rub": 0.0, "certification_rub": 0.0})
     chk = hs_check(body.duty_pct, body.vat_pct, ref)
     if chk.get("mismatch") and not body.hs_manual_comment:
         raise HTTPException(422, {"message": "Ставка отличается от справочника ТН ВЭД — укажите комментарий", "hs_check": chk})
@@ -324,6 +362,8 @@ def update_position_logistics(deal_id: str, pos_id: str, body: PositionLogistics
         data["util_fee_rub"] = round(base * coef, 2)
     else:
         data["util_base_rate_rub"], data["util_coefficient"], data["util_fee_rub"] = body.util_base_rate_rub, body.util_coefficient, 0.0
+        # по справочнику сбор начисляется, а логист снял отметку — без основания помечаем (не блокируем черновик)
+        data["util_reason_needed"] = bool(not in_kit and body.util_applies is False and ref and ref.get("util_fee") and not body.util_exempt_reason.strip())
     # проверка по истории
     checks = {}
     for key in ("domestic_logistics", "export_formalities"):
@@ -335,10 +375,10 @@ def update_position_logistics(deal_id: str, pos_id: str, body: PositionLogistics
                 raise HTTPException(422, {"message": f"{ {'domestic_logistics': 'Внутрикитайская логистика', 'export_formalities': 'Экспортные формальности КНР'}[key]}: отклонение от истории выше {thr} % — нужен комментарий", "check": c})
             checks[key] = c
     from ..services import logistics_vat as lv
-    data["vat_included"] = {k: bool(v) for k, v in (body.vat_included or {}).items() if k in lv.POSITION_ITEMS}
+    data["vat_included"] = {k: bool(v) for k, v in (body.vat_included or {}).items() if k in lv.POSITION_ITEMS and (k != "certification_rub" or cur == "RUB")}
     if body.certification_rub:
         cert_net = round(lv.split(body.certification_rub, lv.included(data, "certification_rub"), float(settings_service.get(db, "sales_vat_pct") or 22.0))[0], 2)
-        c = history_check(cert_net, _history(db, "certification_rub", machine_type=pos.machine_type, currency="RUB"), thr)
+        c = history_check(cert_net, _history(db, "certification_rub", machine_type=pos.machine_type, currency=cur), thr)
         c["value"], c["comment"] = cert_net, body.comments.get("certification_rub", "")
         if c["needs_comment"] and not c["comment"]:
             raise HTTPException(422, {"message": "Сертификация: отклонение выше порога — нужен комментарий", "check": c})
@@ -365,9 +405,14 @@ def item_history(deal_id: str, item: str, route: str = "", machine_type: str = "
 def complete(deal_id: str, body: Optional[CompleteIn] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(LOGIST)):
     deal = get_deal_or_404(db, deal_id, user)
     _ensure_logistics_stage(deal)
-    missing = [p.designation for p in deal.positions if not (p.logistics or {}).get("hs_code")]
+    from ..services.logistics_kit import kit_parent
+    kits = {p.id: kit_parent(p, deal.positions) for p in deal.positions}
+    missing = [p.designation for p in deal.positions if not (p.logistics or {}).get("hs_code") and kits[p.id] is None]
     if missing:
         raise HTTPException(422, {"message": "Не задан код ТН ВЭД", "positions": missing})
+    for p in deal.positions:   # ЗИП в комплекте едет и оформляется вместе с машиной — в её партии
+        if kits[p.id] is not None and kits[p.id].batch_id:
+            p.batch_id = kits[p.id].batch_id
     unbatched = [p for p in deal.positions if p.batch_id is None]
     if unbatched:   # распределять позиции по партиям не нужно: без партии — в первую (или в общую партию сделки)
         b0 = deal.batches[0] if deal.batches else None
@@ -417,4 +462,6 @@ def util_reference(deal_id: str, pos_id: str, hs_code: str = "", db: Session = D
 def logistics_defaults(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Нормативы для экрана логиста: доля единой стоимости доставки до границы РФ."""
     get_deal_or_404(db, deal_id, user)
-    return {"door_to_door_border_pct": float(settings_service.get(db, "door_to_door_border_pct") or 10.0)}
+    return {"door_to_door_border_pct": float(settings_service.get(db, "door_to_door_border_pct") or 10.0),
+            "customs_fee_scale": settings_service.get(db, "customs_fee_scale") or settings_service.DEFAULTS["customs_fee_scale"],
+            "util_base_rate_rub": float(settings_service.get(db, "util_base_rate_rub") or 0)}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, fmtDate, fmtRub, designation } from "../api";
-import { STATUS_TITLES, type Batch, type Deal, type Me } from "../types";
+import { STATUS_TITLES, type Batch, type Deal, type Me, type Position } from "../types";
 import LogistRequests, { LogistAddresses, FieldsChooser, adrInit, saveAddresses, type AdrForm, type Workspace, type Quote } from "../components/LogistWorkspace";
 import { useUnsaved } from "../unsaved";
 import SpecTable from "../components/SpecTable";
@@ -10,7 +10,11 @@ import { askConfirm } from "../components/Dialogs";
 
 type Money = { amount: number; currency: string };
 type PosForm = { domestic_logistics: Money; export_formalities: Money; hs_code: string; duty_pct: string; vat_pct: string; hs_manual_comment: string; hs_description: string; util_fee_rub: number; certification_rub: number; cert_vat: boolean; volume_m3: string; comments: Record<string, string>;
-  util_applies: boolean | null; util_base_rate_rub: string; util_coefficient: string };
+  util_applies: boolean | null; util_base_rate_rub: string; util_coefficient: string;
+  certification_currency: string; conformity: { type: string; scheme: string; comment: string }; util_exempt_reason: string; kit_with: string | null };
+// этап 4: машина и ЗИП одним комплектом (как на сервере, services/logistics_kit.py)
+const ZIP_RE = /(^|[^a-zа-я])(зип|zip)([^a-zа-я]|$)|запасн|spare/i;
+const CONF_SCHEMES: Record<string, string[]> = { "ДС": ["1д", "2д", "3д", "4д", "5д", "6д"], "СС": ["1с", "3с", "9с"] };
 type UtilRef = { base_rate_rub: number; coefficient: number | null; rule: { hs_prefix?: string; machine_type?: string; comment?: string } | null; hs_found: boolean; applies_by_hs: boolean | null };
 
 /** Блок логиста (раздел 5): партии, статьи по позициям, ТН ВЭД, проверка по истории с комментарием. */
@@ -42,9 +46,17 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
   const positions = deal.positions || [];
   // читаемость (D-075): форма новой партии и заполненные позиции свёрнуты, сверху — сводка со ссылками
   const [showBatchForm, setShowBatchForm] = useState(batches.length === 0);
-  const savedHs = (p: { logistics?: unknown }) => !!((p.logistics || {}) as { hs_code?: string }).hs_code;
+  const isZip = (p: Position) => ZIP_RE.test(`${p.machine_type || ""} ${p.model || ""} ${designation(p)}`);
+  const kitParent = (p: Position, kw: string | null | undefined): Position | null => {
+    const machines = positions.filter((m) => m.id !== p.id && !isZip(m));
+    if (kw === "separate" || (kw == null && !isZip(p))) return null;
+    if (kw) return machines.find((m) => m.id === kw) || null;
+    return machines.find((m) => m.factory_id && m.factory_id === p.factory_id) || machines[0] || null;
+  };
+  const savedKit = (p: Position) => kitParent(p, ((p.logistics || {}) as { kit_with?: string | null }).kit_with);
+  const savedHs = (p: Position) => !!((p.logistics || {}) as { hs_code?: string }).hs_code || !!savedKit(p);
   const emptyBatch = () => ({ name: `Партия ${batches.length + 1}`, route: "завод → Маньчжурия → Забайкальск → пункт поставки", transport_units: 1, transit_days: 14, customs_days: 5, rf_delivery_days: 5, border_planned: "", allocation: "cost",
-    intl_freight: 0, intl_currency: "CNY", insurance_pct: 0.3, broker_rub: 0, rf_delivery_rub: 0, broker_vat: false, rf_vat: false, ft: null as FreightTerms | null, comment_freight: "", comment_broker: "", comment_rf: "", d2d: true, d2d_amount: 0, d2d_currency: "CNY" });
+    intl_freight: 0, intl_currency: "CNY", insurance_pct: 0.3, broker_rub: 0, rf_delivery_rub: 0, broker_vat: false, rf_vat: false, ft: null as FreightTerms | null, comment_freight: "", comment_broker: "", comment_rf: "", d2d: true, d2d_amount: 0, d2d_currency: "CNY", customs_fee: "" });
   // правка сохранённой партии: значения — в ту же форму, сохранение обновляет партию
   // D-087: суммы партии — на 1 машину; прежние партии (без признака) хранили итог на партию — в форме делим на число машин
   const batchUnits = (ids: string[]) => positions.filter((p) => ids.includes(p.id)).reduce((a, p) => a + Math.max(1, p.qty || 1), 0) || 1;
@@ -65,7 +77,8 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
       ft: (it.freight_terms as FreightTerms | undefined) || null,
       broker_vat: !!(it.vat_included as Record<string, boolean> | undefined)?.broker_rub, rf_vat: !!(it.vat_included as Record<string, boolean> | undefined)?.rf_delivery_rub,
       comment_freight: cm.intl_freight || cm.door_to_door || "", comment_broker: cm.broker_rub || "", comment_rf: cm.rf_delivery_rub || "",
-      d2d: !!d?.amount || !(fr?.amount || it.rf_delivery_rub), d2d_amount: d?.amount || 0, d2d_currency: d?.currency || "CNY" };
+      d2d: !!d?.amount || !(fr?.amount || it.rf_delivery_rub), d2d_amount: d?.amount || 0, d2d_currency: d?.currency || "CNY",
+      customs_fee: it.customs_fee_rub != null && it.customs_fee_rub !== "" ? String(it.customs_fee_rub) : "" };
   };
   const [editId, setEditId] = useState<string | null>(null);
   const [batch, setBatch] = useState(emptyBatch);
@@ -73,7 +86,9 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
   const freePositions = () => positions.filter((p) => !p.batch_id).map((p) => p.id);
   const [posSel, setPosSel] = useState<string[]>(() => (batches.length ? freePositions() : positions.map((p) => p.id)));
   const [borderPct, setBorderPct] = useState(10);   // единая стоимость доставки: доля до границы РФ (настройка КД / ЗГД)
-  useEffect(() => { api.get<{ door_to_door_border_pct: number }>(`/api/deals/${deal.id}/logistics/defaults`).then((r) => setBorderPct(r.door_to_door_border_pct)).catch(() => undefined); }, [deal.id]);
+  const [feeScale, setFeeScale] = useState<{ up_to_rub: number | null; fee_rub: number }[]>([]);   // этап 4: шкала сбора за ДТ
+  useEffect(() => { api.get<{ door_to_door_border_pct: number; customs_fee_scale?: { up_to_rub: number | null; fee_rub: number }[] }>(`/api/deals/${deal.id}/logistics/defaults`)
+    .then((r) => { setBorderPct(r.door_to_door_border_pct); setFeeScale(r.customs_fee_scale || []); }).catch(() => undefined); }, [deal.id]);
   const [bc, setBc] = useState<Record<string, string>>({});   // комментарии к остальным полям партии
   const [bcSaved, setBcSaved] = useState("{}");
   const startEdit = (b: Batch) => {
@@ -115,7 +130,10 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
       vat_pct: l.vat_pct != null ? String(l.vat_pct) : cat?.vat_pct != null ? String(cat.vat_pct) : "22", hs_manual_comment: (l0 as { hs_manual_comment?: string }).hs_manual_comment || "",
       hs_description: (l as { hs_description?: string }).hs_description || cat?.description || "",
       util_fee_rub: l.util_fee_rub || 0, certification_rub: l.certification_rub || 0, cert_vat: !!((l0 as { vat_included?: Record<string, boolean> }).vat_included?.certification_rub), volume_m3: l.volume_m3 != null ? String(l.volume_m3) : "", comments: (l.comments as Record<string, string>) || {},
-      util_applies: l.util_applies ?? null, util_base_rate_rub: l.util_base_rate_rub != null ? String(l.util_base_rate_rub) : "", util_coefficient: l.util_coefficient != null ? String(l.util_coefficient) : "" }];
+      util_applies: l.util_applies ?? null, util_base_rate_rub: l.util_base_rate_rub != null ? String(l.util_base_rate_rub) : "", util_coefficient: l.util_coefficient != null ? String(l.util_coefficient) : "",
+      certification_currency: (l0 as { certification_currency?: string }).certification_currency || "RUB",
+      conformity: { type: "", scheme: "", comment: "", ...((l0 as { conformity?: PosForm["conformity"] }).conformity || {}) },
+      util_exempt_reason: (l0 as { util_exempt_reason?: string }).util_exempt_reason || "", kit_with: (l0 as { kit_with?: string | null }).kit_with ?? null }];
   })));
 
   const [uref, setUref] = useState<Record<string, UtilRef>>({});
@@ -143,7 +161,7 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
         items: { intl_freight: { amount: batch.d2d ? 0 : batch.intl_freight, currency: batch.intl_currency }, insurance_pct: batch.insurance_pct, broker_rub: batch.broker_rub,
           rf_delivery_rub: batch.d2d ? 0 : batch.rf_delivery_rub, door_to_door: batch.d2d ? { amount: batch.d2d_amount, currency: batch.d2d_currency } : null,
           comments: { ...bc, intl_freight: batch.comment_freight, door_to_door: batch.comment_freight, broker_rub: batch.comment_broker, rf_delivery_rub: batch.comment_rf }, per_unit: true,
-          vat_included: { broker_rub: batch.broker_vat, rf_delivery_rub: batch.rf_vat }, ...(batch.ft ? { freight_terms: batch.ft } : {}) },
+          vat_included: { broker_rub: batch.broker_vat, rf_delivery_rub: batch.rf_vat }, customs_fee_rub: batch.customs_fee.trim() === "" ? null : Number(batch.customs_fee.replace(",", ".")), ...(batch.ft ? { freight_terms: batch.ft } : {}) },
         position_ids: posSel };
       if (editId) await api.patch(`/api/deals/${deal.id}/logistics/batches/${editId}`, body);
       else await api.post(`/api/deals/${deal.id}/logistics/batches`, body);
@@ -159,7 +177,7 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
   async function savePos(pid: string, silent = false): Promise<boolean> {
     const f = forms[pid];
     try {
-      await api.put(`/api/deals/${deal.id}/logistics/positions/${pid}`, { ...f, duty_pct: f.duty_pct === "" ? null : Number(f.duty_pct), vat_pct: f.vat_pct === "" ? null : Number(f.vat_pct), volume_m3: f.volume_m3 === "" ? null : Number(f.volume_m3), vat_included: { certification_rub: f.cert_vat },
+      await api.put(`/api/deals/${deal.id}/logistics/positions/${pid}`, { ...f, duty_pct: f.duty_pct === "" ? null : Number(f.duty_pct), vat_pct: f.vat_pct === "" ? null : Number(f.vat_pct), volume_m3: f.volume_m3 === "" ? null : Number(f.volume_m3), vat_included: { certification_rub: f.cert_vat && f.certification_currency === "RUB" },
         util_applies: utilOn(pid), util_base_rate_rub: utilBase(pid), util_coefficient: utilCoef(pid), util_fee_rub: utilOn(pid) ? utilSum(pid) : 0 });
       setDirtyPos((d) => d.filter((x) => x !== pid)); setErr("");
       if (!silent) reload();
@@ -297,7 +315,7 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
             <tr key={b.id}><td>{b.name}</td><td>{b.route}</td><td className="num">{b.transport_units}</td><td className="num">{b.transit_days} / {b.customs_days} / {b.rf_delivery_days ?? 5}</td><td>{fmtDate(b.border_planned)} / {b.border_actual ? <b>{fmtDate(b.border_actual)}</b> : "—"}</td>
               {d2d?.amount ? <td colSpan={1} title="единая стоимость завод → клиент">{fmtRub(d2d.amount * borderPct / 100)} {d2d.currency} <span className="muted">({borderPct} % от {fmtRub(d2d.amount)})</span></td>
                 : <td>{fr ? `${fmtRub(fr.amount)} ${fr.currency}` : "—"}</td>}
-              <td>{it.insurance_pct != null ? `${it.insurance_pct} %` : "—"}</td><td className="num">{fmtRub(it.broker_rub as number)}{(it.vat_included as Record<string, boolean> | undefined)?.broker_rub && <div className="note-xs">с НДС</div>}</td>
+              <td>{it.insurance_pct != null ? `${it.insurance_pct} %` : "—"}</td><td className="num">{fmtRub(it.broker_rub as number)}{(it.vat_included as Record<string, boolean> | undefined)?.broker_rub && <div className="note-xs">с НДС</div>}<div className="note-xs">сбор за ДТ: {it.customs_fee_rub != null ? fmtRub(it.customs_fee_rub as number) : "по шкале"}</div></td>
               <td className="num">{d2d?.amount ? <>{fmtRub(d2d.amount * (100 - borderPct) / 100)} {d2d.currency} <span className="muted">({100 - borderPct} %)</span></> : <>{fmtRub(it.rf_delivery_rub as number)}{(it.vat_included as Record<string, boolean> | undefined)?.rf_delivery_rub && <div className="note-xs">с НДС</div>}</>}</td>
               <td>{positions.filter((p) => p.batch_id === b.id).map((p) => designation(p)).join(", ") || <span className="badge warn">нет позиций — расходы не учитываются</span>}</td>
               {canEdit && <td><button className="btn ghost" onClick={() => startEdit(b)}>изменить</button> <button className="btn ghost" onClick={() => deleteBatch(b)}>удалить</button></td>}</tr>); })}</tbody></table>}
@@ -340,6 +358,9 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
                 { key: "ins", name: "Страхование", unit: "% от стоимости", filled: batch.insurance_pct > 0, value: <input type="number" step="0.01" value={batch.insurance_pct} onChange={(e) => setBatch({ ...batch, insurance_pct: Number(e.target.value) })} />, comment: bcc("insurance_pct") },
                 { key: "br", name: "Брокер и СВХ", unit: <VatUnit v={batch.broker_vat} on={(x) => setBatch({ ...batch, broker_vat: x })} />, filled: batch.broker_rub > 0, value: <input type="number" value={batch.broker_rub} onChange={(e) => setBatch({ ...batch, broker_rub: Number(e.target.value) })} />,
                   comment: <input value={batch.comment_broker} placeholder="комментарий" onChange={(e) => setBatch({ ...batch, comment_broker: e.target.value })} /> },
+                { key: "cfee", name: <>Таможенный сбор за ДТ <span className="muted">(на партию)</span></>, unit: "RUB", filled: true,
+                  ref: <span className="muted">пусто — по шкале от таможенной стоимости{feeScale.length ? `: ${fmtRub(feeScale[0].fee_rub)}–${fmtRub(feeScale[feeScale.length - 1].fee_rub)} руб` : ""}</span>,
+                  value: <input inputMode="decimal" value={batch.customs_fee} placeholder="по шкале" onChange={(e) => setBatch({ ...batch, customs_fee: e.target.value })} />, comment: bcc("customs_fee_rub") },
                 ...(batch.d2d ? [] : [
                 { key: "rf", name: "Доставка по РФ до объекта", unit: <VatUnit v={batch.rf_vat} on={(x) => setBatch({ ...batch, rf_vat: x })} />, filled: batch.rf_delivery_rub > 0, value: <input type="number" value={batch.rf_delivery_rub} onChange={(e) => setBatch({ ...batch, rf_delivery_rub: Number(e.target.value) })} />,
                   comment: <input value={batch.comment_rf} placeholder="комментарий" onChange={(e) => setBatch({ ...batch, comment_rf: e.target.value })} /> },
@@ -371,11 +392,18 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
         const hc = ((p.logistics || {}) as { hs_check?: { found?: boolean; mismatch?: boolean; ref_duty_pct?: number; ref_vat_pct?: number; certification?: string[] } }).hs_check;
         const hist = (k: string) => { const c = checks[k]; if (!c || c.history_avg == null) return <span className="muted">—</span>;
           return <span className={c.needs_comment ? "badge warn" : "muted"} style={{ fontSize: 12 }}>ср. {fmtRub(c.history_avg)}{c.deviation_pct != null ? `, ${c.deviation_pct > 0 ? "+" : ""}${c.deviation_pct} %` : ""}</span>; };
+        const kp = isZip(p) || f.kit_with ? kitParent(p, f.kit_with) : null;   // ЗИП в комплекте с машиной
+        const kitRow = (isZip(p) || f.kit_with) && positions.some((m) => m.id !== p.id && !isZip(m)) ? [{ key: "kit", name: "Таможенное оформление", filled: true,
+          ref: <span className="muted">{kp ? "одна строка ДТ с машиной" : "своя строка ДТ"}</span>,
+          value: <select value={kp ? kp.id : "separate"} disabled={!canEdit} onChange={(e) => upd(p.id, { kit_with: e.target.value })}>
+            {positions.filter((m) => m.id !== p.id && !isZip(m)).map((m) => <option key={m.id} value={m.id}>в комплекте с {designation(m)}</option>)}
+            <option value="separate">оформляется отдельно</option></select> }] : [];
+        const confSchemes = CONF_SCHEMES[f.conformity.type] || [];
         return (
           <div className="card" key={p.id} id={p.id === positions[0]?.id ? "lb-pos" : undefined}>
             <h2 className="lb-pos-h">{p.machine_type} {designation(p)} × {p.qty}{!savedHs(p) && <span className="badge warn">не заполнена</span>}</h2>
             <div className="lb-pos-b">
-            {(p.qty || 1) > 1 && <div className="alert info" style={{ margin: "0 0 8px" }}>Расходы позиции (логистика, экспорт, сертификация, утилизационный сбор) — <b>на 1 машину</b>; в расчёт × {p.qty} шт. Пошлина и НДС — в процентах, от стоимости всех машин.</div>}
+            {(p.qty || 1) > 1 && !kp && <div className="alert info" style={{ margin: "0 0 8px" }}>Расходы позиции (логистика, экспорт, сертификация, утилизационный сбор) — <b>на 1 машину</b>; в расчёт × {p.qty} шт. Пошлина и НДС — в процентах, от стоимости всех машин.</div>}
             <SpecTable refTitle="По истории / справочник" nameTitle="Статья" sections={[
               { title: "Китай: до границы", rows: [
                 d2dCovers(p) ? { key: "dl", name: "Внутрикитайская логистика завод → граница", filled: true,
@@ -389,7 +417,11 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
                 { key: "vol", name: "Объём", unit: "м³", filled: f.volume_m3 !== "",
                   value: <input type="number" value={f.volume_m3} disabled={!canEdit} onChange={(e) => upd(p.id, { volume_m3: e.target.value })} />, comment: ci("volume_m3") },
               ] },
+              ...(kp ? [{ title: "Таможня РФ", rows: [...kitRow, { key: "kitinfo", name: "Код ТН ВЭД, пошлина, НДС", filled: true,
+                  ref: <span className="muted">сертификация и утильсбор не начисляются</span>,
+                  value: <span className="muted">как у {designation(kp)}, стоимость — в таможенной стоимости комплекта</span> }] }] : [
               { title: "Таможня РФ", rows: [
+                ...kitRow,
                 { key: "hs", name: <>Код ТН ВЭД <span className="muted">(вводится вручную; поиск по справочнику)</span></>, filled: !!f.hs_code, required: true,
                   ref: <span className="muted">{hc?.found === false ? "кода нет в справочнике" : hc?.certification?.length ? hc.certification.join(", ") : ""}</span>,
                   value: <>
@@ -409,11 +441,24 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
                 { key: "vat", name: "НДС (импорт)", unit: "%", filled: f.vat_pct !== "",
                   ref: hc?.found ? <span className={hc.mismatch ? "badge warn" : "muted"}>справочник: {hc.ref_vat_pct} %</span> : null,
                   value: <input type="number" value={f.vat_pct} disabled={!canEdit} onChange={(e) => upd(p.id, { vat_pct: e.target.value })} />, comment: ci("vat_pct") },
-                { key: "cert", name: "Сертификация (ТР ТС 010/2011, ЭПБ, ПСМ)", unit: <VatUnit v={f.cert_vat} disabled={!canEdit} on={(x) => upd(p.id, { cert_vat: x })} />, ref: hist("certification_rub"), filled: f.certification_rub > 0,
+              ] },
+              { title: "Сертификация и документ соответствия", rows: [
+                { key: "conf", name: <>Документ соответствия <span className="muted">(ТР ТС 010/2011)</span></>, filled: !!f.conformity.type,
+                  ref: <span className="muted">{hc?.certification?.length ? `по ТН ВЭД: ${hc.certification.join(", ")}` : ""}</span>,
+                  value: <span className="lb-inline">
+                    <select value={f.conformity.type} disabled={!canEdit} onChange={(e) => upd(p.id, { conformity: { ...f.conformity, type: e.target.value, scheme: (CONF_SCHEMES[e.target.value] || []).includes(f.conformity.scheme) ? f.conformity.scheme : "" } })}>
+                      <option value="">не выбран</option><option value="ДС">ДС</option><option value="СС">СС</option><option value="none">не требуется</option></select>
+                    {confSchemes.length > 0 && <select value={f.conformity.scheme} disabled={!canEdit} title="Схема" onChange={(e) => upd(p.id, { conformity: { ...f.conformity, scheme: e.target.value } })}>
+                      <option value="">схема</option>{confSchemes.map((x) => <option key={x}>{x}</option>)}</select>}</span>,
+                  comment: <input placeholder="комментарий" disabled={!canEdit} value={f.conformity.comment} onChange={(e) => upd(p.id, { conformity: { ...f.conformity, comment: e.target.value } })} /> },
+                { key: "cert", name: <>Сертификация <span className="muted">(ДС/СС, ЭПБ, ПСМ)</span></>,
+                  unit: <span className="lb-inline"><select value={f.certification_currency} disabled={!canEdit} title="Валюта" onChange={(e) => upd(p.id, { certification_currency: e.target.value })}>{["RUB", "CNY", "USD", "EUR"].map((c) => <option key={c} value={c}>{c === "RUB" ? "руб" : c}</option>)}</select>
+                    {f.certification_currency === "RUB" && <VatUnit v={f.cert_vat} disabled={!canEdit} on={(x) => upd(p.id, { cert_vat: x })} short />}</span>,
+                  ref: f.certification_currency === "RUB" ? hist("certification_rub") : <span className="muted">в рубли — по курсу на дату готовности</span>, filled: f.certification_rub > 0,
                   value: <input type="number" value={f.certification_rub} disabled={!canEdit} onChange={(e) => upd(p.id, { certification_rub: Number(e.target.value) })} />,
                   comment: ci("certification_rub", "при отклонении от истории") },
               ] },
-              { title: "Утилизационный сбор", rows: [
+              { title: "Утилизационный сбор · постановление № 81, на 1 машину", rows: [
                 { key: "ua", name: "Начисляется", filled: true,
                   ref: <span className="muted">{ur?.applies_by_hs == null ? (f.hs_code ? "кода нет в справочнике" : "укажите код ТН ВЭД") : `по ТН ВЭД: ${ur.applies_by_hs ? "начисляется" : "не начисляется"}`}</span>,
                   value: <label className="row"><input type="checkbox" checked={utilOn(p.id)} disabled={!canEdit} onChange={(e) => upd(p.id, { util_applies: e.target.checked })} /> {utilOn(p.id) ? "да" : "нет"}</label>,
@@ -428,9 +473,13 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
                     comment: ci("util_coefficient") },
                   { key: "us", name: <><b>Утилизационный сбор</b> <span className="muted">= ставка × коэффициент</span></>, unit: "RUB", filled: utilCoef(p.id) != null,
                     value: <b>{utilCoef(p.id) == null ? "—" : fmtRub(utilSum(p.id))}</b>, comment: ci("util_fee_rub") },
-                ] : []),
+                ] : [
+                  { key: "ur", name: "Основание неначисления", filled: !!f.util_exempt_reason.trim(), required: ur?.applies_by_hs === true,
+                    ref: (p.logistics as { util_reason_needed?: boolean } | undefined)?.util_reason_needed && !f.util_exempt_reason.trim() ? <span className="badge warn">по ТН ВЭД начисляется — укажите основание</span> : <span className="muted">пункт перечня или вид техники</span>,
+                    value: <input value={f.util_exempt_reason} disabled={!canEdit} placeholder="например: не самоходная машина" onChange={(e) => upd(p.id, { util_exempt_reason: e.target.value })} /> },
+                ]),
               ] },
-            ]} />
+            ])]} />
             {canEdit && <div className="row lb-pos-f"><UndoButton h={history} /><span className="muted">партия: {batches.find((b) => b.id === p.batch_id)?.name || "не распределена"}</span></div>}
             </div>
           </div>
@@ -445,11 +494,11 @@ export default function LogisticsBlock({ deal, me, reload }: { deal: Deal; me: M
 
 
 /** D-122: рублёвая сумма логиста — с НДС или без НДС (выбирает логист); в себестоимость идёт сумма без НДС. */
-function VatUnit({ v, on, disabled = false }: { v: boolean; on: (x: boolean) => void; disabled?: boolean }) {
+function VatUnit({ v, on, disabled = false, short = false }: { v: boolean; on: (x: boolean) => void; disabled?: boolean; short?: boolean }) {
   return (
     <select className="vat-unit" value={v ? "gross" : "net"} disabled={disabled} title="Сумма введена с НДС или без НДС" onChange={(e) => on(e.target.value === "gross")}>
-      <option value="net">RUB без НДС</option>
-      <option value="gross">RUB с НДС</option>
+      <option value="net">{short ? "" : "RUB "}без НДС</option>
+      <option value="gross">{short ? "" : "RUB "}с НДС</option>
     </select>
   );
 }
