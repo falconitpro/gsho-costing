@@ -50,6 +50,12 @@ type Doc = {
   reply_to?: { id: string; number: string; reg_date?: string | null; subject: string } | null;
   reply_to_number?: string | null; reply_numbers?: string[];
 };
+type ReplyAi = {
+  fields: Record<string, { value: string; source: "letter" | "client" | "reply_to" | "card" }>;
+  client: { id: string; name: string; full_name: string; inn: string; address: string; matched_by: "inn" | "name" } | null;
+  notes: string[]; recognized_pages: number; note: string;
+};
+const REPLY_FIELD: Record<string, string> = { counterparty: "Адресат", contact: "Контакт", address: "Адрес", ref_number: "На №", ref_date: "от" };
 type ReplyDraft = {
   entity_id: string; counterparty: string; contact: string; address: string;
   subject: string; ref_number: string; ref_date: string | null; ref_line: string;
@@ -219,8 +225,10 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
     setPre({ busy: true, msg: "", filled: [] });
     try {
       const r = await api.upload<{ summary?: string; letter_type?: string; due_on?: string; needs_reply?: boolean; recognized_pages?: number;
-        card?: { counterparty?: string; sender_number?: string; sender_date?: string; subject?: string } }>("/api/office/ai/prefill", file, {});
-      const prop: Record<string, string> = { ...(r.card || {}), summary: r.summary || "", due_on: r.due_on || "",
+        card?: { counterparty?: string; sender_number?: string; sender_date?: string; subject?: string; contact?: string; address?: string } }>("/api/office/ai/prefill", file, {});
+      const c = r.card || {};
+      const prop: Record<string, string> = { counterparty: c.counterparty || "", sender_number: c.sender_number || "", sender_date: c.sender_date || "",
+        subject: c.subject || "", contact: c.contact || "", address: c.address || "", summary: r.summary || "", due_on: r.due_on || "",
         letter_type: r.letter_type && meta.letter_types[r.letter_type] ? r.letter_type : "" } as Record<string, string>;
       const filled: string[] = [];
       setF((cur) => {
@@ -275,8 +283,8 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
         {letter && f.channel && meta.channel_detail[f.channel] && <label>{meta.channel_detail[f.channel][0].toUpperCase() + meta.channel_detail[f.channel].slice(1)}<input value={f.tracking} onChange={set("tracking")} /></label>}
         <label className={"span2" + aiMark("subject")}>Тема *<input value={f.subject} onChange={set("subject")} /></label>
         {letter && <label className={aiMark("counterparty")}>{isIn ? "Отправитель" : "Адресат"}<input value={f.counterparty} onChange={set("counterparty")} placeholder="организация" /></label>}
-        {letter && <label>Контакт<input value={f.contact} onChange={set("contact")} placeholder="должность, ФИО, телефон" /></label>}
-        {isOut && <label className="span2">Адрес / e-mail адресата<input value={f.address} onChange={set("address")} /></label>}
+        {letter && <label className={aiMark("contact")}>Контакт<input value={f.contact} onChange={set("contact")} placeholder={isIn ? "ФИО, должность подписавшего" : "должность, ФИО, телефон"} /></label>}
+        {letter && <label className={"span2" + aiMark("address")}>{isIn ? "Адрес / e-mail отправителя" : "Адрес / e-mail адресата"}<input value={f.address} onChange={set("address")} /></label>}
         {isOut && <label className="span2">На № … от …<span className="row office-ref-row"><input value={f.ref_number} onChange={set("ref_number")} placeholder="исх. № адресата" /><span className="muted">от</span><input type="date" value={f.ref_date} onChange={set("ref_date")} /></span></label>}
         {isIn && <label className={aiMark("sender_number")}>Исх. № отправителя<input value={f.sender_number} onChange={set("sender_number")} /></label>}
         {isIn && <label className={aiMark("sender_date")}>от<input type="date" value={f.sender_date} onChange={set("sender_date")} /></label>}
@@ -619,8 +627,34 @@ function ReplyForm({ parent, meta, onDone, onCancel }: { parent: Doc; meta: Meta
   const [signerId, setSignerId] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const [ai, setAi] = useState<{ busy: boolean; msg: string; filled: string[]; offers: { key: string; label: string; value: string; source: string }[];
+    notes: string[]; client: ReplyAi["client"] }>({ busy: false, msg: "", filled: [], offers: [], notes: [], client: null });
 
   useUnsaved(body.trim(), "ответ на входящее");
+
+  const values: Record<string, [string, (v: string) => void]> = {
+    counterparty: [counterparty, setCounterparty], contact: [contact, setContact], address: [address, setAddress],
+    ref_number: [refNumber, setRefNumber], ref_date: [refDate, setRefDate],
+  };
+  // D-334: «Заполнить по письму» — пустые поля заполняются, отличающиеся предлагаются кнопкой «Заменить»; сохраняет человек
+  const fillByLetter = async () => {
+    setAi({ busy: true, msg: "", filled: [], offers: [], notes: [], client: null });
+    try {
+      const r = await api.post<ReplyAi>(`/api/office/docs/${parent.id}/reply-ai`, {});
+      const filled: string[] = [];
+      const offers: { key: string; label: string; value: string; source: string }[] = [];
+      for (const [k, item] of Object.entries(r.fields || {})) {
+        const slot = values[k];
+        if (!slot || !item.value) continue;
+        const [cur, put] = slot;
+        if (!cur.trim()) { put(item.value); filled.push(k); }
+        else if (cur.trim() !== item.value.trim()) offers.push({ key: k, label: REPLY_FIELD[k] || k, value: item.value, source: item.source });
+      }
+      setAi({ busy: false, filled, offers, notes: r.notes || [], client: r.client,
+        msg: filled.length || offers.length ? `${r.note}${r.recognized_pages ? ` · распознано ${r.recognized_pages} стр.` : ""}` : "ИИ не нашёл новых реквизитов" });
+    } catch (e) { setAi({ busy: false, msg: errMsg(e), filled: [], offers: [], notes: [], client: null }); }
+  };
+  const aiMark = (k: string) => ai.filled.includes(k) ? " office-ai-filled" : "";
 
   useEffect(() => {
     boxRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -696,10 +730,26 @@ function ReplyForm({ parent, meta, onDone, onCancel }: { parent: Doc; meta: Meta
         {parent.deals && parent.deals.length > 0 && (
           <div><span className="muted">Сделка</span> {parent.deals.map((x) => x.number).join(", ")}</div>
         )}
-        <label>Адресат (организация)<input value={counterparty} onChange={(e) => setCounterparty(e.target.value)} /></label>
-        <label>Контакт (должность, ФИО)<input value={contact} onChange={(e) => setContact(e.target.value)} /></label>
-        <label className="span2">Адрес / e-mail<input value={address} onChange={(e) => setAddress(e.target.value)} /></label>
-        <label>На № … от …<span className="row office-ref-row"><input value={refNumber} onChange={(e) => setRefNumber(e.target.value)} placeholder="номер письма" /><span className="muted">от</span><input type="date" value={refDate} onChange={(e) => setRefDate(e.target.value)} /></span></label>
+        {meta.ai.enabled && !parent.confidential && (
+          <div className="span2 office-reply-ai">
+            <div className="row">
+              <button type="button" className="btn ghost" disabled={ai.busy} onClick={fillByLetter}>{ai.busy ? "ИИ читает входящее…" : "Заполнить по письму"}</button>
+              <span className="muted">{ai.msg || "ИИ возьмёт адресата, контакт, адрес и номер из входящего и сверит со справочником клиентов"}</span>
+            </div>
+            {ai.notes.map((n, i) => <div key={i} className="alert warn" role="alert">{n}</div>)}
+            {ai.client && <div className="muted">В справочнике клиентов: {ai.client.name}, ИНН {ai.client.inn}{ai.client.matched_by === "name" ? " (найден по названию)" : ""}</div>}
+            {ai.offers.map((o) => (
+              <div key={o.key} className="row">
+                <span className="muted">{o.label}{o.source === "client" ? " (справочник)" : o.source === "reply_to" ? " (ответ просят направить)" : " (из письма)"}:</span> <b>{o.value}</b>
+                <button type="button" className="btn ghost office-ai-replace" onClick={() => { values[o.key]?.[1](o.value); setAi((cur) => ({ ...cur, offers: cur.offers.filter((x) => x.key !== o.key), filled: [...cur.filled, o.key] })); }}>Заменить</button>
+              </div>
+            ))}
+          </div>
+        )}
+        <label className={aiMark("counterparty")}>Адресат (организация)<input value={counterparty} onChange={(e) => setCounterparty(e.target.value)} /></label>
+        <label className={aiMark("contact")}>Контакт (ФИО, должность)<input value={contact} onChange={(e) => setContact(e.target.value)} /></label>
+        <label className={"span2" + aiMark("address")}>Адрес / e-mail<input value={address} onChange={(e) => setAddress(e.target.value)} /></label>
+        <label className={aiMark("ref_number") || aiMark("ref_date")}>На № … от …<span className="row office-ref-row"><input value={refNumber} onChange={(e) => setRefNumber(e.target.value)} placeholder="номер письма" /><span className="muted">от</span><input type="date" value={refDate} onChange={(e) => setRefDate(e.target.value)} /></span></label>
         <label>Подписант<select value={signerId} onChange={(e) => setSignerId(e.target.value)}>
           <option value="">не выбран</option>
           {signers.map((s) => <option key={s.id} value={s.id}>{s.position} {s.full_name}</option>)}

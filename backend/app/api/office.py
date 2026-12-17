@@ -379,6 +379,43 @@ def reply_draft(did: str, db: Session = Depends(get_db), user: CurrentUser = Dep
             "parent_closed": parent.status == "closed", "warnings": warnings}
 
 
+@router.post("/docs/{did}/reply-ai")
+def reply_ai(did: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """D-334: «Заполнить по письму» — ИИ читает входящее (текст, файл или скан) и предлагает адресата ответа, контакт, адрес,
+    «На № … от …»; организацию сверяет со справочником клиентов. Ничего не сохраняет: поля формы применяет человек."""
+    import time
+    from ..adapters.llm import LLMNotConfigured, LLMProviderError
+    from ..services import ai_gateway as gw
+    from ..services import office_ai as oa
+    parent = _get(db, did, user)
+    _reply_context(db, parent, user)
+    if not oa.state()["enabled"]:
+        raise HTTPException(409, "ИИ для писем не подключён")
+    oa._guard(db, parent, user.id)
+    started, llm, pages = time.monotonic(), None, 0
+    try:
+        text = "\n\n".join(x for x in (parent.body, oa.file_text(parent, _files_dir(parent.id))) if x).strip()
+        if len(text) < 40:
+            imgs = oa.scan_images(_files_dir(parent.id))
+            if not imgs:
+                raise HTTPException(409, "У входящего нет текста и скана — заполните реквизиты вручную")
+            text, pages = oa.ocr(gw.llm_for(db, user.id, "office_ocr"), imgs), len(imgs)
+            if len(text.strip()) < 40:
+                raise HTTPException(409, "Скан входящего не распознан — заполните реквизиты вручную")
+        res, llm = oa.analyze(text[:oa.MAX_CHARS], {"counterparty": parent.counterparty, "subject": parent.subject,
+                                                    "reg_date": str(parent.reg_date or "")}, llm=gw.llm_for(db, user.id, "office_analyze"))
+    except gw.AiBlocked as e:
+        raise HTTPException(409, str(e))
+    except (LLMProviderError, LLMNotConfigured, ValueError) as e:
+        oa.log_call(db, user.id, parent, "reply_fill", llm, started, False, type(e).__name__)
+        db.commit()
+        raise HTTPException(502, f"ИИ не ответил: {str(e)[:300]}")
+    oa.log_call(db, user.id, parent, "reply_fill", llm, started, True)
+    db.commit()
+    return {**oa.reply_suggestions(db, parent, res.get("card") or {}), "recognized_pages": pages,
+            "model": getattr(llm, "model", ""), "note": "Предложение ИИ — проверьте с письмом перед сохранением"}
+
+
 @router.post("/docs", status_code=201)
 def create_doc(body: DocIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     if body.kind not in svc.KINDS:
