@@ -1,8 +1,9 @@
 import PeoplePick from "../components/PeoplePick";
 import { useEffect, useRef, useState } from "react";
-import { api, fmtDate } from "../api";
-import { Crumbs, useQueryParam } from "../components/Levels";
-import { askPrompt } from "../components/Dialogs";
+import { useSearchParams } from "react-router-dom";
+import { api, ApiError, fmtDate } from "../api";
+import { Crumbs } from "../components/Levels";
+import { askConfirm, askPrompt } from "../components/Dialogs";
 import type { Me } from "../types";
 import OfficeAi from "../components/OfficeAi";
 import OfficeGuide from "../components/OfficeGuide";
@@ -13,11 +14,12 @@ import { confirmLeave, useFormGuard, useUnsaved } from "../unsaved";
 /** Канцелярия (D-128): журналы входящих и исходящих писем, приказов, распоряжений, служебных записок и внутренних документов.
  *  Регистрирует делопроизводитель (офис-менеджер) или ЗГД; исполнитель видит свои документы; подписантов ведёт ЗГД. */
 
+type Signer = { id: string; entity_id: string; full_name: string; position: string; basis: string; valid_from: string | null; valid_to: string | null; methods: string[]; is_active: boolean; valid_today: boolean };
 type Meta = {
   entities: { id: string; code: string; name: string; prefix: string }[];
   kinds: Record<string, string>; order_categories: Record<string, string>; internal_categories: Record<string, string>;
   letter_types: Record<string, string>; channels: Record<string, string>; statuses: Record<string, string>; sign_methods: Record<string, string>;
-  signers: { id: string; entity_id: string; full_name: string; position: string; basis: string; valid_from: string | null; valid_to: string | null; methods: string[]; is_active: boolean; valid_today: boolean }[];
+  signers: Signer[];
   users: { id: string; name: string }[]; can_edit: boolean; can_hr: boolean; can_signers: boolean;
   channel_detail: Record<string, string>; routes: Route[]; roles: Record<string, string>; ai: { enabled: boolean; configured: boolean };
 };
@@ -28,8 +30,10 @@ type Resolution = { id: string; at: string; kind: string; kind_title: string; te
 type Doc = {
   id: string; entity_id: string; entity: string; entity_prefix: string; kind: string; kind_title: string; category: string; number: string; reg_date: string | null;
   status: string; status_title: string; subject: string; summary: string; letter_type: string; channel: string; counterparty: string; contact: string;
-  sender_number: string; sender_date: string | null; due_on: string | null; overdue: boolean; executor_id: string | null; executor: string;
-  co_executor_ids: string[]; deal_ids: string[]; deal_section: string; reply_to_id: string | null; signer_id: string | null; signer: string;
+  sender_number: string; sender_date: string | null; ref_number?: string; ref_date?: string | null;
+  due_on: string | null; overdue: boolean; executor_id: string | null; executor: string;
+  co_executor_ids: string[]; deal_ids: string[]; deal_section: string; reply_to_id: string | null;
+  signer_id: string | null; signer: string; signer_planned?: boolean; signer_valid?: boolean;
   signed_on: string | null; sign_method: string; sent_on: string | null; effective_on: string | null; closed_on: string | null; close_note: string;
   files: { id: string; name: string; size: number; kind: string; at: string }[]; can_edit: boolean; is_executor: boolean;
   pay_restricted?: boolean; viewer_ids?: string[]; planned_acks?: string[];
@@ -42,7 +46,17 @@ type Doc = {
   claim?: { id: string; number: string; direction: string; contract_id: string } | null;
   acks_total: number; acks_done: number; my_ack: { acked_at: string | null } | null;
   acks?: { user_id: string; name: string; at: string; acked_at: string | null }[]; history?: { at: string; by: string; action: string; note: string }[];
-  replies?: { id: string; number: string; status: string; subject: string }[]; reply_to?: { id: string; number: string; subject: string } | null;
+  replies?: { id: string; number: string; status: string; subject: string }[];
+  reply_to?: { id: string; number: string; reg_date?: string | null; subject: string } | null;
+  reply_to_number?: string | null; reply_numbers?: string[];
+};
+type ReplyDraft = {
+  entity_id: string; counterparty: string; contact: string; address: string;
+  subject: string; ref_number: string; ref_date: string | null; ref_line: string;
+  deal_ids: string[]; confidential: boolean; signer_id: string | null;
+  signers: { id: string; full_name: string; position: string; valid_today: boolean }[];
+  existing_replies: { id: string; number: string; status: string; subject: string }[];
+  parent_closed: boolean; warnings: string[];
 };
 
 const TABS: { key: string; label: string; kinds: string }[] = [
@@ -51,18 +65,37 @@ const TABS: { key: string; label: string; kinds: string }[] = [
   { key: "orders", label: "Приказы и распоряжения", kinds: "order,directive" },
   { key: "internal", label: "Служебные и внутренние", kinds: "memo,internal" },
 ];
+const CREATE_LABEL: Record<string, string> = {
+  in: "Зарегистрировать входящее",
+  out: "Новое исходящее письмо",
+  order: "Новый приказ",
+  directive: "Новое распоряжение",
+  memo: "Новая служебная записка",
+  internal: "Новый внутренний документ",
+};
 const FILE_KIND: Record<string, string> = { original: "оригинал", scan: "скан", attachment: "приложение", draft: "проект" };
 const OPEN_IN = ["registered", "review", "assigned", "in_work"];
 const routesFor = (meta: Meta, d: Doc) => meta.routes.filter((r) => r.is_active && (!r.kinds.length || r.kinds.includes(d.kind))
   && (!r.categories.length || r.categories.includes(d.category)) && (!r.entity_id || r.entity_id === d.entity_id));
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e || "Ошибка запроса"));
+const todayIso = () => new Date().toISOString().slice(0, 10);
 
 export default function OfficePage({ me }: { me: Me }) {
-  const [tabQ, setTabQ] = useQueryParam("t");
-  const [docQ, setDocQ] = useQueryParam("doc");
-  const tab = tabQ || "in";
-  const docId = docQ || "";
-  const setTab = (v: string) => setTabQ(v, { drop: ["doc"] });
-  const setDocId = (v: string) => setDocQ(v || null);
+  const [sp, setSp] = useSearchParams();
+  const tab = sp.get("t") || "in";
+  const docId = sp.get("doc") || "";
+  const setTab = (v: string) => {
+    const n = new URLSearchParams(sp);
+    n.set("t", v);
+    n.delete("doc");
+    setSp(n);
+  };
+  const openDoc = (v: string, nextTab?: string) => {
+    const n = new URLSearchParams(sp);
+    if (nextTab) n.set("t", nextTab);
+    if (v) n.set("doc", v); else n.delete("doc");
+    setSp(n);
+  };
   const [meta, setMeta] = useState<Meta | null>(null);
   const [rows, setRows] = useState<Doc[]>([]);
   const [counts, setCounts] = useState<{ in_open: number; overdue: number; drafts: number }>({ in_open: 0, overdue: 0, drafts: 0 });
@@ -79,58 +112,69 @@ export default function OfficePage({ me }: { me: Me }) {
     if (!journal) p.set("mine", "true"); else if (tab !== "signers") p.set("kind", cur.kinds);
     if (q.trim()) p.set("q", q.trim());
     if (onlyOpen) p.set("status", "registered,review,assigned,in_work,draft,approval,approved");
-    api.get<{ items: Doc[]; counts: typeof counts }>(`/api/office/docs?${p}`).then((r) => { setRows(r.items); setCounts(r.counts); }).catch((e) => setErr(String(e.message || e)));
+    api.get<{ items: Doc[]; counts: typeof counts }>(`/api/office/docs?${p}`)
+      .then((r) => { setRows(r.items); setCounts(r.counts); setErr(""); })
+      .catch((e) => setErr(errMsg(e)));
   };
-  useEffect(() => { api.get<Meta>("/api/office/meta").then(setMeta); }, []);
-  useEffect(load, [tab, onlyOpen]);
+  useEffect(() => { api.get<Meta>("/api/office/meta").then(setMeta).catch((e) => setErr(errMsg(e))); }, []);
+  useEffect(load, [tab, onlyOpen]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!meta) return <Loading msg={err} />;
+  const exportUrl = `/api/office/export?${new URLSearchParams({ kind: cur.kinds, ...(exFrom ? { date_from: exFrom } : {}), ...(exTo ? { date_to: exTo } : {}), ...(q.trim() ? { q: q.trim() } : {}), ...(onlyOpen ? { status: "registered,review,assigned,in_work,draft,approval,approved" } : {}) })}`;
   return (
     <div>
       <Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "Канцелярия" }]} />
       <div className="page-head"><h1>Канцелярия</h1>
         {journal && <span className="muted">входящих в работе: <b>{counts.in_open}</b> · просрочено: <b className={counts.overdue ? "txt-bad" : ""}>{counts.overdue}</b></span>}
       </div>
+      {err && <div className="alert error" role="alert">{err}</div>}
       {journal ? (
         <div className="tabs">
-          {TABS.map((t) => <button key={t.key} className={tab === t.key ? "active" : ""} onClick={async () => { if (!(await confirmLeave())) return; setTab(t.key); setDocId(""); setCreating(null); }}>{t.label}</button>)}
-          <button className={tab === "control" ? "active" : ""} onClick={async () => { if (!(await confirmLeave())) return; setTab("control"); setDocId(""); setCreating(null); }}>На контроле{counts.overdue ? ` · ${counts.overdue}` : ""}</button>
-          <button className={tab === "guide" ? "active" : ""} onClick={async () => { if (!(await confirmLeave())) return; setTab("guide"); setDocId(""); setCreating(null); }}>Как работать</button>
-          {meta.can_signers && <button className={tab === "signers" ? "active" : ""} onClick={() => { setTab("signers"); setDocId(""); }}>Подписанты и схемы согласования</button>}
+          {TABS.map((t) => <button key={t.key} className={tab === t.key ? "active" : ""} onClick={async () => { if (!(await confirmLeave())) return; setTab(t.key); setCreating(null); }}>{t.label}</button>)}
+          <button className={tab === "control" ? "active" : ""} onClick={async () => { if (!(await confirmLeave())) return; setTab("control"); setCreating(null); }}>На контроле{counts.overdue ? ` · ${counts.overdue}` : ""}</button>
+          <button className={tab === "guide" ? "active" : ""} onClick={async () => { if (!(await confirmLeave())) return; setTab("guide"); setCreating(null); }}>Как работать</button>
+          {meta.can_signers && <button className={tab === "signers" ? "active" : ""} onClick={async () => { if (!(await confirmLeave())) return; setTab("signers"); setCreating(null); }}>Подписанты и схемы согласования</button>}
         </div>
       ) : <div className="muted">Документы, где вы исполнитель или автор. Журналы ведёт делопроизводитель. <a href="#" onClick={(e) => { e.preventDefault(); setTab(tab === "guide" ? "in" : "guide"); }}>{tab === "guide" ? "К документам" : "Как работать"}</a></div>}
-      {tab === "guide" ? <OfficeGuide /> : tab === "control" && journal ? <>{docId && <DocCard id={docId} meta={meta} me={me} onClose={() => setDocId("")} onChanged={load} onOpen={setDocId} />}<Control onOpen={setDocId} /></> : tab === "signers" && meta.can_signers ? <><Signers meta={meta} onChange={setMeta} /><Routes meta={meta} onChange={setMeta} /></> : (
+      {tab === "guide" ? <OfficeGuide /> : tab === "control" && journal ? <>{docId && <DocCard key={docId} id={docId} meta={meta} me={me} onClose={() => openDoc("")} onChanged={load} onOpen={openDoc} />}<Control onOpen={(id) => openDoc(id)} /></> : tab === "signers" && meta.can_signers ? <><Signers meta={meta} onChange={setMeta} /><Routes meta={meta} onChange={setMeta} /></> : (
         <>
           <div className="office-bar">
             <input placeholder="№, тема, контрагент" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && load()} />
             <MobileFilters count={(onlyOpen ? 1 : 0) + (exFrom || exTo ? 1 : 0)}>
-            <label><input type="checkbox" checked={onlyOpen} onChange={(e) => setOnlyOpen(e.target.checked)} /> только в работе и черновики</label>
-            {journal && <span className="office-export">
-              <input type="date" value={exFrom} onChange={(e) => setExFrom(e.target.value)} aria-label="Выгрузка с" />—<input type="date" value={exTo} onChange={(e) => setExTo(e.target.value)} aria-label="по" />
-              <a className="btn ghost" href={`/api/office/export?${new URLSearchParams({ kind: cur.kinds, ...(exFrom ? { date_from: exFrom } : {}), ...(exTo ? { date_to: exTo } : {}), ...(q.trim() ? { q: q.trim() } : {}), ...(onlyOpen ? { status: "registered,review,assigned,in_work,draft,approval,approved" } : {}) })}`}>В Excel</a>
-            </span>}
+              <label><input type="checkbox" checked={onlyOpen} onChange={(e) => setOnlyOpen(e.target.checked)} /> только в работе и черновики</label>
+              {journal && <span className="office-export">
+                <input type="date" value={exFrom} onChange={(e) => setExFrom(e.target.value)} aria-label="Выгрузка с" />—<input type="date" value={exTo} onChange={(e) => setExTo(e.target.value)} aria-label="по" />
+                <button className="btn ghost" onClick={() => api.download(exportUrl, `office-${cur.key}.xlsx`).catch((e) => setErr(errMsg(e)))}>В Excel</button>
+              </span>}
             </MobileFilters>
             {journal && (meta.can_edit || meta.can_hr) && !creating && (
               <span className="push row">
-                {cur.key === "out" && <a className="btn ghost" href="/api/office/letterhead.docx">Бланк письма (.docx)</a>}
+                {cur.key === "out" && <button className="btn ghost" onClick={() => api.download("/api/office/letterhead.docx", "blank.docx").catch((e) => setErr(errMsg(e)))}>Бланк письма (.docx)</button>}
                 {cur.key === "out" && meta.can_signers && <a className="btn ghost" href="/settings?s=letterhead">Настроить бланк</a>}
                 {cur.kinds.split(",").filter((k) => meta.can_edit || k === "order").map((k) => (
-                  <button key={k} className="btn" onClick={() => { setCreating(k); setDocId(""); }}>{k === "in" ? "Зарегистрировать входящее" : `Новый: ${meta.kinds[k].toLowerCase()}`}</button>))}
+                  <button key={k} className="btn" onClick={() => { setCreating(k); openDoc(""); }}>{CREATE_LABEL[k] || meta.kinds[k]}</button>))}
               </span>
             )}
           </div>
-          {creating && <NewDoc meta={meta} kind={creating} onCancel={() => setCreating(null)} onDone={(d) => { setCreating(null); setDocId(d.id); load(); }} />}
-          {docId && <DocCard id={docId} meta={meta} me={me} onClose={() => setDocId("")} onChanged={load} onOpen={setDocId} />}
+          {creating && <NewDoc meta={meta} kind={creating} onCancel={() => setCreating(null)} onDone={(d) => { setCreating(null); openDoc(d.id); load(); }} />}
+          {docId && <DocCard key={docId} id={docId} meta={meta} me={me} onClose={() => openDoc("")} onChanged={load} onOpen={openDoc} />}
           <div className="office-journal-wrap"><table className="office-table office-journal">
             <thead><tr><th>№</th><th>Дата</th><th>Вид</th><th>Тема</th><th>Контрагент</th><th>Исполнитель / подписант</th><th>Срок</th><th>Статус</th></tr></thead>
             <tbody>
               {rows.length === 0 && <tr><td colSpan={8} className="muted">Документов нет</td></tr>}
               {rows.map((d) => (
-                <tr key={d.id} className={(docId === d.id ? "sel " : "") + (d.overdue ? "late" : "")} onClick={() => { setDocId(d.id); setCreating(null); }}>
+                <tr key={d.id} className={(docId === d.id ? "sel " : "") + (d.overdue ? "late" : "")} onClick={() => { openDoc(d.id); setCreating(null); }}>
                   <td className="nowrap"><b>{d.number || "черновик"}</b></td><td className="nowrap">{fmtDate(d.reg_date)}</td>
                   <td>{d.kind_title}{d.kind === "order" && d.category ? ` ${meta.order_categories[d.category]}` : ""}{d.letter_type ? ` · ${meta.letter_types[d.letter_type]}` : ""}</td>
                   <td>{d.urgent && <span className="badge bad">срочно</span>} {d.confidential && <span className="badge">конф.</span>} {d.subject}
-                    {d.kind === "in" && !d.has_scan && <span className="muted"> · нет скана</span>}{d.comments_count > 0 && <span className="muted"> · 💬 {d.comments_count}</span>}
-                    {d.acks_total > 0 && <span className={d.acks_done < d.acks_total ? "txt-bad" : "muted"}> · ознакомлено {d.acks_done}/{d.acks_total}</span>}</td><td>{d.counterparty}</td><td>{d.kind === "in" ? (d.status === "review" ? `на рассмотрении: ${d.reviewer}` : d.executor) : d.signer || d.executor}</td>
+                    {d.kind === "in" && d.reply_numbers && d.reply_numbers.length > 0 && (
+                      <span className="muted"> · {d.reply_numbers.map((n) => (n === "черновик" ? "ответ: черновик" : `ответ ${n}`)).join(", ")}</span>
+                    )}
+                    {d.kind === "out" && d.reply_to_number && <span className="muted"> · на {d.reply_to_number}</span>}
+                    {d.kind === "in" && !d.has_scan && <span className="muted"> · нет скана</span>}
+                    {d.comments_count > 0 && <span className="muted"> · комм. {d.comments_count}</span>}
+                    {d.acks_total > 0 && <span className={d.acks_done < d.acks_total ? "txt-bad" : "muted"}> · ознакомлено {d.acks_done}/{d.acks_total}</span>}</td>
+                  <td>{d.counterparty}</td>
+                  <td>{d.kind === "in" ? (d.status === "review" ? `на рассмотрении: ${d.reviewer}` : d.executor) : d.signer || d.executor}</td>
                   <td className={"nowrap" + (d.overdue ? " txt-bad" : "")}>{fmtDate(d.due_on)}</td>
                   <td><span className={"badge" + (d.overdue ? " bad" : d.status === "draft" ? " warn" : ["closed", "sent", "in_force"].includes(d.status) ? " ok" : "")}>{d.status_title}</span></td>
                 </tr>
@@ -148,17 +192,25 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
   const gd = meta.users.find((u) => u.name.startsWith("Добров"));
   const [f, setF] = useState<Record<string, string>>({ entity_id: ru?.id || "", kind, category: kind === "order" ? (meta.can_edit ? "od" : "hr") : "",
     letter_type: kind === "in" ? "request" : "", channel: "", tracking: "", subject: "", summary: "", body: "", counterparty: "", contact: "", address: "",
-    sender_number: "", sender_date: "", received_on: new Date().toISOString().slice(0, 10), due_on: "", executor_id: "", reviewer_id: gd?.id || "",
+    sender_number: "", sender_date: "", received_on: todayIso(), due_on: "", executor_id: "", reviewer_id: gd?.id || "",
+    signer_id: "", ref_number: "", ref_date: "",
     route: kind === "in" ? "review" : "", deal: "", deal_section: "sale", pages: "", attachments_count: "", note: "" });
   useFormGuard(f, "новый документ");
   const [flags, setFlags] = useState({ urgent: false, confidential: kind === "order" && f.category === "hr", needs_reply: true });
   const [scan, setScan] = useState<File | null>(null);
   const [extra, setExtra] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
   const [deals, setDeals] = useState<{ id: string; number: string; client_name?: string }[]>([]);
   useEffect(() => { api.get<{ id: string; number: string; client_name?: string }[]>("/api/deals").then(setDeals).catch(() => setDeals([])); }, []);
-  const set = (k: string) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const set = (k: string) => (e: { target: { value: string } }) => setF((cur) => {
+    const next = { ...cur, [k]: e.target.value };
+    if (k === "entity_id") next.signer_id = "";
+    return next;
+  });
   const isIn = kind === "in";
+  const isOut = kind === "out";
+  const validSigners = meta.signers.filter((s) => s.entity_id === f.entity_id && s.valid_today);
   // D-233: выбрали скан входящего — ИИ сразу предлагает реквизиты; заполняются только пустые поля, регистрирует человек
   const [pre, setPre] = useState<{ busy: boolean; msg: string; filled: string[] }>({ busy: false, msg: "", filled: [] });
   const pickScan = async (file: File | null) => {
@@ -183,15 +235,18 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
     } catch (e) { setPre({ busy: false, filled: [], msg: e instanceof Error ? `ИИ: ${e.message}` : "ИИ не ответил" }); }
   };
   const aiMark = (k: string) => pre.filled.includes(k) ? " office-ai-filled" : "";
-  const letter = isIn || kind === "out";
+  const letter = isIn || isOut;
   const noReplyTypes = ["notice", "other"];
   const missing = [!f.subject.trim() && "тема", isIn && !f.channel && "источник поступления", isIn && !scan && "скан письма",
     isIn && f.route === "review" && !f.reviewer_id && "руководитель", isIn && f.route === "exec" && !f.executor_id && "исполнитель",
     isIn && f.letter_type === "gov" && !f.due_on && "срок ответа из письма"].filter(Boolean) as string[];
   const save = async () => {
     setBusy(true);
+    setErr("");
     try {
       let d = await api.post<Doc>("/api/office/docs", { ...f, ...flags, sender_date: f.sender_date || null, received_on: isIn ? f.received_on : null,
+        ref_number: isOut ? f.ref_number : "", ref_date: isOut && f.ref_date ? f.ref_date : null,
+        signer_id: !isIn && f.signer_id ? f.signer_id : null,
         due_on: f.due_on || null, executor_id: isIn && f.route === "exec" ? f.executor_id || null : null, deal_ids: f.deal ? [f.deal] : [],
         deal_section: f.deal ? f.deal_section : "", pages: f.pages ? Number(f.pages) : null, attachments_count: f.attachments_count ? Number(f.attachments_count) : null,
         needs_reply: isIn ? flags.needs_reply : null });
@@ -199,11 +254,13 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
       for (const x of extra) d = await api.upload<Doc>(`/api/office/docs/${d.id}/files`, x, { kind: "attachment" });
       if (isIn && f.route === "review" && f.reviewer_id) d = await api.post<Doc>(`/api/office/docs/${d.id}/review`, { reviewer_id: f.reviewer_id });
       onDone(d);
-    } finally { setBusy(false); }
+    } catch (e) { setErr(errMsg(e)); }
+    finally { setBusy(false); }
   };
   return (
     <div className="card office-form">
-      <h2>{isIn ? "Регистрация входящего" : `Новый документ: ${meta.kinds[kind].toLowerCase()}`}</h2>
+      <h2>{isIn ? "Регистрация входящего" : CREATE_LABEL[kind] || meta.kinds[kind]}</h2>
+      {err && <div className="alert error" role="alert">{err}</div>}
       <div className="grid2">
         <label>Юр. лицо<select value={f.entity_id} onChange={set("entity_id")}>{meta.entities.map((e) => <option key={e.id} value={e.id}>{e.prefix} · {e.name}</option>)}</select></label>
         {kind === "order" && <label>Вид приказа<select value={f.category} onChange={set("category")}>
@@ -211,20 +268,23 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
         {kind === "internal" && <label>Вид документа<select value={f.category} onChange={set("category")}><option value="">—</option>{Object.entries(meta.internal_categories).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>}
         {isIn && <label>Вид письма<select value={f.letter_type} onChange={(e) => { setF({ ...f, letter_type: e.target.value }); setFlags({ ...flags, needs_reply: !noReplyTypes.includes(e.target.value) }); }}>
           {Object.entries(meta.letter_types).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>}
+        {isOut && <label>Подписант<select value={f.signer_id} onChange={set("signer_id")}>
+          <option value="">не выбран</option>{validSigners.map((s) => <option key={s.id} value={s.id}>{s.position} {s.full_name}</option>)}</select></label>}
         {letter && <label>{isIn ? "Источник поступления *" : "Как отправим"}<select value={f.channel} onChange={set("channel")} className={isIn && !f.channel ? "need" : ""}>
           <option value="">{isIn ? "выберите…" : "решим при отправке"}</option>{Object.entries(meta.channels).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>}
         {letter && f.channel && meta.channel_detail[f.channel] && <label>{meta.channel_detail[f.channel][0].toUpperCase() + meta.channel_detail[f.channel].slice(1)}<input value={f.tracking} onChange={set("tracking")} /></label>}
         <label className={"span2" + aiMark("subject")}>Тема *<input value={f.subject} onChange={set("subject")} /></label>
         {letter && <label className={aiMark("counterparty")}>{isIn ? "Отправитель" : "Адресат"}<input value={f.counterparty} onChange={set("counterparty")} placeholder="организация" /></label>}
-        {letter && <label>Контакт<input value={f.contact} onChange={set("contact")} placeholder="ФИО, должность, телефон" /></label>}
-        {kind === "out" && <label className="span2">Адрес / e-mail адресата<input value={f.address} onChange={set("address")} /></label>}
+        {letter && <label>Контакт<input value={f.contact} onChange={set("contact")} placeholder="должность, ФИО, телефон" /></label>}
+        {isOut && <label className="span2">Адрес / e-mail адресата<input value={f.address} onChange={set("address")} /></label>}
+        {isOut && <label className="span2">На № … от …<span className="row office-ref-row"><input value={f.ref_number} onChange={set("ref_number")} placeholder="исх. № адресата" /><span className="muted">от</span><input type="date" value={f.ref_date} onChange={set("ref_date")} /></span></label>}
         {isIn && <label className={aiMark("sender_number")}>Исх. № отправителя<input value={f.sender_number} onChange={set("sender_number")} /></label>}
         {isIn && <label className={aiMark("sender_date")}>от<input type="date" value={f.sender_date} onChange={set("sender_date")} /></label>}
         {isIn && <label>Дата поступления<input type="date" value={f.received_on} onChange={set("received_on")} /></label>}
         {letter && <label>Листов / приложений<span className="row"><input type="number" min={0} value={f.pages} onChange={set("pages")} placeholder="листов" /><input type="number" min={0} value={f.attachments_count} onChange={set("attachments_count")} placeholder="прил." /></span></label>}
         <div className="span2 row">
           <label className="row"><input type="checkbox" checked={flags.urgent} onChange={(e) => setFlags({ ...flags, urgent: e.target.checked })} /> срочно</label>
-          <label className="row"><input type="checkbox" checked={flags.confidential} onChange={(e) => setFlags({ ...flags, confidential: e.target.checked })} /> конфиденциально (видят исполнители и Канцелярия)</label>
+          <label className="row"><input type="checkbox" checked={flags.confidential} onChange={(e) => setFlags({ ...flags, confidential: e.target.checked })} /> конфиденциально (видят исполнители и канцелярия)</label>
           {isIn && <label className="row"><input type="checkbox" checked={flags.needs_reply} onChange={(e) => setFlags({ ...flags, needs_reply: e.target.checked })} /> требует ответа</label>}
         </div>
         {isIn && flags.needs_reply && <label className={aiMark("due_on")}>Срок ответа<input type="date" value={f.due_on} onChange={set("due_on")} />
@@ -247,93 +307,195 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
       <div className="row">
         <button className="btn" disabled={busy || missing.length > 0} onClick={save}>{isIn ? "Зарегистрировать — номер сразу" : "Сохранить черновик"}</button>
         <button className="btn ghost" onClick={onCancel}>Отмена</button>
-        <span className="muted">{missing.length ? `Не заполнено: ${missing.join(", ")}` : isIn ? "Номер присваивается при регистрации" : "Номер присваивается при подписании"}</span>
+        <span className="muted">{missing.length ? `Не заполнено: ${missing.join(", ")}` : isIn ? "Номер присваивается при регистрации" : "Номер присваивается при регистрации или подписании"}</span>
       </div>
     </div>
   );
 }
 
-function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; meta: Meta; me: Me; onClose: () => void; onChanged: () => void; onOpen: (id: string) => void }) {
+function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; meta: Meta; me: Me; onClose: () => void; onChanged: () => void; onOpen: (id: string, nextTab?: string) => void }) {
   const [d, setD] = useState<Doc | null>(null);
   const [exec, setExec] = useState("");
   const [due, setDue] = useState("");
   const [signer, setSigner] = useState("");
+  const [regDate, setRegDate] = useState(todayIso);
   const [reviewer, setReviewer] = useState(meta.users.find((u) => u.name.startsWith("Добров"))?.id || "");
   const [sendCh, setSendCh] = useState("");
   const [reply, setReply] = useState(false);
-  const cardRef = useRef<HTMLDivElement>(null);
-  useEffect(() => { api.get<Doc>(`/api/office/docs/${id}`).then((x) => { setD(x); setExec(x.executor_id || ""); setDue(x.due_on || ""); setSendCh(x.channel || "");
-    if (window.matchMedia?.("(max-width: 760px)").matches) setTimeout(() => cardRef.current?.scrollIntoView({ block: "start" }), 50); }); }, [id]);   // телефон: сразу к карточке
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [dlBusy, setDlBusy] = useState<"" | "docx" | "pdf">("");
   const [err, setErr] = useState("");
-  if (!d) return null;
-  const upd = (x: Doc) => { setD(x); onChanged(); };
-  const act = (action: string, note = "", extra: Record<string, unknown> = {}) => api.post<Doc>(`/api/office/docs/${d.id}/action`, { action, note, ...extra }).then(upd);
+  const cardRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    api.get<Doc>(`/api/office/docs/${id}`).then((x) => {
+      setD(x);
+      setExec(x.executor_id || "");
+      setDue(x.due_on || "");
+      setSendCh(x.channel || "");
+      setSigner(x.signer_id || "");
+      if (window.matchMedia?.("(max-width: 760px)").matches) setTimeout(() => cardRef.current?.scrollIntoView({ block: "start" }), 50);
+    }).catch((e) => setErr(errMsg(e)));
+  }, [id]);
+  if (!d) {
+    if (!err) return null;
+    return (
+      <div className="card office-card" ref={cardRef}>
+        <div className="row"><div className="alert error" role="alert">{err}</div><a href="#" className="push" onClick={(e) => { e.preventDefault(); onClose(); }}>Закрыть</a></div>
+      </div>
+    );
+  }
+  const upd = (x: Doc) => {
+    setD(x);
+    setSigner(x.signer_id || "");
+    setErr("");
+    if (x.status !== "draft") setEditing(false);
+    onChanged();
+  };
+  const run = async (fn: () => Promise<Doc>) => {
+    setBusy(true);
+    setErr("");
+    try { upd(await fn()); }
+    catch (e) { setErr(errMsg(e)); }
+    finally { setBusy(false); }
+  };
+  const act = (action: string, note = "", extra: Record<string, unknown> = {}) => run(() => api.post<Doc>(`/api/office/docs/${d.id}/action`, { action, note, ...extra }));
   const signers = meta.signers.filter((s) => s.entity_id === d.entity_id && s.valid_today);
   // D-209: приказ с оплатой труда ведут по праву «Персонал: оплата труда» — решает сервер (can_edit)
   const ed = d.pay_restricted ? d.can_edit : (meta.can_edit || (d.kind === "order" && d.category === "hr" && meta.can_hr));
   const isIn = d.kind === "in";
+  const isOut = d.kind === "out";
   const needRoute = !isIn && routesFor(meta, d).some((r) => r.required);
-  const canSign = (d.status === "approved" || (d.status === "draft" && !needRoute)) && (ed || d.can_edit) && !isIn;
+  const canSignNonOut = !isIn && !isOut && (d.status === "approved" || (d.status === "draft" && !needRoute)) && (ed || d.can_edit);
+  const canRegisterOut = isOut && (d.status === "approved" || (d.status === "draft" && !needRoute)) && ed;
+  const canSignRegisteredOut = isOut && d.status === "registered" && (ed || d.can_edit);
+  const canEditOut = isOut && d.status === "draft" && (ed || d.can_edit);
+  const canReply = isIn && (d.is_executor || d.is_reviewer || ed) && ["registered", "review", "assigned", "in_work", "closed"].includes(d.status);
   const executorMain = d.executor_id === me.id;
   const myRes = isIn && d.is_reviewer && d.status === "review";
   const myAppr = !!d.approval?.my_step && d.status === "approval";
   const myAck = !!d.my_ack && !d.my_ack.acked_at;
+  const isRuOut = isOut && meta.entities.some((e) => e.id === d.entity_id && e.code === "ru");
+  const effectiveSigner = signer || d.signer_id || "";
+
+  const registerOut = () => run(async () => {
+    if (d.status === "draft" && signer !== (d.signer_id || "")) {
+      await api.patch<Doc>(`/api/office/docs/${d.id}`, { signer_id: signer || null });
+    }
+    return api.post<Doc>(`/api/office/docs/${d.id}/register`, { on: regDate || null });
+  });
+
+  const signAndRegisterOut = () => run(() => api.post<Doc>(`/api/office/docs/${d.id}/sign`, { signer_id: effectiveSigner, method: "manual" }));
+
+  const signRegisteredOut = () => run(() => {
+    const body: Record<string, unknown> = { method: "manual" };
+    if (d.signer_valid === false && signer) body.signer_id = signer;
+    return api.post<Doc>(`/api/office/docs/${d.id}/sign`, body);
+  });
+
+  const downloadLetter = async (ext: "docx" | "pdf") => {
+    setDlBusy(ext);
+    setErr("");
+    try {
+      await api.download(`/api/office/docs/${d.id}/letter.${ext}`, `${d.number || "проект"}.${ext}`);
+    } catch (e) { setErr(errMsg(e)); }
+    finally { setDlBusy(""); }
+  };
+
   return (
     <div className="card office-card" ref={cardRef}>
       <div className="row">
-        <h2>{d.number || "Черновик"} · {d.kind_title}{d.kind === "order" && d.category ? ` ${meta.order_categories[d.category]}` : ""}</h2>
+        <h2>{d.number || "Черновик"}{d.number && d.reg_date ? ` от ${fmtDate(d.reg_date)}` : ""} · {d.kind_title}{d.kind === "order" && d.category ? ` ${meta.order_categories[d.category]}` : ""}</h2>
         <span className={"badge" + (d.overdue ? " bad" : "")}>{d.status_title}</span>
         {d.urgent && <span className="badge bad">срочно</span>}{d.confidential && <span className="badge">конфиденциально</span>}
-        <a href="#" className="push" onClick={(e) => { e.preventDefault(); onClose(); }}>закрыть ✕</a>
+        <a href="#" className="push" onClick={(e) => { e.preventDefault(); onClose(); }}>Закрыть</a>
       </div>
+      {err && <div className="alert error" role="alert">{err}</div>}
       {(myRes || myAppr || myAck) && <div className="office-brief"><b>{d.subject}</b>{d.counterparty ? ` · ${d.counterparty}` : ""}{d.due_on ? ` · срок ${fmtDate(d.due_on)}` : ""}
-        {d.files.filter((f) => ["scan", "original", "draft"].includes(f.kind)).slice(0, 2).map((f) => <a key={f.id} href={`/api/office/docs/${d.id}/files/${f.id}`} target="_blank" rel="noreferrer"> 📎 {f.name}</a>)}</div>}
+        {d.files.filter((f) => ["scan", "original", "draft"].includes(f.kind)).slice(0, 2).map((f) => <a key={f.id} href={`/api/office/docs/${d.id}/files/${f.id}`} target="_blank" rel="noreferrer"> файл: {f.name}</a>)}</div>}
       {/* Моё действие — сразу под заголовком (на телефоне не листать до конца карточки): резолюция, согласование, ознакомление */}
-      {myRes && <ResolutionForm d={d} meta={meta} onDone={upd} />}
-      {myAppr && <ApprovalView d={d} onDone={upd} />}
-      {myAck && <Acks d={d} meta={meta} ed={ed} onDone={upd} />}
+      {myRes && <ResolutionForm d={d} meta={meta} onDone={upd} onErr={setErr} />}
+      {myAppr && <ApprovalView d={d} onDone={upd} onErr={setErr} />}
+      {myAck && <Acks d={d} meta={meta} ed={ed} onDone={upd} onErr={setErr} />}
       <div className="office-grid">
         <div><span className="muted">Юр. лицо</span> {d.entity_prefix} · {d.entity}</div>
-        {err && <div className="alert warn" role="alert">{err}</div>}
         {d.pay_restricted && <div><span className="badge warn">оплата труда</span> <span className="muted">видят только ЗГД, ФД и бухгалтер по зарплате; работник — свой приказ при ознакомлении</span></div>}
         {(ed || d.can_edit) && !["signed", "sent", "in_force", "closed", "cancelled"].includes(d.status) ? (
           <PeoplePick label="Кто ещё видит" people={meta.users} value={d.viewer_ids || []}
-            onChange={(v) => api.patch<Doc>(`/api/office/docs/${d.id}`, { viewer_ids: v }).then(upd).catch((x) => setErr((x as Error).message))} />
+            onChange={(v) => run(() => api.patch<Doc>(`/api/office/docs/${d.id}`, { viewer_ids: v }))} />
         ) : (d.viewer_ids || []).length > 0 && <div><span className="muted">Кто ещё видит</span> {(d.viewer_ids || []).map((i) => meta.users.find((u) => u.id === i)?.name || i).join(", ")}</div>}
         {(d.planned_acks || []).length > 0 && !["signed", "in_force", "closed"].includes(d.status) && <div><span className="muted">Ознакомить после подписания</span> {(d.planned_acks || []).map((i) => meta.users.find((u) => u.id === i)?.name || i).join(", ")}</div>}
-        {d.reg_date && <div><span className="muted">Дата</span> {fmtDate(d.reg_date)}</div>}
+        {d.reg_date && <div><span className="muted">Дата регистрации</span> {fmtDate(d.reg_date)}</div>}
         <div className="span2"><span className="muted">Тема</span> <b>{d.subject}</b></div>
         {d.counterparty && <div><span className="muted">{isIn ? "Отправитель" : "Адресат"}</span> {d.counterparty}{d.contact ? ` · ${d.contact}` : ""}</div>}
         {d.address && <div><span className="muted">Адрес</span> {d.address}</div>}
         {d.sender_number && <div><span className="muted">Исх. № отправителя</span> {d.sender_number}{d.sender_date ? ` от ${fmtDate(d.sender_date)}` : ""}</div>}
+        {isOut && (d.ref_number || d.ref_date) && <div><span className="muted">Ссылка</span> На № {d.ref_number || "—"}{d.ref_date ? ` от ${fmtDate(d.ref_date)}` : ""}</div>}
         {d.letter_type && <div><span className="muted">Вид</span> {meta.letter_types[d.letter_type]}{d.needs_reply ? "" : " · ответа не требует"}</div>}
         {d.channel && <div><span className="muted">{isIn ? "Источник поступления" : "Способ отправки"}</span> {meta.channels[d.channel]}{d.tracking ? ` · ${d.tracking}` : ""}</div>}
         {(d.pages || d.attachments_count) && <div><span className="muted">Объём</span> {d.pages ? `${d.pages} л.` : ""}{d.attachments_count ? ` + прил. ${d.attachments_count}` : ""}</div>}
         {d.due_on && <div><span className="muted">Срок</span> <b className={d.overdue ? "txt-bad" : ""}>{fmtDate(d.due_on)}</b></div>}
         {d.reviewer && <div><span className="muted">Рассматривает</span> {d.reviewer}</div>}
         {d.executor && <div><span className="muted">Исполнитель</span> {d.executor}{d.co_executor_ids.length ? ` + соисп. ${d.co_executor_ids.map((x) => meta.users.find((u) => u.id === x)?.name || "").join(", ")}` : ""}</div>}
-        {d.signer && <div><span className="muted">Подписал</span> {d.signer} · {fmtDate(d.signed_on)} · {meta.sign_methods[d.sign_method]}</div>}
+        {d.signer && (
+          <div>
+            <span className="muted">{d.signer_planned || !d.signed_on ? "Подписант" : "Подписал"}</span>{" "}
+            {d.signer}
+            {d.signed_on ? ` · ${fmtDate(d.signed_on)}` : ""}
+            {d.signed_on && d.sign_method ? ` · ${meta.sign_methods[d.sign_method] || d.sign_method}` : ""}
+            {d.signer_id && d.signer_valid === false && !["signed", "sent", "in_force", "closed", "cancelled"].includes(d.status) && (
+              <> <span className="badge warn">полномочия не действуют на сегодня</span></>
+            )}
+          </div>
+        )}
         {d.sent_on && <div><span className="muted">Отправлено</span> {fmtDate(d.sent_on)}{d.delivered_on ? ` · вручено ${fmtDate(d.delivered_on)}` : ""}</div>}
         {d.effective_on && <div><span className="muted">Вступает в силу</span> {fmtDate(d.effective_on)}</div>}
         {d.deals && d.deals.length > 0 && <div><span className="muted">Сделка</span> {d.deals.map((x) => <a key={x.id} href={`/deals/${x.id}?tab=feed`}>{x.number} </a>)}</div>}
         {d.contract && <div><span className="muted">Договор</span> <a href={`/legal?tab=contracts&open=${d.contract.id}`}>{d.contract.number || "проект"}</a> {d.contract.cp_name}</div>}
         {d.claim && <div><span className="muted">Претензия</span> <a href={`/legal?tab=claims&open=${d.claim.id}`}>{d.claim.number}</a></div>}
-        {d.reply_to && <div><span className="muted">В ответ на</span> <a href="#" onClick={(e) => { e.preventDefault(); onOpen(d.reply_to!.id); }}>{d.reply_to.number}</a></div>}
-        {d.replies && d.replies.length > 0 && <div><span className="muted">Ответ</span> {d.replies.map((r) => <a key={r.id} href="#" onClick={(e) => { e.preventDefault(); onOpen(r.id); }}>{r.number || "черновик"} </a>)}</div>}
+        {d.reply_to && (
+          <div className="span2">
+            <span className="muted">В ответ на</span>{" "}
+            <a href="#" onClick={(e) => { e.preventDefault(); onOpen(d.reply_to!.id, "in"); }}>
+              {d.reply_to.number}{d.reply_to.reg_date ? ` от ${fmtDate(d.reply_to.reg_date)}` : ""}
+            </a>
+            {d.reply_to.subject ? ` — ${d.reply_to.subject}` : ""}
+          </div>
+        )}
+        {d.replies && d.replies.length > 0 && (
+          <div>
+            <span className="muted">Ответ</span>{" "}
+            {d.replies.map((r, i) => (
+              <span key={r.id}>
+                {i > 0 && ", "}
+                <a href="#" onClick={(e) => { e.preventDefault(); onOpen(r.id, "out"); }}>{r.number || "черновик"}</a>
+              </span>
+            ))}
+          </div>
+        )}
         {d.close_note && <div className="span2"><span className="muted">Исполнение</span> {d.close_note}</div>}
         {d.summary && <div className="span2"><span className="muted">Кратко</span> {d.summary}</div>}
-        {d.note && <div className="span2"><span className="muted">Отметка Канцелярии</span> {d.note}</div>}
-        {d.body && !isIn && <div className="span2 office-body">{d.body}</div>}
+        {d.note && <div className="span2"><span className="muted">Отметка канцелярии</span> {d.note}</div>}
+        {d.body && !isIn && !editing && <div className="span2 office-body">{d.body}</div>}
       </div>
       <div className="office-files">
         {isIn && !d.has_scan && <span className="badge warn">нет скана — без него письмо не уйдёт на рассмотрение и исполнителю</span>}
-        {d.kind === "out" && d.status === "signed" && !d.files.some((f) => f.kind === "scan") && <span className="badge warn">приложите скан подписанного письма</span>}
-        {d.files.map((f) => <a key={f.id} href={`/api/office/docs/${d.id}/files/${f.id}`} target="_blank" rel="noreferrer">📎 {f.name} <span className="muted">({FILE_KIND[f.kind] || f.kind})</span></a>)}
-        {d.kind === "out" && meta.entities.some((e) => e.id === d.entity_id && e.code === "ru") && <a className="btn ghost" href={`/api/office/docs/${d.id}/letter.docx`}>Выгрузить на бланке (.docx)</a>}
+        {isOut && d.status === "signed" && !d.files.some((f) => f.kind === "scan") && <span className="badge warn">приложите скан подписанного письма</span>}
+        {d.files.map((f) => <a key={f.id} href={`/api/office/docs/${d.id}/files/${f.id}`} target="_blank" rel="noreferrer">{f.name} <span className="muted">({FILE_KIND[f.kind] || f.kind})</span></a>)}
+        {isRuOut && (
+          <>
+            <button className="btn ghost" disabled={!!dlBusy} onClick={() => downloadLetter("docx")}>
+              {dlBusy === "docx" ? "Формирую…" : d.number ? "Письмо на бланке (.docx)" : "Проект на бланке (.docx)"}
+            </button>
+            <button className="btn ghost" disabled={!!dlBusy} onClick={() => downloadLetter("pdf")}>
+              {dlBusy === "pdf" ? "Формирую PDF…" : "PDF"}
+            </button>
+          </>
+        )}
         {(ed || d.is_executor || d.can_edit) && (
           <>
-            <label className="btn ghost">+ скан<input type="file" hidden onChange={(e) => { const x = e.target.files?.[0]; if (x) api.upload<Doc>(`/api/office/docs/${d.id}/files`, x, { kind: "scan" }).then(upd); }} /></label>
-            <label className="btn ghost">+ {d.status === "draft" ? "проект / приложение" : "приложение"}<input type="file" hidden onChange={(e) => { const x = e.target.files?.[0]; if (x) api.upload<Doc>(`/api/office/docs/${d.id}/files`, x, { kind: d.status === "draft" ? "draft" : "attachment" }).then(upd); }} /></label>
+            <label className="btn ghost">+ скан<input type="file" hidden onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ""; if (x) run(() => api.upload<Doc>(`/api/office/docs/${d.id}/files`, x, { kind: "scan" })); }} /></label>
+            <label className="btn ghost">+ {d.status === "draft" ? "проект / приложение" : "приложение"}<input type="file" hidden onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ""; if (x) run(() => api.upload<Doc>(`/api/office/docs/${d.id}/files`, x, { kind: d.status === "draft" ? "draft" : "attachment" })); }} /></label>
           </>
         )}
       </div>
@@ -345,60 +507,94 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
           ))}
         </div>
       )}
-      {!myRes && (d.is_reviewer || (meta.can_signers && isIn && OPEN_IN.includes(d.status))) ? <ResolutionForm d={d} meta={meta} onDone={upd} /> : null}
-      {d.approval && !myAppr && <ApprovalView d={d} onDone={upd} />}
-      {!isIn && d.status === "draft" && (ed || d.can_edit) && <ApprovalStart d={d} meta={meta} onDone={upd} />}
+      {!myRes && (d.is_reviewer || (meta.can_signers && isIn && OPEN_IN.includes(d.status))) ? <ResolutionForm d={d} meta={meta} onDone={upd} onErr={setErr} /> : null}
+      {d.approval && !myAppr && <ApprovalView d={d} onDone={upd} onErr={setErr} />}
+      {!isIn && d.status === "draft" && (ed || d.can_edit) && <ApprovalStart d={d} meta={meta} onDone={upd} onErr={setErr} />}
       <div className="office-acts">
         {ed && isIn && ["registered", "assigned"].includes(d.status) && (
           <span className="row">
             <select value={reviewer} onChange={(e) => setReviewer(e.target.value)}><option value="">руководитель…</option>{meta.users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select>
-            <button className="btn ghost" disabled={!reviewer || !d.has_scan} onClick={() => api.post<Doc>(`/api/office/docs/${d.id}/review`, { reviewer_id: reviewer }).then(upd)}>На рассмотрение</button>
+            <button className="btn ghost" disabled={busy || !reviewer || !d.has_scan} onClick={() => run(() => api.post<Doc>(`/api/office/docs/${d.id}/review`, { reviewer_id: reviewer }))}>На рассмотрение</button>
           </span>
         )}
-        {ed && ["registered", "assigned", "in_work"].includes(d.status) && (
+        {ed && isIn && ["registered", "assigned", "in_work"].includes(d.status) && (
           <span className="row">
             <select value={exec} onChange={(e) => setExec(e.target.value)}><option value="">исполнитель…</option>{meta.users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select>
             <input type="date" value={due} onChange={(e) => setDue(e.target.value)} />
-            <button className="btn ghost" disabled={!exec || (isIn && !d.has_scan)} onClick={() => api.post<Doc>(`/api/office/docs/${d.id}/assign`, { executor_id: exec, due_on: due || null }).then(upd)}>{d.executor_id ? "Переназначить" : "Назначить без рассмотрения"}</button>
+            <button className="btn ghost" disabled={busy || !exec || !d.has_scan} onClick={() => run(() => api.post<Doc>(`/api/office/docs/${d.id}/assign`, { executor_id: exec, due_on: due || null }))}>{d.executor_id ? "Переназначить" : "Назначить без рассмотрения"}</button>
           </span>
         )}
-        {d.is_executor && d.status === "assigned" && <button className="btn" onClick={() => act("take")}>Взять в работу</button>}
-        {isIn && (d.is_executor || ed) && ["assigned", "in_work", "registered"].includes(d.status) && !reply && <button className="btn" onClick={() => setReply(true)}>Подготовить ответ</button>}
+        {d.is_executor && d.status === "assigned" && <button className="btn" disabled={busy} onClick={() => act("take")}>Взять в работу</button>}
+        {canReply && !reply && <button className="btn" disabled={busy} onClick={() => setReply(true)}>Подготовить ответ</button>}
+        {canEditOut && !editing && <button className="btn ghost" disabled={busy} onClick={() => setEditing(true)}>Изменить</button>}
         {executorMain && ["assigned", "in_work"].includes(d.status) && (
-          <button className="btn ghost" onClick={async () => { const n = await askPrompt("Почему возвращаете? Например: «не мой вопрос — прошу передать юристу» или «прошу продлить срок до 05.12: ждём завод»"); if (n) api.post<Doc>(`/api/office/docs/${d.id}/return`, { reason: n }).then(upd); }}>Вернуть / продлить срок</button>)}
-        {(d.is_executor || ed) && ["registered", "assigned", "in_work"].includes(d.status) && (
-          <button className="btn ghost" onClick={async () => { const n = await askPrompt(d.needs_reply ? "Как исполнено? Например: «ответ не требуется: …» или «ответ дан по телефону»" : "Отметка об исполнении (можно пусто — «к сведению»)"); if (n !== null) act("close", n); }}>Закрыть без письма</button>)}
+          <button className="btn ghost" disabled={busy} onClick={async () => { const n = await askPrompt("Почему возвращаете? Например: «не мой вопрос — прошу передать юристу» или «прошу продлить срок до 05.12: ждём завод»"); if (n) run(() => api.post<Doc>(`/api/office/docs/${d.id}/return`, { reason: n })); }}>Вернуть / продлить срок</button>)}
+        {isIn && (d.is_executor || ed) && ["registered", "assigned", "in_work"].includes(d.status) && (
+          <button className="btn ghost" disabled={busy} onClick={async () => { const n = await askPrompt(d.needs_reply ? "Как исполнено? Например: «ответ не требуется: …» или «ответ дан по телефону»" : "Отметка об исполнении (можно пусто — «к сведению»)"); if (n !== null) act("close", n); }}>Закрыть без письма</button>)}
         {d.kind === "order" && d.category === "hr" && ed && ["draft", "approved"].includes(d.status) && !d.number && (
-          <button className="btn ghost" title="Номер до подписи — чтобы распечатать приказ полностью заполненным; при подписании номер не меняется"
-            onClick={() => api.post<Doc>(`/api/hr/orders/${d.id}/number`, {}).then(upd)}>Присвоить номер для печати</button>)}
-        {canSign && (
-          <span className="row">
-            <select value={signer} onChange={(e) => setSigner(e.target.value)}><option value="">подписант…</option>
-              {signers.map((s) => <option key={s.id} value={s.id}>{s.position} {s.full_name}</option>)}</select>
-            <button className="btn" disabled={!signer} onClick={() => api.post<Doc>(`/api/office/docs/${d.id}/sign`, { signer_id: signer, method: "manual" }).then(upd)}>Подписано — присвоить номер</button>
+          <button className="btn ghost" disabled={busy} title="Номер до подписи — чтобы распечатать приказ полностью заполненным; при подписании номер не меняется"
+            onClick={() => run(() => api.post<Doc>(`/api/hr/orders/${d.id}/number`, {}))}>Присвоить номер для печати</button>)}
+        {canRegisterOut && (
+          <span className="row office-reg-row">
+            {d.status === "draft" && (
+              <select value={signer} onChange={(e) => setSigner(e.target.value)}>
+                <option value="">подписант…</option>
+                {signers.map((s) => <option key={s.id} value={s.id}>{s.position} {s.full_name}</option>)}
+              </select>
+            )}
+            <input type="date" value={regDate} onChange={(e) => setRegDate(e.target.value)} aria-label="Дата регистрации" className="office-date-compact" />
+            <button className="btn" disabled={busy || !effectiveSigner} onClick={registerOut}>Зарегистрировать</button>
+            <button className="btn ghost" disabled={busy || !effectiveSigner} onClick={signAndRegisterOut}>Подписано и зарегистрировать</button>
             {signers.length === 0 && <span className="muted">нет действующих подписантов у этого юр. лица — добавляет ЗГД во вкладке «Подписанты»</span>}
           </span>
         )}
-        {!isIn && d.status === "draft" && needRoute && <span className="muted">для этого документа согласование обязательно — подписать можно после него</span>}
-        {d.kind === "out" && d.status === "signed" && (ed || d.can_edit) && (
+        {canSignRegisteredOut && (
           <span className="row">
-            <select value={sendCh} onChange={(e) => setSendCh(e.target.value)}><option value="">способ отправки…</option>{Object.entries(meta.channels).filter(([k]) => k !== "phone").map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
-            <button className="btn" disabled={!sendCh} onClick={async () => { const t = meta.channel_detail[sendCh] ? await askPrompt(`${meta.channel_detail[sendCh]} (можно пусто)`) : ""; if (t === null) return;
-              if (t) await api.patch<Doc>(`/api/office/docs/${d.id}`, { tracking: t }); act("sent", "", { channel: sendCh }); }}>Отправлено</button>
+            {d.signer_valid === false && (
+              <select value={signer} onChange={(e) => setSigner(e.target.value)}>
+                <option value="">выберите действующего подписанта…</option>
+                {signers.map((s) => <option key={s.id} value={s.id}>{s.position} {s.full_name}</option>)}
+              </select>
+            )}
+            <button className="btn" disabled={busy || (d.signer_valid === false && !signer)} onClick={signRegisteredOut}>Подписано</button>
           </span>
         )}
-        {d.kind === "out" && d.status === "sent" && !d.delivered_on && ed && <button className="btn ghost" onClick={() => act("delivered")}>Вручено адресату</button>}
-        {!isIn && d.kind !== "out" && d.status === "signed" && ed && <button className="btn" onClick={() => act("in_force")}>Ввести в действие</button>}
+        {canSignNonOut && (
+          <span className="row">
+            <select value={signer} onChange={(e) => setSigner(e.target.value)}><option value="">подписант…</option>
+              {signers.map((s) => <option key={s.id} value={s.id}>{s.position} {s.full_name}</option>)}</select>
+            <button className="btn" disabled={busy || !signer} onClick={() => run(() => api.post<Doc>(`/api/office/docs/${d.id}/sign`, { signer_id: signer, method: "manual" }))}>Подписано — присвоить номер</button>
+            {signers.length === 0 && <span className="muted">нет действующих подписантов у этого юр. лица — добавляет ЗГД во вкладке «Подписанты»</span>}
+          </span>
+        )}
+        {!isIn && d.status === "draft" && needRoute && <span className="muted">для этого документа согласование обязательно — зарегистрировать и подписать можно после него</span>}
+        {isOut && d.status === "signed" && (ed || d.can_edit) && (
+          <span className="row">
+            <select value={sendCh} onChange={(e) => setSendCh(e.target.value)}><option value="">способ отправки…</option>{Object.entries(meta.channels).filter(([k]) => k !== "phone").map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+            <button className="btn" disabled={busy || !sendCh} onClick={async () => {
+              const det = meta.channel_detail[sendCh];
+              const t = det ? await askPrompt(`${det[0].toUpperCase() + det.slice(1)} (можно пусто)`) : "";
+              if (t === null) return;
+              run(async () => {
+                if (t) await api.patch<Doc>(`/api/office/docs/${d.id}`, { tracking: t });
+                return api.post<Doc>(`/api/office/docs/${d.id}/action`, { action: "sent", note: "", channel: sendCh });
+              });
+            }}>Отправлено</button>
+          </span>
+        )}
+        {isOut && d.status === "sent" && !d.delivered_on && ed && <button className="btn ghost" disabled={busy} onClick={() => act("delivered")}>Вручено адресату</button>}
+        {!isIn && !isOut && d.status === "signed" && ed && <button className="btn" disabled={busy} onClick={() => act("in_force")}>Ввести в действие</button>}
         {ed && !["closed", "cancelled"].includes(d.status) && (
-          <button className="btn ghost" onClick={async () => { const n = await askPrompt("Причина отмены (номер останется в журнале с отметкой)"); if (n) act("cancel", n); }}>Отменить</button>)}
+          <button className="btn ghost" disabled={busy} onClick={async () => { const n = await askPrompt("Причина отмены (номер останется в журнале с отметкой)"); if (n) act("cancel", n); }}>Отменить</button>)}
       </div>
-      {(isIn || d.kind === "out") && (ed || d.can_edit) && !["closed", "cancelled"].includes(d.status) &&
-        <LinkPicker d={d} onPick={(b) => api.patch<Doc>(`/api/office/docs/${d.id}`, b).then(upd)} />}
-      {!myAck && ["order", "directive", "internal", "memo"].includes(d.kind) && ["signed", "in_force", "closed"].includes(d.status) && <Acks d={d} meta={meta} ed={ed} onDone={upd} />}
-      {reply && <NewReply parent={d} meta={meta} onDone={(x) => { setReply(false); onOpen(x.id); onChanged(); }} onCancel={() => setReply(false)} />}
-      {isIn && (ed || d.body) && <InText d={d} ed={ed} onSave={(body) => api.patch<Doc>(`/api/office/docs/${d.id}`, { body }).then(upd)} />}
-      {meta.ai.enabled && <OfficeAi d={d} letterTypes={meta.letter_types} roles={meta.roles} onPatch={(b) => api.patch<Doc>(`/api/office/docs/${d.id}`, b).then(upd)} />}
-      <Comments d={d} onDone={upd} />
+      {reply && <ReplyForm parent={d} meta={meta} onDone={(x) => { setReply(false); onOpen(x.id, "out"); onChanged(); }} onCancel={() => setReply(false)} />}
+      {editing && canEditOut && <EditOutForm d={d} meta={meta} onDone={(x) => { setEditing(false); upd(x); }} onCancel={() => setEditing(false)} />}
+      {(isIn || isOut) && (ed || d.can_edit) && !["closed", "cancelled"].includes(d.status) &&
+        <LinkPicker d={d} onPick={(b) => run(() => api.patch<Doc>(`/api/office/docs/${d.id}`, b))} />}
+      {!myAck && ["order", "directive", "internal", "memo"].includes(d.kind) && ["signed", "in_force", "closed"].includes(d.status) && <Acks d={d} meta={meta} ed={ed} onDone={upd} onErr={setErr} />}
+      {isIn && (ed || d.body) && <InText key={d.id + ":" + (d.body || "").length} d={d} ed={ed} onSave={(body) => run(() => api.patch<Doc>(`/api/office/docs/${d.id}`, { body }))} />}
+      {meta.ai.enabled && <OfficeAi d={d} letterTypes={meta.letter_types} roles={meta.roles} onPatch={(b) => run(() => api.patch<Doc>(`/api/office/docs/${d.id}`, b))} />}
+      <Comments d={d} onDone={upd} onErr={setErr} />
       {d.history && d.history.length > 0 && (
         <details><summary className="muted">История ({d.history.length})</summary>
           {d.history.map((h, i) => <div key={i} className="muted">{new Date(h.at).toLocaleString("ru-RU")} · {h.action}{h.note ? ` · ${h.note}` : ""}</div>)}
@@ -408,13 +604,184 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
   );
 }
 
+/** Форма «Ответ на входящее»: предзаполняется с сервера (GET /docs/{id}/reply-draft), редактируемые реквизиты и подписант. */
+function ReplyForm({ parent, meta, onDone, onCancel }: { parent: Doc; meta: Meta; onDone: (d: Doc) => void; onCancel: () => void }) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [draft, setDraft] = useState<ReplyDraft | null>(null);
+  const [loadErr, setLoadErr] = useState("");
+  const [counterparty, setCounterparty] = useState("");
+  const [contact, setContact] = useState("");
+  const [address, setAddress] = useState("");
+  const [refNumber, setRefNumber] = useState("");
+  const [refDate, setRefDate] = useState("");
+  const [subject, setSubject] = useState("");
+  const [body, setBody] = useState("");
+  const [signerId, setSignerId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  useUnsaved(body.trim(), "ответ на входящее");
+
+  useEffect(() => {
+    boxRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    api.get<ReplyDraft>(`/api/office/docs/${parent.id}/reply-draft`)
+      .then((r) => {
+        setDraft(r);
+        setCounterparty(r.counterparty || "");
+        setContact(r.contact || "");
+        setAddress(r.address || "");
+        setRefNumber(r.ref_number || "");
+        setRefDate(r.ref_date || "");
+        setSubject(r.subject || "");
+        setSignerId(r.signer_id || "");
+      })
+      .catch((e) => setLoadErr(errMsg(e)));
+  }, [parent.id]);
+
+  const submit = async (allowExtra = false) => {
+    if (!draft) return;
+    setBusy(true);
+    setErr("");
+    try {
+      const created = await api.post<Doc>("/api/office/docs", {
+        entity_id: draft.entity_id || parent.entity_id,
+        kind: "out",
+        reply_to_id: parent.id,
+        counterparty,
+        contact,
+        address,
+        ref_number: refNumber,
+        ref_date: refDate || null,
+        subject,
+        body,
+        signer_id: signerId || null,
+        ...(allowExtra ? { allow_extra_reply: true } : {}),
+      });
+      onDone(created);
+    } catch (e) {
+      if (!allowExtra && e instanceof ApiError && e.status === 409) {
+        setBusy(false);
+        const ok = await askConfirm(e.message, { title: "Подтвердите подготовку ответа", ok: "Создать ответ" });
+        if (ok) await submit(true);
+        return;
+      }
+      setErr(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (loadErr) {
+    return (
+      <div className="office-box office-form" ref={boxRef}>
+        <div className="alert error" role="alert">{loadErr}</div>
+        <div className="row"><button className="btn ghost" onClick={onCancel}>Отмена</button></div>
+      </div>
+    );
+  }
+  if (!draft) return <div className="office-box" ref={boxRef}><Loading text="Подготовка формы ответа…" /></div>;
+
+  const entity = meta.entities.find((e) => e.id === (draft.entity_id || parent.entity_id));
+  const signers = (draft.signers?.length ? draft.signers : meta.signers.filter((s) => s.entity_id === parent.entity_id)).filter((s) => s.valid_today);
+
+  return (
+    <div className="office-box office-form" ref={boxRef}>
+      <b>Ответ на входящее {parent.number}</b>
+      {draft.warnings && draft.warnings.length > 0 && (
+        <div className="alert warn" role="alert">{draft.warnings.join(". ")}</div>
+      )}
+      {err && <div className="alert error" role="alert">{err}</div>}
+      <div className="grid2">
+        <div><span className="muted">Юр. лицо</span> {entity ? `${entity.prefix} · ${entity.name}` : `${parent.entity_prefix} · ${parent.entity}`}</div>
+        {parent.deals && parent.deals.length > 0 && (
+          <div><span className="muted">Сделка</span> {parent.deals.map((x) => x.number).join(", ")}</div>
+        )}
+        <label>Адресат (организация)<input value={counterparty} onChange={(e) => setCounterparty(e.target.value)} /></label>
+        <label>Контакт (должность, ФИО)<input value={contact} onChange={(e) => setContact(e.target.value)} /></label>
+        <label className="span2">Адрес / e-mail<input value={address} onChange={(e) => setAddress(e.target.value)} /></label>
+        <label>На № … от …<span className="row office-ref-row"><input value={refNumber} onChange={(e) => setRefNumber(e.target.value)} placeholder="номер письма" /><span className="muted">от</span><input type="date" value={refDate} onChange={(e) => setRefDate(e.target.value)} /></span></label>
+        <label>Подписант<select value={signerId} onChange={(e) => setSignerId(e.target.value)}>
+          <option value="">не выбран</option>
+          {signers.map((s) => <option key={s.id} value={s.id}>{s.position} {s.full_name}</option>)}
+        </select></label>
+        <label className="span2">Тема *<input value={subject} onChange={(e) => setSubject(e.target.value)} /></label>
+        <label className="span2">Текст ответа<textarea rows={6} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Текст письма без шапки и подписи" /></label>
+      </div>
+      <div className="row">
+        <button className="btn" disabled={busy || !subject.trim()} onClick={() => submit(false)}>{busy ? "Сохраняю…" : "Сохранить черновик ответа"}</button>
+        <button className="btn ghost" disabled={busy} onClick={onCancel}>Отмена</button>
+      </div>
+    </div>
+  );
+}
+
+/** Редактирование черновика исходящего письма (доступно в статусе draft, в т.ч. после отзыва/отклонения). */
+function EditOutForm({ d, meta, onDone, onCancel }: { d: Doc; meta: Meta; onDone: (d: Doc) => void; onCancel: () => void }) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [subject, setSubject] = useState(d.subject || "");
+  const [counterparty, setCounterparty] = useState(d.counterparty || "");
+  const [contact, setContact] = useState(d.contact || "");
+  const [address, setAddress] = useState(d.address || "");
+  const [refNumber, setRefNumber] = useState(d.ref_number || "");
+  const [refDate, setRefDate] = useState(d.ref_date || "");
+  const [body, setBody] = useState(d.body || "");
+  const [signerId, setSignerId] = useState(d.signer_id || "");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  const dirty = subject !== (d.subject || "") || counterparty !== (d.counterparty || "") || contact !== (d.contact || "")
+    || address !== (d.address || "") || refNumber !== (d.ref_number || "") || refDate !== (d.ref_date || "")
+    || body !== (d.body || "") || signerId !== (d.signer_id || "");
+  useUnsaved(dirty, "правка черновика");
+  useEffect(() => { boxRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }); }, []);
+
+  const signers = meta.signers.filter((s) => s.entity_id === d.entity_id && s.valid_today);
+  const save = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      const updated = await api.patch<Doc>(`/api/office/docs/${d.id}`, {
+        subject, counterparty, contact, address,
+        ref_number: refNumber, ref_date: refDate || null,
+        body, signer_id: signerId || null,
+      });
+      onDone(updated);
+    } catch (e) { setErr(errMsg(e)); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <div className="office-box office-form" ref={boxRef}>
+      <b>Редактирование черновика</b>
+      {err && <div className="alert error" role="alert">{err}</div>}
+      <div className="grid2">
+        <label>Адресат (организация)<input value={counterparty} onChange={(e) => setCounterparty(e.target.value)} /></label>
+        <label>Контакт (должность, ФИО)<input value={contact} onChange={(e) => setContact(e.target.value)} /></label>
+        <label className="span2">Адрес / e-mail<input value={address} onChange={(e) => setAddress(e.target.value)} /></label>
+        <label>На № … от …<span className="row office-ref-row"><input value={refNumber} onChange={(e) => setRefNumber(e.target.value)} placeholder="номер письма" /><span className="muted">от</span><input type="date" value={refDate} onChange={(e) => setRefDate(e.target.value)} /></span></label>
+        <label>Подписант<select value={signerId} onChange={(e) => setSignerId(e.target.value)}>
+          <option value="">не выбран</option>
+          {signers.map((s) => <option key={s.id} value={s.id}>{s.position} {s.full_name}</option>)}
+        </select></label>
+        <label className="span2">Тема *<input value={subject} onChange={(e) => setSubject(e.target.value)} /></label>
+        <label className="span2">Текст письма<textarea rows={6} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Текст письма без шапки и подписи" /></label>
+      </div>
+      <div className="row">
+        <button className="btn" disabled={busy || !subject.trim()} onClick={save}>{busy ? "Сохраняю…" : "Сохранить"}</button>
+        <button className="btn ghost" disabled={busy} onClick={onCancel}>Отмена</button>
+      </div>
+    </div>
+  );
+}
+
 /** D-130: резолюция руководителя — исполнитель (ответственный), соисполнители, срок, указание; или «к сведению» / «в дело». */
-function ResolutionForm({ d, meta, onDone }: { d: Doc; meta: Meta; onDone: (d: Doc) => void }) {
+function ResolutionForm({ d, meta, onDone, onErr }: { d: Doc; meta: Meta; onDone: (d: Doc) => void; onErr: (m: string) => void }) {
   const [kind, setKind] = useState("execute");
   const [ex, setEx] = useState(d.executor_id || "");
   const [co, setCo] = useState<string[]>([]);
   const [due, setDue] = useState(d.due_on || "");
   const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
   useUnsaved(text.trim(), "резолюция");
   return (
     <div className="office-form office-box">
@@ -426,18 +793,25 @@ function ResolutionForm({ d, meta, onDone }: { d: Doc; meta: Meta; onDone: (d: D
         {kind === "execute" && <label>Срок<input type="date" value={due} onChange={(e) => setDue(e.target.value)} /></label>}
         <label className="span2">Указание<input value={text} onChange={(e) => setText(e.target.value)} placeholder="например: подготовить ответ с расчётом, согласовать с юристом" /></label>
       </div>
-      <button className="btn" disabled={kind === "execute" && !ex} onClick={() => api.post<Doc>(`/api/office/docs/${d.id}/resolution`, { kind, executor_id: ex || null, co_executor_ids: co, due_on: due || null, text }).then(onDone)}>Наложить резолюцию</button>
+      <button className="btn" disabled={busy || (kind === "execute" && !ex)} onClick={() => {
+        setBusy(true);
+        api.post<Doc>(`/api/office/docs/${d.id}/resolution`, { kind, executor_id: ex || null, co_executor_ids: co, due_on: due || null, text })
+          .then(onDone).catch((e) => onErr(errMsg(e))).finally(() => setBusy(false));
+      }}>Наложить резолюцию</button>
     </div>
   );
 }
 
 /** D-129: ход согласования и решение согласующего. */
-function ApprovalView({ d, onDone }: { d: Doc; onDone: (d: Doc) => void }) {
+function ApprovalView({ d, onDone, onErr }: { d: Doc; onDone: (d: Doc) => void; onErr: (m: string) => void }) {
   const a = d.approval!;
+  const [busy, setBusy] = useState(false);
   const decide = async (decision: string) => {
     const c = await askPrompt(decision === "reject" ? "Что исправить?" : "Комментарий (можно пусто)");
     if (c === null || (decision === "reject" && !c.trim())) return;
-    api.post<Doc>(`/api/office/docs/${d.id}/approval/decide`, { decision, comment: c }).then(onDone);
+    setBusy(true);
+    api.post<Doc>(`/api/office/docs/${d.id}/approval/decide`, { decision, comment: c })
+      .then(onDone).catch((e) => onErr(errMsg(e))).finally(() => setBusy(false));
   };
   return (
     <div className="office-box">
@@ -447,8 +821,11 @@ function ApprovalView({ d, onDone }: { d: Doc; onDone: (d: Doc) => void }) {
           {s.at ? ` ${new Date(s.at).toLocaleString("ru-RU")}` : ""}{s.comment ? ` · «${s.comment}»` : ""}</li>)}
       </ol>
       <div className="row">
-        {a.my_step && <><button className="btn" onClick={() => decide("approve")}>Согласовать</button><button className="btn ghost" onClick={() => decide("reject")}>Отклонить — на доработку</button></>}
-        {["approval", "approved"].includes(d.status) && d.can_edit && <button className="btn ghost" onClick={() => api.post<Doc>(`/api/office/docs/${d.id}/approval/recall`, {}).then(onDone)}>Отозвать для правки</button>}
+        {a.my_step && <><button className="btn" disabled={busy} onClick={() => decide("approve")}>Согласовать</button><button className="btn ghost" disabled={busy} onClick={() => decide("reject")}>Отклонить — на доработку</button></>}
+        {["approval", "approved"].includes(d.status) && d.can_edit && <button className="btn ghost" disabled={busy} onClick={() => {
+          setBusy(true);
+          api.post<Doc>(`/api/office/docs/${d.id}/approval/recall`, {}).then(onDone).catch((e) => onErr(errMsg(e))).finally(() => setBusy(false));
+        }}>Отозвать для правки</button>}
       </div>
     </div>
   );
@@ -467,7 +844,7 @@ function StepsEditor({ meta, steps, onChange }: { meta: Meta; steps: Step[]; onC
             <optgroup label="Сотрудник">{meta.users.map((u) => <option key={u.id} value={`u:${u.id}`}>{u.name}</option>)}</optgroup>
           </select>
           <input value={s.title || ""} placeholder="что проверяет (необязательно)" onChange={(e) => { const n = [...steps]; n[i] = { ...s, title: e.target.value }; onChange(n); }} />
-          <a href="#" onClick={(e) => { e.preventDefault(); onChange(steps.filter((_, j) => j !== i)); }}>убрать</a>
+          <a href="#" onClick={(e) => { e.preventDefault(); onChange(steps.filter((_, j) => j !== i)); }}>Убрать</a>
         </div>
       ))}
       <a href="#" onClick={(e) => { e.preventDefault(); onChange([...steps, {}]); }}>+ согласующий</a>
@@ -476,12 +853,13 @@ function StepsEditor({ meta, steps, onChange }: { meta: Meta; steps: Step[]; onC
 }
 
 /** Отправить черновик на согласование: типовая схема (можно дополнить) или свой маршрут. */
-function ApprovalStart({ d, meta, onDone }: { d: Doc; meta: Meta; onDone: (d: Doc) => void }) {
+function ApprovalStart({ d, meta, onDone, onErr }: { d: Doc; meta: Meta; onDone: (d: Doc) => void; onErr: (m: string) => void }) {
   const routes = routesFor(meta, d);
   const [open, setOpen] = useState(false);
   const [rid, setRid] = useState(routes.find((r) => r.required)?.id || routes[0]?.id || "");
   const [mode, setMode] = useState("seq");
   const [steps, setSteps] = useState<Step[]>([]);
+  const [busy, setBusy] = useState(false);
   if (!open) return <div className="office-acts"><button className="btn ghost" onClick={() => setOpen(true)}>На согласование…</button>
     {routes.length > 0 && <span className="muted">типовые схемы: {routes.map((r) => r.name + (r.required ? " (обязательна)" : "")).join(", ")}</span>}</div>;
   const ok = (rid || steps.length > 0) && steps.every((s) => s.user_id || s.role);
@@ -497,40 +875,36 @@ function ApprovalStart({ d, meta, onDone }: { d: Doc; meta: Meta; onDone: (d: Do
       <div className="muted">{rid ? "Добавить согласующих к схеме:" : "Согласующие:"}</div>
       <StepsEditor meta={meta} steps={steps} onChange={setSteps} />
       <div className="row">
-        <button className="btn" disabled={!ok} onClick={() => api.post<Doc>(`/api/office/docs/${d.id}/approval`, { route_id: rid || null, mode, steps }).then(onDone)}>Отправить</button>
+        <button className="btn" disabled={busy || !ok} onClick={() => {
+          setBusy(true);
+          api.post<Doc>(`/api/office/docs/${d.id}/approval`, { route_id: rid || null, mode, steps })
+            .then(onDone).catch((e) => onErr(errMsg(e))).finally(() => setBusy(false));
+        }}>Отправить</button>
         <button className="btn ghost" onClick={() => setOpen(false)}>Отмена</button>
       </div>
     </div>
   );
 }
 
-function Comments({ d, onDone }: { d: Doc; onDone: (d: Doc) => void }) {
+function Comments({ d, onDone, onErr }: { d: Doc; onDone: (d: Doc) => void; onErr: (m: string) => void }) {
   const [t, setT] = useState("");
+  const [busy, setBusy] = useState(false);
   const list = d.comments || [];
+  const send = () => {
+    if (!t.trim() || busy) return;
+    setBusy(true);
+    api.post<Doc>(`/api/office/docs/${d.id}/comments`, { text: t })
+      .then((x) => { setT(""); onDone(x); })
+      .catch((e) => onErr(errMsg(e)))
+      .finally(() => setBusy(false));
+  };
   return (
     <div className="office-comments">
       <b>Комментарии{list.length ? ` (${list.length})` : ""}</b>
       {list.map((c) => <div key={c.id}><span className="muted">{c.author}, {new Date(c.at).toLocaleString("ru-RU")}:</span> {c.text}</div>)}
       <div className="row">
-        <input value={t} onChange={(e) => setT(e.target.value)} placeholder="вопрос, пояснение, где лежит оригинал…" onKeyDown={(e) => { if (e.key === "Enter" && t.trim()) api.post<Doc>(`/api/office/docs/${d.id}/comments`, { text: t }).then((x) => { setT(""); onDone(x); }); }} />
-        <button className="btn ghost" disabled={!t.trim()} onClick={() => api.post<Doc>(`/api/office/docs/${d.id}/comments`, { text: t }).then((x) => { setT(""); onDone(x); })}>Добавить</button>
-      </div>
-    </div>
-  );
-}
-
-function NewReply({ parent, meta, onDone, onCancel }: { parent: Doc; meta: Meta; onDone: (d: Doc) => void; onCancel: () => void }) {
-  const [subject, setSubject] = useState(`Ответ на ${parent.sender_number ? `исх. № ${parent.sender_number}` : parent.number}${parent.subject ? ` — ${parent.subject}` : ""}`);
-  const [body, setBody] = useState("");
-  useUnsaved(body.trim(), "ответ");
-  return (
-    <div className="office-form">
-      <label>Тема<input value={subject} onChange={(e) => setSubject(e.target.value)} /></label>
-      <label>Текст ответа<textarea rows={6} value={body} onChange={(e) => setBody(e.target.value)} /></label>
-      <div className="row">
-        <button className="btn" disabled={!subject.trim()} onClick={() => api.post<Doc>("/api/office/docs", { entity_id: parent.entity_id, kind: "out", subject, body, reply_to_id: parent.id }).then(onDone)}>Сохранить черновик ответа</button>
-        <button className="btn ghost" onClick={onCancel}>Отмена</button>
-        <span className="muted">Адресат, сделка и договор возьмутся из входящего ({meta.kinds.in.toLowerCase()} {parent.number}); номер — при подписании</span>
+        <input value={t} onChange={(e) => setT(e.target.value)} placeholder="вопрос, пояснение, где лежит оригинал…" onKeyDown={(e) => { if (e.key === "Enter") send(); }} />
+        <button className="btn ghost" disabled={busy || !t.trim()} onClick={send}>Добавить</button>
       </div>
     </div>
   );
@@ -539,12 +913,20 @@ function NewReply({ parent, meta, onDone, onCancel }: { parent: Doc; meta: Meta;
 function Signers({ meta, onChange }: { meta: Meta; onChange: (m: Meta) => void }) {
   const empty = { entity_id: meta.entities[0]?.id || "", full_name: "", position: "", basis: "", valid_from: "", valid_to: "", methods: ["manual"] as string[], is_active: true };
   const [f, setF] = useState<typeof empty & { id?: string }>(empty);
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
   const save = () => {
+    setBusy(true);
+    setErr("");
     const body = { ...f, valid_from: f.valid_from || null, valid_to: f.valid_to || null };
-    (f.id ? api.patch<Meta>(`/api/office/signers/${f.id}`, body) : api.post<Meta>("/api/office/signers", body)).then((m) => { onChange(m); setF(empty); });
+    (f.id ? api.patch<Meta>(`/api/office/signers/${f.id}`, body) : api.post<Meta>("/api/office/signers", body))
+      .then((m) => { onChange(m); setF(empty); })
+      .catch((e) => setErr(errMsg(e)))
+      .finally(() => setBusy(false));
   };
   return (
     <div>
+      {err && <div className="alert error" role="alert">{err}</div>}
       <table className="office-table">
         <thead><tr><th>Юр. лицо</th><th>Подписант</th><th>Основание</th><th>Полномочия</th><th>Способы подписи</th><th /></tr></thead>
         <tbody>
@@ -554,7 +936,7 @@ function Signers({ meta, onChange }: { meta: Meta; onChange: (m: Meta) => void }
               <td>{meta.entities.find((e) => e.id === s.entity_id)?.prefix}</td><td>{s.position} <b>{s.full_name}</b></td><td>{s.basis}</td>
               <td>{s.valid_from ? `с ${fmtDate(s.valid_from)} ` : ""}{s.valid_to ? `по ${fmtDate(s.valid_to)}` : ""}{!s.valid_today && " · не действует"}</td>
               <td>{s.methods.map((m) => meta.sign_methods[m]).join(", ")}</td>
-              <td><a href="#" onClick={(e) => { e.preventDefault(); setF({ ...empty, ...s, valid_from: s.valid_from || "", valid_to: s.valid_to || "" }); }}>изменить</a></td>
+              <td><a href="#" onClick={(e) => { e.preventDefault(); setF({ ...empty, ...s, valid_from: s.valid_from || "", valid_to: s.valid_to || "" }); }}>Изменить</a></td>
             </tr>
           ))}
         </tbody>
@@ -565,7 +947,7 @@ function Signers({ meta, onChange }: { meta: Meta; onChange: (m: Meta) => void }
           <label>Юр. лицо<select value={f.entity_id} onChange={(e) => setF({ ...f, entity_id: e.target.value })}>{meta.entities.map((e) => <option key={e.id} value={e.id}>{e.prefix} · {e.name}</option>)}</select></label>
           <label>ФИО<input value={f.full_name} onChange={(e) => setF({ ...f, full_name: e.target.value })} /></label>
           <label>Должность<input value={f.position} onChange={(e) => setF({ ...f, position: e.target.value })} /></label>
-          <label>Основание подписи<input value={f.basis} onChange={(e) => setF({ ...f, basis: e.target.value })} placeholder="Устав / Доверенность № … от …" /></label>
+          <label>Основание подписи<input value={f.basis} onChange={(e) => setF({ ...f, basis: e.target.value })} placeholder="Устав / доверенность № … от …" /></label>
           <label>Полномочия с<input type="date" value={f.valid_from} onChange={(e) => setF({ ...f, valid_from: e.target.value })} /></label>
           <label>по<input type="date" value={f.valid_to} onChange={(e) => setF({ ...f, valid_to: e.target.value })} /></label>
           <div className="span2 row">Способы подписи:
@@ -574,7 +956,7 @@ function Signers({ meta, onChange }: { meta: Meta; onChange: (m: Meta) => void }
           </div>
           <label><input type="checkbox" checked={f.is_active} onChange={(e) => setF({ ...f, is_active: e.target.checked })} /> действует</label>
         </div>
-        <div className="row"><button className="btn" disabled={f.full_name.trim().length < 2} onClick={save}>{f.id ? "Сохранить" : "Добавить"}</button>
+        <div className="row"><button className="btn" disabled={busy || f.full_name.trim().length < 2} onClick={save}>{f.id ? "Сохранить" : "Добавить"}</button>
           {f.id && <button className="btn ghost" onClick={() => setF(empty)}>Отмена</button>}</div>
       </div>
     </div>
@@ -585,12 +967,22 @@ function Signers({ meta, onChange }: { meta: Meta; onChange: (m: Meta) => void }
 function Routes({ meta, onChange }: { meta: Meta; onChange: (m: Meta) => void }) {
   const empty: Omit<Route, "id"> & { id?: string } = { name: "", kinds: ["out"], categories: [], entity_id: null, mode: "seq", steps: [{}], required: false, is_active: true };
   const [f, setF] = useState(empty);
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
   const kinds = { out: "исходящие", order: "приказы", directive: "распоряжения", memo: "служебные записки", internal: "внутренние" } as Record<string, string>;
-  const save = () => (f.id ? api.patch<Meta>(`/api/office/routes/${f.id}`, f) : api.post<Meta>("/api/office/routes", f)).then((m) => { onChange(m); setF(empty); });
+  const save = () => {
+    setBusy(true);
+    setErr("");
+    (f.id ? api.patch<Meta>(`/api/office/routes/${f.id}`, f) : api.post<Meta>("/api/office/routes", f))
+      .then((m) => { onChange(m); setF(empty); })
+      .catch((e) => setErr(errMsg(e)))
+      .finally(() => setBusy(false));
+  };
   const who = (s: Step) => (s.user_id ? meta.users.find((u) => u.id === s.user_id)?.name : meta.roles[s.role || ""]) + (s.title ? ` (${s.title})` : "");
   return (
     <div>
       <h2>Схемы согласования</h2>
+      {err && <div className="alert error" role="alert">{err}</div>}
       <table className="office-table">
         <thead><tr><th>Схема</th><th>Документы</th><th>Юр. лицо</th><th>Согласующие</th><th>Обязательна</th><th /></tr></thead>
         <tbody>
@@ -600,7 +992,7 @@ function Routes({ meta, onChange }: { meta: Meta; onChange: (m: Meta) => void })
               <td><b>{r.name}</b></td><td>{r.kinds.map((k) => kinds[k]).join(", ") || "все"}{r.categories.length ? ` · ${r.categories.map((c) => meta.order_categories[c] || c).join(", ")}` : ""}</td>
               <td>{meta.entities.find((e) => e.id === r.entity_id)?.prefix || "все"}</td>
               <td>{r.steps.map(who).join(r.mode === "seq" ? " → " : " + ")}</td><td>{r.required ? "да" : "нет"}</td>
-              <td><a href="#" onClick={(e) => { e.preventDefault(); setF({ ...r }); }}>изменить</a></td>
+              <td><a href="#" onClick={(e) => { e.preventDefault(); setF({ ...r }); }}>Изменить</a></td>
             </tr>
           ))}
         </tbody>
@@ -621,7 +1013,7 @@ function Routes({ meta, onChange }: { meta: Meta; onChange: (m: Meta) => void })
             <label className="row"><input type="checkbox" checked={f.is_active} onChange={(e) => setF({ ...f, is_active: e.target.checked })} /> действует</label></div>
         </div>
         <StepsEditor meta={meta} steps={f.steps} onChange={(steps) => setF({ ...f, steps })} />
-        <div className="row"><button className="btn" disabled={f.name.trim().length < 2 || !f.steps.length || !f.steps.every((s) => s.user_id || s.role)} onClick={save}>{f.id ? "Сохранить" : "Добавить схему"}</button>
+        <div className="row"><button className="btn" disabled={busy || f.name.trim().length < 2 || !f.steps.length || !f.steps.every((s) => s.user_id || s.role)} onClick={save}>{f.id ? "Сохранить" : "Добавить схему"}</button>
           {f.id && <button className="btn ghost" onClick={() => setF(empty)}>Отмена</button>}</div>
       </div>
     </div>
@@ -649,8 +1041,9 @@ type CtlRow = { user_id: string | null; name: string; open: number; today: numbe
 /** Панель «на контроле» (D-133): у кого сколько документов в работе, срок сегодня, просрочено; за 30 дней — закрыто и в срок. */
 function Control({ onOpen }: { onOpen: (id: string) => void }) {
   const [data, setData] = useState<{ as_of: string; items: CtlRow[]; total: Omit<CtlRow, "user_id" | "name" | "late_docs"> } | null>(null);
-  useEffect(() => { api.get<typeof data>("/api/office/control").then(setData); }, []);
-  if (!data) return <Loading />;
+  const [err, setErr] = useState("");
+  useEffect(() => { api.get<typeof data>("/api/office/control").then(setData).catch((e) => setErr(errMsg(e))); }, []);
+  if (!data) return <Loading msg={err} />;
   const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : "—");
   return (
     <div>
@@ -705,11 +1098,12 @@ function LinkPicker({ d, onPick }: { d: Doc; onPick: (b: Record<string, string |
 }
 
 /** D-140: ознакомление с приказом / распоряжением — лист ознакомления, назначение, отметка «Ознакомлен». */
-function Acks({ d, meta, ed, onDone }: { d: Doc; meta: Meta; ed: boolean; onDone: (d: Doc) => void }) {
+function Acks({ d, meta, ed, onDone, onErr }: { d: Doc; meta: Meta; ed: boolean; onDone: (d: Doc) => void; onErr: (m: string) => void }) {
   const [open, setOpen] = useState(false);
   const [users, setUsers] = useState<string[]>([]);
   const [roles, setRoles] = useState<string[]>([]);
   const [all, setAll] = useState(false);
+  const [busy, setBusy] = useState(false);
   const list = d.acks || [];
   return (
     <div className="office-box">
@@ -717,11 +1111,14 @@ function Acks({ d, meta, ed, onDone }: { d: Doc; meta: Meta; ed: boolean; onDone
       {d.my_ack && (d.my_ack.acked_at
         ? <div className="alert ok">Вы ознакомились {new Date(d.my_ack.acked_at).toLocaleString("ru-RU")}</div>
         : <div className="alert warn row">Ознакомьтесь с документом и подтвердите.
-            <button className="btn" onClick={() => api.post<Doc>(`/api/office/docs/${d.id}/ack`, {}).then(onDone)}>Ознакомлен(а)</button></div>)}
+            <button className="btn" disabled={busy} onClick={() => {
+              setBusy(true);
+              api.post<Doc>(`/api/office/docs/${d.id}/ack`, {}).then(onDone).catch((e) => onErr(errMsg(e))).finally(() => setBusy(false));
+            }}>Ознакомлен(а)</button></div>)}
       {list.length > 0 && <table className="office-table"><tbody>{list.map((a) => (
         <tr key={a.user_id}><td>{a.name}</td><td className={a.acked_at ? "" : "txt-bad"}>{a.acked_at ? `ознакомлен(а) ${new Date(a.acked_at).toLocaleString("ru-RU")}` : "не ознакомлен(а)"}</td>
           <td className="muted">назначено {new Date(a.at).toLocaleDateString("ru-RU")}</td>
-          <td>{ed && !a.acked_at && <a href="#" onClick={(e) => { e.preventDefault(); api.del<Doc>(`/api/office/docs/${d.id}/acks/${a.user_id}`).then(onDone); }}>убрать</a>}</td></tr>))}</tbody></table>}
+          <td>{ed && !a.acked_at && <a href="#" onClick={(e) => { e.preventDefault(); api.del<Doc>(`/api/office/docs/${d.id}/acks/${a.user_id}`).then(onDone).catch((er) => onErr(errMsg(er))); }}>Убрать</a>}</td></tr>))}</tbody></table>}
       {ed && d.status !== "closed" && (!open ? <div className="office-acts"><button className="btn ghost" onClick={() => setOpen(true)}>{list.length ? "Добавить сотрудников" : "Назначить ознакомление"}</button>
         <span className="muted">сотрудник получит задачу «Ознакомиться»; не ознакомился за 3 рабочих дня — напоминание</span></div> : (
         <div className="office-form grid2">
@@ -730,8 +1127,14 @@ function Acks({ d, meta, ed, onDone }: { d: Doc; meta: Meta; ed: boolean; onDone
             {Object.entries(meta.roles).filter(([k]) => !["admin", "observer"].includes(k)).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>}
           {!all && <label>Сотрудники<select multiple value={users} onChange={(e) => setUsers(Array.from(e.target.selectedOptions).map((o) => o.value))}>
             {meta.users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></label>}
-          <div className="row span2"><button className="btn" disabled={!all && !users.length && !roles.length}
-            onClick={() => api.post<Doc>(`/api/office/docs/${d.id}/acks`, { everyone: all, roles, user_ids: users }).then((x) => { setOpen(false); setUsers([]); setRoles([]); setAll(false); onDone(x); })}>Назначить</button>
+          <div className="row span2"><button className="btn" disabled={busy || (!all && !users.length && !roles.length)}
+            onClick={() => {
+              setBusy(true);
+              api.post<Doc>(`/api/office/docs/${d.id}/acks`, { everyone: all, roles, user_ids: users })
+                .then((x) => { setOpen(false); setUsers([]); setRoles([]); setAll(false); onDone(x); })
+                .catch((e) => onErr(errMsg(e)))
+                .finally(() => setBusy(false));
+            }}>Назначить</button>
             <button className="btn ghost" onClick={() => setOpen(false)}>Отмена</button></div>
         </div>))}
     </div>

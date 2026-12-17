@@ -13,8 +13,8 @@ export default function LinkedLetters({ contractId, claimId }: { contractId?: st
   if (!rows) return null;
   return (
     <div className="poa-section linked-letters">
-      <div className="poa-section-head"><b>Письма</b> <span className="muted">— входящие и исходящие Канцелярии по {claimId ? "претензии" : "договору"}</span></div>
-      {rows.length === 0 ? <div className="muted">Писем нет. Привязать письмо к {claimId ? "претензии" : "договору"} можно в карточке письма в Канцелярии.</div> : (
+      <div className="poa-section-head"><b>Письма</b> <span className="muted">— входящие и исходящие канцелярии по {claimId ? "претензии" : "договору"}</span></div>
+      {rows.length === 0 ? <div className="muted">Писем нет. Привязать письмо к {claimId ? "претензии" : "договору"} можно в карточке письма в канцелярии.</div> : (
         <table className="office-table">
           <tbody>{rows.map((r) => (
             <tr key={r.id}><td>{r.kind === "in" ? "Вх." : "Исх."} <a href={`/office?t=${r.kind}&doc=${r.id}`}>{r.number || "черновик"}</a></td>
