@@ -88,7 +88,7 @@ export default function PaymentTermsEditor({ deal, calc, onSaved }: { deal: Deal
             <div key={v.id} style={{ marginBottom: 8 }}><div className="badge accent">{v.name}</div><SchemeBar onPick={(l) => setVariantPay({ ...variantPay, [v.id]: l })} />
               <LinesEditor lines={variantPay[v.id] || []} events={CLIENT_EVENTS} onChange={(l) => setVariantPay({ ...variantPay, [v.id]: l })} /></div>))}
           <div style={{ marginTop: 10 }}>
-            <b>Банковская гарантия на аванс</b> <span className="muted">учитывается в статье 11, если есть предоплата</span>
+            <b>Банковская гарантия на аванс</b> <span className="muted">учитывается в статье 13, если есть предоплата</span>
             <div className="row" style={{ marginTop: 4 }}>
               <label className="row"><input type="checkbox" checked={bg.enabled} onChange={(e) => setBg({ ...bg, enabled: e.target.checked })} /> учитывать</label>
               <select value={bg.mode} onChange={(e) => setBg({ ...bg, mode: e.target.value })}><option value="one_time_pct">разовый % от аванса</option><option value="annual_pct">% годовых до поставки клиенту</option><option value="fixed">фиксированная сумма, RUB</option></select>

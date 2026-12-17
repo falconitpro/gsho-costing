@@ -124,7 +124,7 @@ function Maintenance({deal, me, pid, reload, canFill, atStage}: {deal: Deal; me:
             <label className="row">% от цены завода
               <input style={{ width: 70 }} inputMode="decimal" value={warrantyPct} placeholder={String(d.warranty.by_type_pct).replace(".", ",")} disabled={!canEdit} onChange={(e) => setWarrantyPct(e.target.value)} /></label>
             <span className="muted">≈ {fmtRub((d.warranty.factory_price * (warrantyPct === "" ? d.warranty.by_type_pct : Number(warrantyPct.replace(",", ".")) || 0)) / 100)} {d.warranty.currency}
-              {" "}(статья 13 себестоимости; пусто — по настройке для типа машины: {String(d.warranty.by_type_pct).replace(".", ",")} %; сохраняется кнопкой «Рассчитать сервис»)</span>
+              {" "}(статья 15 себестоимости; пусто — по настройке для типа машины: {String(d.warranty.by_type_pct).replace(".", ",")} %; сохраняется кнопкой «Рассчитать сервис»)</span>
           </div>)}
         <div className="muted" style={{ marginTop: 6 }}>Ставки чел·ч: {Object.entries(d?.rates || {}).map(([k, v]) => `${k} ${fmtRub(v)}`).join(" · ")} · регион: проезд {fmtRub(d?.region_norms.travel_rub)}, суточные {fmtRub(d?.region_norms.per_diem_rub)}</div>
       </div>
@@ -156,7 +156,7 @@ function Maintenance({deal, me, pid, reload, canFill, atStage}: {deal: Deal; me:
             <div className="kpi"><span className="v">{fmtRub(res.visits_rub)}</span><span className="l">выезды, RUB</span></div>
             <div className="kpi"><span className="v">{fmtRub(res.spare_parts_fx.amount)} {res.spare_parts_fx.currency}</span><span className="l">ЗИП</span></div>
             <div className="kpi"><span className="v">{fmtRub(res.reserve_fx.amount)}</span><span className="l">резерв на внеплановые</span></div>
-            <div className="kpi"><span className="v">{fmtRub(res.total_rub_part)} RUB + {fmtRub(res.total_fx_part.amount)} {res.total_fx_part.currency}</span><span className="l">итого (статья 12)</span></div>
+            <div className="kpi"><span className="v">{fmtRub(res.total_rub_part)} RUB + {fmtRub(res.total_fx_part.amount)} {res.total_fx_part.currency}</span><span className="l">итого (статья 14)</span></div>
           </div>
           <div className="muted">Выполнений: {Object.entries(res.executions).map(([k, v]) => `${k} × ${v}`).join(", ")}</div>
           <table><thead><tr><th>Месяц</th><th className="num">Наработка</th><th>Регламенты</th><th className="num">Чел·ч</th><th className="num">Работы</th><th className="num">Выезды</th><th className="num">Выезды, RUB</th><th className="num">ЗИП</th></tr></thead>

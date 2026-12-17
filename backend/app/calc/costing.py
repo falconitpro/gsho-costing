@@ -226,6 +226,18 @@ def _alloc_weights(positions: list[PositionInput], method: AllocationMethod, fx_
     return {k: v / total for k, v in raw.items()}
 
 
+def customs_fee_by_scale(customs_value_rub: float, scale: list[dict]) -> float:
+    """Таможенный сбор за ДТ по шкале [{up_to_rub, fee_rub}] (последняя строка — без предела)."""
+    rows = [r for r in scale or [] if isinstance(r, dict) and r.get("fee_rub") not in (None, "")]
+    if customs_value_rub <= 0 or not rows:
+        return 0.0
+    rows.sort(key=lambda r: float("inf") if r.get("up_to_rub") in (None, "") else float(r["up_to_rub"]))
+    for r in rows:
+        if r.get("up_to_rub") in (None, "") or customs_value_rub <= float(r["up_to_rub"]):
+            return float(r["fee_rub"])
+    return float(rows[-1]["fee_rub"])
+
+
 def _overhead_pct(direct_rub: float, inp: DealCalcInput) -> float:
     for step in inp.overhead_scale:
         if step.up_to_rub is None or direct_rub <= step.up_to_rub:
@@ -335,7 +347,7 @@ def _variant_scenario(inp: DealCalcInput, variant: VariantInput, scen: ScenarioP
         else:
             ft = None
             in_vat_broker = in_vat_rf = 0.0
-        items["broker_util"] += p.util_fee_rub
+        items["util_fee"] = p.util_fee_rub
 
         # 6–7. Таможня от таможенной стоимости (п.1–5 в RUB на дату оформления)
         decl = ev[PaymentEvent.DECLARATION]
@@ -348,16 +360,23 @@ def _variant_scenario(inp: DealCalcInput, variant: VariantInput, scen: ScenarioP
         vat = (customs_value + duty) * p.vat_pct / 100.0
         items["customs_duty"] = duty
         items["import_vat"] = vat if inp.finance.import_vat_in_cost else 0.0
-        flows.append(Flow(on=decl, amount_rub=-(duty + items["broker_util"]), kind="customs", ref=f"{p.id}/duty+broker"))
+        flows.append(Flow(on=decl, amount_rub=-(duty + items["broker_util"] + items["util_fee"]), kind="customs", ref=f"{p.id}/duty+broker"))
         if in_vat_broker:
             flows.append(Flow(on=decl, amount_rub=-in_vat_broker, kind="input_vat", ref=f"{p.id}/broker/in_vat"))
         if vat:   # уплата на дату ДТ; вычет — в квартале ввоза, в расчётах с бюджетом (_vat_settlement, D-121)
             flows.append(Flow(on=decl, amount_rub=-vat, kind="customs", ref=f"{p.id}/vat"))
 
         # 9. Сертификация (до ввоза), 10. Доставка по РФ (при поставке)
-        items["certification"] = p.certification_rub
-        if p.certification_rub:
-            flows.append(Flow(on=ev[PaymentEvent.READINESS], amount_rub=-p.certification_rub, kind="other", ref="cert"))
+        cert_rub, cert_fx = p.certification_rub, None
+        if p.certification_fx and p.certification_fx.amount:   # сертификация в валюте — по курсу на дату готовности
+            cert_fx = p.certification_fx
+            cert_rub += cert_fx.amount * fx.rate(cert_fx.currency, ev[PaymentEvent.READINESS], s, f"{p.id}/cert", None, fx_mult)
+            items_fx["certification"] = cert_fx
+        items["certification"] = cert_rub
+        if cert_rub:
+            flows.append(Flow(on=ev[PaymentEvent.READINESS], amount_rub=-cert_rub, kind="other", ref="cert",
+                              fx_amount=cert_fx.amount if cert_fx and not p.certification_rub else 0.0,
+                              currency=cert_fx.currency if cert_fx and not p.certification_rub else "RUB"))
         if items["rf_delivery"] and not (ft and batch and batch.door_to_door and batch.door_to_door.amount):
             flows.append(Flow(on=ev[PaymentEvent.DELIVERY], amount_rub=-items["rf_delivery"], kind="logistics", ref="rf"))
         if p.certification_vat_rub:
@@ -458,6 +477,26 @@ def _variant_scenario(inp: DealCalcInput, variant: VariantInput, scen: ScenarioP
                                       engineer_hour_rate_rub=p.service.engineer_hour_rate_rub if p.service else 0.0))
         items_fx_all[p.id] = items_fx
 
+    # 9. Таможенный сбор за ДТ (этап 4 логистики): один на декларацию. Пока декларация = партия (без партии — своя ДТ у позиции):
+    # по шкале от таможенной стоимости партии или суммой, введённой логистом; делится между позициями по таможенной стоимости.
+    if inp.customs_fee_scale or any(b.customs_fee_rub for b in inp.batches):
+        groups: dict[str, list[PositionCost]] = {}
+        for pc in pos_costs:
+            bid = pos_by_id[pc.position_id].batch_id
+            groups.setdefault(bid or f"pos:{pc.position_id}", []).append(pc)
+        for gid, pcs in groups.items():
+            b = batches.get(gid)
+            total_cv = sum(pc.customs_value_rub for pc in pcs)
+            fee = b.customs_fee_rub if b is not None and b.customs_fee_rub is not None else customs_fee_by_scale(total_cv, inp.customs_fee_scale)
+            if not fee:
+                continue
+            for pc in pcs:
+                part = fee * (pc.customs_value_rub / total_cv if total_cv > 0 else 1.0 / len(pcs))
+                pc.items_rub["customs_fee"] = part
+                if part:
+                    flows.append(Flow(on=events_by_pos[pc.position_id][PaymentEvent.DECLARATION], amount_rub=-part, kind="customs",
+                                      ref=f"{pc.position_id}/customs_fee"))
+
     # --- уровень варианта: притоки клиента, стоимость денег, накладные
     direct = {k: sum(pc.items_rub[k] for pc in pos_costs) for k in COST_KEYS}
     var_events = {
@@ -523,7 +562,7 @@ def _variant_scenario(inp: DealCalcInput, variant: VariantInput, scen: ScenarioP
     direct_sum_1_13 = sum(direct[k] for k in COST_KEYS if k != "overhead")
     oh_pct = variant.overhead_pct_override if variant.overhead_pct_override is not None else _overhead_pct(direct_sum_1_13, inp)
     direct["overhead"] = direct_sum_1_13 * oh_pct / 100.0
-    # 16–18. Комиссии: внешняя — от цены клиента; менеджера и КД — от себестоимости (статьи 1–15)
+    # 18–20. Комиссии: внешняя — от цены клиента; менеджера и КД — от себестоимости (статьи 1–17)
     cost_1_15 = sum(v for k, v in direct.items() if k not in COMMISSION_KEYS)
     direct["external_commission"] = (price or 0.0) * inp.external_commission_pct / 100.0
     direct["manager_commission"] = cost_1_15 * inp.manager_commission_pct / 100.0

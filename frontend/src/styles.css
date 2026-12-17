@@ -3800,3 +3800,6 @@ a.wt-row-main { text-decoration: none; }
 .lb-pos-h { margin: 0 0 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 17px; }
 .lb-pos-f { margin-top: 8px; }
 @media (max-width: 900px) { .lb-head { grid-template-columns: 1fr; } .lb-act { align-items: stretch; } }
+
+/* этап 4: несколько полей в одной ячейке (тип и схема документа, валюта и НДС) */
+.lb-inline { display: flex; gap: 4px; align-items: center; flex-wrap: nowrap; }

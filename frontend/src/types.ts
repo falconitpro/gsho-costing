@@ -30,10 +30,11 @@ export const COST_ITEMS: [number, string, string][] = [
   [1, "factory_price", "Цена завода (с опциями)"], [2, "domestic_logistics", "Внутрикитайская логистика"],
   [3, "export_formalities", "Экспортные формальности КНР"], [4, "intl_freight", "Международная перевозка"],
   [5, "insurance", "Страхование"], [6, "customs_duty", "Таможенная пошлина"], [7, "import_vat", "НДС (импорт)"],
-  [8, "broker_util", "Брокер, СВХ, утильсбор"], [9, "certification", "Сертификация и разрешения"], [10, "rf_delivery", "Доставка по РФ"],
-  [11, "finance", "Финансовые расходы"], [12, "service", "Сервис до наработки"], [13, "warranty_reserve", "Гарантийные случаи (резерв)"],
-  [14, "overhead", "Накладные компании"], [15, "local_completion", "Доукомплектование в РФ"],
-  [16, "external_commission", "Внешняя комиссия (от цены клиента)"], [17, "manager_commission", "Комиссия менеджера"], [18, "cd_commission", "Комиссия КД"],
+  [8, "broker_util", "Брокер и СВХ"], [9, "customs_fee", "Таможенный сбор за ДТ"], [10, "util_fee", "Утилизационный сбор"],
+  [11, "certification", "Сертификация и разрешения"], [12, "rf_delivery", "Доставка по РФ"],
+  [13, "finance", "Финансовые расходы"], [14, "service", "Сервис до наработки"], [15, "warranty_reserve", "Гарантийные случаи (резерв)"],
+  [16, "overhead", "Накладные компании"], [17, "local_completion", "Доукомплектование в РФ"],
+  [18, "external_commission", "Внешняя комиссия (от цены клиента)"], [19, "manager_commission", "Комиссия менеджера"], [20, "cd_commission", "Комиссия КД"],
 ];
 
 export const EVENT_TITLES: Record<string, string> = {

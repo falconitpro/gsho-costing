@@ -108,7 +108,7 @@ def test_debt_explanation_export():
         assert c.get(f"/api/finance/deals/{did}/economy/explanation?metric=revenue_fact", headers=H(MGR)).status_code == 403
         e = c.get(f"/api/finance/export?kind=economy&deal_id={did}", headers=H(FD))
         items = _rows(e.content, "Статьи")
-        assert len(items) == 19 and items[1][1] == "Цена завода (с опциями)" and items[1][2] == 6_000_000
+        assert len(items) == 21 and items[1][1] == "Цена завода (с опциями)" and items[1][2] == 6_000_000   # заголовок + 20 статей (этап 4: сбор за ДТ и утильсбор — отдельно)
         assert c.get(f"/api/finance/export?kind=economy&deal_id={did}", headers=H(CD)).status_code == 403   # раздел КД закрыт — файл тоже
         assert c.get(f"/api/finance/export?kind=economy&deal_id={did}", headers=H(MGR)).status_code == 403
         assert c.get("/api/finance/export?kind=economy", headers=H(FD)).status_code == 422
