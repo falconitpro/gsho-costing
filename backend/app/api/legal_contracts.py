@@ -28,6 +28,7 @@ router = APIRouter(prefix="/api", tags=["legal"])
 
 ALL_SEE = tuple(Role(r) for r in svc.CONTRACT_ALL_SEE)   # единый список — services.legal_contracts.can_see
 EDIT_ROLES = (Role.LAWYER, Role.GD, Role.CD, Role.FD)
+CONFIRM_ROLES = (Role.GD, Role.FD, Role.CD)   # решение владельца 17.12: ранее подписанный договор подтверждает ЗГД, ФД или КД — в том числе внесённый юристом
 
 
 def _can_see(db: Session, user: CurrentUser, c: Contract) -> bool:
@@ -54,7 +55,8 @@ def _out(db: Session, user: CurrentUser, c: Contract) -> dict:
     """Карточка + что может сделать текущий пользователь (визы, регистрация подписанного, подпись)."""
     mine = c.curator_id == user.id or c.created_by == user.id
     return {**svc.payload(db, c), "can_edit": _can_edit(user, c), "can_edit_number": user.has(Role.GD, Role.CD),
-            "my_steps": [x["title"] for x in svc.user_steps(c, user.roles)], "can_register": user.has(Role.LAWYER, Role.GD),
+            "my_steps": [x["title"] for x in svc.user_steps(c, user.roles)], "can_register": _can_edit(user, c) and c.status in ("draft", "legal_review", "approval"),
+            "register_needs_confirm": not user.has(*CONFIRM_ROLES),
             "can_sign": user.has(Role.LAWYER, Role.GD, Role.CD, Role.FD) or mine, "can_correct": c.status in svc.LOCKED and user.has(Role.GD),
             "can_delete": (c.status not in svc.LOCKED or c.unconfirmed) and user.has(Role.GD),
             "finance_url": _finance_url(user, c), **_statement_info(db, user, c)}
@@ -470,8 +472,8 @@ def set_status(cid: str, body: StatusIn, db: Session = Depends(get_db), user: Cu
         if not signers:
             raise HTTPException(403, "Передают на подпись куратор, юрист, ФД, КД или ЗГД")
     elif to == "active" and c.status in ("draft", "legal_review", "approval"):
-        if not user.has(Role.LAWYER, Role.GD):
-            raise HTTPException(403, "Договор сначала проходит согласование. Уже подписанный вне системы договор регистрирует юрист или ЗГД")
+        if not _can_edit(user, c):
+            raise HTTPException(403, "Зарегистрировать подписанный договор могут куратор, автор, юрист, ФД, КД или ЗГД")
     elif to == "active":
         if not signers:
             raise HTTPException(403, "Отмечают куратор, юрист, ФД, КД или ЗГД")
@@ -492,21 +494,35 @@ def set_status(cid: str, body: StatusIn, db: Session = Depends(get_db), user: Cu
     before = c.status
     c.status = to
     note = ""
-    if to == "active":
-        if before in ("draft", "legal_review", "approval"):
+    registered = to == "active" and before in ("draft", "legal_review", "approval")
+    if registered:   # подписан вне системы: без маршрута; подтверждает ЗГД, ФД или КД (сами они — сразу)
+        if user.has(*CONFIRM_ROLES):
+            c.confirmed_by, c.confirmed_at = user.id, datetime.now(timezone.utc)
             note = " (зарегистрирован подписанный, без маршрута согласования)"
-        svc.apply_signed_to_deal(db, c)
-        changed = svc.apply_amendment(db, c, user.id)
-        if changed:
-            note += " · изменения внесены в основной договор: " + ", ".join(changed)
+        else:
+            c.unconfirmed, c.unconfirmed_since = True, svc.msk_today()
+            note = " (зарегистрирован подписанный, без маршрута согласования; ждёт подтверждения ЗГД, ФД или КД)"
+    if to == "active" and not c.unconfirmed:   # ждёт подтверждения: в сделку и основной договор — после подтверждения
+        note += _apply_signed(db, c, user.id)
+    if to == "active":
         svc.notify_users(db, c, [c.curator_id or ""] if c.curator_id != user.id else [], f"Договор {c.number} ({svc.cp_display(db, c)}) подписан и действует")
     if to == "signing":
         svc.notify_users(db, c, [c.curator_id or ""] if c.curator_id != user.id else [], f"Договор {c.number} передан на подпись")
     svc.hist(c, user.id, "status", f"{svc.STATUSES.get(before)} → {svc.STATUSES.get(to)}" + note + (f": {body.comment.strip()}" if body.comment.strip() else ""))
     audit(db, user.id, c.deal_id, "contract", c.id, "status", {"status": before}, {"status": to, "comment": body.comment})
+    if registered and c.unconfirmed:
+        from ..services.finance import contract_refs as crf
+        crf.notify_registered_signed(db, c, user.id)
     _finance_sync(db, c, user.id)
     db.commit()
     return _out(db, user, c)
+
+
+def _apply_signed(db: Session, c: Contract, user_id: str) -> str:
+    """Подписанный договор: дата и номер — в сделку; доп. соглашение — изменения в основной договор."""
+    svc.apply_signed_to_deal(db, c)
+    changed = svc.apply_amendment(db, c, user_id)
+    return " · изменения внесены в основной договор: " + ", ".join(changed) if changed else ""
 
 
 class CommentIn(BaseModel):
@@ -719,8 +735,13 @@ async def upload_file(cid: str, file: UploadFile = File(...), kind: str = Form("
 # ------------------------------------------------------------------ D-263: договор из банковской выписки — подтверждение реквизитов
 
 def _can_confirm(user: CurrentUser, c: Contract) -> bool:
-    """Подтверждает юрист, ЗГД или ответственный (куратор) — решение владельца 04.12."""
-    return bool(c.unconfirmed) and (user.has(Role.LAWYER, Role.GD) or c.curator_id == user.id or c.curator_id in getattr(user, "acting_for", set()))
+    """Из выписки — юрист, ЗГД или ответственный (куратор), решение владельца 04.12.
+    Зарегистрированный подписанный вне системы — только ЗГД, ФД или КД, решение владельца 17.12."""
+    if not c.unconfirmed:
+        return False
+    if c.source != "bank_statement":
+        return user.has(*CONFIRM_ROLES)
+    return user.has(Role.LAWYER, Role.GD) or c.curator_id == user.id or c.curator_id in getattr(user, "acting_for", set())
 
 
 class ServiceTermsIn(BaseModel):
@@ -757,12 +778,16 @@ def confirm_statement_contract(cid: str, db: Session = Depends(get_db), user: Cu
     if not c.unconfirmed:
         raise HTTPException(409, "Договор уже подтверждён")
     if not _can_confirm(user, c):
-        raise HTTPException(403, "Подтверждают юрист, ЗГД или ответственный за договор")
+        raise HTTPException(403, "Подтверждают юрист, ЗГД или ответственный за договор" if c.source == "bank_statement" else "Регистрацию подписанного договора подтверждают ЗГД, ФД или КД")
     miss = crf.missing_for_confirm(c)
     if miss:
         raise HTTPException(422, "Для подтверждения не хватает: " + ", ".join(miss))
     crf.confirm(db, c, user.id)
-    audit(db, user.id, c.deal_id, "contract", c.id, "confirm_statement", after={"number": c.number, "cp_number": c.cp_number})
+    if not crf.from_statement(c):   # зарегистрированный подписанный: теперь — в сделку и основной договор
+        note = _apply_signed(db, c, user.id)
+        if note:
+            svc.hist(c, user.id, "status", note.lstrip(" ·"))
+    audit(db, user.id, c.deal_id, "contract", c.id, "confirm_statement" if crf.from_statement(c) else "confirm_registered", after={"number": c.number, "cp_number": c.cp_number})
     _finance_sync(db, c, user.id)   # теперь график платежей (если заполнен) попадает в «Финансы»
     db.commit()
     return _out(db, user, c)

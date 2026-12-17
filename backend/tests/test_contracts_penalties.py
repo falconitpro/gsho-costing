@@ -39,7 +39,7 @@ def test_contract_obligations_and_penalties():
         cid = k["id"]
         assert c.post(f"/api/legal/contracts/{cid}/facts", headers=H(LAW), json={"kind": "pay", "key": "1", "paid_on": today.isoformat()}).status_code == 409   # не подписан
         c.post(f"/api/legal/contracts/{cid}/files", headers=H(LOG), files={"file": PDF}, data={"kind": "signed_scan"})
-        k = c.post(f"/api/legal/contracts/{cid}/status", headers=H(LAW), json={"status": "active"}).json()
+        k = c.post(f"/api/legal/contracts/{cid}/status", headers=H("evgeniy@dobrov.pro"), json={"status": "active"}).json()
         assert k["status"] == "active"
 
         ob = c.get(f"/api/legal/contracts/{cid}/obligations", headers=H(LOG)).json()

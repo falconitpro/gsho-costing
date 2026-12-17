@@ -44,7 +44,7 @@ def _signed_client_contract(c: TestClient, amount: float, terms: list[dict]) -> 
                                                                      "law": {"claim_days": 30}, "signed_on": "2026-11-02"}).json()
     assert k["check"]["ok"], k["check"]
     c.post(f"/api/legal/contracts/{k['id']}/files", headers=H(LAW), files={"file": PDF}, data={"kind": "signed_scan"})
-    r = c.post(f"/api/legal/contracts/{k['id']}/status", headers=H(LAW), json={"status": "active"})
+    r = c.post(f"/api/legal/contracts/{k['id']}/status", headers=H("evgeniy@dobrov.pro"), json={"status": "active"})
     assert r.status_code == 200, r.text
     return r.json()
 

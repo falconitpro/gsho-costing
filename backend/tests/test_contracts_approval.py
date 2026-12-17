@@ -89,8 +89,12 @@ def test_contract_approval_route():
         assert {x["field"] for x in c.get(f"/api/legal/contracts/{ds['id']}", headers=H(LOG)).json()["amends"]} >= {"amount", "valid_to"}
         c.put(f"/api/legal/contracts/{ds['id']}", headers=H(LAW), json={"signed_on": date.today().isoformat()})
         c.post(f"/api/legal/contracts/{ds['id']}/files", headers=H(LAW), files={"file": PDF}, data={"kind": "signed_scan"})
-        assert c.post(f"/api/legal/contracts/{ds['id']}/status", headers=H(LOG), json={"status": "active"}).status_code == 403   # мимо маршрута — только юрист / ЗГД
-        assert c.post(f"/api/legal/contracts/{ds['id']}/status", headers=H(LAW), json={"status": "active"}).json()["status"] == "active"
+        assert c.post(f"/api/legal/contracts/{ds['id']}/status", headers=H(MGR), json={"status": "active"}).status_code in (403, 404)   # не куратор и не юрист
+        k = c.post(f"/api/legal/contracts/{ds['id']}/status", headers=H(LOG), json={"status": "active"}).json()   # куратор вносит подписанный
+        assert k["status"] == "active" and k["unconfirmed"] and k["register_needs_confirm"]
+        assert c.get(f"/api/legal/contracts/{cid}", headers=H(LAW)).json()["amount"] != 250000   # до подтверждения основной договор не меняется
+        assert c.post(f"/api/legal/contracts/{ds['id']}/confirm", headers=H(LOG)).status_code == 403
+        assert not c.post(f"/api/legal/contracts/{ds['id']}/confirm", headers=H(CD)).json()["unconfirmed"]
         k = c.get(f"/api/legal/contracts/{cid}", headers=H(LAW)).json()
         assert k["amount"] == 250000 and k["valid_to"] == new_to and any(h["action"] == "amendment" for h in k["history"])
 

@@ -55,7 +55,14 @@ def _legal_no_scan(db: Session) -> dict:
 def _legal_unconfirmed(db: Session) -> dict:
     """D-263: договоры, внесённые из банковских выписок, без подтверждённых реквизитов и скана."""
     from ..models import Contract
-    rows = db.scalars(select(Contract).where(Contract.unconfirmed.is_(True), Contract.status != "cancelled").order_by(Contract.created_at)).all()
+    rows = db.scalars(select(Contract).where(Contract.unconfirmed.is_(True), Contract.status != "cancelled", Contract.source == "bank_statement").order_by(Contract.created_at)).all()
+    return {"count": len(rows), "sample": list(dict.fromkeys(f"{c.cp_number or c.number} — {c.cp_name}" for c in rows))[:5]}
+
+
+def _legal_registered_unconfirmed(db: Session) -> dict:
+    """Подписанные вне системы договоры, зарегистрированные без маршрута и ещё не подтверждённые ЗГД, ФД или КД."""
+    from ..models import Contract
+    rows = db.scalars(select(Contract).where(Contract.unconfirmed.is_(True), Contract.status != "cancelled", Contract.source != "bank_statement").order_by(Contract.created_at)).all()
     return {"count": len(rows), "sample": list(dict.fromkeys(f"{c.cp_number or c.number} — {c.cp_name}" for c in rows))[:5]}
 
 
@@ -144,6 +151,8 @@ CHECKS: list[tuple[str, str, str, str, str, str, str, Callable[[Session], dict]]
     ("legal_no_scan", "legal", "Подписанные договоры без скана", "Загрузите подписанный скан в карточку договора", "Юрист", "/legal?tab=contracts&flag=no_scan", "warn", _legal_no_scan),
     ("legal_unconfirmed", "legal", "Договоры из банковских выписок не подтверждены", "Заполните реквизиты, приложите скан и нажмите «Подтвердить»",
      "Ответственный, юрист", "/legal?tab=contracts&flag=unconfirmed", "warn", _legal_unconfirmed),
+    ("legal_registered_unconfirmed", "legal", "Ранее подписанные договоры ждут подтверждения", "Проверьте реквизиты и скан, нажмите «Подтвердить регистрацию»",
+     "ЗГД, ФД, КД", "/legal?tab=contracts&flag=unconfirmed", "warn", _legal_registered_unconfirmed),
     ("legal_entity_profile", "legal", "Компании группы без реквизитов", "Заполните реквизиты компании — они подставляются в договоры и счета", "Юрист, ФД", "/catalog?s=entities", "bad", _legal_entity_profile),
     ("factories_no_country", "refs", "Заводы без страны", "Укажите страну — от неё зависят валюта, маршрут и доступ направления «Китай»", "Закупки", "/factories", "bad", _factories_no_country),
     ("factories_ru_no_inn", "refs", "Российские поставщики без ИНН", "Найдите поставщика по ИНН — реквизиты заполнятся сами", "Закупки", "/factories", "warn", _factories_ru_no_inn),
