@@ -108,5 +108,7 @@ install_if_changed deploy/backup/gsho-backup.sh "$BIN" 0750
 install_if_changed deploy/backup/gsho-backup-status.sh /usr/local/sbin/gsho-backup-status.sh 0750
 for u in deploy/backup/*.service deploy/backup/*.timer; do install_if_changed "$u" "/etc/systemd/system/$(basename "$u")" 0644; done
 if [ "$upd" = 1 ]; then systemctl daemon-reload 2>/dev/null || true; else echo "  без изменений"; fi
+echo "== размер пакетов (D-332)"   # повторный запуск безопасен: правила заменяются, а не дублируются
+if [ "${GSHO_SKIP_MSS:-}" = "" ]; then bash deploy/production/mss-clamp.sh apply 2>&1 | sed 's/^/  /' || echo "  ВНИМАНИЕ: ограничение MSS не включено — deploy/production/mss-clamp.sh apply"; fi
 echo "== проверка"
 "${DC[@]}" exec -T backend python -m scripts.prod_init check

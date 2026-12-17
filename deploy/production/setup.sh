@@ -6,10 +6,10 @@
 # Чего НЕ делает: не запускает CRM (сначала deploy/production/init-db.sh), не добавляет демо-данные, не включает
 # автоматическое обновление и старые локальные копии. Дальше — deploy/production/install.md.
 set -euo pipefail
-DOMAIN=""; EMAIL=""; REPO="https://github.com/falconitpro/gsho-costing.git"; SWAP_GB=2; MSS=""
+DOMAIN=""; EMAIL=""; REPO="https://github.com/falconitpro/gsho-costing.git"; SWAP_GB=2   # --yandex-mss принимается для совместимости: с D-332 MSS ставится всегда
 while [ $# -gt 0 ]; do case "$1" in
   --domain) DOMAIN="$2"; shift 2;; --email) EMAIL="$2"; shift 2;; --repo) REPO="$2"; shift 2;;
-  --swap-gb) SWAP_GB="$2"; shift 2;; --yandex-mss) MSS=1; shift;; *) echo "неизвестный параметр $1"; exit 1;; esac; done
+  --swap-gb) SWAP_GB="$2"; shift 2;; --yandex-mss) shift;; *) echo "неизвестный параметр $1"; exit 1;; esac; done
 [ -n "$DOMAIN" ] || { echo "нужен --domain (адрес рабочей системы, DNS уже должен указывать на этот сервер)"; exit 1; }
 [ "$(id -u)" = 0 ] || { echo "запускать от root"; exit 1; }
 DIR=/opt/gsho-costing
@@ -68,20 +68,8 @@ install -d -m 750 /etc/gsho
 echo "== файрвол"
 if command -v ufw >/dev/null; then ufw allow OpenSSH >/dev/null; ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; ufw --force enable >/dev/null; fi
 
-if [ -n "$MSS" ]; then   # только Yandex Cloud: полноразмерные пакеты теряются по пути
-  cat > /etc/systemd/system/gsho-mss.service <<UNIT
-[Unit]
-Description=Clamp TCP MSS on eth0
-After=network-online.target docker.service
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/sh -c "iptables -t mangle -C POSTROUTING -o eth0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1360 2>/dev/null || iptables -t mangle -A POSTROUTING -o eth0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1360"
-[Install]
-WantedBy=multi-user.target
-UNIT
-  systemctl daemon-reload && systemctl enable --now gsho-mss.service
-fi
+echo "== размер пакетов (MSS 1200, D-332: CRM через VPN)"
+bash "$DIR/deploy/production/mss-clamp.sh" apply || echo "  ВНИМАНИЕ: ограничение MSS не включено — запустите deploy/production/mss-clamp.sh apply вручную"
 
 echo "== сборка (5–10 минут) и запуск базы и антивируса"
 DC=(docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile scanner)
