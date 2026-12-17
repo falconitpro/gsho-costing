@@ -128,7 +128,8 @@ export default function DeliveryTab({ dealId }: { dealId: string }) {
           <div className="dlv-head"><h3>{d.title}</h3><button className="dlv-x" onClick={() => setPanel(null)} aria-label="Закрыть">×</button></div>
           <p className="muted">№ {d.no} реестра · {d.who} · {d.status_title}{d.na_reason ? ` (${d.na_reason})` : ""}</p>
           {panel.kind === "gen" && <GenPanel d={d} url={url} apply={apply} fail={fail} />}
-          {panel.kind === "check" && <CheckPanel d={d} url={url} run={(p) => run(p, "Сверка сохранена").then(() => setPanel(null))} fail={fail} />}
+          {panel.kind === "check" && <CheckPanel d={d} t={t} url={url} ed={ed} run={(p) => run(p, "Сверка сохранена").then(() => setPanel(null))} keep={run} fail={fail} />}
+          {ed && panel.kind === "doc" && d.mode === "gen" && AI_MS[d.code] && <AiPanel d={d} t={t} url={url} keep={run} fail={fail} />}
           <DocMeta d={d} ed={ed} statuses={data.statuses} save={(b) => run(api.put<Trip>(`${url}/docs/${d.code}`, b), "Сохранено")}
             upload={(fs) => upload(fs, "", d.code)} delFile={delFile} />
           {ed && panel.kind === "doc" && d.mode === "gen" && <button className="btn" onClick={() => setPanel({ kind: "gen", code: d.code })}>Сформировать проект</button>}
@@ -203,19 +204,92 @@ function GenPanel({ d, url, apply, fail }: { d: Doc; url: string; apply: (b: Tri
   </div>);
 }
 
-type CheckRow = { key: string; label: string; expected: string; actual: string; result: string };
-function CheckPanel({ d, url, run, fail }: { d: Doc; url: string; run: (p: Promise<Trip>) => Promise<void>; fail: (e: unknown) => void }) {
+type CheckRow = { key: string; label: string; expected: string; actual: string; result: string; ai?: boolean; verified?: boolean };
+type AiVal = { field: string; title: string; value: string; current: string; verified: boolean };
+type AiRes = { rows: CheckRow[]; trip: AiVal[]; machines: { position_id: string; unit_no: number; label: string; values: AiVal[] }[];
+  milestones: { key: string; title: string; fact: string; verified: boolean }[]; unmatched_machines: number; number: string; date: string | null;
+  file: string; recognized_pages: number };
+// входящие документы, которые читает ИИ (этап 6), и вехи, к файлам которых они обычно приложены
+const AI_MS: Record<string, string[]> = { invoice: ["ready"], conformity_doc: [], export_decl: ["export"], dt: ["dt_filed", "release"], dts: ["release"],
+  epsm: [], cmr: ["picked", "border"] };
+
+function AiPanel({ d, t, url, keep, fail, onRows }: { d: Doc; t: Trip; url: string; keep: (p: Promise<Trip>, ok?: string) => Promise<void>;
+  fail: (e: unknown) => void; onRows?: (r: CheckRow[]) => void }) {
+  const files = [...d.files, ...t.milestones.filter((m) => AI_MS[d.code]?.includes(m.key)).flatMap((m) => m.files)]
+    .filter((f, i, a) => !f.generated && a.findIndex((x) => x.id === f.id) === i);
+  const [fid, setFid] = useState(files[files.length - 1]?.id || "");
+  const [busy, setBusy] = useState(false);
+  const [res, setRes] = useState<AiRes | null>(null);
+  const [pick, setPick] = useState<Record<string, boolean>>({});
+  const [err, setErr] = useState("");
+  const [done, setDone] = useState(false);
+  if (!files.length) return <p className="muted dlv-ai">ИИ заполнит сверку по файлу документа: приложите скан или PDF.</p>;
+  const go = () => {
+    setBusy(true); setRes(null); setErr(""); setDone(false);
+    api.post<AiRes>(`${url}/docs/${d.code}/recognize`, { attachment_id: fid || files[0].id }).then((r) => {
+      setRes(r);
+      const p: Record<string, boolean> = {};
+      r.trip.forEach((x) => { p[`t:${x.field}`] = x.verified; });
+      r.machines.forEach((m) => m.values.forEach((x) => { p[`m:${m.position_id}:${m.unit_no}:${x.field}`] = x.verified && (!x.current || x.field !== "serial"); }));
+      r.milestones.forEach((x) => { p[`s:${x.key}`] = x.verified; });
+      setPick(p);
+      if (onRows && r.rows.length) onRows(r.rows);
+    }).catch((e: unknown) => setErr((e as Error).message)).finally(() => setBusy(false));
+  };
+  const n = Object.values(pick).filter(Boolean).length;
+  const applyAll = () => {
+    if (!res) return;
+    const trip = Object.fromEntries(res.trip.filter((x) => pick[`t:${x.field}`]).map((x) => [x.field, x.value]));
+    const machines = res.machines.map((m) => ({ position_id: m.position_id, unit_no: m.unit_no,
+      values: Object.fromEntries(m.values.filter((x) => pick[`m:${m.position_id}:${m.unit_no}:${x.field}`]).map((x) => [x.field, x.value])) }))
+      .filter((m) => Object.keys(m.values).length);
+    const milestones = res.milestones.filter((x) => pick[`s:${x.key}`]).map((x) => ({ key: x.key, fact: x.fact }));
+    keep(api.post<Trip & { errors: string[] }>(`${url}/ai/apply`, { code: d.code, number: res.number, doc_date: res.date, trip, machines, milestones })
+      .then((b) => { if (b.errors.length) fail(new Error(`Применено, кроме: ${b.errors.join("; ")}`)); return b; }), "Данные документа применены")
+      .then(() => { setRes(null); setDone(true); });
+  };
+  const Item = ({ k, title, value, current, verified }: { k: string; title: string; value: string; current?: string; verified: boolean }) => (
+    <label className="dlv-chk"><input type="checkbox" checked={!!pick[k]} onChange={(e) => setPick({ ...pick, [k]: e.target.checked })} />
+      <span>{title}: <b>{/^\d{4}-\d{2}-\d{2}$/.test(value) ? fmtDate(value) : value}</b>{current ? <span className="muted"> (сейчас {current})</span> : null}{!verified && <span className="dlv-late"> · нет в файле</span>}</span></label>);
+  return (<div className="dlv-sect dlv-ai">
+    <div className="dlv-form">
+      {files.length > 1 && <label className="dlv-f">Файл<select value={fid} onChange={(e) => setFid(e.target.value)}>
+        {files.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}</select></label>}
+      <button className="btn ghost" disabled={busy} onClick={go}>{busy ? "Читаю документ…" : "Распознать ИИ"}</button>
+    </div>
+    {err && <p className="dlv-late">{err}</p>}
+    {done && <p className="muted">Выбранное применено.</p>}
+    {res && (<>
+      <p className="muted">Прочитан файл {res.file}{res.recognized_pages ? `, распознано страниц со скана: ${res.recognized_pages}` : ""}.
+        {res.rows.length > 0 ? " Строки сверки заполнены — проверьте итог и сохраните." : ""} Значения с пометкой «нет в файле» модель могла додумать.</p>
+      {res.trip.length + res.machines.length + res.milestones.length > 0 ? (<>
+        {res.trip.length > 0 && <div><b>Данные рейса</b>{res.trip.map((x) => <Item key={x.field} k={`t:${x.field}`} {...x} />)}</div>}
+        {res.machines.map((m) => (<div key={`${m.position_id}:${m.unit_no}`}><b>{m.label}</b>
+          {m.values.map((x) => <Item key={x.field} k={`m:${m.position_id}:${m.unit_no}:${x.field}`} {...x} />)}</div>))}
+        {res.milestones.length > 0 && <div><b>Факты вех</b>{res.milestones.map((x) => <Item key={x.key} k={`s:${x.key}`} title={x.title} value={fmtDate(x.fact)} verified={x.verified} />)}</div>}
+        <button className="btn" disabled={!n} onClick={applyAll}>Применить выбранное ({n})</button>
+      </>) : <p className="muted">Новых данных для рейса, машин и вех нет.</p>}
+      {res.unmatched_machines > 0 && <p className="muted">Машин в документе, не найденных в рейсе: {res.unmatched_machines}. Проверьте состав рейса.</p>}
+    </>)}
+  </div>);
+}
+
+function CheckPanel({ d, t, url, ed, run, keep, fail }: { d: Doc; t: Trip; url: string; ed: boolean; run: (p: Promise<Trip>) => Promise<void>;
+  keep: (p: Promise<Trip>, ok?: string) => Promise<void>; fail: (e: unknown) => void }) {
   const [rows, setRows] = useState<CheckRow[] | null>(null);
   const [comment, setComment] = useState(d.comment);
   useEffect(() => { api.get<{ items: CheckRow[] }>(`${url}/docs/${d.code}/check`).then((r) => setRows(r.items)).catch(fail); }, [d.code]);
   if (!rows) return <Loading />;
   const set = (i: number, k: keyof CheckRow, v: string) => setRows(rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
   return (<div className="dlv-sect">
+    {ed && AI_MS[d.code] && <AiPanel d={d} t={t} url={url} keep={keep} fail={fail} onRows={(ai) => setRows(rows.map((r) => {
+      const x = ai.find((a) => a.key === r.key); return x && x.ai ? { ...r, actual: x.actual, result: x.result || r.result, ai: true, verified: x.verified } : r; }))} />}
     <p className="muted">Сравните документ с данными CRM. Все строки «совпадает» — документ сверен; хотя бы одно расхождение — опишите его.</p>
     {d.files.length > 0 && <p>Файл: {d.files.map((f) => <a key={f.id} href={f.url} target="_blank" rel="noreferrer">{f.name} </a>)}</p>}
     <table className="dlv-tbl"><thead><tr><th>Что</th><th>Ожидаем по CRM</th><th>В документе</th><th>Итог</th></tr></thead>
       <tbody>{rows.map((r, i) => (<tr key={r.key}><td>{r.label}</td><td>{r.expected}</td>
-        <td><input value={r.actual} onChange={(e) => set(i, "actual", e.target.value)} /></td>
+        <td><input value={r.actual} onChange={(e) => set(i, "actual", e.target.value)} />
+          {r.ai && <span className={r.verified ? "dlv-ai-tag" : "dlv-ai-tag dlv-late"}>{r.verified ? "ИИ" : "ИИ · нет в файле"}</span>}</td>
         <td><select value={r.result} onChange={(e) => set(i, "result", e.target.value)}><option value="">—</option><option value="ok">совпадает</option><option value="diff">расхождение</option></select></td></tr>))}</tbody></table>
     <label className="dlv-f">Комментарий (расхождения)<input value={comment} onChange={(e) => setComment(e.target.value)} /></label>
     <div className="dlv-m-a">

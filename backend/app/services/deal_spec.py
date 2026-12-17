@@ -58,7 +58,7 @@ def _eml_text(path: str) -> str:
     return "\n".join(parts)
 
 
-def read_text(db, user_id: Optional[str], path: str) -> tuple[str, int]:
+def read_text(db, user_id: Optional[str], path: str, prompt: str = "") -> tuple[str, int]:
     """Текст файла клиента: DOCX/PDF/таблица/письмо напрямую, скан или фото — распознаванием. → (текст, страниц распознано)."""
     ext = os.path.splitext(path)[1].lower()
     if ext == ".doc":
@@ -70,11 +70,11 @@ def read_text(db, user_id: Optional[str], path: str) -> tuple[str, int]:
     if len(text.strip()) >= 200:
         if ext != ".pdf":
             return text, 0
-        return _mixed_pdf_text(db, user_id, path, text)
+        return _mixed_pdf_text(db, user_id, path, text, prompt)
     imgs = page_images(path, OCR_MAX_PAGES)
     if not imgs:
         return text, 0
-    parts = [_ocr(db, user_id, imgs[i:i + 3]) for i in range(0, len(imgs), 3)]
+    parts = [_ocr(db, user_id, imgs[i:i + 3], prompt) for i in range(0, len(imgs), 3)]
     return "\n".join(parts), len(imgs)
 
 
@@ -83,9 +83,9 @@ OCR_PROMPT = ("Это страницы технического задания �
 SCAN_PAGE_CHARS = 40   # страница PDF с меньшим текстовым слоем, но с изображением, считается сканом
 
 
-def _ocr(db, user_id: Optional[str], imgs: list[tuple[str, bytes]]) -> str:
+def _ocr(db, user_id: Optional[str], imgs: list[tuple[str, bytes]], prompt: str = "") -> str:
     from . import ai_gateway as gw
-    return gw.llm_for(db, user_id, "deal_ocr").vision(OCR_PROMPT, imgs).text or ""
+    return gw.llm_for(db, user_id, "deal_ocr").vision(prompt or OCR_PROMPT, imgs).text or ""
 
 
 def scan_pages(path: str) -> list[int]:
@@ -98,7 +98,7 @@ def scan_pages(path: str) -> list[int]:
         return []
 
 
-def _mixed_pdf_text(db, user_id: Optional[str], path: str, text: str) -> tuple[str, int]:
+def _mixed_pdf_text(db, user_id: Optional[str], path: str, text: str, prompt: str = "") -> tuple[str, int]:
     """PDF, где часть страниц — текст, часть — скан: сканы распознаются и встают на своё место.
     Раньше при ≥200 символах текста сканы молча пропадали, и требования со скан-страниц не попадали в опросник."""
     scans = scan_pages(path)
@@ -110,7 +110,7 @@ def _mixed_pdf_text(db, user_id: Optional[str], path: str, text: str) -> tuple[s
         todo = scans[:OCR_MAX_PAGES]
         for i in todo:
             img = ("image/jpeg", pdf[i].get_pixmap(dpi=150).tobytes("jpeg"))
-            pages[i] = f"[Страница {i + 1}, распознано со скана]\n" + _ocr(db, user_id, [img])
+            pages[i] = f"[Страница {i + 1}, распознано со скана]\n" + _ocr(db, user_id, [img], prompt)
         for i in scans[OCR_MAX_PAGES:]:
             pages[i] = f"[Страница {i + 1}: скан не распознан — превышен предел {OCR_MAX_PAGES} страниц, проверьте вручную]"
     return "\n".join(pages), len(todo)

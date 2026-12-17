@@ -695,3 +695,128 @@ def del_invoice(deal_id: str, batch_id: str, trip_id: str, iid: str, db: Session
     audit(db, user.id, deal.id, "batch", b.id, "delivery_invoice_delete", before[0], None)
     db.commit()
     return _view(db, deal, b, trip_id)
+
+
+# ------------------------------------------------------------------ этап 6: ИИ читает входящий документ
+
+class RecognizeIn(BaseModel):
+    attachment_id: str
+
+
+@router.post("/{batch_id}/t/{trip_id}/docs/{code}/recognize")
+def recognize_doc(deal_id: str, batch_id: str, trip_id: str, code: str, body: RecognizeIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Черновик по файлу документа: строки сверки, поля рейса, данные машин, факты вех. Ничего не сохраняет."""
+    from ..adapters.llm import LLMNotConfigured, LLMProviderError
+    from ..services import ai_gateway as gw
+    from ..services import deal_spec as ds
+    from ..services import delivery_ai as dai
+    deal = _write(db, deal_id, user)
+    b, d, t = _trip(deal, batch_id, trip_id)
+    if code not in dai.CODES:
+        raise HTTPException(404, "ИИ читает входящие документы: инвойс, ДС/СС, экспортную декларацию, ДТ, ДТС-1, ЭПСМ, CMR")
+    att = _att(db, b, trip_id, body.attachment_id)
+    if not ds.is_spec(att.file_name):
+        raise HTTPException(422, "Формат не читается: нужен PDF, DOCX, XLSX, скан или фото")
+    tmp = tempfile.mkdtemp()
+    try:
+        path = os.path.join(tmp, safe_filename(att.file_name, "doc"))
+        adapters.storage().download(att.storage_path, path)
+        text, pages = ds.read_text(db, user.id, path, dai.OCR_PROMPT)
+        if len(text.strip()) < 40:
+            raise HTTPException(422, "Текст документа не прочитан — проверьте файл или внесите данные вручную")
+        raw, model = dai.recognize(db, user.id, code, text)
+    except gw.AiBlocked as e:
+        raise HTTPException(409, str(e))
+    except LLMNotConfigured as e:
+        raise HTTPException(409, f"ИИ не подключён: {e}")
+    except LLMProviderError as e:
+        raise HTTPException(502, f"Модель не ответила: {str(e)[:300]}")
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    rows = dv.check_template(db, deal, b, trip_id, code) if dv.DOC[code]["mode"] == "check" else []
+    res = dai.build(code, raw, text, rows, t["trip"], dv.machines(db, deal, b, trip_id), dv.milestones(db, deal, b, trip_id))
+    audit(db, user.id, deal.id, "batch", b.id, f"delivery_ai:{code}", None,
+          {"trip_id": trip_id, "file": att.file_name, "pages": pages, "model": model, "rows": sum(1 for r in res["rows"] if r["ai"]),
+           "trip": len(res["trip"]), "machines": len(res["machines"]), "milestones": len(res["milestones"])})
+    db.commit()
+    return {**res, "file": att.file_name, "attachment_id": att.id, "recognized_pages": pages, "model": model}
+
+
+class AiMachine(BaseModel):
+    position_id: str
+    unit_no: int
+    values: dict[str, str]
+
+
+class AiMs(BaseModel):
+    key: str
+    fact: date
+
+
+class ApplyIn(BaseModel):
+    code: str
+    number: str = ""
+    doc_date: Optional[date] = None
+    trip: dict[str, str] = Field(default_factory=dict)
+    machines: list[AiMachine] = Field(default_factory=list)
+    milestones: list[AiMs] = Field(default_factory=list)
+
+
+@router.post("/{batch_id}/t/{trip_id}/ai/apply")
+def apply_ai(deal_id: str, batch_id: str, trip_id: str, body: ApplyIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Применить выбранные логистом предложения ИИ: поля рейса, данные машин, номер документа и факты вех (с обычными проверками)."""
+    from ..services import delivery_ai as dai
+    deal = _write(db, deal_id, user)
+    b, d, t = _trip(deal, batch_id, trip_id)
+    if body.code not in dai.CODES:
+        raise HTTPException(404)
+    allowed = {f for _, f in dai.TRIP_MAP.get(body.code, [])}
+    before = {"trip": dict(t["trip"]), "machines": [dict(m) for m in d["machines"]], "doc": dict(t["docs"].get(body.code) or {})}
+    for k, v in body.trip.items():
+        if k in allowed and v.strip():
+            if k == "dt_no" and not dv.number_ok(v.strip()):
+                raise HTTPException(422, "Номер ДТ: буквы, цифры, «-», «/», «.»; до 64 знаков")
+            t["trip"][k] = v.strip()[:500]
+    mine = {(m["position_id"], m["unit_no"]) for m in dv.machines(db, deal, b, trip_id)}
+    rows = {(r.get("position_id"), int(r.get("unit_no") or 1)): r for r in d["machines"]}
+    fields = {f for _, f, _ in dai.MACHINE_MAP}
+    for m in body.machines:
+        key = (m.position_id, m.unit_no)
+        if key not in mine:
+            raise HTTPException(409, "Машина не в этом рейсе")
+        r = rows.get(key)
+        if r is None:
+            r = {"position_id": key[0], "unit_no": key[1], "trip_id": trip_id}
+            d["machines"].append(r)
+            rows[key] = r
+        for k, v in m.values.items():
+            if k in fields and v.strip():
+                r[k] = v.strip()[:120]
+    st = dict(t["docs"].get(body.code) or {})
+    if body.number.strip():
+        if not dv.number_ok(body.number.strip()):
+            raise HTTPException(422, "Номер документа: буквы, цифры, «-», «/», «.»; до 64 знаков")
+        st["number"] = body.number.strip()
+    if body.doc_date:
+        st["date"] = body.doc_date.isoformat()
+    if dv.DOC[body.code]["mode"] == "check" and st.get("status", "") in ("", "sent"):
+        st["status"] = "received"
+    t["docs"][body.code] = st
+    _save(b, d)
+    audit(db, user.id, deal.id, "batch", b.id, f"delivery_ai_apply:{body.code}", before,
+          {"trip_id": trip_id, "trip": body.trip, "machines": [m.model_dump() for m in body.machines], "doc": st,
+           "milestones": [{"key": x.key, "fact": x.fact.isoformat()} for x in body.milestones]})
+    db.commit()
+    errors: list[str] = []
+    order = [m["key"] for m in dv.MILESTONES]
+    for x in sorted(body.milestones, key=lambda x: order.index(x.key) if x.key in order else 99):
+        try:
+            set_milestone(deal_id, batch_id, trip_id, x.key,
+                          MilestoneIn(fact=x.fact, set_fact=True, note=f"по документу: {dv.DOC[body.code]['title']}"), db, user)
+        except HTTPException as e:
+            db.rollback()
+            errors.append(f"{dv.MS.get(x.key, {}).get('title', x.key)}: {e.detail}")
+    db.refresh(b)
+    return {**_view(db, deal, b, trip_id), "errors": errors}
