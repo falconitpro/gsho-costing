@@ -339,13 +339,55 @@ def edit(text: str, mode: str, kind_title: str, model: str = "", llm: Any = None
     return out, warn, llm
 
 
-def check(db: Session, doc: OfficeDoc, parent_text: str, model: str = "", llm: Any = None) -> tuple[dict, Any]:
-    llm = llm or _llm(model=model)
+def deal_facts(db: Session, deal_ids: list) -> list[str]:
     facts = []
-    for did in doc.deal_ids or []:
+    for did in deal_ids or []:
         d = db.get(Deal, did)
         if d is not None:
             facts.append(f"Сделка {d.number}" + (f", объект {d.site}" if getattr(d, "site", "") else ""))
+    return facts
+
+
+_FAREWELL_RE = re.compile(r"^(с\s+уважением|с\s+наилучшими\s+пожеланиями|искренне\s+ваш|с\s+благодарностью|всего\s+доброго)\b", re.I)
+PLACEHOLDER_RE = re.compile(r"\[[^\[\]\n]{2,80}\]")
+
+
+def draft_reply(parent_text: str, *, counterparty: str = "", contact: str = "", subject: str = "", hint: str = "",
+                facts: Optional[list] = None, model: str = "", llm: Any = None) -> tuple[str, list[str], list[str], Any]:
+    """D-335: черновик текста ответа на входящее — только обращение и основной текст (шапку, номер, дату, тему, прощание
+    и подпись подставляет бланк). Неизвестные сведения — заполнители в квадратных скобках; новые числа — предупреждение."""
+    llm = llm or _llm(model=model)
+    facts = facts or []
+    prompt = (f"Составь текст ответа на входящее письмо от имени нашей компании.\nАдресат: {counterparty or '—'}; контакт: {contact or '—'}; "
+              f"тема ответа: {subject or '—'}.\n"
+              + (f"Сведения системы: {'; '.join(facts)}.\n" if facts else "")
+              + (f"Что ответить (указание исполнителя): {hint.strip()[:2000]}\n" if hint.strip() else "")
+              + f"Входящее письмо:\n<<<\n{parent_text[:12000]}\n>>>\n\n"
+              "Правила: только обращение и основной текст — без шапки, реквизитов, номера и даты, темы, прощания («С уважением») и подписи. "
+              "Обращение: «Уважаемый Имя Отчество!» или «Уважаемая Имя Отчество!», если имя и отчество адресата известны, иначе «Добрый день!». "
+              "Ответь по существу на каждый вопрос и требование письма, коротко, деловым языком, абзацами. "
+              "Не придумывай цены, сроки, количества, номера и обещания: если сведений нет ни в указании исполнителя, ни в сведениях системы, "
+              "поставь заполнитель в квадратных скобках, например [срок поставки]. Не признавай претензии и не бери новых обязательств, "
+              "если этого нет в указании исполнителя. Верни только текст письма.")
+    r = llm.complete(SYS, prompt, temperature=0.3, max_tokens=3000)
+    text = r.text.strip().strip("<>").strip()
+    lines = text.splitlines()
+    for i, line in enumerate(lines):          # прощание и подпись — из бланка
+        if _FAREWELL_RE.match(line.strip()) and i >= len(lines) - 6:
+            lines = lines[:i]
+            break
+    body = "\n".join(lines).strip()
+    known = _numbers(parent_text) | _numbers(" ".join(facts)) | _numbers(hint) | _numbers(subject)
+    new = sorted(n for n in _numbers(body) - known if len(n) >= 2)
+    holes = list(dict.fromkeys(PLACEHOLDER_RE.findall(body)))
+    warn = ([f"числа, которых нет во входящем и в указании, — проверьте: {', '.join(new[:20])}"] if new else []) \
+        + ([f"заполните перед согласованием: {', '.join(holes[:20])}"] if holes else [])
+    return body, warn, holes, llm
+
+
+def check(db: Session, doc: OfficeDoc, parent_text: str, model: str = "", llm: Any = None) -> tuple[dict, Any]:
+    llm = llm or _llm(model=model)
+    facts = deal_facts(db, doc.deal_ids)
     prompt = (f"Проверь исходящее письмо перед согласованием.\nАдресат: {doc.counterparty or '—'}; тема: {doc.subject}.\n"
               + (f"Сведения системы: {'; '.join(facts)}.\n" if facts else "")
               + (f"Входящее, на которое отвечаем:\n<<<\n{parent_text[:12000]}\n>>>\n" if parent_text else "")

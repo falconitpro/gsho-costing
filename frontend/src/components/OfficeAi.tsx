@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api";
 
 /** D-134: ИИ для писем (Yandex AI Studio). ИИ предлагает — человек принимает: документ меняется только кнопкой «Применить». */
-type Doc = { id: string; kind: string; status: string; body?: string; summary: string; letter_type: string; due_on: string | null; can_edit: boolean; confidential: boolean; category: string; counterparty?: string; sender_number?: string; sender_date?: string | null; subject?: string; files?: { id: string; kind: string }[] };
+type Doc = { id: string; kind: string; status: string; body?: string; reply_to_id?: string | null; summary: string; letter_type: string; due_on: string | null; can_edit: boolean; confidential: boolean; category: string; counterparty?: string; sender_number?: string; sender_date?: string | null; subject?: string; files?: { id: string; kind: string }[] };
 type Analyze = { summary: string; letter_type: string; due_on: string; due_quote?: string; requirements?: string[]; amounts?: string[]; dates?: string[]; refs?: string[]; suggested_role?: string; needs_reply?: boolean; recognized_text?: string; recognized_pages?: number; card?: Card };
 type Card = { counterparty?: string; sender_number?: string; sender_date?: string; subject?: string; contact?: string; address?: string };
 const CARD: Record<keyof Card, string> = { counterparty: "Отправитель", sender_number: "Исх. №", sender_date: "от", subject: "Тема", contact: "Контакт", address: "Адрес" };
@@ -47,6 +47,8 @@ export default function OfficeAi({ d, letterTypes, roles, onPatch }: { d: Doc; l
     <div className="office-box office-ai">
       <div className="row"><b>ИИ</b><span className="muted">Yandex AI Studio · предлагает, применяете вы</span>
         {d.kind === "in" && <button className="btn ghost" disabled={!!busy} onClick={() => run("analyze")}>{busy === "analyze" ? "Читаю письмо…" : "Разобрать письмо"}</button>}
+        {draft && d.kind === "out" && d.reply_to_id && (
+          <button className="btn ghost" disabled={!!busy} onClick={() => run("draft")}>{busy === "draft" ? "Составляю…" : "Составить текст по входящему"}</button>)}
         {d.kind !== "in" && (d.body || "").trim() && <>
           {draft && <><select value={mode} onChange={(e) => setMode(e.target.value)}>{Object.entries(MODES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
             <button className="btn ghost" disabled={!!busy} onClick={() => run("edit", { mode })}>{busy === "edit" ? "Правлю…" : "Править текст"}</button></>}

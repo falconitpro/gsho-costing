@@ -379,6 +379,59 @@ def reply_draft(did: str, db: Session = Depends(get_db), user: CurrentUser = Dep
             "parent_closed": parent.status == "closed", "warnings": warnings}
 
 
+def _incoming_text(db: Session, parent: OfficeDoc, user: CurrentUser) -> tuple[str, int]:
+    """Текст входящего для ИИ: текст карточки и файлы, иначе — распознавание скана (D-230). Возвращает текст и число страниц скана."""
+    from ..services import ai_gateway as gw
+    from ..services import office_ai as oa
+    text = "\n\n".join(x for x in (parent.body, oa.file_text(parent, _files_dir(parent.id))) if x).strip()
+    if len(text) >= 40:
+        return text, 0
+    imgs = oa.scan_images(_files_dir(parent.id))
+    if not imgs:
+        raise HTTPException(409, "У входящего нет текста и скана — ИИ нечего прочитать")
+    text = oa.ocr(gw.llm_for(db, user.id, "office_ocr"), imgs)
+    if len(text.strip()) < 40:
+        raise HTTPException(409, "Скан входящего не распознан — ИИ нечего прочитать")
+    return text, len(imgs)
+
+
+class ReplyTextIn(BaseModel):
+    hint: str = Field("", max_length=2000)            # что ответить — указание исполнителя
+    counterparty: str = Field("", max_length=255)
+    contact: str = Field("", max_length=255)
+    subject: str = Field("", max_length=500)
+
+
+@router.post("/docs/{did}/reply-ai/text")
+def reply_ai_text(did: str, body: ReplyTextIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """D-335: черновик текста ответа на входящее по его содержанию и указанию исполнителя. Ничего не сохраняет."""
+    import time
+    from ..adapters.llm import LLMNotConfigured, LLMProviderError
+    from ..services import ai_gateway as gw
+    from ..services import office_ai as oa
+    parent = _get(db, did, user)
+    _reply_context(db, parent, user)
+    if not oa.state()["enabled"]:
+        raise HTTPException(409, "ИИ для писем не подключён")
+    oa._guard(db, parent, user.id)
+    started, llm = time.monotonic(), None
+    try:
+        text, _ = _incoming_text(db, parent, user)
+        out, warn, holes, llm = oa.draft_reply(text, counterparty=body.counterparty or parent.counterparty, contact=body.contact or parent.contact,
+                                               subject=body.subject or parent.subject, hint=body.hint, facts=oa.deal_facts(db, parent.deal_ids),
+                                               llm=gw.llm_for(db, user.id, "office_draft"))
+    except gw.AiBlocked as e:
+        raise HTTPException(409, str(e))
+    except (LLMProviderError, LLMNotConfigured, ValueError) as e:
+        oa.log_call(db, user.id, parent, "draft", llm, started, False, type(e).__name__)
+        db.commit()
+        raise HTTPException(502, f"ИИ не ответил: {str(e)[:300]}")
+    oa.log_call(db, user.id, parent, "draft", llm, started, True)
+    db.commit()
+    return {"body": out, "warnings": warn, "placeholders": holes, "model": getattr(llm, "model", ""),
+            "note": "Черновик ИИ — проверьте факты и заполните поля в квадратных скобках"}
+
+
 @router.post("/docs/{did}/reply-ai")
 def reply_ai(did: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """D-334: «Заполнить по письму» — ИИ читает входящее (текст, файл или скан) и предлагает адресата ответа, контакт, адрес,
@@ -394,14 +447,7 @@ def reply_ai(did: str, db: Session = Depends(get_db), user: CurrentUser = Depend
     oa._guard(db, parent, user.id)
     started, llm, pages = time.monotonic(), None, 0
     try:
-        text = "\n\n".join(x for x in (parent.body, oa.file_text(parent, _files_dir(parent.id))) if x).strip()
-        if len(text) < 40:
-            imgs = oa.scan_images(_files_dir(parent.id))
-            if not imgs:
-                raise HTTPException(409, "У входящего нет текста и скана — заполните реквизиты вручную")
-            text, pages = oa.ocr(gw.llm_for(db, user.id, "office_ocr"), imgs), len(imgs)
-            if len(text.strip()) < 40:
-                raise HTTPException(409, "Скан входящего не распознан — заполните реквизиты вручную")
+        text, pages = _incoming_text(db, parent, user)
         res, llm = oa.analyze(text[:oa.MAX_CHARS], {"counterparty": parent.counterparty, "subject": parent.subject,
                                                     "reg_date": str(parent.reg_date or "")}, llm=gw.llm_for(db, user.id, "office_analyze"))
     except gw.AiBlocked as e:
@@ -1295,7 +1341,7 @@ def export_journal(kind: Optional[str] = None, date_from: Optional[date] = None,
 # ---------------------------------------------------------------- ИИ для писем (D-134)
 
 class AiIn(BaseModel):
-    action: str                         # analyze | edit | check | translate
+    action: str                         # analyze | edit | check | translate | draft
     mode: str = "business"              # edit: business | softer | firmer | shorter | grammar
     lang: str = "en"                    # translate: en | zh
     text: Optional[str] = Field(None, max_length=60000)   # свой текст (например выделенный фрагмент); пусто — текст документа
@@ -1401,6 +1447,15 @@ def ai(did: str, body: AiIn, db: Session = Depends(get_db), user: CurrentUser = 
                 ptext = "\n\n".join(x for x in (parent.summary, parent.body, oa.file_text(parent, _files_dir(parent.id))) if x)
             res, llm = oa.check(db, doc, ptext, llm=_gw(task))
             out = {"action": "check", "with_parent": bool(ptext), **res}
+        elif body.action == "draft":   # D-335: черновик текста ответа по входящему для уже созданного проекта
+            parent = db.get(OfficeDoc, doc.reply_to_id) if doc.reply_to_id else None
+            if doc.kind != "out" or doc.status != "draft" or parent is None or not svc.can_see(user, parent):
+                raise HTTPException(409, "Черновик текста — для проекта ответа на входящее")
+            oa._guard(db, parent, user.id)
+            ptext, _ = _incoming_text(db, parent, user)
+            new, warn, _holes, llm = oa.draft_reply(ptext, counterparty=doc.counterparty, contact=doc.contact, subject=doc.subject,
+                                                    hint=body.text or "", facts=oa.deal_facts(db, doc.deal_ids or parent.deal_ids), llm=_gw(task))
+            out = {"action": "edit", "mode": "draft", "before": doc.body or "", "after": new, "warnings": warn}
         elif body.action == "translate":
             text = (body.text or doc.body or "").strip()
             if len(text) < 5:
@@ -1408,7 +1463,7 @@ def ai(did: str, body: AiIn, db: Session = Depends(get_db), user: CurrentUser = 
             new, warn, llm = oa.translate(text[:oa.MAX_CHARS], body.lang, llm=_gw(task))
             out = {"action": "translate", "lang": body.lang, "before": text, "after": new, "warnings": warn}
         else:
-            raise HTTPException(422, "Действие: analyze, edit, check, translate")
+            raise HTTPException(422, "Действие: analyze, edit, check, translate, draft")
     except gw.AiBlocked as e:   # остановка, лимит, бюджет, провайдер не подключён — без обращения к модели
         raise HTTPException(409, str(e))
     except (LLMProviderError, LLMNotConfigured, ValueError) as e:
