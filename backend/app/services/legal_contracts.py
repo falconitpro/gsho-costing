@@ -163,6 +163,15 @@ def event_dates(db: Session, c: Contract) -> dict[str, dict]:
     return out
 
 
+BY_DOCUMENT_EVENTS = {"act_signed", "invoice", "batch_delivery"}   # D-331: сумма каждого платежа — по акту / УПД, счёту, партии
+
+
+def by_document(c: Contract, line: dict) -> bool:
+    """Платёж без доли и суммы допустим, если сумма берётся из документа (акт / УПД, счёт, партия) или договор рамочный:
+    сервис оплачивается по ежемесячным актам, рамочный — по спецификациям."""
+    return (line.get("event") or "") in BY_DOCUMENT_EVENTS or bool(c.is_framework)
+
+
 def line_amount(c: Contract, line: dict) -> Optional[float]:
     if line.get("amount") not in (None, ""):
         return float(line["amount"])
@@ -200,7 +209,7 @@ def schedule(db: Session, c: Contract, today: Optional[date] = None) -> list[dic
 
 
 def term_text(l: dict) -> str:
-    amt = f"{l['share_pct']:g} %" if l.get("share_pct") not in (None, "") else (f"{float(l['amount']):,.2f}".replace(",", " ") if l.get("amount") not in (None, "") else "—")
+    amt = f"{l['share_pct']:g} %" if l.get("share_pct") not in (None, "") else (f"{float(l['amount']):,.2f}".replace(",", " ") if l.get("amount") not in (None, "") else "сумма по документу")
     e = l.get("event") or "contract"
     if e == "fixed_date":
         return f"{amt} — до {l.get('event_on') or '…'}"
@@ -232,7 +241,7 @@ def check(c: Contract) -> dict:
                 errors.append(f"Платёж {i}: не указано событие-основание")
             if l.get("event") == "fixed_date" and not l.get("event_on"):
                 errors.append(f"Платёж {i}: не указана дата")
-            if l.get("share_pct") in (None, "") and l.get("amount") in (None, ""):
+            if l.get("share_pct") in (None, "") and l.get("amount") in (None, "") and not by_document(c, l):
                 errors.append(f"Платёж {i}: не указана доля или сумма")
         shares = [float(l["share_pct"]) for l in lines if l.get("share_pct") not in (None, "")]
         if shares and len(shares) == len(lines) and abs(sum(shares) - 100) > 0.01:

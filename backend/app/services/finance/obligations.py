@@ -184,7 +184,8 @@ def sync_contract(db: Session, c: Contract, user_id: Optional[str] = None, today
         }
         active, reason = True, ""
         if amount is None:
-            active, reason = False, "сумма строки не определена (доля без цены договора)"
+            active, reason = False, ("сумма — по каждому акту / счёту, в график не ставится" if not line.get("share_pct") and not line.get("amount")
+                                     else "сумма строки не определена (доля без цены договора)")
         elif c.status == "terminated":
             active, reason = False, "договор расторгнут"
         basis = {"contract_number": c.number, "contract_status": c.status, "line": {k: line.get(k) for k in ("no", "line_uid", "share_pct", "amount", "event", "offset_days", "offset_kind", "via", "event_on", "day_of_month")},
