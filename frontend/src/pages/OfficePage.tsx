@@ -655,6 +655,19 @@ function ReplyForm({ parent, meta, onDone, onCancel }: { parent: Doc; meta: Meta
     } catch (e) { setAi({ busy: false, msg: errMsg(e), filled: [], offers: [], notes: [], client: null }); }
   };
   const aiMark = (k: string) => ai.filled.includes(k) ? " office-ai-filled" : "";
+  // D-335: черновик текста ответа по входящему и указанию исполнителя; заменить уже написанный текст — только после подтверждения
+  const [hint, setHint] = useState("");
+  const [gen, setGen] = useState<{ busy: boolean; msg: string; warnings: string[]; fresh: boolean }>({ busy: false, msg: "", warnings: [], fresh: false });
+  const composeText = async () => {
+    if (body.trim() && !(await askConfirm("Заменить написанный текст ответа черновиком ИИ?", { title: "Черновик текста", ok: "Заменить" }))) return;
+    setGen({ busy: true, msg: "", warnings: [], fresh: false });
+    try {
+      const r = await api.post<{ body: string; warnings: string[]; note: string }>(`/api/office/docs/${parent.id}/reply-ai/text`,
+        { hint, counterparty, contact, subject });
+      setBody(r.body);
+      setGen({ busy: false, msg: r.note, warnings: r.warnings || [], fresh: true });
+    } catch (e) { setGen({ busy: false, msg: errMsg(e), warnings: [], fresh: false }); }
+  };
 
   useEffect(() => {
     boxRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -755,7 +768,17 @@ function ReplyForm({ parent, meta, onDone, onCancel }: { parent: Doc; meta: Meta
           {signers.map((s) => <option key={s.id} value={s.id}>{s.position} {s.full_name}</option>)}
         </select></label>
         <label className="span2">Тема *<input value={subject} onChange={(e) => setSubject(e.target.value)} /></label>
-        <label className="span2">Текст ответа<textarea rows={6} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Текст письма без шапки и подписи" /></label>
+        {meta.ai.enabled && !parent.confidential && (
+          <div className="span2 office-reply-ai">
+            <div className="row office-reply-hint">
+              <input value={hint} onChange={(e) => setHint(e.target.value)} placeholder="Что ответить — коротко для ИИ (необязательно): сроки, цена, позиция" aria-label="Указание для ИИ" />
+              <button type="button" className="btn ghost" disabled={gen.busy} onClick={composeText}>{gen.busy ? "ИИ пишет…" : "Составить текст"}</button>
+            </div>
+            {gen.msg && <span className="muted">{gen.msg}</span>}
+            {gen.warnings.map((w, i) => <div key={i} className="alert warn" role="alert">{w.charAt(0).toUpperCase() + w.slice(1)}</div>)}
+          </div>
+        )}
+        <label className={"span2" + (gen.fresh ? " office-ai-filled" : "")}>Текст ответа<textarea rows={8} value={body} onChange={(e) => { setBody(e.target.value); if (gen.fresh) setGen((g) => ({ ...g, fresh: false })); }} placeholder="Текст письма без шапки и подписи" /></label>
       </div>
       <div className="row">
         <button className="btn" disabled={busy || !subject.trim()} onClick={() => submit(false)}>{busy ? "Сохраняю…" : "Сохранить черновик ответа"}</button>

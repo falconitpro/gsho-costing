@@ -67,6 +67,7 @@ TASKS: dict[str, tuple[str, int, str, bool]] = {
     "office_ocr":       ("Распознавание сканов и фото писем", 2, "Канцелярия", True),
     "office_edit":      ("Правка стиля документа", 2, "Канцелярия", True),
     "office_check":     ("Проверка исходящего перед согласованием", 2, "Канцелярия", True),
+    "office_draft":     ("Черновик текста ответа на входящее", 2, "Канцелярия", True),   # D-335
     "office_translate": ("Перевод писем на английский", 3, "Канцелярия", True),
     "office_translate_zh": ("Перевод писем на китайский", 3, "Канцелярия", True),   # D-236: по умолчанию Kimi, если подключена
     "legal_review":     ("Оценка рисков договора со всех ролей", 3, "Юридический блок", True),
@@ -170,7 +171,7 @@ def configured(provider: str) -> bool:
 def default_model(task: str) -> str:
     """Модель задачи без явной настройки: Канцелярия — из backend/.env (OFFICE_AI_MODEL*), иначе — задачи или класса."""
     import os
-    if task in ("office_analyze", "office_edit", "office_check"):
+    if task in ("office_analyze", "office_edit", "office_check", "office_draft"):
         return os.environ.get("OFFICE_AI_MODEL") or "yandexgpt/rc"
     if task in ("office_translate", "office_translate_zh"):
         return os.environ.get("OFFICE_AI_MODEL_TRANSLATE") or TASK_MODELS[task]

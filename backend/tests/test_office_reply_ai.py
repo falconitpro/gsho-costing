@@ -90,3 +90,36 @@ def test_match_client_by_name_without_legal_form(client):
         c, how = office_ai.match_client(db, "", "Восточный разрез Д334")
         assert c is not None and how == "name"
         assert office_ai.match_client(db, "", "Западный разрез Д334")[0] is None
+
+
+DRAFT = ("Уважаемый Сергей Александрович!\n\nНа Ваш запрос № СР-118 от 10.12.2026 сообщаем, что фильтры для ПДМ поставим в срок [срок поставки].\n"
+         "Стоимость составит 450 000 руб.\n\nС уважением,\nГенеральный директор Добров Е.С.")
+
+
+def test_reply_text_draft(client, monkeypatch):
+    from app.adapters import llm as llm_mod
+    from app.adapters.llm import LLMResult
+    ru = next(e["id"] for e in _meta(client)["entities"] if e["code"] == "ru")
+    parent = _ok(client.post("/api/office/docs", headers=H(CLERK), json={"entity_id": ru, "kind": "in", "channel": "email", "letter_type": "request",
+                                                                        "subject": "Запрос по фильтрам (текст)", "body": LETTER}), 201)
+    _setup(monkeypatch, CARD)
+    seen = {}
+
+    def fake(self, system, user, temperature=0.1, max_tokens=4000):
+        seen["prompt"] = user
+        return LLMResult(DRAFT, "yandex", self.model, {})
+    monkeypatch.setattr(llm_mod.OpenAIChat, "complete", fake)
+    url = f"/api/office/docs/{parent['id']}/reply-ai/text"
+    r = _ok(client.post(url, headers=H(CLERK), json={"hint": "поставка в январе", "contact": "Петров С.А., главный механик"}))
+    assert r["body"].startswith("Уважаемый Сергей Александрович!") and "С уважением" not in r["body"] and "Добров" not in r["body"]
+    assert r["placeholders"] == ["[срок поставки]"]
+    assert any("450000" in w for w in r["warnings"]) and not any("118" in w for w in r["warnings"])   # число не из письма — предупреждение
+    assert "поставка в январе" in seen["prompt"] and "Петров С.А." in seen["prompt"] and "Сидоров" in seen["prompt"]
+    # проект ответа уже создан — «Составить текст» в панели ИИ: было / стало, документ не меняется
+    out = _ok(client.post("/api/office/docs", headers=H(CLERK), json={"entity_id": ru, "kind": "out", "subject": "Ответ по фильтрам",
+                                                                     "reply_to_id": parent["id"], "body": "старый текст"}), 201)
+    d = _ok(client.post(f"/api/office/docs/{out['id']}/ai", headers=H(CLERK), json={"action": "draft", "text": "поставка в январе"}))
+    assert d["before"] == "старый текст" and d["after"].startswith("Уважаемый") and d["mode"] == "draft"
+    assert _ok(client.get(f"/api/office/docs/{out['id']}", headers=H(CLERK)))["body"] == "старый текст"
+    plain = _ok(client.post("/api/office/docs", headers=H(CLERK), json={"entity_id": ru, "kind": "out", "subject": "Не ответ", "body": "x"}), 201)
+    assert client.post(f"/api/office/docs/{plain['id']}/ai", headers=H(CLERK), json={"action": "draft"}).status_code == 409

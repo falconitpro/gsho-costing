@@ -2751,6 +2751,9 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .office-reply-ai { display: flex; flex-direction: column; gap: 4px; }
 .office-reply-ai .alert { margin: 0; padding: 4px 8px; }
 .office-reply-ai .office-ai-replace { padding: 2px 8px; min-height: 0; font-size: 13px; }
+.office-reply-hint { flex-wrap: nowrap; }
+.office-reply-hint input { flex: 1; min-width: 0; }
+@media (max-width: 760px) { .office-reply-hint { flex-wrap: wrap; } }
 
 /* D-239: новая сделка — сначала файлы клиента, ИИ заполняет поля заявки */
 .nd-files { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); display: grid; gap: 4px; }
