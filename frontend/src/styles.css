@@ -985,6 +985,11 @@ a.lv-stat:hover { background: var(--accent-soft); }
 .office-form .grid2, .office-card .office-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; margin: 8px 0; }
 .office-form label { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
 .office-form .span2, .office-grid .span2 { grid-column: 1 / -1; }
+/* «Кто ещё видит» в реквизитах — одна строка, как соседние поля: без пустого провала в соседней колонке */
+.office-grid .people-pick { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.office-grid .people-pick > span:first-child { color: var(--muted, #6b7280); }
+.office-grid .people-pick .pp-chips { min-height: 0; }
+.office-grid .people-pick select { width: auto; max-width: 220px; padding: 2px 6px; min-height: 0; height: auto; font-size: 13px; }
 .office-form textarea, .office-form input, .office-form select { width: 100%; box-sizing: border-box; }
 .office-card .row h2 { margin: 0; }
 .office-card .row .push { margin-left: auto; }
