@@ -781,9 +781,9 @@ export default function TechWorkspace({
                   </button>
                 ))}
                 {mayWrite&&documentCount>0&&<select aria-label="Сверить ответы завода" className="wxSources"
-                  disabled={locked} value={subset?.source||""} title="Сверить ответы завода по исходной загрузке"
+                  disabled={locked} value={subset?.source||""} title="Строки из одной загрузки ответа завода: сверить с оригиналом и принять группой"
                   onChange={e=>e.target.value?openDocument(e.target.value):clear()}>
-                  <option value="">Сверить · {documentCount}</option>
+                  <option value="">Сверить по документу · {documentCount}</option>
                   {[...documents].map(([id,rs])=><option key={id} value={id}>{rs.length} стр. · {rs[0].document}</option>)}
                 </select>}
                 <select
@@ -793,7 +793,6 @@ export default function TechWorkspace({
                     !subset && [2, 5, 6, 7, 8, 9].includes(filter) ? filter : 0
                   }
                   onChange={(e) => e.target.value.startsWith("work:") ? inspect(...work[Number(e.target.value.slice(5))])
-                    : e.target.value.startsWith("doc:") ? openDocument(e.target.value.slice(4))
                     : e.target.value==="facts" ? (()=>{if(!locked){clear();limit({name:"Завод подтвердил · без ограничения ТЗ",facts:true,revision:p.revision,keys:facts.map(r=>r.key)})}})()
                     : e.target.value==="pending" ? inspect("До КП",rows.filter(r=>!r.internal&&!readyForOffer(r)).map(r=>r.key))
                     : e.target.value==="ai" ? inspect("Разные подсказки ИИ",disputed.map(v=>v.key))
@@ -801,9 +800,6 @@ export default function TechWorkspace({
                     : e.target.value==="quick" ? sideSet("quick") : scope(Number(e.target.value))}
                 >
                   <option value={0}>Все действия</option>
-                  {mayWrite&&documents.size>0&&<optgroup label="Сверить по документу · без допуска в КП">
-                    {[...documents].map(([id,rs])=><option disabled={locked} key={id} value={"doc:"+id}>{rs[0].document} · {rs.length}</option>)}
-                  </optgroup>}
                   {mayWrite&&facts.length>0&&<option disabled={locked} value="facts">Принять факты без ограничения ТЗ · {facts.length}</option>}
                   {counts[0]>counts[6]&&<option value="pending">До КП · {counts[0]-counts[6]}</option>}
                   {!!disputed.length&&<option value="ai">Разные подсказки ИИ · {disputed.length}</option>}

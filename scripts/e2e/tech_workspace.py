@@ -242,7 +242,12 @@ def check(browser, deal, role):
     mode_test="document"
     page.reload()
     selector=shell.get_by_label("Сверить ответы завода",exact=True)
-    assert "Сверить · 2" in selector.inner_text()
+    assert "Сверить по документу · 2" in selector.inner_text()
+    actions=shell.get_by_label("Действие по строке",exact=True).inner_text()
+    # Отдельные строки и групповая сверка названы по-разному; в разбивке «До КП» группа с тем же числом.
+    assert "Проверить по одной · " in actions and "Сверить · " not in actions, actions
+    assert actions.count("Сверить по документу · ") <= 1 and "Сверить по документу · 2" in selector.inner_text(), actions
+    assert ".xlsx" not in actions and "ABC" not in actions, actions
     selector.select_option("demo")
     assert grid.locator("tr[data-line]").count()==2
     grid.get_by_label("Выбрать видимые ответы документа").check()

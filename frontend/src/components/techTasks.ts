@@ -4,7 +4,7 @@ import type { Analysis, Brief, Choice } from "./TechnicalPilot";
 export const filters = [
   "Все",
   "Отклонения",
-  "Сверить",
+  "Проверить по одной",
   "Нет ответа",
   "Внутренние",
   "Подтвердить",
@@ -422,7 +422,7 @@ export function remainingWork(rows:Row[],lane:(r:Row)=>number,deviations:Set<str
         ? "Дозапросить у завода"
       : deviations.has(r.key) ? "Оценить расхождение"
       : r.batch_fact ? "Подтверждено без ограничения ТЗ"
-      : r.source_group ? "Сверить по документу завода"
+      : r.source_group ? "Сверить по документу"
       : r.linked_draft ? "Есть связанный источник"
       : r.nearby?.length ? "Сопоставить похожие строки"
       : lane(r)===9 ? "Готовы к массовому приёму"
