@@ -48,7 +48,12 @@ def letters(client):
     with SessionLocal() as db:   # исполнитель: связанный сотрудник «Персонала» с ФИО, рабочий телефон
         u = db.scalar(select(User).where(User.email == MGR))
         u.contacts = {**(u.contacts or {}), "work_phone": "+7 (495) 287-42-95 доб. 105"}
-        if db.scalar(select(HrEmployee).where(HrEmployee.user_id == u.id)) is None:
+        # в полном прогоне учётная запись может быть уже связана с сотрудником из других тестов —
+        # ФИО задаём явно, чтобы проверка не зависела от порядка тестов
+        emps = db.scalars(select(HrEmployee).where(HrEmployee.user_id == u.id)).all()
+        for emp in emps:
+            emp.last_name, emp.first_name, emp.middle_name = "Бочаров", "Егор", "Андреевич"
+        if not emps:
             db.add(HrEmployee(personnel_no="LTR-1", last_name="Бочаров", first_name="Егор", middle_name="Андреевич", user_id=u.id))
         db.commit()
     parent = _ok(client.post("/api/office/docs", headers=H(CLERK), json={
