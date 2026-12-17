@@ -14,6 +14,43 @@ cd "${GSHO_DIR:-/opt/gsho-costing}"
 YES=""; [ "${1:-}" = "--yes" ] && YES=1
 DC=(docker compose -f docker-compose.yml -f docker-compose.prod.yml)
 BIN="${GSHO_BACKUP_BIN:-/usr/local/sbin/gsho-backup.sh}"
+sum_of() { if [ -f "$1" ]; then sha256sum < "$1" | cut -c1-64; fi; }
+SELF_SUM="$(sum_of deploy/production/update.sh)"
+
+# Шаги после установки новой версии: антивирус, скрипты копии, размер пакетов, проверка.
+# `update.sh --after-deploy` — только эти шаги (так их вызывает предыдущая версия скрипта после установки новой, D-333).
+after_deploy() {
+  echo "== антивирус"   # после пересборки clamd 1–2 мин загружает базы; пока он не готов, загрузки файлов получают 503 (D-068)
+  CID="$("${DC[@]}" --profile scanner ps -q clamav 2>/dev/null || true)"
+  if [ -n "$CID" ]; then
+    for i in $(seq 1 "${GSHO_SCANNER_WAIT:-60}"); do
+      H="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$CID" 2>/dev/null || echo unknown)"
+      if "${DC[@]}" exec -T backend python -c "from app.core.config import get_settings as g; from app.services.file_scanner import version as v; s=g(); v(s.clamd_host, s.clamd_port, 5)" >/dev/null 2>&1; then
+        echo "  антивирус отвечает (через ~$((i * 5)) с; состояние контейнера: $H)"; break
+      fi
+      [ "$i" = "${GSHO_SCANNER_WAIT:-60}" ] && echo "  ВНИМАНИЕ: антивирус не ответил за $((i * 5)) с (состояние: $H) — файлы не принимаются; см. deploy/clamav/install.md «Антивирус не отвечает»"
+      sleep 5
+    done
+  else
+    echo "  контейнер антивируса не найден"
+  fi
+  echo "== резервное копирование: версия скриптов"   # D-152: исправления скриптов копии доходят до сервера с обычным обновлением
+  upd=0
+  install_if_changed() {   # $1 — файл из репозитория, $2 — установленный, $3 — права
+    if [ -f "$1" ] && [ -f "$2" ] && ! cmp -s "$1" "$2"; then
+      if install -m "$3" "$1" "$2"; then echo "  обновлён $2"; upd=1; else echo "  ВНИМАНИЕ: не удалось обновить $2 — установите вручную (deploy/backup/install.md)"; fi
+    fi
+  }
+  install_if_changed deploy/backup/gsho-backup.sh "$BIN" 0750
+  install_if_changed deploy/backup/gsho-backup-status.sh /usr/local/sbin/gsho-backup-status.sh 0750
+  for u in deploy/backup/*.service deploy/backup/*.timer; do install_if_changed "$u" "/etc/systemd/system/$(basename "$u")" 0644; done
+  if [ "$upd" = 1 ]; then systemctl daemon-reload 2>/dev/null || true; else echo "  без изменений"; fi
+  echo "== размер пакетов (D-332)"   # повторный запуск безопасен: правила заменяются, а не дублируются
+  if [ "${GSHO_SKIP_MSS:-}" = "" ]; then bash deploy/production/mss-clamp.sh apply 2>&1 | sed 's/^/  /' || echo "  ВНИМАНИЕ: ограничение MSS не включено — deploy/production/mss-clamp.sh apply"; fi
+  echo "== проверка"
+  "${DC[@]}" exec -T backend python -m scripts.prod_init check
+}
+if [ "${1:-}" = "--after-deploy" ]; then after_deploy; exit 0; fi
 
 timeout 120 git fetch -q origin main
 timeout 120 git fetch -q origin verified 2>/dev/null || true
@@ -83,32 +120,9 @@ fi
 
 echo "== новая версия"
 DEPLOY_REF="$NEW" BACKUP_REQUIRED=false bash deploy/deploy-remote.sh    # копия уже сделана выше; ставится ровно выбранная версия
-echo "== антивирус"   # после пересборки clamd 1–2 мин загружает базы; пока он не готов, загрузки файлов получают 503 (D-068)
-CID="$("${DC[@]}" --profile scanner ps -q clamav 2>/dev/null || true)"
-if [ -n "$CID" ]; then
-  for i in $(seq 1 "${GSHO_SCANNER_WAIT:-60}"); do
-    H="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$CID" 2>/dev/null || echo unknown)"
-    if "${DC[@]}" exec -T backend python -c "from app.core.config import get_settings as g; from app.services.file_scanner import version as v; s=g(); v(s.clamd_host, s.clamd_port, 5)" >/dev/null 2>&1; then
-      echo "  антивирус отвечает (через ~$((i * 5)) с; состояние контейнера: $H)"; break
-    fi
-    [ "$i" = "${GSHO_SCANNER_WAIT:-60}" ] && echo "  ВНИМАНИЕ: антивирус не ответил за $((i * 5)) с (состояние: $H) — файлы не принимаются; см. deploy/clamav/install.md «Антивирус не отвечает»"
-    sleep 5
-  done
-else
-  echo "  контейнер антивируса не найден"
+# D-333: шаги после установки выполняет НОВАЯ версия этого скрипта — иначе bash доисполняет старую, уже прочитанную
+if [ -f deploy/production/update.sh ] && [ "$(sum_of deploy/production/update.sh)" != "$SELF_SUM" ]; then
+  echo "update.sh обновлён — шаги после установки выполняет новая версия"
+  exec bash deploy/production/update.sh --after-deploy
 fi
-echo "== резервное копирование: версия скриптов"   # D-152: исправления скриптов копии доходят до сервера с обычным обновлением
-upd=0
-install_if_changed() {   # $1 — файл из репозитория, $2 — установленный, $3 — права
-  if [ -f "$1" ] && [ -f "$2" ] && ! cmp -s "$1" "$2"; then
-    if install -m "$3" "$1" "$2"; then echo "  обновлён $2"; upd=1; else echo "  ВНИМАНИЕ: не удалось обновить $2 — установите вручную (deploy/backup/install.md)"; fi
-  fi
-}
-install_if_changed deploy/backup/gsho-backup.sh "$BIN" 0750
-install_if_changed deploy/backup/gsho-backup-status.sh /usr/local/sbin/gsho-backup-status.sh 0750
-for u in deploy/backup/*.service deploy/backup/*.timer; do install_if_changed "$u" "/etc/systemd/system/$(basename "$u")" 0644; done
-if [ "$upd" = 1 ]; then systemctl daemon-reload 2>/dev/null || true; else echo "  без изменений"; fi
-echo "== размер пакетов (D-332)"   # повторный запуск безопасен: правила заменяются, а не дублируются
-if [ "${GSHO_SKIP_MSS:-}" = "" ]; then bash deploy/production/mss-clamp.sh apply 2>&1 | sed 's/^/  /' || echo "  ВНИМАНИЕ: ограничение MSS не включено — deploy/production/mss-clamp.sh apply"; fi
-echo "== проверка"
-"${DC[@]}" exec -T backend python -m scripts.prod_init check
+after_deploy
