@@ -35,6 +35,10 @@ type Card = { maker: string; site: string; country: string; brand: string };
 type Answer = { value: string; file: string; confirmed: boolean; evidence: string; confirmation?: string; checked_via?:string;call?:string;contact?:string };
 export type GridRow = Row;
 type Row = {
+  normalized_value?: string;
+  nearby?: {key:string;note:string}[];
+  linked_draft?: {value:string;file:string;fromKey:string};
+  release_ready?: boolean;
   passport?: string;
   dependency_review?: {key:string;previous:{kind:string;by?:string;final?:string}};
   worklist?: string;
@@ -85,7 +89,7 @@ type Row = {
   state: string;
   label: string;
   answer?: Answer;
-  decision?: { option?: string; final?: string; kind: string; by: string; note: string; client_method?:string; materiality?:string };
+  decision?: { option?: string; final?: string; kind: string; by: string; note: string; client_method?:string; materiality?:string; deviation?:boolean };
   offer: boolean;
   contract: boolean;
 };
@@ -597,6 +601,7 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
       busy={busy} message={err||notice} error={!!err} refresh={()=>run(load)}
       leave={()=>{if(!lock){select(p);switchView(false)}}}
       navigate={(next,t)=>{if(!lock){grid.clear();select(next,t)}}}
+      linkDraft={key=>save(p,{action:"linked_draft",keys:[key],terms:true})}
       accept={keys=>run(async()=>{
         await api.post(base+"/batch/accept",[{pid:p.id,revision:p.revision,keys}]);
         grid.clear();await load();
@@ -642,7 +647,8 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
             <p>Замечаний нет: данные карт прошли автоматические проверки.</p>}
         </>}
         {part==="release"&&(live.length?<TechRelease key={all.map(x=>x.id+":"+x.revision).join(",")} list={all} pid="" base={base} blocked={hasDraft} run={run}
-          inspect={(x,name)=>inspect(name,undefined,x)}/>:<p>Выпуск станет доступен после сборки первой карты.</p>)}
+          calculation={desk.calculation?x=>select(x,9):undefined}
+          inspect={(x,name,keys)=>inspect(name,keys,x)}/>:<p>Выпуск станет доступен после сборки первой карты.</p>)}
         {part==="run"&&<>
           {desk.editable&&!!live.length?<TechnicalPilot key={live.map(x=>x.id+":"+x.revision).join()} machines={live} base={base}
             gd={desk.gd} director={desk.director} blocked={lock} inspect={(x,name,keys)=>inspect(name,keys,x)}/>
@@ -654,7 +660,7 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
         {tab===9&&ready&&<ImpactSummary list={[p]} base={base}/>}
         {tab===9&&ready&&desk.calculation&&<CalculationBridge key={p.id+p.revision} p={p} base={base} blocked={lock} run={run} reload={reload} compare={()=>select(p,6)}
           open={()=>{if(!lock){switchView(false);select(p);openPosition(p.id)}}} inspect={name=>inspect(name)}/>}
-        {tab===7&&ready&&<TechRelease key={p.id+p.revision} list={[p]} pid={p.id} base={base} blocked={hasDraft} run={run} inspect={(_,name)=>inspect(name)}/>}
+        {tab===7&&ready&&<TechRelease key={p.id+p.revision} list={[p]} pid={p.id} base={base} blocked={lock} run={run} calculation={desk.calculation?x=>select(x,9):undefined} inspect={(_,name,keys)=>inspect(name,keys)}/>}
         {tab===6&&ready&&<FactoryMatrix key={p.id+p.revision} p={p} desk={desk} base={base} run={run} blocked={hasDraft&&!buffers.has(p.id+":"+p.revision+":6")} buffers={buffers} markDraft={markDraft} refresh={load} inspect={name=>inspect(name)}/>}
         {[1,2,3,4,5].includes(tab)&&(ready||tab===2)&&<Panel downloaded={()=>rememberDownload({...downloaded,[p.id]:p.revision})}
           sourceNo={sourceNo} followFirst={followFirst} key={p.id+":"+p.revision+":"+tab} buffers={buffers} markDraft={markDraft} desk={desk} p={p} tab={tab} base={base} id={id}
@@ -1156,9 +1162,10 @@ export default function TechnicalFlow({ id, number, reloadDeal, openPosition }: 
             base={base}
             blocked={hasDraft}
             run={run}
-            inspect={(x, name) => {
+            inspect={(x, name, keys) => {
               select(x);
-              find(name);
+              if(keys?.length) focusQueue({keys,code:"release",title:name,owner:"БХ",reason:"Сверьте строки перед выпуском."});
+              else find(name);
             }}
           />
         )}

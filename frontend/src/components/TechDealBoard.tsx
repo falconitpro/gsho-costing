@@ -1,9 +1,9 @@
 import type { Position } from "./TechnicalFlow";
-import { machineStats } from "./techTasks";
+import { machineStats, readyForOffer } from "./techTasks";
 
 const columns = [
   ["unanswered", "Без ответа"],
-  ["unconfirmed", "Ждём завод"],
+  ["unconfirmed", "Без подтверждения"],
   ["confirmed", "Подтверждено"],
   ["deviations", "Отклонения"],
   ["offer", "В КП"],
@@ -83,7 +83,11 @@ export default function DealBoard({
               ))}
               <td>
                 {ready ? (
-                  p.data?.tasks?.[0]?.title || "Готово к выпуску документов"
+                  stats.rows>stats.offer.length
+                    ? <button disabled={locked} onClick={()=>open(p,"До КП",p.data!.rows.filter(r=>!r.internal&&!readyForOffer(r)).map(r=>r.key))}>
+                      До КП · {stats.rows-stats.offer.length}
+                    </button>
+                    : "Проверить комплект и расчёт"
                 ) : (
                   <button disabled={locked} onClick={() => open(p, "request")}>
                     {p.stale

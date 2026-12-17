@@ -263,6 +263,88 @@ def hints(rows):
     return {k: v for g in duplicate_sets(rows) for k, v in g["drafts"].items()}
 
 
+def different_subject(left, right):
+    """Общее место или условие измерения не означает общий объект."""
+    for pattern in (
+        r"шум|звуковое давление", r"вибрац", r"двигател", r"выключатель\W+масс",
+        r"с шапкой|с горкой", r"под нож|без шапки", r"окружающ", r"кузов", r"ковш",
+    ):
+        if bool(re.search(pattern, left)) != bool(re.search(pattern, right)):
+            return True
+    return False
+
+
+def related_sources(rows):
+    """Только навигация по карте. Не используем сходство как доказательство."""
+    from .tech_evidence import PARTIAL
+    from .tech_neighbors import Index, incompatible
+    from .tech_review import SITE, terms
+    names = {}
+    for key, row in rows.items():
+        a = row.get("answer") or {}
+        if (usable(row) and not issue(row) and not row.get("decision") and not row.get("proposal_draft")
+                and a.get("file") and a.get("value") and a.get("confirmation")!="Нет / 否"
+                and a.get("origin") in ("draft","xlsx","manual_check") and not key.startswith("id.")):
+            names[key] = clean(row["name"])
+    if not names:
+        return {}
+    index = Index(names)
+    signed = [(k,subject,condition,note) for src,subject,condition,note in PARTIAL
+              for k,name in names.items() if name.startswith(src)]
+    result = {}
+    for key, row in rows.items():
+        if not usable(row) or row.get("answer") or row.get("decision") or key.startswith("id."):
+            continue
+        title = re.sub(r"\s*·\s*тз\s*\d+$","",clean(row["name"]))
+        req = clean(row.get("requirement"))
+        if SITE.search(title) or not title:
+            continue
+        matches = {k:note for k,subject,condition,note in signed
+                   if title.startswith(subject) and req.startswith(condition)}
+        if not matches and len(terms(title))>=2:
+            for score, k in index.rank(title)[:3]:
+                if score<0.64:
+                    break
+                if different_subject(names[k],title) or incompatible(names[k],title) or len(terms(title)&terms(names[k]))<2:
+                    continue
+                if names[k]==title and rows[k].get("section")!=row.get("section"):
+                    continue
+                matches[k]="Сходное название. Проверьте узел, единицы и режим измерения."
+        if 0<len(matches)<=3:
+            result[key]=[dict(key=k,note=note) for k,note in matches.items()]
+    return result
+
+
+def draft_links(snapshot, keys, author):
+    """Значения берём заново из снимка, а не из запроса браузера."""
+    from .technical_case import check
+    rows = snapshot["rows"]
+    found = hints(rows)
+    check(0 < len(keys) <= 100 and len(set(keys)) == len(keys)
+          and all(k in found and not rows[k].get("previous") for k in keys),
+          "Связь изменилась. Сверьте источники заново", 409)
+    for k in keys:
+        item = found[k]
+        source = rows[item["fromKey"]]["answer"]
+        rows[k]["answer"] = dict(value=item["value"], file=item["file"],
+            evidence=source.get("evidence") or "", origin="linked_draft",
+            linked_from=item["fromKey"], by=author, confirmed=False)
+
+
+def invalidate_links(before, after):
+    """При замене источника снять только неизменённую производную подсказку."""
+    for key, row in after["rows"].items():
+        answer = row.get("answer") or {}
+        src = answer.get("linked_from")
+        if not src or answer.get("confirmed") or answer != before["rows"].get(key,{}).get("answer"):
+            continue
+        old, new = before["rows"].get(src, {}), after["rows"].get(src, {})
+        if any(old.get(field)!=new.get(field) for field in ("answer","requirement","unit","source")):
+            row["previous"] = row.pop("answer")
+            if row.get("decision"):
+                row["dependency_review"] = dict(key=src,previous=row.pop("decision"))
+
+
 def plan(data, rows):
     index = {x["key"]: x for x in data["items"]}
     bundles = [g for g in links(rows) if all(k in index for k in g["members"])]

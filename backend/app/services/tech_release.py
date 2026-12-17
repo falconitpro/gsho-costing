@@ -39,20 +39,16 @@ def rows(pos, rev):
     return [tc.view(r, approved) for r in rev.snapshot["rows"].values() if not r.get("internal")]
 
 
-def conflicts(pos, rev, data):
+def calculation_conflicts(pos, rev):
     from .tech_bridge import changed_links
     s = rev.snapshot
     issues = []
     for name in changed_links(pos,s):
         issues.append("Перепроверить значение в расчёте: "+name)
-    if s["base"] != tc.fingerprint(pos):
-        issues.append("Изменился состав позиции")
     if not pos.factory_id:
         issues.append("Завод не выбран в расчёте")
     elif s["recipient"] != pos.factory_id:
         issues.append("Основной завод отличается от расчёта")
-    if tc.candidates(s):
-        issues.append("ЗГД: проверить площадку")
     def proposed(key):
         row=s["rows"][key]
         decision=row.get("decision",{})
@@ -65,6 +61,15 @@ def conflicts(pos, rev, data):
     brand = proposed("id.brand")
     if pos.trademark and brand and tc.norm(brand) != tc.norm(pos.trademark):
         issues.append("Торговая марка отличается от расчёта")
+    return issues
+
+
+def conflicts(pos, rev, data):
+    issues = calculation_conflicts(pos,rev)
+    if rev.snapshot["base"] != tc.fingerprint(pos):
+        issues.append("Изменился состав позиции")
+    if tc.candidates(rev.snapshot):
+        issues.append("ЗГД: проверить площадку")
     if not any(r["requirement"] for r in data):
         issues.append("Не внесены требования клиента")
     return issues
@@ -147,13 +152,38 @@ def basis(db, deal):
     )
 
 
+def difference(row, value):
+    """Для оценки заявки: только одно число против положительной границы."""
+    from .tech_exception_review import interval
+    from .tech_matching import number
+    from .tech_evidence import issue
+    if not value or issue(row) or (row.get("preliminary") or {}).get("result")!="mismatch":
+        return ""
+    unit=row.get("unit","")
+    point=interval(value,unit)
+    limit=interval(row["requirement"],unit)
+    if not point or not limit or not point[0] or point[0]!=limit[0] or point[1]!=point[2]:
+        return ""
+    actual=point[1]
+    if limit[1]<=actual<=limit[2] or actual<0:
+        return ""
+    base=limit[1] if actual<limit[1] else limit[2]
+    if not base.is_finite() or base<=0:
+        return ""
+    percent=round(abs(actual-base)*100/base,2)
+    amount=number(percent).replace(".",",")+"%" if percent else "менее 0,01%"
+    return ("Ниже минимума на " if actual<base else "Выше максимума на ")+amount
+
+
 def deviations(data):
     """Оценка для внутренней сверки, не меняет решение и не уходит в документы клиента."""
     from .tech_obligations import classify
     result = []
     for r in data:
         d = r.get("decision") or {}
-        if not (r["state"] == "diff" or d.get("kind") in ("offer", "agreed") or d.get("deviation")):
+        preliminary = r.get("preliminary") or {}
+        if not (r["state"] == "diff" or preliminary.get("result")=="mismatch"
+                or d.get("kind") in ("offer", "agreed") or d.get("deviation")):
             continue
         area = classify(r["name"], r["requirement"], r["key"], r.get("section"))[0]
         if r.get("critical") or area == "safety":
@@ -167,9 +197,11 @@ def deviations(data):
         result.append(dict(key=r["key"], name=r["name"], requirement=r["requirement"],
                            value=values(r)[1] or (r.get("answer") or {}).get("value") or "Нет ответа",
                            level=d.get("materiality") or level, assessed=bool(d.get("materiality")),
-                           impact=impact, reason=(r.get("preliminary") or {}).get("reason") or "",
+                           impact=impact, reason=preliminary.get("reason") or "",
+                           confirmed=bool((r.get("answer") or {}).get("confirmed")),
+                           difference=difference(r,(r.get("answer") or {}).get("value")),
                            method=d.get("client_method") or ("Урегулировано" if d.get("kind")=="agreed" else ""),
-                           offer=r["offer"], contract=r["contract"]))
+                           offer=ready_for_proposal(r), contract=ready_for_proposal(r) and r["contract"]))
     return result
 
 
@@ -233,7 +265,12 @@ def prepare(db, deal, positions):
         target,
         info,
         dict(
-            items=[dict(item, deviations=deviations(data)) for item, (_, _, data) in zip(items, cases)],
+            items=[dict(item, deviations=deviations(data),
+                        limited=sum(ready_for_proposal(r) and not r["contract"] for r in data),
+                        needsCalculation=bool(calculation_conflicts(p,rev)),
+                        pendingKeys=[r["key"] for r in data if not ready_for_proposal(r)],
+                        limitedKeys=[r["key"] for r in data if ready_for_proposal(r) and not r["contract"]])
+                   for item, (p, rev, data) in zip(items, cases)],
             blockers=causes,
             contract=contracts,
             label=kp.get("label", ""),

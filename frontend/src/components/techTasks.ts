@@ -184,11 +184,9 @@ export function deviationGroups(rows: Row[], analysis?: Analysis) {
   }
   for (const r of external.values()) {
     if (keys.has(r.key)) continue;
-    const state = r.axes?.compliance.result || r.preliminary?.result;
     if (
       items.get(r.key)?.kind === "diff" ||
-      state === "mismatch" ||
-      r.state === "diff"
+      differs(r)
     ) {
       keys.add(r.key);
       groups.push({ name: r.name, members: [r], resolved: !!r.offer });
@@ -410,6 +408,37 @@ export function tasks(rows: Row[], a?: Analysis) {
   };
 }
 
+// Статусы независимы. Приоритет очереди не должен скрывать допуск или отсутствие ответа.
+export const readyForOffer = (r: Row) => !r.internal && (r.release_ready ?? r.offer);
+export const noFactoryValue = (r: Row) => !r.internal && !r.answer?.value?.trim();
+export function remainingWork(rows:Row[],lane:(r:Row)=>number,deviations:Set<string>){
+  const groups = new Map<string,string[]>();
+  for(const r of rows){
+    if(r.internal||readyForOffer(r))continue;
+    const action = r.blocked || r.dependency_review || r.cross || r.clientCheck || r.warning || r.proposal_draft || r.quality?.some(x=>x.field!=="hint")
+      ? "Проверить ограничение"
+      : r.decision?.kind==="local" ? "Сверить опцию БХ"
+      : r.decision?.kind==="alternative" || r.answer?.confirmation==="Нет / 否" || r.follow_call
+        ? "Дозапросить у завода"
+      : deviations.has(r.key) ? "Оценить расхождение"
+      : r.linked_draft ? "Есть связанный источник"
+      : r.nearby?.length ? "Сопоставить похожие строки"
+      : lane(r)===9 ? "Готовы к массовому приёму"
+      : lane(r)===7 ? "Выбрать исполнение или решение"
+      : r.decision || r.answer?.confirmed ? "Принять решение"
+      : noFactoryValue(r) ? (r.requirement?.trim()?"Без ответа по ТЗ":"Без ответа по профилю")
+      : r.preliminary?.result==="match" ? "Сверить совпадение с оригиналом"
+      : "Сверить ответ завода";
+    if(!groups.has(action))groups.set(action,[]);
+    groups.get(action)!.push(r.key);
+  }
+  return [...groups.entries()].sort((a,b)=>a[0].localeCompare(b[0],"ru"));
+}
+export const differs = (r: Row) => !r.internal && (
+  (r.axes?.compliance.result || r.preliminary?.result) === "mismatch" ||
+  r.state === "diff" || ["offer","agreed"].includes(r.decision?.kind || "") || !!r.decision?.deviation
+);
+
 // Сводка по машине для экрана сделки. Считает только сохранённые данные карты.
 export function machineStats(rows: Row[], stale = false) {
   const external = stale ? [] : rows.filter((r) => !r.internal);
@@ -417,16 +446,12 @@ export function machineStats(rows: Row[], stale = false) {
     external.filter(test).map((r) => r.key);
   return {
     rows: external.length,
-    unanswered: keys((r) => !r.answer?.value?.trim()),
+    unanswered: keys(noFactoryValue),
     unconfirmed: keys((r) => r.answer?.value?.trim() && !r.answer.confirmed),
     confirmed: keys((r) => r.answer?.confirmed),
-    deviations: keys(
-      (r) =>
-        (r.axes?.compliance.result || r.preliminary?.result) === "mismatch" ||
-        r.state === "diff",
-    ),
-    offer: keys((r) => r.offer),
-    contract: keys((r) => r.contract),
+    deviations: keys(differs),
+    offer: keys(readyForOffer),
+    contract: keys((r) => readyForOffer(r) && r.contract),
   };
 }
 
@@ -436,7 +461,8 @@ export function rowStatus(r: Row, n: number, found = false, dirty = false) {
   const v = r.axes?.compliance.result || r.preliminary?.result;
   if (n === 1)
     return r.axes?.compliance.preliminary ? "Возможное отклонение" : "Отклонение";
-  if (r.offer) return r.contract ? "КП и договор" : "Только КП";
+  if (readyForOffer(r)) return r.contract ? "КП и договор" : "Только КП";
+  if (r.offer) return "Проверить допуск";
   if (n === 9) return "Совпадает";
   if (n === 5) return "Ждём завод";
   if (n === 6) return "Только КП";

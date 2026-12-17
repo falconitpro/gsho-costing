@@ -15,12 +15,17 @@ def check(browser, deal, role):
     launches = []
     expected = []
     review_keys = []
+    release_rows = {}
     page.on("pageerror", lambda e: errors.append(str(e)))
 
     def local_only(route):
         req = route.request
         if not req.url.startswith("http://localhost:5179/"):
             return route.abort()
+        if req.url.endswith("/release/status?pid=") and req.method == "GET":
+            data = route.fetch().json()
+            release_rows.update({x["model"]:set(x["pendingKeys"]) for x in data["items"]})
+            return route.fulfill(json=data)
         if mode_test == "offline" and "/pilot?revision=" in req.url:
             return route.abort()
         if mode_test == "questions" and "/pilot?revision=" in req.url:
@@ -100,6 +105,16 @@ def check(browser, deal, role):
     assert grid.locator("tr[data-line]").count() > 0
     assert not grid.locator('[data-tone="1"]').count()
     page.get_by_label("Действие по строке").select_option("0")
+    actions = shell.get_by_label("Действие по строке")
+    pending = int(actions.locator('option[value="pending"]').inner_text().split("·")[-1])
+    groups = actions.locator("optgroup option").all_inner_texts()
+    assert sum(int(title.split("·")[-1]) for title in groups) == pending
+    actions.select_option("pending")
+    assert grid.locator("tr[data-line]").count() == pending
+    shell.get_by_text("Все строки", exact=True).click()
+    actions.select_option("work:0")
+    assert grid.locator("tr[data-line]").count() == int(groups[0].split("·")[-1])
+    shell.get_by_text("Все строки", exact=True).click()
     for w, h in [(1137, 588), (1366, 768), (390, 844), (1440, 900)]:
         page.set_viewport_size({"width": w, "height": h})
         path = f"/deals/{UUID(deal)}"
@@ -142,7 +157,7 @@ def check(browser, deal, role):
     assert len(simulated) == 1 and field.input_value() == "Тестовый ответ"
     assert field.evaluate("el=>el===document.activeElement")
     assert not simulated[0]["edits"][0].get("confirm")
-    shell.get_by_text("Принять совпадения", exact=False).first.click()
+    shell.get_by_role("button", name="Принять совпадения").first.click()
     page.locator(".wxDrawer").wait_for()
     page.keyboard.press("Escape")
     mode_test = "edit"
@@ -175,6 +190,17 @@ def check(browser, deal, role):
     for label in ("Вопросы и дозапросы", "Требования и обязательства", "Проверки", "Разбор и расчёт", "Выпуск по сделке"):
         shell.get_by_text(label, exact=True).click()
         assert shell.evaluate("e=>e.scrollWidth<=e.clientWidth")
+    last = shell.locator(".twlist article").last
+    model = last.locator("h3").inner_text()
+    assert model in shell.locator(".wxMachines button").last.inner_text()
+    pending_link = last.locator("button").filter(has_text="До КП")
+    left = int(pending_link.inner_text().split("·")[-1])
+    pending_link.click()
+    grid.locator("tr[data-line]").first.wait_for()
+    assert grid.locator("tr[data-line]").count() == left
+    assert set(grid.locator("tr[data-line]").evaluate_all("els=>els.map(e=>e.dataset.line)")) == release_rows[model]
+    assert shell.locator(".wxMachines button").last.get_attribute("aria-pressed") == "true"
+    shell.get_by_text("Все строки", exact=True).click()
     assert not errors, errors
     shell.locator(".wxNav>button").filter(has_text="Характеристики").click()
     for tab in shell.locator(".wxNav>button").all():

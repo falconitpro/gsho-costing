@@ -124,12 +124,14 @@ export default function CalculationBridge({p,base,blocked,run,reload,compare,ope
     if(d.revision!==p.revision){await reload();throw new Error("Карта изменилась. Повторите сверку.")}
     set(d);filter("main");show(undefined);advice(undefined);acceptModel(false);choose(undefined);input("");pick("");omit(d.fields.filter(x=>x.state==="draft"&&x.proof?.kind==="quote").map(x=>x.key));release(undefined);
   });
-  const apply=(d:Preview,undo=false)=>run(async()=>{
-    await api.post(path,{revision:d.revision,token:d.token,undo,use_model:!undo&&useModel});
+  const apply=(d:Preview,undo=false,identityOnly=false)=>run(async()=>{
+    await api.post(path,{revision:d.revision,token:d.token,undo,use_model:!undo&&useModel,identity_only:identityOnly});
     set(undefined);await reload();
   },undo?d.undoWork?"Отменено последнее изменение подборки.":"Перенос отменён. Предыдущие данные восстановлены.":"Позиция обновлена. Подтверждения и решения не изменились.");
   const number=Number(price.replace(",",".").replace(/\s/g,""));
   const d=preview;
+  const identity=d?.fields.filter(x=>["factory_id","model","trademark"].includes(x.key)&&
+    (x.state==="fill"||(x.key==="model"&&useModel)))||[];
   const selected=d?.fields.filter(x=>x.state==="draft"&&!skip.includes(x.key)).map(x=>x.key)||[];
   const external=rows.filter(r=>!r.internal);
   const deviations=external.filter(r=>r.preliminary?.result==="mismatch"&&!r.offer);
@@ -255,6 +257,8 @@ export default function CalculationBridge({p,base,blocked,run,reload,compare,ope
       </details>}
       {d.candidate&&<label><input type="checkbox" checked={useModel} disabled={blocked} onChange={e=>acceptModel(e.target.checked)}/> Взять {d.fields[1].after} из черновика для расчёта. Не подтверждает модель от имени завода.</label>}
       <div className="bhline">
+        {mode==="main"&&!!identity.length&&identity.length<d.count+Number(useModel)&&
+          <button disabled={blocked} onClick={()=>apply(d,false,true)}>Заполнить только реквизиты: {identity.map(x=>x.title).join(", ")}</button>}
         {mode!=="draft"&&(d.count>0||useModel?<button className="bhmain" disabled={blocked} onClick={()=>apply(d)}>Заполнить пустые поля · {d.count+Number(useModel)}</button>:<b>Нет однозначных полей для переноса</b>)}
         {d.batch?<small>Для отмены перейдите в общую сверку всех машин.</small>:d.undo&&<button disabled={blocked} onClick={()=>apply(d,true)}>{d.undoWork?"Отменить изменение подборки":"Отменить последний перенос"}</button>}
         <span>Различий: {d.conflicts} · на проверку: {d.review}</span>

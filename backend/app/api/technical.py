@@ -52,7 +52,7 @@ class Item(BaseModel):
 
 class Command(BaseModel):
     revision: int
-    action: Literal["setup", "requirements", "draft", "decision", "undo_decision", "site", "passport", "confirm", "split", "invite", "primary", "reserve", "critical", "align", "preflight", "language", "translate_review", "site_questions", "manual_hint", "verify_accept"]
+    action: Literal["setup", "requirements", "draft", "decision", "undo_decision", "site", "passport", "confirm", "split", "invite", "primary", "reserve", "critical", "align", "preflight", "language", "translate_review", "site_questions", "manual_hint", "verify_accept", "linked_draft"]
     profile: str = ""
     recipient: str = ""
     manufacturer: str = ""
@@ -99,6 +99,11 @@ def current(db, pos, revision=None, reset=False):
 def persist(db, deal, pos, s, action, revision, user, commit=True):
     if action != "calc_link":
         s.pop("_transfer", None)
+    if revision and any((r.get("answer") or {}).get("linked_from") for r in s["rows"].values()):
+        from ..services.tech_linked_review import invalidate_links
+        prior = db.get(Rev,(pos.id,revision))
+        if prior and prior.snapshot.get("series")==s.get("series"):
+            invalidate_links(prior.snapshot,s)
     if revision and action in {"draft","grid","answer","decision"}:
         from ..services.tech_evidence import dependencies
         prior=db.get(Rev,(pos.id,revision))
@@ -145,6 +150,7 @@ def public(s, approved=None, *, compact=False, exceptions=()):
             warning=pending.get(r["key"], {}).get("reason"), obligation=obligations.describe(r) if not compact and r["requirement"] else None)
             for r in s["rows"].values()], "candidate": tc.candidates(s), "untranslated":missing}
     for row in result["rows"]:
+        row["release_ready"] = bool(not row.get("internal") and release.ready_for_proposal(row))
         row["quality"] = diagnose(row)
         row["batch_match"] = bool(tech_grid.eligible(row) and not (
             row["warning"] or row["cross"] or row["clientCheck"] or any(
@@ -153,10 +159,22 @@ def public(s, approved=None, *, compact=False, exceptions=()):
     if compact:
         return result
     incomplete = {}
+    from ..services.tech_linked_review import hints, related_sources
+    from ..services.tech_matching import convert
+    links = hints(s["rows"])
+    nearby = related_sources(s["rows"])
     result["composites"] = composite.stored(s, incomplete)
     for row in result["rows"]:
         if row.get("internal") or row.get("blocked"):
             continue
+        if row["key"] in links and not row.get("previous"):
+            row["linked_draft"] = links[row["key"]]
+        elif row["key"] in nearby:
+            row["nearby"] = nearby[row["key"]]
+        value = (row.get("answer") or {}).get("value") or ""
+        normalized = convert(value.strip(),row.get("unit") or "")
+        if normalized != value.strip():
+            row["normalized_value"] = normalized
         designation = composite.designation(row)
         row["concise"]=composite.concise(row)
         if row["key"] in incomplete:
@@ -697,6 +715,7 @@ def pilot_status(deal_id:str,pid:str,revision:int,db:Session=Depends(get_db),use
 
 
 class CalcTransfer(BaseModel):
+    identity_only: bool=False
     work_keys: list[str] = Field(default_factory=list,min_length=1,max_length=1000)
     use_model: bool = False
     revision: int
@@ -770,6 +789,10 @@ def calculation_transfer(deal_id:str,pid:str,body:CalcTransfer,db:Session=Depend
     preview=plan(db,pos,rev)
     tc.check(body.token==preview["token"],"Расчёт изменился. Повторите сверку",409)
     tc.check(not (body.undo and preview["batch"]),"Отмените общую подборку целиком",409)
+    if body.identity_only:
+        from ..services.tech_bridge import IDENTITY
+        tc.check(not body.undo and not body.work_keys,"Выберите один вид переноса",409)
+        preview=dict(preview,fields=[v for v in preview["fields"] if v["key"] in IDENTITY])
     s=deepcopy(rev.snapshot)
     transfer(pos,s,preview,user.id,body.undo,body.use_model,body.work_keys)
     action="calc_undo" if body.undo else "calc_link"
@@ -1190,6 +1213,10 @@ def command(deal_id: str, pid: str, body: Command, db: Session = Depends(get_db)
         tc.manual_hint(s, body.items, by)
     elif body.action == "preflight":
         pre.review(s, body.items, by)
+    elif body.action == "linked_draft":
+        from ..services.tech_linked_review import draft_links
+        tc.check(s and body.terms,"Подтвердите перенос только в черновик")
+        draft_links(s,body.keys,by)
     elif body.action == "split":
         ti.split(s, body.keys, by)
     elif body.action in ("requirements", "draft"):
