@@ -48,7 +48,7 @@ def check(db: Session, now: Optional[datetime] = None) -> int:
         return 0
     sent = 0
     clerks = None
-    for doc in db.scalars(select(OfficeDoc).where(OfficeDoc.status.in_(OPEN), OfficeDoc.due_on.is_not(None))).all():
+    for doc in db.scalars(select(OfficeDoc).where(OfficeDoc.kind != "out", OfficeDoc.status.in_(OPEN), OfficeDoc.due_on.is_not(None))).all():
         due = doc.due_on
         marks = dict(doc.alerts or {})
         targets: list[str] = []
@@ -128,7 +128,7 @@ def control(db: Session, today: Optional[date] = None) -> dict:
                        "closed_30": 0, "on_time_30": 0, "late_docs": []}
         return rows[k]
 
-    for d in db.scalars(select(OfficeDoc).where(OfficeDoc.status.in_(OPEN))).all():
+    for d in db.scalars(select(OfficeDoc).where(OfficeDoc.kind != "out", OfficeDoc.status.in_(OPEN))).all():
         r = row(d.reviewer_id if d.status == "review" else d.executor_id)
         r["open"] += 1
         if d.due_on == today:
