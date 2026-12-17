@@ -356,6 +356,7 @@ function PayTab({ v, c, cat, ro, set, pull }: { v: Full; c: Full; cat: Catalog; 
   const lines = v.payment_terms;
   const upd = (i: number, p: Partial<PayLine>) => set({ payment_terms: lines.map((l, j) => (j === i ? { ...l, ...p } : l)) });
   const sum = lines.reduce((s, l) => s + (Number(l.share_pct) || 0), 0);
+  const byDoc = (l: PayLine) => ["act_signed", "invoice", "batch_delivery"].includes(l.event) || !!v.is_framework;   // D-331: сумма — по акту / УПД, счёту, партии
   return (
     <>
       <div className="poa-section">
@@ -369,7 +370,7 @@ function PayTab({ v, c, cat, ro, set, pull }: { v: Full; c: Full; cat: Catalog; 
             <tbody>{lines.map((l, i) => (
               <tr key={i}>
                 <td className="muted">{i + 1}</td>
-                <td><input type="number" disabled={ro} value={l.share_pct ?? ""} onChange={(e) => upd(i, { share_pct: e.target.value === "" ? null : Number(e.target.value), amount: null })} /></td>
+                <td><input type="number" disabled={ro} placeholder={byDoc(l) ? "по документу" : ""} value={l.share_pct ?? ""} onChange={(e) => upd(i, { share_pct: e.target.value === "" ? null : Number(e.target.value), amount: null })} /></td>
                 <td><input type="number" disabled={ro} value={l.amount ?? ""} onChange={(e) => upd(i, { amount: e.target.value === "" ? null : Number(e.target.value), share_pct: null })} /></td>
                 <td><select disabled={ro} value={l.event} onChange={(e) => upd(i, { event: e.target.value })}>{Object.entries(cat.events).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></td>
                 <td>{l.event === "monthly" ? <input type="number" disabled={ro} value={l.day_of_month ?? 1} title="число месяца" onChange={(e) => upd(i, { day_of_month: Number(e.target.value) })} /> : <input type="number" disabled={ro || l.event === "fixed_date"} value={l.offset_days} onChange={(e) => upd(i, { offset_days: Number(e.target.value) })} />}</td>

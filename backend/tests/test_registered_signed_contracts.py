@@ -44,6 +44,14 @@ def test_no_payments_and_registration_confirm():
         assert k["check"]["ok"], k["check"]["errors"]
         assert any("График оплат не задан" in w for w in k["check"]["warnings"])
 
+        # сервис: оплата через 20 дней после акта / УПД, сумма — по каждому акту (без доли и суммы) — не ошибка; в «Финансы» строка не ставится
+        k = c.post("/api/legal/contracts", headers=H(LOG), json={"kind": "logistics", "own_entity_id": ent, "cp_name": "ООО «Акты»", "subject": "услуги по актам"}).json()
+        k = c.put(f"/api/legal/contracts/{k['id']}", headers=H(LOG), json={"amount": 1000000, "payment_terms": [{"event": "act_signed", "offset_days": 20, "offset_kind": "calendar"}]}).json()
+        assert k["check"]["ok"], k["check"]["errors"]
+        assert "сумма по документу" in k["terms_text"]
+        k = c.put(f"/api/legal/contracts/{k['id']}", headers=H(LOG), json={"payment_terms": [{"event": "contract", "offset_days": 5, "offset_kind": "calendar"}]}).json()
+        assert any("доля или сумма" in e for e in k["check"]["errors"])   # аванс после подписания без суммы — по-прежнему ошибка
+
         # юрист вносит ранее подписанный договор без оплат: действует без маршрута, но ждёт ЗГД / ФД / КД
         k = _signed(c, LAW, ent, amount=500000)
         assert k["can_register"] and k["register_needs_confirm"]
