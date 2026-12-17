@@ -72,6 +72,9 @@ export default function TechRelease({
   }, [status]);
   if (error) return <p role="alert">{error}</p>;
   if (!data) return <p role="status">Проверка техкарт и КП…</p>;
+  const order = new Map(list.map((p, index) => [p.id, index]));
+  const items = [...data.items].sort((a,b) =>
+    (order.get(a.id) ?? list.length) - (order.get(b.id) ?? list.length));
   const full = mode === "full";
   const previewReason = blocked
     ? "Завершите несохранённый разбор."
@@ -140,7 +143,7 @@ export default function TechRelease({
         стороннего договора.
       </small>
       <div className="twlist">
-        {data.items.map((i) => (
+        {items.map((i) => (
           <article key={i.id}>
             <small>
               {i.factory} · v{i.revision}

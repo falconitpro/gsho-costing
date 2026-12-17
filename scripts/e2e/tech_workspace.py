@@ -15,12 +15,17 @@ def check(browser, deal, role):
     launches = []
     expected = []
     review_keys = []
+    release_rows = {}
     page.on("pageerror", lambda e: errors.append(str(e)))
 
     def local_only(route):
         req = route.request
         if not req.url.startswith("http://localhost:5179/"):
             return route.abort()
+        if req.url.endswith("/release/status?pid=") and req.method == "GET":
+            data = route.fetch().json()
+            release_rows.update({x["model"]:set(x["pendingKeys"]) for x in data["items"]})
+            return route.fulfill(json=data)
         if mode_test == "offline" and "/pilot?revision=" in req.url:
             return route.abort()
         if mode_test == "questions" and "/pilot?revision=" in req.url:
@@ -185,11 +190,15 @@ def check(browser, deal, role):
     for label in ("Вопросы и дозапросы", "Требования и обязательства", "Проверки", "Разбор и расчёт", "Выпуск по сделке"):
         shell.get_by_text(label, exact=True).click()
         assert shell.evaluate("e=>e.scrollWidth<=e.clientWidth")
-    pending_link = shell.locator(".twlist article button").filter(has_text="До КП").last
+    last = shell.locator(".twlist article").last
+    model = last.locator("h3").inner_text()
+    assert model in shell.locator(".wxMachines button").last.inner_text()
+    pending_link = last.locator("button").filter(has_text="До КП")
     left = int(pending_link.inner_text().split("·")[-1])
     pending_link.click()
     grid.locator("tr[data-line]").first.wait_for()
     assert grid.locator("tr[data-line]").count() == left
+    assert set(grid.locator("tr[data-line]").evaluate_all("els=>els.map(e=>e.dataset.line)")) == release_rows[model]
     assert shell.locator(".wxMachines button").last.get_attribute("aria-pressed") == "true"
     shell.get_by_text("Все строки", exact=True).click()
     assert not errors, errors
