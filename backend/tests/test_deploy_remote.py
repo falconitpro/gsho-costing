@@ -24,7 +24,9 @@ def sandbox(tmp_path):
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     log = tmp_path / "calls.log"
-    _stub(bin_, "git", f'echo "git $*" >> {log}; [ "$1" = rev-parse ] && echo abc1234; exit 0\n')
+    # STUB_ON_RESET — команда, которую «git reset» выполняет как смену файлов версии (D-333)
+    _stub(bin_, "git", f'echo "git $*" >> {log}; [ "$1" = rev-parse ] && echo abc1234; '
+                       '[ "$1" = reset ] && [ -n "${STUB_ON_RESET:-}" ] && eval "$STUB_ON_RESET"; exit 0\n')
     _stub(bin_, "docker", f'echo "docker $*" >> {log}\n'
                           'case "$*" in *is_dev*) exit "${STUB_IS_DEV_RC:-0}" ;; *"ps -q clamav"*) echo "${STUB_CLAMAV_ID:-}" ;; esac; exit 0\n')
     _stub(bin_, "backup", f'echo "backup $*" >> {log}; exit "${{STUB_BACKUP_RC:-0}}"\n')
@@ -96,3 +98,33 @@ def test_scanner_rebuilt_only_if_owner_started_it(sandbox):
     assert _deploy(env, STUB_CLAMAV_ID="abc123").returncode == 0
     up = [x for x in _calls(log) if " up -d " in x]
     assert up[-1].endswith("backend worker frontend caddy clamav") and "--profile scanner" in up[-1]
+
+
+def test_caddy_restarted_only_when_caddyfile_changed(sandbox):
+    """D-333: Caddyfile смонтирован файлом — после его замены нужен перезапуск caddy, reload не подхватывает новый файл."""
+    tmp, env, log = sandbox
+    (tmp / "deploy").mkdir()
+    (tmp / "deploy/Caddyfile").write_text("old\n")
+    assert _deploy(env).returncode == 0
+    c = _calls(log)
+    assert any("caddy reload" in x for x in c) and not any("restart caddy" in x for x in c)
+    log.unlink()
+    p = _deploy(env, STUB_ON_RESET=f"echo new > {tmp}/deploy/Caddyfile")
+    assert p.returncode == 0, p.stderr
+    c = _calls(log)
+    assert any(x.endswith("restart caddy") for x in c) and not any("caddy reload" in x for x in c)
+    assert "Caddyfile изменён" in p.stdout
+
+
+def test_new_version_of_script_continues_after_reset(sandbox):
+    """D-333: после git reset продолжает новая версия deploy-remote.sh — без повторной копии и git."""
+    tmp, env, log = sandbox
+    (tmp / "deploy").mkdir()
+    new = tmp / "new-deploy-remote.sh"
+    new.write_text(f'echo "new-version stage=$GSHO_DEPLOY_STAGE caddy=$GSHO_CADDY_BEFORE" >> {log}\n')
+    p = _deploy(env, BACKUP_REQUIRED="true", STUB_ON_RESET=f"cp {new} {tmp}/deploy/deploy-remote.sh")
+    assert p.returncode == 0, p.stderr
+    c = _calls(log)
+    assert c[-1].startswith("new-version stage=after_reset")
+    assert len([x for x in c if x.startswith("backup")]) == 1 and len([x for x in c if x.startswith("git reset")]) == 1
+    assert not any("up -d" in x for x in c)   # сборку делает уже новая версия (здесь — заглушка)

@@ -253,6 +253,26 @@ def test_update_asks_and_cancels(box):
     assert p.returncode == 0 and any(x.startswith("deploy-remote") for x in _calls(log))
 
 
+
+def test_update_after_deploy_runs_new_version(box):
+    """D-333: если обновление принесло новый update.sh, шаги после установки выполняет он (--after-deploy), а не старая копия."""
+    tmp, env, log = box
+    (tmp / "deploy/production").mkdir(parents=True)
+    new = tmp / "new-update.sh"
+    new.write_text(f'echo "new-update $*" >> {log}\n')
+    (tmp / "deploy/deploy-remote.sh").write_text(f'echo "deploy-remote" >> {log}; cp {new} {tmp}/deploy/production/update.sh\n')
+    p = _update(env, "--yes")
+    assert p.returncode == 0, p.stderr
+    c = _calls(log)
+    assert c[-1] == "new-update --after-deploy" and "== антивирус" not in p.stdout
+
+
+def test_update_after_deploy_inline_when_script_unchanged(box):
+    tmp, env, log = box
+    p = _update(env, "--yes", GSHO_SKIP_MSS="1")
+    assert p.returncode == 0, p.stderr
+    assert "== антивирус" in p.stdout and "== проверка" in p.stdout and "обновлён — шаги" not in p.stdout
+
 @pytest.mark.skipif(not shutil.which("shellcheck"), reason="shellcheck не установлен")
 def test_production_scripts_pass_shellcheck():
     files = sorted((ROOT / "deploy/production").glob("*.sh"))

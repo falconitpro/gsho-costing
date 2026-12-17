@@ -8,6 +8,13 @@
 set -euo pipefail
 cd "${GSHO_DIR:-/opt/gsho-costing}"
 
+# D-333: после git reset продолжает НОВАЯ версия этого скрипта (exec), а не старая, уже прочитанная bash:
+# изменения сборки и перезапуска доходят до сервера с тем же обновлением. Новая версия получает GSHO_DEPLOY_STAGE=after_reset
+# и пропускает копию и git (они уже сделаны).
+sum_of() { if [ -f "$1" ]; then sha256sum < "$1" | cut -c1-64; fi; }
+if [ "${GSHO_DEPLOY_STAGE:-}" = "after_reset" ]; then
+  CADDY_BEFORE="${GSHO_CADDY_BEFORE:-}"
+else
 DEPLOY_ENV="${GSHO_DEPLOY_ENV:-/etc/gsho/deploy.env}"
 BACKUP_REQUIRED="${BACKUP_REQUIRED:-}"
 if [ -z "$BACKUP_REQUIRED" ] && [ -r "$DEPLOY_ENV" ]; then
@@ -29,7 +36,13 @@ fi
 
 # D-158: рабочий сервер передаёт проверенную версию (DEPLOY_REF = коммит ветки verified); тестовый стенд — origin/main
 REF="${DEPLOY_REF:-origin/main}"
+CADDY_BEFORE="$(sum_of deploy/Caddyfile)"; SELF_BEFORE="$(sum_of deploy/deploy-remote.sh)"
 timeout 120 git fetch -q origin main && { timeout 120 git fetch -q origin verified 2>/dev/null || true; } && git reset -q --hard "$REF"
+if [ -f deploy/deploy-remote.sh ] && [ "$(sum_of deploy/deploy-remote.sh)" != "$SELF_BEFORE" ]; then
+  echo "deploy-remote.sh обновлён — продолжает новая версия"
+  GSHO_DEPLOY_STAGE=after_reset GSHO_CADDY_BEFORE="$CADDY_BEFORE" exec bash deploy/deploy-remote.sh
+fi
+fi
 { [ -d backend ] && git rev-parse --short HEAD > backend/VERSION; } 2>/dev/null || true   # D-309: версия в /api/health — видно снаружи, что стоит на сервере
 # антивирус (deploy/clamav): если владелец его уже запустил — пересобираем вместе с остальными; сам деплой его не включает
 SERVICES=(backend worker frontend caddy); PROFILE=()   # worker — фоновые задания (D-143)
@@ -41,7 +54,15 @@ if [ -n "$(docker compose -f docker-compose.yml -f docker-compose.prod.yml --pro
   SERVICES+=(mx); PROFILE+=(--profile mx)
 fi
 docker compose -f docker-compose.yml -f docker-compose.prod.yml "${PROFILE[@]}" up -d --build "${SERVICES[@]}"
-docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || true   # Caddyfile смонтирован файлом — изменения подхватываются перезагрузкой конфига
+# D-333: Caddyfile смонтирован файлом. git заменяет файл новым, а работающий контейнер видит прежний — reload его не подхватывает.
+# Caddyfile изменился → перезапуск caddy (несколько секунд без ответа, данные и сессии не теряются); иначе — reload
+# (подхватывает сертификаты в каталоге deploy/caddy-tls).
+if [ "$(sum_of deploy/Caddyfile)" != "$CADDY_BEFORE" ]; then
+  echo "Caddyfile изменён — перезапуск caddy"
+  docker compose -f docker-compose.yml -f docker-compose.prod.yml restart caddy >/dev/null
+else
+  docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || true
+fi
 for _ in $(seq 1 30); do docker compose exec -T backend python -c "import urllib.request;urllib.request.urlopen('http://localhost:8000/api/health')" >/dev/null 2>&1 && break; sleep 3; done
 # демо-данные — только на стенде с APP_ENV=dev; в рабочем режиме (APP_ENV=prod) seed не запускается (03 §9)
 if docker compose exec -T backend python -c "import sys; from app.core.config import get_settings; sys.exit(0 if get_settings().is_dev else 1)" >/dev/null 2>&1; then
