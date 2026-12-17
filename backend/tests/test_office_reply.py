@@ -100,7 +100,7 @@ def test_reply_rules(client, entities):
     out = post(client, "", 201, **reply)
     assert out["ref_number"] == parent["number"] and out["ref_date"] == parent["reg_date"]
     post(client, "", 422, **{**reply, "reply_to_id": out["id"]})
-    assert "уже есть ответ" in post(client, "", 409, **reply)["detail"]
+    assert "уже есть проект ответа —" in post(client, "", 409, **reply)["detail"]
     extra = post(client, "", 201, allow_extra_reply=True, **reply)
     for d in (out, extra):
         post(client, "/" + d["id"] + "/action", action="cancel", note="Дубль")
@@ -146,6 +146,8 @@ def test_dates_and_authority(client, entities, monkeypatch):
     for when, reason in (("2025-12-31", "прошлым годом"), ("2026-07-21", "в будущем"), ("2026-07-14", "раньше входящего")):
         assert reason in post(client, path + "/register", 422, on=when)["detail"]
         assert reason in post(client, path + "/sign", 422, signed_on=when)["detail"]
+    assert "Подписание прошлым годом" in post(client, path + "/sign", 422, signed_on="2025-12-31")["detail"]
+    assert "не может быть подписан раньше входящего" in post(client, path + "/sign", 422, signed_on="2026-07-14")["detail"]
     registered = post(client, path + "/register", on="2026-07-16")
     assert registered["reg_date"] == "2026-07-16"
     change(None, 409)
@@ -174,6 +176,21 @@ def test_approval_and_cancel(client, entities):
     cancelled = post(client, path + "/action", action="cancel", note="Не отправляем")
     assert cancelled["status"] == "cancelled" and cancelled["number"] == number
     post(client, path + "/sign", 409)
+
+
+def test_author_edit_on_approval_explains_recall(client, entities):
+    entity = entities["ru"]
+    sid = signer(client, entity, "Подписант автора")
+    mgr = next(u["id"] for u in _meta(client)["users"] if u["name"].startswith("Бочаров"))
+    parent = post(client, "", 201, entity_id=entity, kind="in", channel="email", subject="Запрос автору", executor_id=mgr)
+    path = "/" + post(client, "", 201, who=MGR, kind="out", subject="Проект автора", entity_id=entity, signer_id=sid,
+                      reply_to_id=parent["id"])["id"]
+    post(client, path + "/approval", who=MGR, steps=[{"role": "lawyer"}])
+    r = client.patch(DOCS + path, headers=H(MGR), json={"signer_id": None})
+    assert r.status_code == 409 and "отзовите" in r.json()["detail"]
+    r = client.patch(DOCS + path, headers=H(MGR), json={"contact": "Другой"})
+    assert r.status_code == 409 and "отзовите" in r.json()["detail"]
+    assert client.patch(DOCS + path, headers=H(LAW), json={"contact": "Другой"}).status_code == 403
 
 
 def test_concurrent_registration(client, entities):

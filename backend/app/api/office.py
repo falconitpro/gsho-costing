@@ -345,8 +345,15 @@ def _reply_context(db: Session, parent: OfficeDoc, user: CurrentUser) -> list[Of
 
 
 def _reply_warning(replies: list[OfficeDoc], user: CurrentUser) -> str:
-    numbers = ", ".join(r.number or "черновик" for r in replies if svc.can_see(user, r))
-    return f"У входящего уже есть ответ {numbers}".rstrip()
+    seen = [r for r in replies if svc.can_see(user, r)]
+    numbers = [r.number for r in seen if r.number]
+    parts = []
+    if numbers:
+        parts.append(("ответ " if len(numbers) == 1 else "ответы ") + ", ".join(numbers))
+    projects = sum(1 for r in seen if not r.number)
+    if projects:
+        parts.append("проект ответа" if projects == 1 else f"проекты ответа ({projects})")
+    return "У входящего уже есть " + (" и ".join(parts) if parts else "ответ")
 
 
 @router.get("/docs/{did}/reply-draft")
@@ -454,6 +461,9 @@ def get_doc(did: str, db: Session = Depends(get_db), user: CurrentUser = Depends
 def patch_doc(did: str, body: DocPatch, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     doc = _get(db, did, user, lock=True)
     if not (svc.is_editor(user, doc) or (doc.created_by == user.id and doc.status == "draft")):
+        if doc.created_by == user.id and doc.status in ("approval", "approved"):
+            raise HTTPException(409, "Документ на согласовании — чтобы сменить подписанта, отзовите его" if "signer_id" in body.model_fields_set
+                                else "Документ на согласовании (или согласован) — чтобы изменить текст, отзовите его с согласования")
         raise HTTPException(403, "Править может делопроизводитель, ЗГД или автор черновика")
     fields = body.model_fields_set
     if "signer_id" in fields:
@@ -619,13 +629,13 @@ def _check_dates(db: Session, doc: OfficeDoc, on: date, *, signing: bool = False
     if on > today:
         raise HTTPException(422, "Дата подписания не может быть в будущем" if signing else "Дата регистрации не может быть в будущем")
     if on.year < today.year:
-        raise HTTPException(422, "Регистрация прошлым годом закрыта")
+        raise HTTPException(422, "Подписание прошлым годом закрыто" if signing else "Регистрация прошлым годом закрыта")
     if doc.reg_date and on < doc.reg_date:
         raise HTTPException(422, "Дата подписания не может быть раньше даты регистрации")
     if doc.reply_to_id:
         parent = db.get(OfficeDoc, doc.reply_to_id)
         if parent and parent.reg_date and on < parent.reg_date:
-            raise HTTPException(422, f"Ответ не может быть зарегистрирован раньше входящего ({parent.number} от {parent.reg_date:%d.%m.%Y})")
+            raise HTTPException(422, f"Ответ не может быть {'подписан' if signing else 'зарегистрирован'} раньше входящего ({parent.number} от {parent.reg_date:%d.%m.%Y})")
 
 
 @router.post("/docs/{did}/register")
