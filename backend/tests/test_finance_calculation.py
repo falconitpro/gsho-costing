@@ -52,7 +52,7 @@ def _contract(c, deal_id, kind, amount, terms, cp_id=None, cp_kind=None):
     c.put(f"/api/legal/contracts/{k['id']}", headers=H(LAW), json={"payment_terms": terms, "signatory": {"name": "П. П.", "basis": "Устава"}, "law": {"claim_days": 30},
                                                                   "signed_on": "2026-11-05"})
     c.post(f"/api/legal/contracts/{k['id']}/files", headers=H(LAW), files={"file": PDF}, data={"kind": "signed_scan"})
-    r = c.post(f"/api/legal/contracts/{k['id']}/status", headers=H(LAW), json={"status": "active"})
+    r = c.post(f"/api/legal/contracts/{k['id']}/status", headers=H("evgeniy@dobrov.pro"), json={"status": "active"})
     assert r.status_code == 200, r.text
     return r.json()
 

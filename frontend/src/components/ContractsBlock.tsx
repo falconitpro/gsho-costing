@@ -13,7 +13,7 @@ import { useUnsaved } from "../unsaved";
 import { ServiceTermsBlock, type Rate, type Sla } from "./ServiceContract";
 
 // Реестр договоров (юридический блок, этап 1): договоры с клиентами, поставщиками, подрядчиками и прочие.
-// По каждому договору обязательны условия оплаты «сколько — через сколько дней — после какого события»; неустойки — для потока и претензий.
+// Условия оплаты «сколько — через сколько дней — после какого события» необязательны (рамочный, сервис с ежемесячными актами / УПД); неустойки — для потока и претензий.
 
 type PayLine = { no?: number; share_pct?: number | null; amount?: number | null; event: string; offset_days: number; offset_kind: string; via?: string; event_on?: string | null; day_of_month?: number | null; note?: string };
 type PerfTerm = { code: string; title?: string; event: string; offset_days: number; offset_kind: string; fixed_on?: string | null; note?: string };
@@ -44,7 +44,7 @@ type Full = Row & {
   my_steps: string[]; can_register: boolean; can_sign: boolean; can_correct?: boolean; can_delete?: boolean; obligations: Obligations | null;
   // D-263: договор из банковской выписки
   service_terms?: { rates: Rate[]; sla: Sla[] };   // D-271: ставки нормо-часа и сроки реакции
-  unconfirmed?: boolean; can_confirm?: boolean; confirm_due?: string; escalate_on?: string; confirm_missing?: string[]; source?: string;
+  unconfirmed?: boolean; can_confirm?: boolean; register_needs_confirm?: boolean; confirm_due?: string; escalate_on?: string; confirm_missing?: string[]; source?: string;
   statement_payments?: { id: string; booked_at: string; direction: string; amount: string; currency: string; purpose: string; account_title: string; url: string }[];
 };
 type Catalog = { kinds: Record<string, { title: string; direction: string; cp_kind: string }>; directions: Record<string, string>; statuses: Record<string, string>; file_kinds: Record<string, string>;
@@ -52,7 +52,7 @@ type Catalog = { kinds: Record<string, { title: string; direction: string; cp_ki
   penalty_bases: Record<string, string>; cap_kinds: Record<string, string> };
 type Registry = { items: Row[]; summary: Record<string, number>; entities: { id: string; name: string }[]; default_entity_id?: string | null; can_manage: boolean };
 
-const FLAGS: Record<string, string> = { no_scan: "без скана", overdue: "с просрочкой", expiring: "истекают в 30 дней", no_terms: "без условий оплаты", unconfirmed: "из выписок, не подтверждены" };
+const FLAGS: Record<string, string> = { no_scan: "без скана", overdue: "с просрочкой", expiring: "истекают в 30 дней", no_terms: "без условий оплаты", unconfirmed: "не подтверждены" };
 const STATUS_CLASS: Record<string, string> = { draft: "", legal_review: "info", approval: "info", approved: "info", signing: "warn", active: "ok", closed: "", terminated: "bad", cancelled: "" };
 const d = (s?: string | null) => (s ? new Date(s).toLocaleDateString("ru-RU") : "—");
 const money = (v: number | null | undefined, cur = "") => (v == null ? "—" : `${v.toLocaleString("ru-RU", { maximumFractionDigits: 2 })}${cur ? " " + cur : ""}`);
@@ -214,11 +214,12 @@ function ContractCard({ id, cat, onClose, onOpen }: { id: string; cat: Catalog; 
           <span className="row" style={{ gap: 8 }}><input value={fixReason} onChange={(e) => setFixReason(e.target.value)} placeholder="какая ошибка исправляется (обязательно)" style={{ flex: 1 }} />
             <button className="btn ghost" onClick={() => { setFix(false); setDraft({}); setFixReason(""); }}>Отменить</button></span></div>}
         {c.unconfirmed && <div className="alert warn ct-unconf">
-          <span><b>Реквизиты не подтверждены.</b> Договор внесён из банковской выписки по ссылке в назначении платежа. Заполните данные, приложите подписанный скан и подтвердите —
+          {c.source === "bank_statement" ? <span><b>Реквизиты не подтверждены.</b> Договор внесён из банковской выписки по ссылке в назначении платежа. Заполните данные, приложите подписанный скан и подтвердите —
             до этого график платежей не попадает в «Финансы». Ответственный: {c.curator_name || "—"}; срок — {d(c.confirm_due)}, после {d(c.escalate_on)} — ЗГД.</span>
+            : <span><b>Ждёт подтверждения ЗГД, ФД или КД.</b> Договор подписан вне системы и зарегистрирован без согласования. До подтверждения график платежей не попадает в «Финансы».</span>}
           {(c.confirm_missing || []).length > 0 ? <span>Не хватает: <b>{(c.confirm_missing || []).join(", ")}</b>.</span> : <span>Всё заполнено — можно подтверждать.</span>}
           {c.can_confirm && <span><button className="btn" disabled={dirty || (c.confirm_missing || []).length > 0} title={dirty ? "сначала сохраните" : (c.confirm_missing || []).length ? "сначала заполните недостающее" : ""}
-            onClick={() => act("confirm")}>Подтвердить реквизиты</button></span>}
+            onClick={() => act("confirm")}>{c.source === "bank_statement" ? "Подтвердить реквизиты" : "Подтвердить регистрацию"}</button></span>}
         </div>}
         {(c.statement_payments || []).length > 0 && <details className="ct-pays"><summary>Платежи из банковских выписок по договору: {(c.statement_payments || []).length}</summary>
           <table className="ct-pay"><tbody>{(c.statement_payments || []).map((p) => <tr key={p.id}><td>{d(p.booked_at)}</td><td>{p.direction === "in" ? "поступление" : "списание"}</td>
@@ -333,7 +334,7 @@ function ContractCard({ id, cat, onClose, onOpen }: { id: string; cat: Catalog; 
           {inRoute && c.can_edit && <button className="btn ghost" onClick={() => act("recall", { comment: reason })}>Вернуть в проект</button>}
           {c.status === "approved" && c.can_sign && <button className="btn" onClick={() => status("signing")}>Передать на подпись</button>}
           {["approved", "signing"].includes(c.status) && c.can_sign && <button className="btn ghost" onClick={() => status("active")}>Отметить подписанным</button>}
-          {["draft", "legal_review", "approval"].includes(c.status) && c.can_register && <button className="btn ghost" title="договор уже подписан вне системы — регистрация без маршрута" onClick={() => status("active")}>Зарегистрировать подписанный</button>}
+          {["draft", "legal_review", "approval"].includes(c.status) && c.can_register && <button className="btn ghost" title={c.register_needs_confirm ? "договор уже подписан вне системы — без согласования; затем подтверждает ЗГД, ФД или КД" : "договор уже подписан вне системы — регистрация без согласования"} onClick={() => status("active")}>Зарегистрировать подписанный</button>}
           {c.status === "active" && <button className="btn ghost" onClick={() => status("closed")}>Исполнен</button>}
           {(c.status === "active" || (!c.locked && c.status !== "cancelled")) && <>
             <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="комментарий / причина" style={{ width: 240 }} />
@@ -376,7 +377,7 @@ function PayTab({ v, c, cat, ro, set, pull }: { v: Full; c: Full; cat: Catalog; 
                 <td><input type="date" disabled={ro && !c.can_edit} value={l.event_on || ""} title={l.event === "fixed_date" ? "дата платежа" : "дата события, если её нет в этапах сделки"} onChange={(e) => upd(i, { event_on: e.target.value || null })} /></td>
                 <td>{!ro && <button className="btn ghost" style={{ padding: "0 6px" }} title="удалить" onClick={() => set({ payment_terms: lines.filter((_, j) => j !== i) })}>×</button>}</td>
               </tr>))}
-              {lines.length === 0 && <tr><td colSpan={8} className="muted">Условия оплаты не заданы{v.direction === "none" ? " (для договора без оплаты не нужны)" : " — для доходных и расходных договоров обязательны"}.</td></tr>}</tbody>
+              {lines.length === 0 && <tr><td colSpan={8} className="muted">Условия оплаты не заданы{v.direction === "none" ? " (для договора без оплаты не нужны)" : " — можно оставить пустыми (рамочный договор, оплата по ежемесячным актам / УПД); тогда договор не попадёт в платёжный календарь"}.</td></tr>}</tbody>
           </table>
         </div>
         {!ro && <div className="row" style={{ gap: 8, marginTop: 6 }}><button className="btn ghost add" onClick={() => set({ payment_terms: [...lines, { share_pct: Math.max(0, 100 - sum), event: "contract", offset_days: 5, offset_kind: "working", via: "transfer" }] })}>Платёж</button>

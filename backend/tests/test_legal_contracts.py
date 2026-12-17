@@ -41,8 +41,8 @@ def test_contract_registry_lifecycle():
         assert k["status"] == "draft" and k["curator_name"] and {p["reason"] for p in k["penalties"]} == {"late_delivery", "late_payment"}
         dl = next(p for p in k["penalties"] if p["reason"] == "late_delivery")
         assert dl["payer"] == "cp" and dl["cap_value"] == 5 and k["liability_cap_pct"] == 10          # расходный: за просрочку платит контрагент
-        # без условий оплаты договор не готов
-        assert any("условия оплаты" in e for e in k["check"]["errors"])
+        # без условий оплаты договор готов — только предупреждение (решение владельца 17.12: рамочный, сервис по актам / УПД)
+        assert not any("оплат" in e for e in k["check"]["errors"]) and any("График оплат не задан" in w for w in k["check"]["warnings"])
         bad = c.put(f"/api/legal/contracts/{k['id']}", headers=H(LOG), json={"payment_terms": [{"share_pct": 50, "event": "contract", "offset_days": 5, "offset_kind": "working"}]}).json()
         assert any("100 %" in e for e in bad["check"]["errors"])
         assert c.put(f"/api/legal/contracts/{k['id']}", headers=H(LOG), json={"payment_terms": [{"share_pct": 100, "event": "nope"}]}).status_code == 422
@@ -58,7 +58,7 @@ def test_contract_registry_lifecycle():
         assert k["schedule"][0]["due_on"] == "2026-11-13" and k["schedule"][0]["due_legal"] is True       # 5 рабочих дней с учётом выходных
         assert k["schedule"][1]["due_on"] is None                                                        # акт ещё не подписан
         # «действует» — только со сканом; при ЭДО — ещё и файл ЭДО
-        assert c.post(f"/api/legal/contracts/{k['id']}/status", headers=H(LOG), json={"status": "active"}).status_code == 403
+        assert c.post(f"/api/legal/contracts/{k['id']}/status", headers=H(OBS), json={"status": "active"}).status_code in (403, 404)
         r = c.post(f"/api/legal/contracts/{k['id']}/status", headers=H(LAW), json={"status": "active"})
         assert r.status_code == 422 and "скан" in r.text
         c.put(f"/api/legal/contracts/{k['id']}", headers=H(LAW), json={"sign_method": "edo", "edo": {"operator": "Диадок"}})
@@ -66,7 +66,11 @@ def test_contract_registry_lifecycle():
         assert "ЭДО" in c.post(f"/api/legal/contracts/{k['id']}/status", headers=H(LAW), json={"status": "active"}).text
         c.post(f"/api/legal/contracts/{k['id']}/files", headers=H(LAW), files={"file": ("doc.sig", b"sig", "application/octet-stream")}, data={"kind": "edo"})
         k = c.post(f"/api/legal/contracts/{k['id']}/status", headers=H(LAW), json={"status": "active"}).json()
-        assert k["status"] == "active" and k["locked"] and k["has_scan"]
+        # подписан вне системы и внесён юристом: без маршрута, но ждёт подтверждения ЗГД, ФД или КД (решение владельца 17.12)
+        assert k["status"] == "active" and k["unconfirmed"] and not k["locked"] and k["has_scan"] and not k["can_confirm"]
+        assert c.post(f"/api/legal/contracts/{k['id']}/confirm", headers=H(LAW)).status_code == 403
+        k = c.post(f"/api/legal/contracts/{k['id']}/confirm", headers=H(FD)).json()
+        assert k["status"] == "active" and k["locked"] and not k["unconfirmed"] and k["has_scan"]
         # подписанный: условия — только доп. соглашением; номер/дату — ЗГД или КД; скан не удаляется
         assert c.put(f"/api/legal/contracts/{k['id']}", headers=H(LAW), json={"amount": 1}).status_code == 409
         # ЗГД исправляет ошибку в подписанном договоре — только с причиной, с записью «было / стало»

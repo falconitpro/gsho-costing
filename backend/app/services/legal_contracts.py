@@ -222,11 +222,11 @@ def check(c: Contract) -> dict:
         warnings.append("Не описан предмет договора")
     if c.direction in ("income", "expense"):
         main = c.doc_type == "contract"          # доп. соглашение меняет только то, что в нём указано
-        if main and c.amount is None and c.price_type == "fixed":
+        if main and c.amount is None and c.price_type == "fixed" and not c.is_framework:   # у рамочного сумма — лишь лимит
             errors.append("Не указана цена договора")
         lines = c.payment_terms or []
-        if main and not lines:
-            errors.append("Не заданы условия оплаты — для доходных и расходных договоров они обязательны")
+        if main and not lines:   # решение владельца 17.12: оплаты не обязательны (рамочный, сервис с ежемесячными актами / УПД)
+            warnings.append("График оплат не задан — договор не попадёт в платёжный календарь «Финансов»")
         for i, l in enumerate(lines, 1):
             if not l.get("event"):
                 errors.append(f"Платёж {i}: не указано событие-основание")

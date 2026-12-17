@@ -35,7 +35,7 @@ def _contract(c, cp_name: str, signed_on: date, amount: float):
                                                                                    {"share_pct": 50, "event": "contract", "offset_days": 120, "offset_kind": "calendar"}],
                                                                   "signatory": {"name": "П. П.", "basis": "Устава"}, "law": {"claim_days": 30}, "signed_on": signed_on.isoformat()})
     c.post(f"/api/legal/contracts/{k['id']}/files", headers=H(LAW), files={"file": PDF}, data={"kind": "signed_scan"})
-    r = c.post(f"/api/legal/contracts/{k['id']}/status", headers=H(LAW), json={"status": "active"})
+    r = c.post(f"/api/legal/contracts/{k['id']}/status", headers=H("evgeniy@dobrov.pro"), json={"status": "active"})
     assert r.status_code == 200, r.text
     return r.json()
 

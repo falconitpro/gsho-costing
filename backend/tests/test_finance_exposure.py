@@ -38,7 +38,7 @@ def test_legal_exposure_read_only():
             "security": {"kind": "bank_guarantee", "amount": 100000, "currency": "RUB", "valid_to": (today + timedelta(days=12)).isoformat(), "bank": "ПАО Банк"}}).json()
         cid = k["id"]
         c.post(f"/api/legal/contracts/{cid}/files", headers=H(LOG), files={"file": PDF}, data={"kind": "signed_scan"})
-        assert c.post(f"/api/legal/contracts/{cid}/status", headers=H(LAW), json={"status": "active"}).json()["status"] == "active"
+        assert c.post(f"/api/legal/contracts/{cid}/status", headers=H("evgeniy@dobrov.pro"), json={"status": "active"}).json()["status"] == "active"
 
         # права: раздел «Финансы»; КД по умолчанию раздела нет (D-116), менеджер тоже
         assert c.get("/api/finance/legal-exposure", headers=H(CD)).status_code == 403

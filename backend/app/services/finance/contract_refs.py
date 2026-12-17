@@ -197,7 +197,7 @@ def check_unconfirmed(db: Session, today: Optional[date] = None) -> int:
     cal = svc.work_calendar(db)
     n = 0
     gds = [u.id for u in svc.role_users(db, "gd")]
-    for c in db.scalars(select(Contract).where(Contract.unconfirmed.is_(True), Contract.status != "cancelled")).all():
+    for c in db.scalars(select(Contract).where(Contract.unconfirmed.is_(True), Contract.status != "cancelled", Contract.source == "bank_statement")).all():
         remind_on, escalate_on = due_dates(db, c)
         sent = list(c.notified or [])
         what = svc.cp_display(db, c)
@@ -228,7 +228,7 @@ def missing_for_confirm(c: Contract) -> list[str]:
     out = []
     if not any(f.get("kind") == "signed_scan" for f in (c.files or [])):
         out.append("подписанный скан")
-    if not (c.cp_number or "").strip():
+    if from_statement(c) and not (c.cp_number or "").strip():   # зарегистрированный подписанный — достаточно нашего номера
         out.append("номер договора")
     if not c.signed_on:
         out.append("дата договора")
@@ -239,11 +239,27 @@ def missing_for_confirm(c: Contract) -> list[str]:
     return out
 
 
+CONFIRM_ROLES = ("gd", "fd", "cd")   # решение владельца 17.12: ранее подписанный договор без маршрута подтверждает ЗГД, ФД или КД
+
+
+def from_statement(c: Contract) -> bool:
+    """Неподтверждённый договор бывает двух видов: из банковской выписки (D-263) и зарегистрированный подписанный вне системы."""
+    return c.source == "bank_statement"
+
+
+def notify_registered_signed(db: Session, c: Contract, by_id: str) -> None:
+    """ЗГД, ФД и КД: «Подтвердите регистрацию подписанного договора»."""
+    from .. import legal_contracts as svc
+    ids = list(dict.fromkeys(u.id for r in CONFIRM_ROLES for u in svc.role_users(db, r) if u.id != by_id))
+    svc.notify_users(db, c, ids, f"Договор {c.cp_number or c.number} ({svc.cp_display(db, c)}) зарегистрирован как подписанный вне системы — "
+                                 f"подтвердите регистрацию; внёс: {_name(db, by_id)}")
+
+
 def confirm(db: Session, c: Contract, user_id: str) -> None:
     from .. import legal_contracts as svc
     c.unconfirmed, c.confirmed_by, c.confirmed_at = False, user_id, datetime.now(timezone.utc)
     c.notified = [x for x in (c.notified or []) if not x.startswith("unconf")]
-    svc.hist(c, user_id, "confirmed", "реквизиты договора из выписки подтверждены")
+    svc.hist(c, user_id, "confirmed", "реквизиты договора из выписки подтверждены" if from_statement(c) else "регистрация подписанного договора подтверждена")
 
 
 def task_items(db: Session, user) -> list[dict]:
@@ -251,10 +267,23 @@ def task_items(db: Session, user) -> list[dict]:
     from .. import legal_contracts as svc
     today = svc.msk_today()
     ids = {user.id, *getattr(user, "acting_for", set())}
-    is_gd = "gd" in {str(getattr(r, "value", r)) for r in user.roles}
+    roles = {str(getattr(r, "value", r)) for r in user.roles}
+    is_gd = "gd" in roles
+    confirmer = bool(roles & set(CONFIRM_ROLES))
     out = []
     for c in db.scalars(select(Contract).where(Contract.unconfirmed.is_(True), Contract.status != "cancelled")).all():
         remind_on, escalate_on = due_dates(db, c)
+        if not from_statement(c):   # зарегистрированный подписанный: задача «подтвердить» у ЗГД, ФД и КД
+            if not confirmer:
+                continue
+            miss = missing_for_confirm(c)
+            out.append({"id": f"uc:{c.id}", "kind": "contract_unconfirmed", "url": f"/legal?tab=contracts&open={c.id}", "deal_id": c.deal_id,
+                        "deal_number": "Договор", "deal_status": None, "title": f"Подтвердить регистрацию договора № {c.cp_number or c.number}"[:255],
+                        "role": "", "block": "contract_unconfirmed", "due": remind_on.isoformat(), "overdue": remind_on < today, "days_left": (remind_on - today).days,
+                        "client_name": svc.cp_display(db, c), "site": "", "equipment": "",
+                        "hint": ("не хватает: " + ", ".join(miss) if miss else "подписан вне системы — проверьте реквизиты и скан") + f" · внёс: {_name(db, c.created_by)}",
+                        "tab": "", "can_close": False, "as_deputy": False})
+            continue
         mine = c.curator_id in ids
         if not (mine or (is_gd and today >= escalate_on)):
             continue
