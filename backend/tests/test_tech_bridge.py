@@ -103,7 +103,7 @@ def test_bridge_empty_and_undo(client):  # noqa: F811
         client.post(
             url + "/calculation",
             headers=h,
-            json={"revision": 4, "use_model": True, "token": again["token"]},
+            json={"revision": 4, "use_model": True, "identity_only": True, "token": again["token"]},
         )
     )
     final = check()

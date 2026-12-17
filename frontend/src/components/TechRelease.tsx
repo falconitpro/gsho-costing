@@ -13,13 +13,16 @@ type State = {
   director: boolean;
   preview: boolean;
   items: {
-    deviations?:{key:string;name:string;requirement:string;value:string;level:string;assessed:boolean;impact:string;reason:string;method:string;offer:boolean;contract:boolean}[];
+    deviations?:{key:string;name:string;requirement:string;value:string;level:string;assessed:boolean;impact:string;reason:string;method:string;offer:boolean;contract:boolean;confirmed:boolean;difference:string}[];
     linked: string[];
     id: string;
     model: string;
     revision: number;
     factory: string;
     pending: number;
+    pendingKeys:string[];
+    limitedKeys:string[];
+    needsCalculation:boolean;
     limited: number;
     total: number;
     first: string;
@@ -34,13 +37,15 @@ export default function TechRelease({
   blocked,
   run,
   inspect,
+  calculation,
 }: {
   base: string;
   list: Position[];
   pid: string;
   blocked: boolean;
   run: (task: () => Promise<unknown>, message?: string) => void;
-  inspect: (p: Position, name: string) => void;
+  inspect: (p: Position, name: string, keys?:string[]) => void;
+  calculation?: (p:Position)=>void;
 }) {
   const url = base + "/release/";
   const [data, set] = useState<State>();
@@ -143,8 +148,9 @@ export default function TechRelease({
             <h3>{i.model}</h3>
             {!!i.deviations?.length&&<details><summary>Отклонения · {i.deviations.length}</summary>
               {i.deviations.map(row=><section key={row.key}>
-                <button onClick={()=>inspect(list.find(p=>p.id===i.id)!,row.name)}>{row.name}</button>
-                <p>{row.requirement} → {row.value} · {row.reason}</p>
+                <button disabled={blocked} onClick={()=>inspect(list.find(p=>p.id===i.id)!,row.name,[row.key])}>{row.name}</button>
+                <p>{row.requirement} → {row.value} {row.reason&&"· "+row.reason} {!row.confirmed&&"· завод не подтвердил"}</p>
+                {row.difference&&<small>{row.difference} по ответу завода. Это разница с ТЗ, не оценка потери баллов.</small>}
                 <p>{row.assessed?"Оценка":"Предварительно"}: {row.level}. {row.impact}.</p>
                 <small>КП: {row.offer?"да":"нет"} · клиент: {row.method||"согласие не зафиксировано"} · договор: {row.contract?"допущено":"нет"}</small>
               </section>)}
@@ -155,6 +161,9 @@ export default function TechRelease({
             <p>
               Готово к КП: {i.total - i.pending} из {i.total} · к договору: {i.total - i.pending - i.limited}
             </p>
+            {i.needsCalculation&&calculation&&<button disabled={blocked} onClick={()=>calculation(list.find(p=>p.id===i.id)!)}>Сверить завод и модель с расчётом</button>}
+            {!!i.pendingKeys?.length&&<button disabled={blocked} onClick={()=>inspect(list.find(p=>p.id===i.id)!,"До КП",i.pendingKeys)}>До КП · {i.pendingKeys.length}</button>}
+            {!!i.limitedKeys?.length&&<button disabled={blocked} onClick={()=>inspect(list.find(p=>p.id===i.id)!,"Только КП",i.limitedKeys)}>Без допуска в договор · {i.limitedKeys.length}</button>}
             <button
               onClick={() =>
                 inspect(

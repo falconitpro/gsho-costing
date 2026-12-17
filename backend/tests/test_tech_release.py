@@ -108,6 +108,10 @@ def test_issue(client, tmp_path, limited):  # noqa: F811
         deal.approved_version_id = ver.id
         db.commit()
     state = status()
+    position = state["items"][0]
+    assert position["pendingKeys"] == []
+    assert position["limitedKeys"] == (["common.width"] if limited else [])
+    assert not position["needsCalculation"]
     assert not state["blockers"] and bool(state["contract"]) == limited
     assert state["variants"] == ["v"] and state["items"][0]["linked"] == ["v"]
     check = client.get(endpoint + "trace?token=" + state["token"], headers=h)

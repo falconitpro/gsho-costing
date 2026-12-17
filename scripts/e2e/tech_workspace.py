@@ -100,6 +100,16 @@ def check(browser, deal, role):
     assert grid.locator("tr[data-line]").count() > 0
     assert not grid.locator('[data-tone="1"]').count()
     page.get_by_label("Действие по строке").select_option("0")
+    actions = shell.get_by_label("Действие по строке")
+    pending = int(actions.locator('option[value="pending"]').inner_text().split("·")[-1])
+    groups = actions.locator("optgroup option").all_inner_texts()
+    assert sum(int(title.split("·")[-1]) for title in groups) == pending
+    actions.select_option("pending")
+    assert grid.locator("tr[data-line]").count() == pending
+    shell.get_by_text("Все строки", exact=True).click()
+    actions.select_option("work:0")
+    assert grid.locator("tr[data-line]").count() == int(groups[0].split("·")[-1])
+    shell.get_by_text("Все строки", exact=True).click()
     for w, h in [(1137, 588), (1366, 768), (390, 844), (1440, 900)]:
         page.set_viewport_size({"width": w, "height": h})
         path = f"/deals/{UUID(deal)}"
@@ -142,7 +152,7 @@ def check(browser, deal, role):
     assert len(simulated) == 1 and field.input_value() == "Тестовый ответ"
     assert field.evaluate("el=>el===document.activeElement")
     assert not simulated[0]["edits"][0].get("confirm")
-    shell.get_by_text("Принять совпадения", exact=False).first.click()
+    shell.get_by_role("button", name="Принять совпадения").first.click()
     page.locator(".wxDrawer").wait_for()
     page.keyboard.press("Escape")
     mode_test = "edit"

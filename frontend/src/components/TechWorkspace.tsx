@@ -9,7 +9,7 @@ import type { Analysis } from "./TechnicalPilot";
 import Machine from "./TechMachine";
 import { Icon } from "./SideNav";
 import "./techWorkspace.css";
-import { tasks, filters, origin, coverage, rowStatus, sharedReason } from "./techTasks";
+import { tasks, filters, origin, coverage, rowStatus, sharedReason, readyForOffer, noFactoryValue, differs, remainingWork } from "./techTasks";
 import DealBoard from "./TechDealBoard";
 import { EditionPicker, DecisionBrief } from "./TechChoice";
 import PilotRun, { runStatus, unavailable } from "./PilotRun";
@@ -30,6 +30,7 @@ type Props = {
   leave: () => void;
   navigate: (p: Position, t: number) => void;
   accept: (keys: string[]) => void;
+  linkDraft: (key:string)=>void;
   undo: ReactNode;
   decision: (r: Row) => ReactNode;
   tools: (
@@ -105,6 +106,7 @@ export default function TechWorkspace({
   leave,
   navigate,
   accept,
+  linkDraft,
   undo,
   decision,
   tools,
@@ -193,7 +195,7 @@ export default function TechWorkspace({
   const { lane, checks, queue: allIssues, byKey, deviations, reviews } = tasks(rows, result);
   const sourceRows = new Map(rows.map(r=>[r.key,r]));
   function linkedValue(r: Row) {
-    const draft=reviews.get(r.key)?.preliminary;
+    const draft=r.linked_draft||reviews.get(r.key)?.preliminary;
     const from=draft && sourceRows.get(draft.fromKey);
     if (!draft || !from || r.answer?.value || r.decision || r.offer ||
         grid.dirty(p,r) || grid.dirty(p,from)) return null;
@@ -206,18 +208,17 @@ export default function TechWorkspace({
     const v=reviews.get(r.key);
     return focus==="ai"?v?.disputed:v?.category===focus;
   }));
-  const counts = filters.map(
-    (_, i) =>
-      rows.filter((r) => (i === 0 ? !r.internal : lane(r) === i)).length,
-  );
+  const matchesFilter = (r: Row, i:number) => i===0 ? !r.internal :
+    i===6 ? readyForOffer(r) : i===3 ? noFactoryValue(r) :
+    i===1 ? deviations.keys.has(r.key) : lane(r)===i;
+  const counts = filters.map((_, i) => rows.filter(r=>matchesFilter(r,i)).length);
+  const work=remainingWork(rows,lane,deviations.keys);
   const choices = Array.from(new Set(rows.map(group)));
   const visible = rows.filter(
     (r) =>
       (subset
         ? subset.keys.includes(r.key)
-        : filter === 0
-          ? !r.internal
-          : lane(r) === filter) &&
+        : matchesFilter(r,filter)) &&
       (!section || group(r) === section) &&
       normalized(
         [
@@ -316,6 +317,21 @@ export default function TechWorkspace({
           <dt>Ответ завода</dt>
           <dd>
             {a?.value || "Нет ответа"}
+            {r.normalized_value&&<small>В единицах карты: {r.normalized_value}</small>}
+            {!grid.dirty(p,r)&&r.nearby?.map(item=>{
+              const other=sourceRows.get(item.key);
+              if(!other?.answer?.value||grid.dirty(p,other))return null;
+              return <details key={item.key}>
+                <summary>Похожая строка: {other.name}</summary>
+                <small>{other.section} · {other.answer.value} · {other.answer.file}</small>
+                <p>{item.note} Это не подтверждение по текущей строке.</p>
+                <button disabled={locked} onClick={()=>inspect("Сравнение источников",[r.key,item.key])}>Сопоставить две строки</button>
+              </details>;
+            })}
+            {r.linked_draft&&linkedValue(r)&&<div>
+              <small>Совпали условие и предел: {r.linked_draft.value} · {r.linked_draft.file}. Подтверждение не переносится.</small>
+              {mayWrite&&<button disabled={locked||busy} onClick={()=>linkDraft(r.key)}>Внести в черновик без подтверждения</button>}
+            </div>}
             <small>
               {a?.confirmed ? "Подтверждено" : "Не подтверждено"}{" "}
               {a?.checked_via}
@@ -328,7 +344,7 @@ export default function TechWorkspace({
               r.concise ||
               a?.value ||
               "—"}
-            <small>{r.offer ? "Допущено в КП" : "Без допуска в КП"}</small>
+            <small>{readyForOffer(r) ? "Допущено в КП" : "Без допуска в КП"}</small>
           </dd>
         </dl>
         {finding && !grid.dirty(p,r) && <div className="wxFinding">
@@ -730,7 +746,7 @@ export default function TechWorkspace({
                   >
                     {filters[i]}{" "}
                     <span>
-                      {i === 1 && result?.decisions
+                      {i === 1 && result?.decisions && deviations.keys.size===counts[i] && rows.every(r=>deviations.keys.has(r.key)===differs(r))
                         ? deviations.groups.length + " · строк: " + counts[i]
                         : i === 1
                           ? "строк: " + counts[i]
@@ -744,11 +760,14 @@ export default function TechWorkspace({
                   value={
                     !subset && [2, 5, 6, 7, 8, 9].includes(filter) ? filter : 0
                   }
-                  onChange={(e) => e.target.value==="ai" ? inspect("Разные подсказки ИИ",disputed.map(v=>v.key))
+                  onChange={(e) => e.target.value.startsWith("work:") ? inspect(...work[Number(e.target.value.slice(5))])
+                    : e.target.value==="pending" ? inspect("До КП",rows.filter(r=>!r.internal&&!readyForOffer(r)).map(r=>r.key))
+                    : e.target.value==="ai" ? inspect("Разные подсказки ИИ",disputed.map(v=>v.key))
                     : e.target.value==="quality" ? inspect("Качество данных",flagged.map(r=>r.key))
                     : e.target.value==="quick" ? sideSet("quick") : scope(Number(e.target.value))}
                 >
-                  <option value={0}>Действия</option>
+                  <option value={0}>Все действия</option>
+                  {counts[0]>counts[6]&&<option value="pending">До КП · {counts[0]-counts[6]}</option>}
                   {!!disputed.length&&<option value="ai">Разные подсказки ИИ · {disputed.length}</option>}
                   {mayWrite&&!!fast&&<option value="quick">Быстрая сверка · {fast}</option>}
                   {!!flagged.length&&<option value="quality">Качество данных · {flagged.length}</option>}
@@ -757,6 +776,9 @@ export default function TechWorkspace({
                       {filters[i]} · {counts[i]}
                     </option>
                   ))}
+                  {!!work.length&&<optgroup label="До КП · каждая строка один раз">
+                    {work.map(([title,keys],i)=><option key={title} value={"work:"+i}>{title} · {keys.length}</option>)}
+                  </optgroup>}
                 </select>
                 <input
                   value={query}
@@ -844,6 +866,9 @@ export default function TechWorkspace({
                   </div>
                 </details>
               </div>
+              {(filter===3||filter===6)&&!subset&&<div className="wxNote">
+                {filter===3?"Нет значения завода. Включены и строки с отдельным решением БХ для КП.":"Допущены в КП. Подтверждение завода и допуск в договор проверяются отдельно."}
+              </div>}
               {(subset || section || filter === 4) && (
                 <div className="wxNote">
                   {subset?.name || section || "Внутри БХ"}{" "}
@@ -946,6 +971,7 @@ export default function TechWorkspace({
                                 true,
                               )}
                               {linkedValue(r)}
+                              {r.normalized_value&&!grid.dirty(p,r)&&<small>В карте: {r.normalized_value}</small>}
                             </td>
                             <td>
                               {grid.cell(
