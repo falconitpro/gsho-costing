@@ -491,7 +491,7 @@ def build(db: Session, user: CurrentUser, executive: bool = False) -> tuple[dict
                 {"title": "Просрочено задач", "value": str(len(overdue_tasks)), "sub": "", "tone": "bad" if overdue_tasks else "ok", "url": "/tasks"}]
     elif role == "clerk":   # D-296: делопроизводитель — документы Канцелярии в работе, просрочка, незавершённое ознакомление
         from ..models import OfficeDoc
-        work = db.scalars(select(OfficeDoc).where(OfficeDoc.status.in_(("registered", "assigned", "in_work", "review")))).all()
+        work = db.scalars(select(OfficeDoc).where(OfficeDoc.kind != "out", OfficeDoc.status.in_(("registered", "assigned", "in_work", "review")))).all()
         late = [d for d in work if d.due_on and d.due_on < today]
         acks = db.scalars(select(OfficeDoc).where(OfficeDoc.status.in_(("signed", "in_force")), cast(OfficeDoc.acks, String).like('%"acked_at": null%'))).all()
         kpis = [{"title": "Документы в работе", "value": str(len(work)), "sub": "зарегистрированы, на рассмотрении и исполнении", "tone": "", "url": "/office?t=control"},
@@ -563,7 +563,7 @@ def build(db: Session, user: CurrentUser, executive: bool = False) -> tuple[dict
         Deal.deleted_at.is_(None)).order_by(FeedEntry.due_on).limit(50)).all()
     questions = [{"deal_id": e.deal_id, "deal_number": num, "body": e.body, "due_on": e.due_on, "section_title": SECTIONS.get(e.section, "")} for e, num in qrows]
     from ..models import OfficeDoc
-    orows = db.scalars(select(OfficeDoc).where(OfficeDoc.status.in_(("registered", "assigned", "in_work"))).order_by(OfficeDoc.due_on)).all()
+    orows = db.scalars(select(OfficeDoc).where(OfficeDoc.kind != "out", OfficeDoc.status.in_(("registered", "assigned", "in_work"))).order_by(OfficeDoc.due_on)).all()
     office_items = [{"id": d.id, "number": d.number, "subject": d.subject, "counterparty": d.counterparty, "due_on": d.due_on,
                      "verb": "Ответить на письмо" if d.kind == "in" else "Исполнить"}
                     for d in orows if d.executor_id == user.id or user.id in (d.co_executor_ids or [])][:50]

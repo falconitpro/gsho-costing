@@ -3177,7 +3177,13 @@ class OfficeCounter(Base):
 class OfficeDoc(TimestampMixin, Base):
     """Документ Канцелярии: входящее и исходящее письмо, приказ, распоряжение, служебная записка, другой внутренний документ."""
     __tablename__ = "office_docs"
-    __table_args__ = (Index("ix_office_docs_kind_status", "kind", "status"),)
+    __table_args__ = (
+        Index("ix_office_docs_kind_status", "kind", "status"),
+        Index("uq_office_docs_number", "entity_id", "journal", "year", "seq", unique=True,
+              postgresql_where=sa_text("seq IS NOT NULL")),
+        Index("ix_office_docs_contract_id", "contract_id"),
+        Index("ix_office_docs_claim_id", "claim_id"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     entity_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
     kind: Mapped[str] = mapped_column(String(16))                        # in | out | order | directive | memo | internal
@@ -3205,6 +3211,8 @@ class OfficeDoc(TimestampMixin, Base):
     contract_id: Mapped[Optional[str]] = mapped_column(String(36))
     claim_id: Mapped[Optional[str]] = mapped_column(String(36))
     reply_to_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    ref_number: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    ref_date: Mapped[Optional[date]] = mapped_column(Date)
     signer_id: Mapped[Optional[str]] = mapped_column(ForeignKey("office_signers.id"))
     signed_on: Mapped[Optional[date]] = mapped_column(Date)
     sign_method: Mapped[str] = mapped_column(String(16), default="")  # manual | facsimile | eds

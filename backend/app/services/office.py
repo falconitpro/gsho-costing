@@ -1,7 +1,7 @@
 """Канцелярия (D-128): журналы, номера, сроки, видимость, связь со сделками.
 
 Номер: <код юр. лица>-<журнал>-<год>-<порядковый>, например РФ-ВХ-2026-0001, КГ-ИСХ-2026-0003, РФ-ПР-ОД-2026-0012.
-Входящее получает номер при регистрации, исходящее и внутренние документы — при подписании. Номер не меняется и не
+Исходящее получает номер при регистрации до подписи либо одновременно с ней. Номер не меняется и не
 пропускается: отменённый документ остаётся в журнале с отметкой «отменён».
 """
 from __future__ import annotations
@@ -10,6 +10,7 @@ from datetime import date, datetime, timezone
 from typing import Optional
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from ..core.auth import CurrentUser
@@ -40,6 +41,17 @@ RESOLUTION_KINDS = {"execute": "к исполнению", "info": "к сведе
 DUE_DAYS = {"request": 2, "claim": 5, "complaint": 5}
 DEFAULT_PREFIX = {"ru": "РФ", "kg": "КГ", "cn": "КН"}
 OPEN = ("registered", "review", "assigned", "in_work")
+
+
+def is_open(doc: OfficeDoc) -> bool:
+    return doc.kind != "out" and doc.status in OPEN
+
+
+def reply_reference(parent: OfficeDoc) -> tuple[str, Optional[date]]:
+    """Не смешивать дату регистрации у нас с номером отправителя."""
+    if parent.sender_number.strip():
+        return parent.sender_number.strip(), parent.sender_date
+    return parent.number, parent.reg_date
 
 
 def journal_of(kind: str, category: str = "") -> str:
@@ -73,15 +85,16 @@ def allocate_number(db: Session, doc: OfficeDoc, on: Optional[date] = None) -> N
     on = on or msk_today()
     journal = journal_of(doc.kind, doc.category)
     stmt = select(OfficeCounter).where(OfficeCounter.entity_id == doc.entity_id, OfficeCounter.journal == journal, OfficeCounter.year == on.year)
-    if db.bind is not None and db.bind.dialect.name == "postgresql":
+    if db.get_bind().dialect.name == "postgresql":
+        # Даже два первых документа года должны дождаться одного и того же счётчика.
+        db.execute(insert(OfficeCounter).values(entity_id=doc.entity_id, journal=journal, year=on.year, seq=0)
+                   .on_conflict_do_nothing(constraint="uq_office_counter"))
         stmt = stmt.with_for_update()
     c = db.scalars(stmt).first()
     if c is None:
         c = OfficeCounter(entity_id=doc.entity_id, journal=journal, year=on.year, seq=0)
         db.add(c)
         db.flush()
-        if db.bind is not None and db.bind.dialect.name == "postgresql":
-            c = db.scalars(stmt).first()
     c.seq += 1
     doc.journal, doc.year, doc.seq, doc.reg_date = journal, on.year, c.seq, on
     doc.number = f"{prefix_of(ent)}-{journal}-{on.year}-{c.seq:04d}"
@@ -149,13 +162,16 @@ def post_to_deals(db: Session, doc: OfficeDoc, user_id: Optional[str]) -> None:
                          external_id=f"office:{doc.id}", user_id=user_id, at=datetime.now(timezone.utc)))
 
 
-def _approval_view(db: Session, doc: OfficeDoc, user: CurrentUser) -> Optional[dict]:
+def _approval_view(db: Session, doc: OfficeDoc, user: CurrentUser, users: dict[str, User]) -> Optional[dict]:
     a = doc.approval or {}
     if not a.get("steps"):
         return None
     from ..core.roles import ROLE_TITLES
-    names = {u.id: u.display_name for u in db.scalars(select(User).where(User.id.in_(
-        [x for st in a["steps"] for x in (st.get("user_id"), st.get("by")) if x]))).all()} if a["steps"] else {}
+    ids = {x for st in a["steps"] for x in (st.get("user_id"), st.get("by")) if x}
+    missing = ids - users.keys()
+    if missing:
+        users.update((u.id, u) for u in db.scalars(select(User).where(User.id.in_(missing))))
+    names = {uid: users[uid].display_name for uid in ids if uid in users}
     mine = is_approver(db, doc, user)
     return {"name": a.get("name", ""), "mode": a.get("mode", "seq"), "round": a.get("round", 1), "started_at": a.get("started_at"),
             "my_step": mine["id"] if mine else None,
@@ -163,12 +179,13 @@ def _approval_view(db: Session, doc: OfficeDoc, user: CurrentUser) -> Optional[d
                        "by_name": names.get(st.get("by") or "", ""), "status_title": STEP_STATUS.get(st["status"], st["status"])} for st in a["steps"]]}
 
 
-def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[dict[str, User]] = None, full: bool = False) -> dict:
+def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[dict[str, User]] = None, full: bool = False,
+              *, signers: Optional[dict[str, OfficeSigner]] = None, entities: Optional[dict[str, LegalEntity]] = None) -> dict:
     users = users or {}
     ex = users.get(doc.executor_id or "") or (db.get(User, doc.executor_id) if doc.executor_id else None)
-    sg = db.get(OfficeSigner, doc.signer_id) if doc.signer_id else None
-    rv = db.get(User, doc.reviewer_id) if doc.reviewer_id else None
-    ent = db.get(LegalEntity, doc.entity_id)
+    sg = signers.get(doc.signer_id) if signers is not None else (db.get(OfficeSigner, doc.signer_id) if doc.signer_id else None)
+    rv = users.get(doc.reviewer_id) or (db.get(User, doc.reviewer_id) if doc.reviewer_id else None)
+    ent = entities.get(doc.entity_id) if entities is not None else db.get(LegalEntity, doc.entity_id)
     today = msk_today()
     out = {
         "id": doc.id, "entity_id": doc.entity_id, "entity": ent.name if ent else "", "entity_prefix": prefix_of(ent) if ent else "",
@@ -177,7 +194,9 @@ def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[di
         "subject": doc.subject, "summary": doc.summary, "letter_type": doc.letter_type, "channel": doc.channel,
         "counterparty": doc.counterparty, "contact": doc.contact, "sender_number": doc.sender_number,
         "sender_date": doc.sender_date.isoformat() if doc.sender_date else None, "due_on": doc.due_on.isoformat() if doc.due_on else None,
-        "overdue": bool(doc.due_on and doc.due_on < today and doc.status in OPEN),
+        "overdue": bool(doc.due_on and doc.due_on < today and is_open(doc)),
+        "ref_number": doc.ref_number, "ref_date": doc.ref_date.isoformat() if doc.ref_date else None,
+        "signer_planned": bool(doc.signer_id and not doc.signed_on), "signer_valid": bool(sg and signer_ok(sg, today)),
         "urgent": doc.urgent, "confidential": doc.confidential, "needs_reply": doc.needs_reply, "has_scan": has_scan(doc),
         "pay_restricted": doc.pay_restricted, "viewer_ids": doc.viewer_ids or [], "planned_acks": doc.planned_acks or [],
         "pages": doc.pages, "attachments_count": doc.attachments_count, "address": doc.address, "tracking": doc.tracking,
@@ -193,7 +212,7 @@ def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[di
         "closed_on": doc.closed_on.isoformat() if doc.closed_on else None, "close_note": doc.close_note,
         "files": [{k: f.get(k) for k in ("id", "name", "size", "kind", "at")} for f in (doc.files or [])],
         "can_edit": is_editor(user, doc) or (user.id == doc.created_by and doc.status == "draft"),
-        "approval": _approval_view(db, doc, user),
+        "approval": _approval_view(db, doc, user, users),
         "is_executor": user.id == doc.executor_id or user.id in (doc.co_executor_ids or []),
         "acks_total": len(doc.acks or []), "acks_done": sum(1 for a in doc.acks or [] if a.get("acked_at")),
         "my_ack": (lambda a: None if a is None else {"acked_at": a.get("acked_at")})(acked_by(doc, user.id)),
@@ -211,9 +230,12 @@ def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[di
                                "co_names": [ru.get(x, "") for x in r.get("co") or []], "kind_title": RESOLUTION_KINDS.get(r.get("kind"), "")}
                               for r in doc.resolutions or []]
         replies = db.scalars(select(OfficeDoc).where(OfficeDoc.reply_to_id == doc.id)).all()
-        out["replies"] = [{"id": r.id, "number": r.number, "status": r.status, "subject": r.subject} for r in replies]
+        out["replies"] = [{"id": r.id, "number": r.number, "reg_date": r.reg_date.isoformat() if r.reg_date else None,
+                           "status": r.status, "subject": r.subject} for r in replies if can_see(user, r)]
         parent = db.get(OfficeDoc, doc.reply_to_id) if doc.reply_to_id else None
-        out["reply_to"] = {"id": parent.id, "number": parent.number, "subject": parent.subject} if parent else None
+        out["reply_to"] = ({"id": parent.id, "number": parent.number, "subject": parent.subject,
+                            "reg_date": parent.reg_date.isoformat() if parent.reg_date else None}
+                           if parent and can_see(user, parent) else None)
         out["contract"], out["claim"] = links_view(db, doc)
         au = {u.id: u.display_name for u in db.scalars(select(User).where(User.id.in_([a["user_id"] for a in doc.acks or []]))).all()} if doc.acks else {}
         out["acks"] = sorted([{"user_id": a["user_id"], "name": au.get(a["user_id"], ""), "at": a.get("at"), "acked_at": a.get("acked_at")} for a in doc.acks or []],

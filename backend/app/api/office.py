@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import tempfile
 import uuid
@@ -14,6 +15,8 @@ from datetime import date, datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
 from sqlalchemy import String, cast, or_, select
@@ -32,7 +35,30 @@ from .common import get_deal_or_404
 from ..services.office_ai import state as office_ai_state
 from ..core.clock import today as msk_today
 
-router = APIRouter(prefix="/api/office", tags=["office"])
+class OfficeRouteHandler(APIRoute):
+    """Ошибки полей Канцелярии в том же формате, что и прикладные проверки."""
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def handle(request: Request):
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                error = exc.errors()[0]
+                key = str(error["loc"][-1]) if error["loc"] else "body"
+                field = {"entity_id": "юридическое лицо", "kind": "вид документа", "subject": "тема",
+                         "signer_id": "подписант", "on": "дата", "signed_on": "дата подписания",
+                         "ref_number": "номер письма", "ref_date": "дата письма", "file": "файл",
+                         "full_name": "ФИО", "action": "действие", "body": "данные документа",
+                         "executor_id": "исполнитель", "address": "адрес", "contact": "контакт",
+                         "counterparty": "контрагент", "channel": "канал", "text": "текст"}.get(key, key)
+                reason = "Не заполнено обязательное поле" if error["type"] == "missing" else "Некорректное значение поля"
+                raise HTTPException(422, f"{reason}: {field}") from exc
+
+        return handle
+
+
+router = APIRouter(prefix="/api/office", tags=["office"], route_class=OfficeRouteHandler)
 
 
 def _files_dir(did: str) -> str:
@@ -54,8 +80,8 @@ def _need_any(user: CurrentUser) -> None:
         raise HTTPException(403, "Канцелярия доступна делопроизводителю, ЗГД, КД, ФД и юристу; исполнитель видит свои документы в «Что сделать»")
 
 
-def _get(db: Session, did: str, user: CurrentUser) -> OfficeDoc:
-    d = db.get(OfficeDoc, did)
+def _get(db: Session, did: str, user: CurrentUser, *, lock: bool = False) -> OfficeDoc:
+    d = db.get(OfficeDoc, did, with_for_update=lock)
     if d is None or not svc.can_see(user, d):
         raise HTTPException(404, "Документ не найден")
     return d
@@ -84,6 +110,10 @@ class DocIn(BaseModel):
     contract_id: Optional[str] = None
     claim_id: Optional[str] = None
     reply_to_id: Optional[str] = None
+    allow_extra_reply: bool = False
+    signer_id: Optional[str] = None
+    ref_number: str = Field("", max_length=64)
+    ref_date: Optional[date] = None
     effective_on: Optional[date] = None
     note: str = ""
     urgent: bool = False
@@ -96,14 +126,17 @@ class DocIn(BaseModel):
 
 
 class DocPatch(BaseModel):
+    signer_id: Optional[str] = None
+    ref_number: Optional[str] = Field(None, max_length=64)
+    ref_date: Optional[date] = None
     viewer_ids: Optional[list[str]] = None   # D-209: кто ещё видит
-    subject: Optional[str] = None
+    subject: Optional[str] = Field(None, max_length=512)
     summary: Optional[str] = None
     body: Optional[str] = None
     letter_type: Optional[str] = None
     channel: Optional[str] = None
-    counterparty: Optional[str] = None
-    contact: Optional[str] = None
+    counterparty: Optional[str] = Field(None, max_length=255)
+    contact: Optional[str] = Field(None, max_length=255)
     sender_number: Optional[str] = None
     sender_date: Optional[date] = None
     deal_ids: Optional[list[str]] = None
@@ -134,8 +167,12 @@ class AssignIn(BaseModel):
     note: str = ""
 
 
+class RegisterIn(BaseModel):
+    on: Optional[date] = None
+
+
 class SignIn(BaseModel):
-    signer_id: str
+    signer_id: Optional[str] = None
     method: str = "manual"
     signed_on: Optional[date] = None
 
@@ -255,16 +292,84 @@ def list_docs(kind: Optional[str] = None, entity_id: Optional[str] = None, statu
         rows = [d for d in rows if deal_id in (d.deal_ids or [])]
     if overdue:
         today = msk_today()
-        rows = [d for d in rows if d.due_on and d.due_on < today and d.status in svc.OPEN]
-    uids = {d.executor_id for d in rows if d.executor_id}
+        rows = [d for d in rows if d.due_on and d.due_on < today and svc.is_open(d)]
+    uids = {uid for d in rows for uid in (d.executor_id, d.reviewer_id) if uid}
+    uids.update(uid for d in rows for step in (d.approval or {}).get("steps", [])
+                for uid in (step.get("user_id"), step.get("by")) if uid)
     users = {u.id: u for u in db.scalars(select(User).where(User.id.in_(uids))).all()} if uids else {}
-    items = [svc.serialize(db, d, user, users) for d in rows]
+    signers = {s.id: s for s in db.scalars(select(OfficeSigner).where(OfficeSigner.id.in_({d.signer_id for d in rows if d.signer_id})))}
+    entities = {e.id: e for e in db.scalars(select(LegalEntity).where(LegalEntity.id.in_({d.entity_id for d in rows})))}
+    # По обе стороны связи могут быть документы за пределами отфильтрованного журнала.
+    incoming = {d.id for d in rows if d.kind == "in"}
+    parents = {d.reply_to_id for d in rows if d.kind == "out" and d.reply_to_id}
+    parent_numbers, replies = {}, {}
+    if incoming or parents:
+        linked = select(OfficeDoc).where(or_(OfficeDoc.id.in_(parents), OfficeDoc.reply_to_id.in_(incoming))).order_by(OfficeDoc.created_at)
+        for related in db.scalars(linked):
+            if not svc.can_see(user, related):
+                continue
+            if related.kind == "in":
+                parent_numbers[related.id] = related.number
+            elif related.kind == "out" and related.status != "cancelled":
+                replies.setdefault(related.reply_to_id, []).append(related.number or "черновик")
+    items = [{**svc.serialize(db, d, user, users, signers=signers, entities=entities),
+              "reply_to_number": parent_numbers.get(d.reply_to_id), "reply_numbers": replies.get(d.id, [])} for d in rows]
     today = msk_today()
     return {"items": items, "counts": {
         "in_open": sum(1 for d in rows if d.kind == "in" and d.status in svc.OPEN),
-        "overdue": sum(1 for d in rows if d.due_on and d.due_on < today and d.status in svc.OPEN),
+        "overdue": sum(1 for d in rows if d.due_on and d.due_on < today and svc.is_open(d)),
         "drafts": sum(1 for d in rows if d.status == "draft"),
     }}
+
+
+def _signer(db: Session, sid: Optional[str], entity_id: str, on: date, when: str) -> OfficeSigner:
+    if not sid:
+        raise HTTPException(422, "Выберите подписанта")
+    s = db.get(OfficeSigner, sid)
+    if not s or s.entity_id != entity_id:
+        raise HTTPException(422, "Подписант не найден у этого юр. лица")
+    if not svc.signer_ok(s, on):
+        raise HTTPException(422, f"Полномочия подписанта не действуют на {when}")
+    return s
+
+
+def _reply_context(db: Session, parent: OfficeDoc, user: CurrentUser) -> list[OfficeDoc]:
+    if parent.kind != "in":
+        raise HTTPException(422, "Ответ готовится только на входящее письмо")
+    if not (svc.is_editor(user, parent) or user.id == parent.executor_id or user.id in (parent.co_executor_ids or [])):
+        raise HTTPException(403, "Подготовить ответ может исполнитель входящего, делопроизводитель или ЗГД")
+    if parent.status == "cancelled":
+        raise HTTPException(422, "Входящее отменено")
+    return list(db.scalars(select(OfficeDoc).where(OfficeDoc.reply_to_id == parent.id, OfficeDoc.kind == "out",
+                                                   OfficeDoc.status != "cancelled").order_by(OfficeDoc.created_at)))
+
+
+def _reply_warning(replies: list[OfficeDoc], user: CurrentUser) -> str:
+    numbers = ", ".join(r.number or "черновик" for r in replies if svc.can_see(user, r))
+    return f"У входящего уже есть ответ {numbers}".rstrip()
+
+
+@router.get("/docs/{did}/reply-draft")
+def reply_draft(did: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    parent = _get(db, did, user)
+    replies = _reply_context(db, parent, user)
+    warnings = [_reply_warning(replies, user)] if replies else []
+    if parent.status == "closed":
+        warnings.append("Входящее закрыто" + (f" {parent.closed_on:%d.%m.%Y}" if parent.closed_on else ""))
+    number, dt = svc.reply_reference(parent)
+    line = f"На № {number}" + (f" от {dt:%d.%m.%Y}" if dt else "") if number else ""
+    today = msk_today()
+    signers = [{"id": s.id, "full_name": s.full_name, "position": s.position, "valid_today": svc.signer_ok(s, today)}
+               for s in db.scalars(select(OfficeSigner).where(OfficeSigner.entity_id == parent.entity_id).order_by(OfficeSigner.full_name))]
+    valid = [s["id"] for s in signers if s["valid_today"]]
+    return {"entity_id": parent.entity_id, "counterparty": parent.counterparty, "contact": parent.contact,
+            "address": parent.address, "subject": re.sub(r"^(?:(?:ответ\s+на\b\s*:?|re:)\s*)+", "", parent.subject.strip(), flags=re.I),
+            "ref_number": parent.sender_number.strip(), "ref_date": parent.sender_date, "ref_line": line,
+            "deal_ids": parent.deal_ids, "confidential": parent.confidential,
+            "signer_id": valid[0] if len(valid) == 1 else None, "signers": signers,
+            "existing_replies": [{"id": r.id, "number": r.number, "status": r.status, "subject": r.subject}
+                                 for r in replies if svc.can_see(user, r)],
+            "parent_closed": parent.status == "closed", "warnings": warnings}
 
 
 @router.post("/docs", status_code=201)
@@ -275,13 +380,37 @@ def create_doc(body: DocIn, db: Session = Depends(get_db), user: CurrentUser = D
         raise HTTPException(422, "Юр. лицо не найдено")
     if body.kind == "order" and body.category not in svc.ORDER_CATEGORIES:
         raise HTTPException(422, "Укажите вид приказа: по основной деятельности, по личному составу или по АХВ")
-    parent = db.get(OfficeDoc, body.reply_to_id) if body.reply_to_id else None
+    # Сериализуем проверку дублей и создание ответа на одном входящем.
+    parent = db.get(OfficeDoc, body.reply_to_id, with_for_update=True) if body.reply_to_id else None
     if body.reply_to_id and (parent is None or not svc.can_see(user, parent)):
         raise HTTPException(422, "Документ, на который отвечаете, не найден")
+    if parent:
+        if body.kind != "out":
+            raise HTTPException(422, "Ответом может быть только исходящее письмо")
+        replies = _reply_context(db, parent, user)
+        if body.entity_id != parent.entity_id:
+            raise HTTPException(422, "Ответ готовится от того же юр. лица, которое получило входящее")
+        if not body.allow_extra_reply:
+            if replies:
+                raise HTTPException(409, _reply_warning(replies, user) + " — подтвердите подготовку ещё одного ответа")
+            if parent.status == "closed":
+                raise HTTPException(409, "Входящее уже закрыто — подтвердите подготовку ответа")
+        if "contact" not in body.model_fields_set:
+            body.contact = parent.contact
+        if "confidential" not in body.model_fields_set:
+            body.confidential = parent.confidential
+        if not body.ref_number.strip():
+            body.ref_number, body.ref_date = svc.reply_reference(parent)
+        elif "ref_date" not in body.model_fields_set and body.ref_number.strip() == parent.sender_number.strip():
+            body.ref_date = parent.sender_date
     hr = body.kind == "order" and body.category == "hr"
     may = user.can("office_hr", 2) if hr else user.can("office", 2)
-    if not may and not (parent is not None and body.kind == "out" and (user.id == parent.executor_id or user.id in (parent.co_executor_ids or []))):
+    if not may and not parent:
         raise HTTPException(403, "Регистрирует делопроизводитель или ЗГД; исполнитель входящего может подготовить ответ")
+    if body.signer_id:
+        if body.kind == "in":
+            raise HTTPException(422, "Входящее не подписывается")
+        _signer(db, body.signer_id, body.entity_id, msk_today(), "сегодня")
     _check_refs(db, body)
     if not body.subject.strip():
         raise HTTPException(422, "Укажите тему (заголовок) документа")
@@ -290,6 +419,7 @@ def create_doc(body: DocIn, db: Session = Depends(get_db), user: CurrentUser = D
     if body.kind == "in" and body.letter_type == "gov" and not body.due_on:
         raise HTTPException(422, "Для запроса госоргана укажите срок ответа из письма")
     doc = OfficeDoc(entity_id=body.entity_id, kind=body.kind, category=body.category, subject=body.subject.strip(), summary=body.summary,
+                    signer_id=body.signer_id or None, ref_number=body.ref_number.strip(), ref_date=body.ref_date,
                     body=body.body, letter_type=body.letter_type, channel=body.channel, counterparty=body.counterparty or (parent.counterparty if parent else ""),
                     contact=body.contact, sender_number=body.sender_number, sender_date=body.sender_date, deal_ids=list(dict.fromkeys(body.deal_ids or (parent.deal_ids if parent else []))),
                     deal_section=body.deal_section or (parent.deal_section if parent else ""), contract_id=body.contract_id or (parent.contract_id if parent else None),
@@ -322,15 +452,37 @@ def get_doc(did: str, db: Session = Depends(get_db), user: CurrentUser = Depends
 
 @router.patch("/docs/{did}")
 def patch_doc(did: str, body: DocPatch, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    doc = _get(db, did, user)
+    doc = _get(db, did, user, lock=True)
     if not (svc.is_editor(user, doc) or (doc.created_by == user.id and doc.status == "draft")):
         raise HTTPException(403, "Править может делопроизводитель, ЗГД или автор черновика")
+    fields = body.model_fields_set
+    if "signer_id" in fields:
+        if doc.kind == "in":
+            raise HTTPException(422, "Входящее не подписывается")
+        if doc.status in ("approval", "approved"):
+            raise HTTPException(409, "Документ на согласовании — чтобы сменить подписанта, отзовите его")
+        if doc.status != "draft" and not (doc.kind == "out" and doc.status == "registered"):
+            raise HTTPException(409, "Нельзя изменить подписанта после подписания или отмены")
+        if body.signer_id:
+            _signer(db, body.signer_id, doc.entity_id, msk_today(), "сегодня")
+        elif doc.status != "draft":
+            raise HTTPException(409, "Снять подписанта можно только в черновике")
+        else:
+            body.signer_id = None
+    if doc.kind == "out" and fields & {"subject", "body", "counterparty", "contact", "address", "ref_number", "ref_date"}:
+        if doc.status != "draft":
+            raise HTTPException(409, "Текст, адресата и реквизиты можно изменить только в черновике")
+        if "subject" in fields and not (body.subject or "").strip():
+            raise HTTPException(422, "Укажите тему документа")
     if doc.status in ("signed", "sent", "in_force") and any(v is not None for k, v in body.model_dump().items() if k in ("subject", "body")):
         raise HTTPException(409, "Подписанный документ не меняется — подготовьте новый")
     if doc.status in ("approval", "approved") and any(v is not None for k, v in body.model_dump().items() if k in ("subject", "body", "summary")):
         raise HTTPException(409, "Документ на согласовании (или согласован) — чтобы изменить текст, отзовите его с согласования")
     _check_refs(db, body)
     data = body.model_dump(exclude_unset=True)
+    for key in ("ref_number", "counterparty", "contact", "address", "body"):
+        if key in data and data[key] is None:
+            data[key] = ""
     if doc.kind == "in" and "channel" in data and not data["channel"]:
         raise HTTPException(422, "Источник поступления — обязательный реквизит входящего")
     if "tracking" in data:
@@ -361,7 +513,7 @@ def assign(did: str, body: AssignIn, db: Session = Depends(get_db), user: Curren
     doc.executor_id, doc.co_executor_ids = body.executor_id, [u for u in body.co_executor_ids if u != body.executor_id]
     if body.due_on:
         doc.due_on = body.due_on
-    if doc.status in ("registered", "assigned", "in_work"):
+    if doc.kind != "out" and doc.status in ("registered", "assigned", "in_work"):
         doc.status = "assigned"
     svc.hist(doc, user.id, "assigned", body.note)
     _assign_task(db, doc, user)
@@ -371,16 +523,16 @@ def assign(did: str, body: AssignIn, db: Session = Depends(get_db), user: Curren
 
 @router.post("/docs/{did}/action")
 def action(did: str, body: ActionIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    doc = _get(db, did, user)
+    doc = _get(db, did, user, lock=True)
     ed = svc.is_editor(user, doc)
     ex = user.id == doc.executor_id or user.id in (doc.co_executor_ids or [])
     on = body.on or msk_today()
     if body.action == "take":
-        if not ex or doc.status not in ("assigned", "registered"):
+        if not ex or doc.kind == "out" or doc.status not in ("assigned", "registered"):
             raise HTTPException(409, "Взять в работу может исполнитель назначенного документа")
         doc.status = "in_work"
     elif body.action == "close":
-        if not (ed or ex) or doc.status not in svc.OPEN:
+        if not (ed or ex) or not svc.is_open(doc):
             raise HTTPException(409, "Закрыть можно документ в работе")
         if doc.kind == "in" and doc.needs_reply and not body.note.strip():
             raise HTTPException(422, "Укажите, как исполнено (например, «ответ не требуется: …» или «ответ дан по телефону»)")
@@ -401,7 +553,7 @@ def action(did: str, body: ActionIn, db: Session = Depends(get_db), user: Curren
         if not (ed or user.id == doc.created_by):
             raise HTTPException(403)
         if not any(f.get("kind") == "scan" for f in doc.files or []):
-            raise HTTPException(409, "Приложите скан подписанного письма — без него отметить отправку нельзя")
+            raise HTTPException(409, "Приложите скан подписанного письма (кнопка «+ скан»), без него отметить отправку нельзя")
         if body.channel:
             if body.channel not in svc.CHANNELS:
                 raise HTTPException(422, "Неизвестный способ отправки")
@@ -409,8 +561,8 @@ def action(did: str, body: ActionIn, db: Session = Depends(get_db), user: Curren
         if not doc.channel:
             raise HTTPException(422, "Укажите способ отправки (электронная почта, ЭДО, почта, курьер…)")
         doc.status, doc.sent_on = "sent", on
-        parent = db.get(OfficeDoc, doc.reply_to_id) if doc.reply_to_id else None
-        if parent is not None and parent.status in svc.OPEN:   # ответ отправлен — входящее исполнено
+        parent = db.get(OfficeDoc, doc.reply_to_id, with_for_update=True) if doc.reply_to_id else None
+        if parent is not None and parent.kind == "in" and svc.is_open(parent):
             parent.status, parent.closed_on, parent.close_note = "closed", on, f"ответ {doc.number} от {on:%d.%m.%Y}"
             svc.hist(parent, user.id, "closed", parent.close_note)
             _close_tasks(db, parent)
@@ -448,23 +600,69 @@ def _assign_planned_acks(db: Session, doc: OfficeDoc, by: str) -> None:
         svc.hist(doc, by, "acks_assigned", f"+{len(new)} (выбраны при формировании)")
 
 
+def _ready_for_number(db: Session, doc: OfficeDoc) -> None:
+    if doc.status == "approval":
+        raise HTTPException(409, "Документ на согласовании")
+    if doc.status == "cancelled":
+        raise HTTPException(409, "Документ отменён")
+    # У кадровых приказов номер может быть присвоен ещё в черновике через /hr/orders.
+    if doc.status not in ("draft", "approved") or (doc.kind == "out" and doc.number):
+        raise HTTPException(409, "Документ уже зарегистрирован")
+    if doc.status == "draft" and svc.approval_required(db, doc):
+        raise HTTPException(409, "Для этого документа согласование обязательно — отправьте его по типовой схеме или по своему маршруту")
+    if not doc.subject.strip():
+        raise HTTPException(422, "Укажите тему документа")
+
+
+def _check_dates(db: Session, doc: OfficeDoc, on: date, *, signing: bool = False) -> None:
+    today = msk_today()
+    if on > today:
+        raise HTTPException(422, "Дата подписания не может быть в будущем" if signing else "Дата регистрации не может быть в будущем")
+    if on.year < today.year:
+        raise HTTPException(422, "Регистрация прошлым годом закрыта")
+    if doc.reg_date and on < doc.reg_date:
+        raise HTTPException(422, "Дата подписания не может быть раньше даты регистрации")
+    if doc.reply_to_id:
+        parent = db.get(OfficeDoc, doc.reply_to_id)
+        if parent and parent.reg_date and on < parent.reg_date:
+            raise HTTPException(422, f"Ответ не может быть зарегистрирован раньше входящего ({parent.number} от {parent.reg_date:%d.%m.%Y})")
+
+
+@router.post("/docs/{did}/register")
+def register(did: str, body: RegisterIn = RegisterIn(), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    doc = _get(db, did, user, lock=True)
+    if doc.kind != "out":
+        raise HTTPException(409, "Зарегистрировать перед подписанием можно только исходящее письмо")
+    if not svc.is_editor(user, doc):
+        raise HTTPException(403, "Регистрирует делопроизводитель или ЗГД")
+    _ready_for_number(db, doc)
+    on = body.on or msk_today()
+    _check_dates(db, doc, on)
+    _signer(db, doc.signer_id, doc.entity_id, on, "дату регистрации")
+    svc.allocate_number(db, doc, on)
+    doc.status = "registered"
+    svc.hist(doc, user.id, "registered", doc.number)
+    db.commit()
+    return svc.serialize(db, doc, user, full=True)
+
+
 @router.post("/docs/{did}/sign")
 def sign(did: str, body: SignIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Подпись и номер: исходящее, приказ, распоряжение, служебная записка, внутренний документ.
     Сейчас — отметка «подписано собственноручно» и скан; факсимиле и ЭЦП — следующими этапами."""
-    doc = _get(db, did, user)
+    doc = _get(db, did, user, lock=True)
     if doc.kind == "in":
         raise HTTPException(409, "Входящее не подписывается")
-    if doc.status not in ("draft", "approved"):
-        raise HTTPException(409, "Документ на согласовании" if doc.status == "approval" else "Документ уже подписан")
-    if doc.status == "draft" and svc.approval_required(db, doc):
-        raise HTTPException(409, "Для этого документа согласование обязательно — отправьте его по типовой схеме или по своему маршруту")
-    s = db.get(OfficeSigner, body.signer_id)
+    if doc.status in ("signed", "sent", "in_force"):
+        raise HTTPException(409, "Документ уже подписан")
+    if not (doc.kind == "out" and doc.status == "registered"):
+        if doc.kind == "out" and not svc.is_editor(user, doc):
+            raise HTTPException(403, "Регистрирует делопроизводитель или ЗГД")
+        _ready_for_number(db, doc)
     on = body.signed_on or msk_today()
-    if s is None or s.entity_id != doc.entity_id:
-        raise HTTPException(422, "Подписант не найден у этого юр. лица")
-    if not svc.signer_ok(s, on):
-        raise HTTPException(422, "Полномочия подписанта не действуют на дату подписания")
+    if doc.kind == "out":
+        _check_dates(db, doc, on, signing=True)
+    s = _signer(db, body.signer_id or doc.signer_id, doc.entity_id, on, "дату подписания")
     if body.method not in svc.SIGN_METHODS or body.method not in (s.methods or ["manual"]):
         raise HTTPException(422, "Этот способ подписи для подписанта не разрешён")
     if body.method in ("facsimile", "eds"):
@@ -473,7 +671,10 @@ def sign(did: str, body: SignIn, db: Session = Depends(get_db), user: CurrentUse
         raise HTTPException(403, "Отметить подписание может делопроизводитель, ЗГД или сам подписант")
     if not doc.subject.strip():
         raise HTTPException(422, "Укажите тему документа")
-    svc.allocate_number(db, doc, on)
+    if not doc.number:
+        svc.allocate_number(db, doc, on)
+        if doc.kind == "out":
+            svc.hist(doc, user.id, "registered", doc.number)
     doc.signer_id, doc.signed_on, doc.sign_method, doc.status = s.id, on, body.method, "signed"
     svc.hist(doc, user.id, "signed", f"{doc.number}: {s.full_name}, {svc.SIGN_METHODS[body.method]}")
     _assign_planned_acks(db, doc, user.id)
@@ -709,7 +910,7 @@ def _notify_step(db: Session, doc: OfficeDoc, st: dict) -> None:
 @router.post("/docs/{did}/approval")
 def start_approval(did: str, body: StartIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Отправить черновик на согласование: по типовой схеме или по своему маршруту (сотрудники и роли, по очереди или одновременно)."""
-    doc = _get(db, did, user)
+    doc = _get(db, did, user, lock=True)
     if doc.kind not in svc.APPROVABLE:
         raise HTTPException(409, "Входящее не согласуется")
     if doc.status != "draft":
@@ -741,7 +942,7 @@ def start_approval(did: str, body: StartIn, db: Session = Depends(get_db), user:
 
 @router.post("/docs/{did}/approval/decide")
 def decide(did: str, body: DecideIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    doc = db.get(OfficeDoc, did)
+    doc = db.get(OfficeDoc, did, with_for_update=True)
     if doc is None:
         raise HTTPException(404, "Документ не найден")
     st = svc.is_approver(db, doc, user)
@@ -783,7 +984,7 @@ def decide(did: str, body: DecideIn, db: Session = Depends(get_db), user: Curren
 @router.post("/docs/{did}/approval/recall")
 def recall(did: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Отозвать с согласования (изменить текст) — документ снова черновик, решения сохраняются в истории маршрута."""
-    doc = _get(db, did, user)
+    doc = _get(db, did, user, lock=True)
     if doc.status not in ("approval", "approved"):
         raise HTTPException(409, "Документ не на согласовании")
     if not (svc.is_editor(user, doc) or user.id == (doc.approval or {}).get("started_by") or user.id == doc.created_by):
@@ -966,7 +1167,7 @@ def export_journal(kind: Optional[str] = None, date_from: Optional[date] = None,
         stmt = stmt.where(or_(OfficeDoc.number.ilike(like), OfficeDoc.subject.ilike(like), OfficeDoc.counterparty.ilike(like)))
     rows = [d for d in db.scalars(stmt.order_by(OfficeDoc.reg_date.asc().nulls_last(), OfficeDoc.number)).all() if svc.can_see(user, d)]
     if overdue:
-        rows = [d for d in rows if d.due_on and d.due_on < msk_today() and d.status in svc.OPEN]
+        rows = [d for d in rows if d.due_on and d.due_on < msk_today() and svc.is_open(d)]
     wb = Workbook()
     ws = wb.active
     ws.title = "Журнал"
