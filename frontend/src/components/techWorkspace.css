@@ -1,3 +1,12 @@
+.wx .wxFilters .wxSources {
+  width: 136px;
+  max-width: 100%;
+  color: #174c72;
+  background: #edf6fc;
+  border-color: #afccdf;
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
 .wx .wxShortcuts {
   display: flex;
   gap: 6px;

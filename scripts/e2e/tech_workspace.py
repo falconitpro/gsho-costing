@@ -241,7 +241,9 @@ def check(browser, deal, role):
     assert saved[0][0]["edits"] == [dict(key=k, proposal="Исполнение 350") for k in variants]
     mode_test="document"
     page.reload()
-    shell.get_by_label("Действие по строке").select_option("doc:demo")
+    selector=shell.get_by_label("Сверить ответы завода",exact=True)
+    assert "Сверить · 2" in selector.inner_text()
+    selector.select_option("demo")
     assert grid.locator("tr[data-line]").count()==2
     grid.get_by_label("Выбрать видимые ответы документа").check()
     attestation=shell.get_by_label("Завод подтвердил выбранное в оригинале")

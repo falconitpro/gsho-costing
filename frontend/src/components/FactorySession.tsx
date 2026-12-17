@@ -48,8 +48,9 @@ export default function FactorySession({
       <small>Для разговора и подтверждения группы выберите одну машину.</small>
     );
   const rows = p.data.rows.filter((r) => !r.internal && !r.blocked);
+  const byDocument=channel==="document";
   const docs = Array.from(
-    new Set(rows.map((r) => r.document).filter((d): d is string => !!d)),
+    new Set(rows.filter(r=>!byDocument||r.source_group).map((r) => r.document).filter((d): d is string => !!d)),
   );
   const document = scope.startsWith("doc:") ? scope.slice(4) : "";
   const list = document
@@ -57,7 +58,7 @@ export default function FactorySession({
     : scope === "section" && section
       ? rows.filter((r) => r.section === section)
       : visible.filter((r) => !r.internal && !r.blocked);
-  const valid = list.filter((r) => r.bulk_reason === "");
+  const valid = list.filter((r) => r.bulk_reason === "" && (!byDocument || (document && r.source_group)));
   const matches = valid.filter((r) => selected.has(r.key));
   const shown = valid.filter((r) =>
     [r.name, r.section, r.answer?.value]
@@ -168,8 +169,8 @@ export default function FactorySession({
           value={scope}
           onChange={(e) => setScope(e.target.value)}
         >
-          <option value="">По фильтру · все страницы</option>
-          {section && <option value="section">Весь раздел: {section}</option>}
+          <option value="">{byDocument?"Выберите загрузку":"По фильтру · все страницы"}</option>
+          {!byDocument&&section && <option value="section">Весь раздел: {section}</option>}
           {docs.map((d) => (
             <option key={d} value={"doc:" + d}>
               Документ: {d}
@@ -178,7 +179,7 @@ export default function FactorySession({
         </select>
         <button
           type="button"
-          disabled={disabled || !list.length}
+          disabled={disabled || !list.length || (byDocument&&!valid.length)}
           onClick={() => {
             pick(new Set(valid.map((r) => r.key)));
             find("");
@@ -294,6 +295,7 @@ export default function FactorySession({
               disabled={
                 disabled ||
                 !matches.length ||
+                (byDocument && matches.some(r=>r.source_group!==matches[0].source_group)) ||
                 snapshot !== token ||
                 matches.some((r) => !shown.includes(r))
               }

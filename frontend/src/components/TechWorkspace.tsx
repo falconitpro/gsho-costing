@@ -223,6 +223,13 @@ export default function TechWorkspace({
     documents.get(r.source_group)!.push(r);
   }
   const facts=rows.filter(r=>r.batch_fact);
+  const documentCount=Array.from(documents.values()).reduce((n,rs)=>n+rs.length,0);
+  function openDocument(source:string){
+    const groupRows=documents.get(source);
+    if(locked||!groupRows?.length)return;
+    clear();
+    limit({name:"Сверка: "+groupRows[0].document,source,revision:p.revision,keys:groupRows.map(r=>r.key)});
+  }
   const sourceMode=!!subset?.source;
   const factMode=!!subset?.facts;
   const batchEligible=(r:Row)=>sourceMode ? r.source_group===subset?.source :
@@ -773,6 +780,12 @@ export default function TechWorkspace({
                     </span>
                   </button>
                 ))}
+                {mayWrite&&documentCount>0&&<select aria-label="Сверить ответы завода" className="wxSources"
+                  disabled={locked} value={subset?.source||""} title="Сверить ответы завода по исходной загрузке"
+                  onChange={e=>e.target.value?openDocument(e.target.value):clear()}>
+                  <option value="">Сверить · {documentCount}</option>
+                  {[...documents].map(([id,rs])=><option key={id} value={id}>{rs.length} стр. · {rs[0].document}</option>)}
+                </select>}
                 <select
                   aria-label="Действие по строке"
                   className="wxActions"
@@ -780,11 +793,7 @@ export default function TechWorkspace({
                     !subset && [2, 5, 6, 7, 8, 9].includes(filter) ? filter : 0
                   }
                   onChange={(e) => e.target.value.startsWith("work:") ? inspect(...work[Number(e.target.value.slice(5))])
-                    : e.target.value.startsWith("doc:") ? (() => {
-                        const source=e.target.value.slice(4),groupRows=documents.get(source);
-                        if(locked||!groupRows?.length)return;
-                        clear();limit({name:"Сверка: "+groupRows[0].document,source,revision:p.revision,keys:groupRows.map(r=>r.key)});
-                      })()
+                    : e.target.value.startsWith("doc:") ? openDocument(e.target.value.slice(4))
                     : e.target.value==="facts" ? (()=>{if(!locked){clear();limit({name:"Завод подтвердил · без ограничения ТЗ",facts:true,revision:p.revision,keys:facts.map(r=>r.key)})}})()
                     : e.target.value==="pending" ? inspect("До КП",rows.filter(r=>!r.internal&&!readyForOffer(r)).map(r=>r.key))
                     : e.target.value==="ai" ? inspect("Разные подсказки ИИ",disputed.map(v=>v.key))
