@@ -80,6 +80,11 @@ def test_contract_approval_route():
         assert c.post(f"/api/legal/contracts/{cid}/status", headers=H(LOG), json={"status": "active"}).status_code == 422
         c.put(f"/api/legal/contracts/{cid}", headers=H(LOG), json={"signed_on": date.today().isoformat()})
         c.post(f"/api/legal/contracts/{cid}/files", headers=H(LOG), files={"file": PDF}, data={"kind": "signed_scan"})
+        # после согласования подписание в ЭДО — с файлом ЭДО (D-331 снимает требование только для ранее подписанных)
+        c.put(f"/api/legal/contracts/{cid}", headers=H(LAW), json={"sign_method": "edo", "edo": {"operator": "Диадок"}})
+        r = c.post(f"/api/legal/contracts/{cid}/status", headers=H(LOG), json={"status": "active"})
+        assert r.status_code == 422 and "ЭДО" in r.text
+        c.post(f"/api/legal/contracts/{cid}/files", headers=H(LOG), files={"file": ("doc.sig", b"sig", "application/octet-stream")}, data={"kind": "edo"})
         k = c.post(f"/api/legal/contracts/{cid}/status", headers=H(LOG), json={"status": "active"}).json()
         assert k["status"] == "active" and all(x["ok"] for x in k["sign_checklist"] if not x.get("optional"))
 

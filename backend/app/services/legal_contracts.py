@@ -673,7 +673,8 @@ def sign_checklist(c: Contract) -> list[dict]:
            {"code": "signed_on", "title": "Дата подписания", "ok": bool(c.signed_on)},
            {"code": "scan", "title": "Подписанный скан загружен", "ok": "signed_scan" in files}]
     if c.sign_method == "edo":
-        out.append({"code": "edo", "title": "Файл ЭДО с ЭП / квитанции оператора", "ok": "edo" in files})
+        out.append({"code": "edo", "title": "Файл ЭДО с ЭП / квитанции оператора", "ok": "edo" in files,
+                    **({"optional": True} if c.status in ("draft", "legal_review", "approval") else {})})   # D-331: при регистрации подписанного — необязателен
     else:
         out.append({"code": "original", "title": "Оригинал получен и передан на хранение", "ok": bool((c.original or {}).get("received_on")), "optional": True})
     return out

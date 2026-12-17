@@ -487,7 +487,8 @@ def set_status(cid: str, body: StatusIn, db: Session = Depends(get_db), user: Cu
             raise HTTPException(422, {"message": "Укажите дату подписания", "errors": ["Не указана дата подписания"]})
         if not any(f.get("kind") == "signed_scan" for f in (c.files or [])):
             raise HTTPException(422, {"message": "Загрузите подписанный скан", "errors": ["Нет подписанного скана — он обязателен и при подписании в ЭДО"]})
-        if c.sign_method == "edo" and not any(f.get("kind") == "edo" for f in (c.files or [])):
+        # D-331: ранее подписанный договор регистрируется без файла ЭДО (решение владельца 17.12); после согласования — с ним
+        if c.sign_method == "edo" and c.status in ("approved", "signing") and not any(f.get("kind") == "edo" for f in (c.files or [])):
             raise HTTPException(422, {"message": "Загрузите файл ЭДО", "errors": ["Подписание в ЭДО: загрузите подписанный файл с ЭП или квитанции оператора"]})
     if to in ("terminated", "cancelled") and len(body.comment.strip()) < 3:
         raise HTTPException(422, "Укажите причину")

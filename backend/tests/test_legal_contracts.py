@@ -63,9 +63,10 @@ def test_contract_registry_lifecycle():
         assert r.status_code == 422 and "скан" in r.text
         c.put(f"/api/legal/contracts/{k['id']}", headers=H(LAW), json={"sign_method": "edo", "edo": {"operator": "Диадок"}})
         c.post(f"/api/legal/contracts/{k['id']}/files", headers=H(LOG), files={"file": PDF}, data={"kind": "signed_scan"})
-        assert "ЭДО" in c.post(f"/api/legal/contracts/{k['id']}/status", headers=H(LAW), json={"status": "active"}).text
-        c.post(f"/api/legal/contracts/{k['id']}/files", headers=H(LAW), files={"file": ("doc.sig", b"sig", "application/octet-stream")}, data={"kind": "edo"})
+        # D-331: ранее подписанный в ЭДО регистрируется без файла ЭДО (его можно приложить позже)
+        assert next(x for x in c.get(f"/api/legal/contracts/{k['id']}", headers=H(LAW)).json()["sign_checklist"] if x["code"] == "edo").get("optional")
         k = c.post(f"/api/legal/contracts/{k['id']}/status", headers=H(LAW), json={"status": "active"}).json()
+        c.post(f"/api/legal/contracts/{k['id']}/files", headers=H(LAW), files={"file": ("doc.sig", b"sig", "application/octet-stream")}, data={"kind": "edo"})
         # подписан вне системы и внесён юристом: без маршрута, но ждёт подтверждения ЗГД, ФД или КД (решение владельца 17.12)
         assert k["status"] == "active" and k["unconfirmed"] and not k["locked"] and k["has_scan"] and not k["can_confirm"]
         assert c.post(f"/api/legal/contracts/{k['id']}/confirm", headers=H(LAW)).status_code == 403
