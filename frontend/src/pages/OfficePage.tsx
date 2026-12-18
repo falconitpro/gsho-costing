@@ -48,6 +48,9 @@ type Doc = {
   contract_id: string | null; claim_id: string | null; contract?: { id: string; number: string; title: string; cp_name: string } | null;
   claim?: { id: string; number: string; direction: string; contract_id: string } | null;
   acks_total: number; acks_done: number; my_ack: { acked_at: string | null } | null;
+  version?: number; version_mode?: string; version_reason?: string; version_line?: string; prev_version_id?: string | null;
+  superseded_by_id?: string | null; can_version?: boolean;
+  versions?: { id: string; version: number; number: string; status: string; status_title: string; mode: string; reason: string; reg_date: string | null }[];
   acks?: { user_id: string; name: string; at: string; acked_at: string | null }[]; history?: { at: string; by: string; action: string; note: string }[];
   replies?: { id: string; number: string; status: string; subject: string }[];
   reply_to?: { id: string; number: string; reg_date?: string | null; subject: string } | null;
@@ -329,6 +332,54 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
   );
 }
 
+/** D-339: цепочка версий документа — номер «/N», «взамен» или «дополнение», причина; старые версии остаются в журнале. */
+function Versions({ d, onOpen }: { d: Doc; onOpen: (id: string, nextTab?: string) => void }) {
+  const next = d.superseded_by_id ? (d.versions || []).find((v) => v.id === d.superseded_by_id) : undefined;
+  return (
+    <div className="office-versions">
+      {d.status === "superseded" && <div className="alert warn">Заменено версией {next
+        ? <a href="#" onClick={(e) => { e.preventDefault(); onOpen(next.id); }}>{next.number}</a> : "новой версией"} — действует новая версия</div>}
+      {d.version_line && <div><span className="muted">Версия {d.version}</span> {d.version_line}{d.version_reason ? ` · ${d.version_reason}` : ""}</div>}
+      {(d.versions || []).length > 1 && (
+        <div className="row"><span className="muted">Версии:</span>
+          {(d.versions || []).map((v) => v.id === d.id
+            ? <b key={v.id}>{v.number || `/${v.version} черновик`} · {v.status_title}</b>
+            : <a key={v.id} href="#" title={v.reason} onClick={(e) => { e.preventDefault(); onOpen(v.id); }}>
+              {v.number || `/${v.version} черновик`} · {v.status_title}{v.mode === "supplement" ? " · дополнение" : ""}</a>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function VersionForm({ d, onDone, onCancel }: { d: Doc; onDone: (x: Doc) => void; onCancel: () => void }) {
+  const [mode, setMode] = useState<"replace" | "supplement">("replace");
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const base = d.number.split("/")[0];
+  const n = Math.max(...(d.versions || []).map((v) => v.version), d.version || 1) + 1;
+  const save = () => {
+    setBusy(true); setErr("");
+    api.post<Doc>(`/api/office/docs/${d.id}/version`, { mode, reason })
+      .then(onDone).catch((e) => setErr(errMsg(e))).finally(() => setBusy(false));
+  };
+  return (
+    <div className="card office-form">
+      <h2>Новая версия {base}/{n}</h2>
+      {err && <div className="alert error" role="alert">{err}</div>}
+      <div className="row">
+        <label><input type="radio" checked={mode === "replace"} onChange={() => setMode("replace")} /> Взамен — {d.number} перестанет действовать после подписания новой версии</label>
+        <label><input type="radio" checked={mode === "supplement"} onChange={() => setMode("supplement")} /> Дополнение — {d.number} продолжит действовать</label>
+      </div>
+      <label>Причина изменения<input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="например: исправлен срок поставки" /></label>
+      <div className="muted">Будет создан черновик с тем же текстом и приложениями; дальше — обычные согласование, подпись и отправка.</div>
+      <div className="row"><button className="btn" disabled={busy || reason.trim().length < 3} onClick={save}>Создать черновик версии</button>
+        <button className="btn ghost" onClick={onCancel}>Отмена</button></div>
+    </div>
+  );
+}
+
 function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; meta: Meta; me: Me; onClose: () => void; onChanged: () => void; onOpen: (id: string, nextTab?: string) => void }) {
   const [d, setD] = useState<Doc | null>(null);
   const [exec, setExec] = useState("");
@@ -339,6 +390,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
   const [sendCh, setSendCh] = useState("");
   const [reply, setReply] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [newVer, setNewVer] = useState(false);
   const [busy, setBusy] = useState(false);
   const [dlBusy, setDlBusy] = useState<"" | "docx" | "pdf">("");
   const [err, setErr] = useState("");
@@ -417,7 +469,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
       } else if (!(e instanceof ApiError && e.status === 409)) setErr(errMsg(e));
     } finally { setBusy(false); }
   };
-  const canDelete = isOut && d.status === "draft" && !d.number && (ed || d.can_edit);
+  const canDelete = (isOut || !!d.prev_version_id) && d.status === "draft" && !d.number && (ed || d.can_edit);
   const deleteDraft = async () => {
     if (!(await askConfirm(`Удалить черновик «${d.subject}»? Восстановить его будет нельзя.`, { title: "Удаление черновика", ok: "Удалить" }))) return;
     setBusy(true); setErr("");
@@ -449,6 +501,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
         <a href="#" className="push" onClick={(e) => { e.preventDefault(); onClose(); }}>Закрыть</a>
       </div>
       {err && <div className="alert error" role="alert">{err}</div>}
+      {(d.version_line || d.status === "superseded" || (d.versions || []).length > 0) && <Versions d={d} onOpen={onOpen} />}
       {(myRes || myAppr || myAck) && <div className="office-brief"><b>{d.subject}</b>{d.counterparty ? ` · ${d.counterparty}` : ""}{d.due_on ? ` · срок ${fmtDate(d.due_on)}` : ""}
         {d.files.filter((f) => ["scan", "original", "draft"].includes(f.kind)).slice(0, 2).map((f) => <a key={f.id} href={`/api/office/docs/${d.id}/files/${f.id}`} target="_blank" rel="noreferrer"> файл: {f.name}</a>)}</div>}
       {/* Моё действие — сразу под заголовком (на телефоне не листать до конца карточки): резолюция, согласование, ознакомление */}
@@ -568,6 +621,8 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
         {canReply && !reply && <button className="btn" disabled={busy} onClick={() => setReply(true)}>Подготовить ответ</button>}
         {canEditOut && !editing && <button className="btn ghost" disabled={busy} onClick={() => setEditing(true)}>Изменить</button>}
         {canDelete && !editing && <button className="btn ghost" disabled={busy} onClick={deleteDraft}>Удалить черновик</button>}
+        {d.can_version && !newVer && <button className="btn ghost" disabled={busy} onClick={() => setNewVer(true)}
+          title="Изменить документ после регистрации: номер сохранится с признаком /2, прежняя версия останется в журнале">Новая версия</button>}
         {executorMain && ["assigned", "in_work"].includes(d.status) && (
           <button className="btn ghost" disabled={busy} onClick={async () => { const n = await askPrompt("Почему возвращаете? Например: «не мой вопрос — прошу передать юристу» или «прошу продлить срок до 05.12: ждём завод»"); if (n) run(() => api.post<Doc>(`/api/office/docs/${d.id}/return`, { reason: n })); }}>Вернуть / продлить срок</button>)}
         {isIn && (d.is_executor || ed) && ["registered", "assigned", "in_work"].includes(d.status) && (
@@ -632,6 +687,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
         {ed && !["closed", "cancelled"].includes(d.status) && (
           <button className="btn ghost" disabled={busy} onClick={async () => { const n = await askPrompt("Причина отмены (номер останется в журнале с отметкой)"); if (n) act("cancel", n); }}>Отменить</button>)}
       </div>
+      {newVer && <VersionForm d={d} onDone={(x) => { setNewVer(false); onChanged(); onOpen(x.id); }} onCancel={() => setNewVer(false)} />}
       {reply && <ReplyForm parent={d} meta={meta} onDone={(x) => { setReply(false); onOpen(x.id, "out"); onChanged(); }} onCancel={() => setReply(false)} />}
       {editing && canEditOut && <EditOutForm d={d} meta={meta} onDone={(x) => { setEditing(false); upd(x); }} onCancel={() => setEditing(false)} />}
       {(isIn || isOut) && (ed || d.can_edit) && !["closed", "cancelled"].includes(d.status) &&

@@ -615,6 +615,8 @@ def patch_doc(did: str, body: DocPatch, db: Session = Depends(get_db), user: Cur
                                 else "Документ на согласовании (или согласован) — чтобы изменить текст, отзовите его с согласования")
         raise HTTPException(403, "Править может делопроизводитель, ЗГД или автор черновика")
     fields = body.model_fields_set
+    if doc.status == "superseded" and fields - {"note"}:
+        raise HTTPException(409, "Документ заменён новой версией и не меняется — можно только примечание")
     if "signer_id" in fields:
         if doc.kind == "in":
             raise HTTPException(422, "Входящее не подписывается")
@@ -702,6 +704,8 @@ def assign(did: str, body: AssignIn, db: Session = Depends(get_db), user: Curren
 @router.post("/docs/{did}/action")
 def action(did: str, body: ActionIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     doc = _get(db, did, user, lock=True)
+    if doc.status == "superseded":
+        raise HTTPException(409, "Документ заменён новой версией — действия выполняются в актуальной версии")
     ed = svc.is_editor(user, doc)
     ex = user.id == doc.executor_id or user.id in (doc.co_executor_ids or [])
     on = body.on or msk_today()
@@ -865,6 +869,81 @@ def _freeze_facsimile_letter(db: Session, doc: OfficeDoc, s: OfficeSigner, user:
                                       "facsimile": True, "at": datetime.now(timezone.utc).isoformat(), "by": user.id}]
 
 
+class VersionIn(BaseModel):
+    mode: str = Field(..., pattern="^(replace|supplement)$")
+    reason: str = Field(..., max_length=2000)
+
+
+_VERSION_COPY = ("entity_id", "kind", "category", "subject", "summary", "body", "letter_type", "channel", "counterparty", "contact",
+                 "address", "deal_section", "contract_id", "claim_id", "reply_to_id", "client_id", "contact_id", "ref_number", "ref_date",
+                 "signer_id", "to_position", "to_name", "letter_executor_id", "urgent", "confidential", "needs_reply", "pages",
+                 "attachments_count", "pay_restricted", "executor_id", "reviewer_id")
+
+
+@router.post("/docs/{did}/version", status_code=201)
+def new_version(did: str, body: VersionIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """D-339: новая версия документа — черновик-копия с номером «<номер>/N» после регистрации.
+    «Взамен» — прежняя версия получит статус «заменено» при подписании новой; «дополнение» — прежняя действует.
+    Номер не расходует счётчик журнала; прежние версии остаются в журнале и архиве без изменений."""
+    doc = _get(db, did, user, lock=True)
+    if doc.kind not in svc.VERSIONABLE:
+        raise HTTPException(422, "Версии выпускаются для исходящих, приказов, распоряжений, служебных записок и внутренних документов")
+    if doc.kind == "order" and doc.category == "hr":
+        raise HTTPException(409, "Кадровый приказ меняется через «Персонал»: исправьте кадровое событие и сформируйте приказ заново")
+    if not (svc.is_editor(user, doc) or user.id == doc.created_by):
+        raise HTTPException(403, "Новую версию выпускает автор, делопроизводитель или ЗГД")
+    if not doc.number or doc.status not in svc.VERSION_FROM:
+        raise HTTPException(409, "Новую версию можно выпустить у зарегистрированного или подписанного документа"
+                            if doc.status != "superseded" else "Эта версия уже заменена — выпускайте новую от актуальной")
+    reason = " ".join(body.reason.split())
+    if len(reason) < 3:
+        raise HTTPException(422, "Укажите причину изменения")
+    root = db.get(OfficeDoc, svc.version_root_id(doc), with_for_update=True)
+    chain = svc.version_chain(db, doc)
+    pending = next((v for v in chain if (v.version or 1) > 1 and v.status in svc.VERSION_PENDING and not v.signed_on), None)
+    if pending is not None:
+        raise HTTPException(409, f"Уже готовится версия /{pending.version} — завершите или удалите её черновик")
+    ver = max(v.version or 1 for v in chain) + 1
+    new = OfficeDoc(**{k: getattr(doc, k) for k in _VERSION_COPY}, deal_ids=list(doc.deal_ids or []), co_executor_ids=list(doc.co_executor_ids or []),
+                    viewer_ids=list(doc.viewer_ids or []), planned_acks=list(doc.planned_acks or []),
+                    version=ver, version_of_id=root.id, prev_version_id=doc.id, version_mode=body.mode, version_reason=reason,
+                    status="draft", created_by=user.id, files=[], history=[], comments=[], acks=[], resolutions=[], approval={}, alerts={})
+    db.add(new)
+    db.flush()
+    src, dst = _files_dir(doc.id), _files_dir(new.id)
+    files = []
+    for f in doc.files or []:   # приложения переходят в новую версию; сканы и подписанные PDF остаются у своей версии
+        if f.get("kind") != "attachment":
+            continue
+        old = os.path.join(src, f"{f['id']}__{f['name']}")
+        if os.path.isfile(old):
+            fid = uuid.uuid4().hex
+            shutil.copyfile(old, os.path.join(dst, f"{fid}__{f['name']}"))
+            files.append({**f, "id": fid, "at": datetime.now(timezone.utc).isoformat(), "by": user.id})
+    new.files = files
+    mode = svc.VERSION_MODES[body.mode]
+    svc.hist(new, user.id, "version_created", f"/{ver} ({mode}) от {doc.number}: {reason}")
+    svc.hist(doc, user.id, "version_started", f"/{ver} ({mode}): {reason}")
+    db.commit()
+    return svc.serialize(db, new, user, full=True)
+
+
+def _apply_version(db: Session, doc: OfficeDoc, user: CurrentUser, on: date) -> None:
+    """При подписании новой версии: «взамен» — прежняя получает статус «заменено»; «дополнение» — только отметка."""
+    if not doc.prev_version_id:
+        return
+    prev = db.get(OfficeDoc, doc.prev_version_id, with_for_update=True)
+    if prev is None:
+        return
+    if doc.version_mode == "replace" and prev.status not in ("cancelled", "superseded"):
+        prev.status, prev.superseded_by_id = "superseded", doc.id
+        prev.closed_on, prev.close_note = on, f"заменено версией {doc.number} от {on:%d.%m.%Y}: {doc.version_reason}"
+        svc.hist(prev, user.id, "superseded", doc.number)
+        _close_tasks(db, prev)
+    else:
+        svc.hist(prev, user.id, "supplemented", f"{doc.number}: {doc.version_reason}")
+
+
 @router.post("/docs/{did}/sign")
 def sign(did: str, body: SignIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Подпись и номер: исходящее, приказ, распоряжение, служебная записка, внутренний документ.
@@ -874,6 +953,8 @@ def sign(did: str, body: SignIn, db: Session = Depends(get_db), user: CurrentUse
         raise HTTPException(409, "Входящее не подписывается")
     if doc.status in ("signed", "sent", "in_force"):
         raise HTTPException(409, "Документ уже подписан")
+    if doc.status == "superseded":
+        raise HTTPException(409, "Документ заменён новой версией")
     if not (doc.kind == "out" and doc.status == "registered"):
         if doc.kind == "out" and not svc.is_editor(user, doc):
             raise HTTPException(403, "Регистрирует делопроизводитель или ЗГД")
@@ -900,6 +981,7 @@ def sign(did: str, body: SignIn, db: Session = Depends(get_db), user: CurrentUse
     if body.method == "facsimile":
         _freeze_facsimile_letter(db, doc, s, user)
     svc.hist(doc, user.id, "signed", f"{doc.number}: {s.full_name}, {svc.SIGN_METHODS[body.method]}")
+    _apply_version(db, doc, user, on)
     _assign_planned_acks(db, doc, user.id)
     db.commit()
     return svc.serialize(db, doc, user, full=True)
@@ -1119,8 +1201,8 @@ def delete_draft(did: str, db: Session = Depends(get_db), user: CurrentUser = De
     """Удаление черновика исходящего письма: без номера, не на согласовании; удаляет автор, делопроизводитель или ЗГД.
     Отметка остаётся в истории входящего, на которое готовился ответ."""
     doc = _get(db, did, user, lock=True)
-    if doc.kind != "out":
-        raise HTTPException(422, "Удалить можно только черновик исходящего письма")
+    if doc.kind != "out" and not doc.prev_version_id:
+        raise HTTPException(422, "Удалить можно только черновик исходящего письма или черновик новой версии документа")
     if doc.status != "draft" or (doc.number or "").strip():
         raise HTTPException(409, "Удалить можно только черновик без номера — зарегистрированное письмо отменяется с причиной")
     if not (svc.is_editor(user, doc) or doc.created_by == user.id):
@@ -1128,6 +1210,9 @@ def delete_draft(did: str, db: Session = Depends(get_db), user: CurrentUser = De
     parent = db.get(OfficeDoc, doc.reply_to_id) if doc.reply_to_id else None
     if parent is not None:
         svc.hist(parent, user.id, "reply_draft_deleted", (doc.subject or "").strip()[:200])
+    prev = db.get(OfficeDoc, doc.prev_version_id) if doc.prev_version_id else None
+    if prev is not None:   # D-339: черновик версии удалён — прежняя версия не меняется
+        svc.hist(prev, user.id, "version_draft_deleted", f"/{doc.version}")
     folder = os.path.join(get_settings().storage_local_root, "_office", doc.id)
     db.delete(doc)
     db.commit()
