@@ -165,16 +165,32 @@ def _grey(p) -> None:
         r.font.color.rgb = GREY
 
 
-def _put_facsimile(cell, image_path: str) -> None:
-    """Факсимиле в строке подписи — между должностью и инициалами, высота 1,5 см, не шире ячейки."""
+FAX_HEIGHT, FAX_MAX_W = Cm(2.6), Cm(6.0)           # размер факсимиле на письме (D-340: крупнее, как живая подпись)
+FAX_COLS = (Cm(6.0), Cm(6.0), Cm(4.5))             # должность | подпись | ФИО при факсимиле (в сумме = ширине строки шаблона)
+
+
+def _set_col_widths(table, widths) -> None:
+    from docx.oxml.ns import qn
+    grid = table._tbl.tblGrid
+    for col, w in zip(grid.findall(qn("w:gridCol")), widths):
+        col.set(qn("w:w"), str(int(w / 635)))      # EMU → twips
+    for row in table.rows:
+        for cell, w in zip(row.cells, widths):
+            cell.width = w
+
+
+def _put_facsimile(table, image_path: str) -> None:
+    """Факсимиле в строке подписи — между должностью и инициалами: высота 2,6 см, ширина не больше 6 см.
+    Колонка подписи расширяется за счёт колонки должности, чтобы подпись не сжималась."""
     from PIL import Image
     with Image.open(image_path) as im:
         w, h = im.size
-    height = Cm(1.5)
-    max_w = Cm(3.8)
+    height = FAX_HEIGHT
     width = int(height * w / h)
-    if width > max_w:
-        width, height = max_w, int(max_w * h / w)
+    if width > FAX_MAX_W:
+        width, height = FAX_MAX_W, int(FAX_MAX_W * h / w)
+    _set_col_widths(table, FAX_COLS)
+    cell = table.rows[0].cells[1]
     p = cell.paragraphs[0]
     _set_para(p, "")
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -288,7 +304,7 @@ def build_letter_docx(db: Session, doc: OfficeDoc, dst_path: str, doc_dir: Optio
             _set_para(t_sig.rows[0].cells[2].paragraphs[0], _short_fio(signer.full_name))
             image = frozen(doc_dir) if doc.sign_method == "facsimile" and doc.signed_on and doc.number else None
             if image:
-                _put_facsimile(t_sig.rows[0].cells[1], image)
+                _put_facsimile(t_sig, image)
 
     # 5. Исполнитель внизу первой страницы — только если указан в письме (D-337); иначе блока нет
     name_str, contact_str = executor_lines(db, doc.letter_executor_id) if doc.letter_executor_id else ("", "")

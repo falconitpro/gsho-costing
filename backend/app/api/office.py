@@ -188,6 +188,8 @@ class SignIn(BaseModel):
     method: str = "manual"
     signed_on: Optional[date] = None
     confirm: bool = False      # D-338: факсимиле на претензии или письме госоргану — после подтверждения
+    bypass: bool = False       # D-340: ЗГД подписывает без (завершения) согласования
+    bypass_reason: str = Field("", max_length=500)
 
 
 class ActionIn(BaseModel):
@@ -288,6 +290,7 @@ def meta(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_
         "routes": [_route_view(r) for r in db.scalars(select(OfficeRoute).order_by(OfficeRoute.name)).all()],
         "roles": {r.value: t for r, t in ROLE_TITLES.items()},
         "can_edit": user.can("office", 2), "can_hr": user.can("office_hr"), "can_signers": user.can("office_signers", 2),
+        "can_bypass": user.has(Role.GD),   # D-340: подпись без согласования — только ЗГД
     }
 
 
@@ -782,7 +785,7 @@ def _assign_planned_acks(db: Session, doc: OfficeDoc, by: str) -> None:
         svc.hist(doc, by, "acks_assigned", f"+{len(new)} (выбраны при формировании)")
 
 
-def _ready_for_number(db: Session, doc: OfficeDoc) -> None:
+def _ready_for_number(db: Session, doc: OfficeDoc, bypass: bool = False) -> None:
     if doc.status == "approval":
         raise HTTPException(409, "Документ на согласовании")
     if doc.status == "cancelled":
@@ -790,7 +793,7 @@ def _ready_for_number(db: Session, doc: OfficeDoc) -> None:
     # У кадровых приказов номер может быть присвоен ещё в черновике через /hr/orders.
     if doc.status not in ("draft", "approved") or (doc.kind == "out" and doc.number):
         raise HTTPException(409, "Документ уже зарегистрирован")
-    if doc.status == "draft" and svc.approval_required(db, doc):
+    if doc.status == "draft" and not bypass and svc.approval_required(db, doc):
         raise HTTPException(409, "Для этого документа согласование обязательно — отправьте его по типовой схеме или по своему маршруту")
     if not doc.subject.strip():
         raise HTTPException(422, "Укажите тему документа")
@@ -944,6 +947,45 @@ def _apply_version(db: Session, doc: OfficeDoc, user: CurrentUser, on: date) -> 
         svc.hist(prev, user.id, "supplemented", f"{doc.number}: {doc.version_reason}")
 
 
+def _bypass_approval(db: Session, doc: OfficeDoc, user: CurrentUser, reason: str) -> None:
+    """D-340: ЗГД подписывает без согласования. Полученные решения сохраняются; шаги без ответа закрываются отметкой
+    «не потребовалось» (не «согласовано»), не успевшие согласующие получают уведомление. Причина необязательна."""
+    if not user.has(Role.GD):
+        raise HTTPException(403, "Подписать без согласования может только ЗГД")
+    if doc.kind == "order" and doc.category == "hr":
+        raise HTTPException(409, "Кадровый приказ подписывается через «Персонал»")
+    if doc.status not in ("approval", "draft", "approved"):
+        return
+    reason = " ".join((reason or "").split())
+    now = datetime.now(timezone.utc).isoformat()
+    a = dict(doc.approval or {})
+    steps = [dict(x) for x in a.get("steps") or []]
+    skipped = [st for st in steps if st.get("status") in ("pending", "waiting")] if doc.status == "approval" else []
+    notified = set()
+    for st in skipped:
+        was = st["status"]
+        st.update({"status": "skipped", "by": user.id, "at": now, "comment": reason})
+        if was == "pending":   # кого уже просили — сообщить, что решение не нужно
+            notified.update(svc.step_people(db, st))
+    if steps:
+        a["steps"] = steps
+    a["bypassed"] = {"by": user.id, "at": now, "reason": reason, "skipped": len(skipped), "status": doc.status}
+    doc.approval = a
+    if doc.status == "approval":
+        doc.status = "approved"
+    deal = db.get(Deal, (doc.deal_ids or [None])[0]) if doc.deal_ids else None
+    from ..models import NotificationLog
+    from sqlalchemy import update
+    for uid in notified - {user.id}:
+        db.execute(update(NotificationLog).where(NotificationLog.user_id == uid, NotificationLog.event == "office_approval",
+                                                 NotificationLog.read_at.is_(None), NotificationLog.text.contains(doc.subject[:60]))
+                   .values(read_at=datetime.now(timezone.utc)))
+        notify(db, deal, uid, "office_approval_result", None,
+               f"Канцелярия: «{doc.subject}» подписан ЗГД без согласования — ваше решение не требуется{': ' + reason[:120] if reason else ''}")
+    svc.hist(doc, user.id, "approval_bypassed",
+             (f"без ответа: {len(skipped)} шаг(ов)" if skipped else "согласование не проводилось") + (f"; {reason}" if reason else ""))
+
+
 @router.post("/docs/{did}/sign")
 def sign(did: str, body: SignIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Подпись и номер: исходящее, приказ, распоряжение, служебная записка, внутренний документ.
@@ -955,10 +997,12 @@ def sign(did: str, body: SignIn, db: Session = Depends(get_db), user: CurrentUse
         raise HTTPException(409, "Документ уже подписан")
     if doc.status == "superseded":
         raise HTTPException(409, "Документ заменён новой версией")
+    if body.bypass:
+        _bypass_approval(db, doc, user, body.bypass_reason)
     if not (doc.kind == "out" and doc.status == "registered"):
         if doc.kind == "out" and not svc.is_editor(user, doc):
             raise HTTPException(403, "Регистрирует делопроизводитель или ЗГД")
-        _ready_for_number(db, doc)
+        _ready_for_number(db, doc, bypass=body.bypass)
     on = body.signed_on or msk_today()
     if doc.kind == "out":
         _check_dates(db, doc, on, signing=True)
