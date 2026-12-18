@@ -3890,3 +3890,7 @@ a.wt-row-main { text-decoration: none; }
 /* D-336: привязка письма к клиенту */
 .office-client-pick { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .office-client-pick input { flex: 1 1 260px; min-width: 200px; }
+.client-letters { margin-top: 10px; }
+.client-letters > summary { cursor: pointer; font-weight: 600; }
+.client-letters > summary .muted { font-weight: 400; font-size: 12px; }
+.client-letters table { font-size: 13px; margin-top: 6px; }

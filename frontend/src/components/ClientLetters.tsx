@@ -17,9 +17,9 @@ export default function ClientLetters({ clientId }: { clientId: string }) {
   if (!items || !items.length) return null;
   const open = items.filter((x) => x.kind === "in" && ["registered", "review", "assigned", "in_work"].includes(x.status)).length;
   return (
-    <details style={{ marginTop: 10 }}>
-      <summary style={{ cursor: "pointer", fontWeight: 600 }}>Переписка <span className="muted" style={{ fontWeight: 400, fontSize: 12 }}>· {items.length} {plural(items.length)}{open ? `, в работе ${open}` : ""}</span></summary>
-      <table style={{ fontSize: 13, marginTop: 6 }}><thead><tr><th>Дата</th><th>Номер</th><th>Тема</th><th>Контакт</th><th>Статус</th></tr></thead>
+    <details className="client-letters">
+      <summary>Переписка <span className="muted">· {items.length} {plural(items.length)}{open ? `, в работе ${open}` : ""}</span></summary>
+      <table><thead><tr><th>Дата</th><th>Номер</th><th>Тема</th><th>Контакт</th><th>Статус</th></tr></thead>
         <tbody>{items.map((x) => (
           <tr key={x.id}>
             <td>{x.reg_date ? fmtDate(x.reg_date) : "—"}</td>
