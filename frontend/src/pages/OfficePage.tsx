@@ -21,12 +21,13 @@ type Meta = {
   kinds: Record<string, string>; order_categories: Record<string, string>; internal_categories: Record<string, string>;
   letter_types: Record<string, string>; channels: Record<string, string>; statuses: Record<string, string>; sign_methods: Record<string, string>;
   signers: Signer[];
-  users: { id: string; name: string }[]; can_edit: boolean; can_hr: boolean; can_signers: boolean;
+  users: { id: string; name: string }[]; can_edit: boolean; can_hr: boolean; can_signers: boolean; can_bypass?: boolean;
   channel_detail: Record<string, string>; routes: Route[]; roles: Record<string, string>; ai: { enabled: boolean; configured: boolean };
 };
 type Step = { id?: string; user_id?: string | null; role?: string | null; title?: string; status?: string; status_title?: string; who?: string; by_name?: string; comment?: string; at?: string };
 type Route = { id: string; name: string; kinds: string[]; categories: string[]; entity_id: string | null; mode: string; steps: Step[]; required: boolean; is_active: boolean };
-type Approval = { name: string; mode: string; round: number; my_step: string | null; steps: Step[] };
+type Approval = { name: string; mode: string; round: number; my_step: string | null; steps: Step[];
+  bypassed?: { by: string; at: string; reason: string; skipped: number } | null };
 type Resolution = { id: string; at: string; kind: string; kind_title: string; text: string; author: string; executor: string; co_names: string[]; due_on: string | null };
 type Doc = {
   id: string; entity_id: string; entity: string; entity_prefix: string; kind: string; kind_title: string; category: string; number: string; reg_date: string | null;
@@ -457,10 +458,10 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
   // D-338: факсимиле — только сам подписант или ЗГД (решает сервер); на претензию и письмо госоргану — после подтверждения
   const faxSigner = meta.signers.find((s) => s.id === (d.signer_valid === false && signer ? signer : effectiveSigner));
   const canFax = isRuOut && !!faxSigner?.can_facsimile;
-  const signFacsimile = async () => {
+  const signFacsimile = async (extra?: Record<string, unknown>) => {
     if (!faxSigner) return;
-    if (!(await askConfirm(`Поставить факсимиле ${faxSigner.full_name}? Письмо получит номер, а подписанный PDF сохранится в карточке.`, { title: "Подпись факсимиле", ok: "Подписать" }))) return;
-    const go = (confirm: boolean) => api.post<Doc>(`/api/office/docs/${d.id}/sign`, { signer_id: faxSigner.id, method: "facsimile", confirm });
+    if (!extra && !(await askConfirm(`Поставить факсимиле ${faxSigner.full_name}? Письмо получит номер, а подписанный PDF сохранится в карточке.`, { title: "Подпись факсимиле", ok: "Подписать" }))) return;
+    const go = (confirm: boolean) => api.post<Doc>(`/api/office/docs/${d.id}/sign`, { signer_id: faxSigner.id, method: "facsimile", confirm, ...(extra || {}) });
     setBusy(true); setErr("");
     try { upd(await go(false)); }
     catch (e) {
@@ -468,6 +469,17 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
         try { upd(await go(true)); } catch (e2) { setErr(errMsg(e2)); }
       } else if (!(e instanceof ApiError && e.status === 409)) setErr(errMsg(e));
     } finally { setBusy(false); }
+  };
+  // D-340: ЗГД подписывает без согласования — шаги без ответа закрываются отметкой «не потребовалось», причина необязательна
+  const canBypass = !!meta.can_bypass && !isIn && !(d.kind === "order" && d.category === "hr")
+    && (d.status === "approval" || (d.status === "draft" && needRoute));
+  const bypassSign = async (method: "manual" | "facsimile") => {
+    const waiting = (d.approval?.steps || []).filter((s) => s.status === "pending" || s.status === "waiting").map((s) => s.title || s.who).filter(Boolean);
+    const reason = await askPrompt(`${waiting.length ? `Не согласовали: ${waiting.join(", ")}. ` : "Согласование не проводилось. "}Их решение больше не потребуется, согласующие получат уведомление. Причина (можно пусто)`);
+    if (reason === null) return;
+    const extra = { bypass: true, bypass_reason: reason };
+    if (method === "facsimile") return signFacsimile(extra);
+    run(() => api.post<Doc>(`/api/office/docs/${d.id}/sign`, { signer_id: effectiveSigner, method: "manual", ...extra }));
   };
   const canDelete = (isOut || !!d.prev_version_id) && d.status === "draft" && !d.number && (ed || d.can_edit);
   const deleteDraft = async () => {
@@ -641,7 +653,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
             <input type="date" value={regDate} onChange={(e) => setRegDate(e.target.value)} aria-label="Дата регистрации" className="office-date-compact" />
             <button className="btn" disabled={busy || !effectiveSigner} onClick={registerOut}>Зарегистрировать</button>
             <button className="btn ghost" disabled={busy || !effectiveSigner} onClick={signAndRegisterOut}>Подписано и зарегистрировать</button>
-            {canFax && <button className="btn ghost" disabled={busy} onClick={signFacsimile}>Подписать факсимиле</button>}
+            {canFax && <button className="btn ghost" disabled={busy} onClick={() => signFacsimile()}>Подписать факсимиле</button>}
             {signers.length === 0 && <span className="muted">нет действующих подписантов у этого юр. лица — добавляет ЗГД во вкладке «Подписанты»</span>}
           </span>
         )}
@@ -654,17 +666,28 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
               </select>
             )}
             <button className="btn" disabled={busy || (d.signer_valid === false && !signer)} onClick={signRegisteredOut}>Подписано</button>
-            {canFax && <button className="btn ghost" disabled={busy || (d.signer_valid === false && !signer)} onClick={signFacsimile}>Подписать факсимиле</button>}
+            {canFax && <button className="btn ghost" disabled={busy || (d.signer_valid === false && !signer)} onClick={() => signFacsimile()}>Подписать факсимиле</button>}
           </span>
         )}
         {!canSignRegisteredOut && isOut && d.status === "registered" && canFax && (
-          <button className="btn ghost" disabled={busy} onClick={signFacsimile}>Подписать факсимиле</button>)}
+          <button className="btn ghost" disabled={busy} onClick={() => signFacsimile()}>Подписать факсимиле</button>)}
         {canSignNonOut && (
           <span className="row">
             <select value={signer} onChange={(e) => setSigner(e.target.value)}><option value="">подписант…</option>
               {signers.map((s) => <option key={s.id} value={s.id}>{s.position} {s.full_name}</option>)}</select>
             <button className="btn" disabled={busy || !signer} onClick={() => run(() => api.post<Doc>(`/api/office/docs/${d.id}/sign`, { signer_id: signer, method: "manual" }))}>Подписано — присвоить номер</button>
             {signers.length === 0 && <span className="muted">нет действующих подписантов у этого юр. лица — добавляет ЗГД во вкладке «Подписанты»</span>}
+          </span>
+        )}
+        {canBypass && (
+          <span className="row">
+            {(d.status === "draft" || !d.signer_id) && (
+              <select value={signer} onChange={(e) => setSigner(e.target.value)}><option value="">подписант…</option>
+                {signers.map((s) => <option key={s.id} value={s.id}>{s.position} {s.full_name}</option>)}</select>
+            )}
+            <button className="btn ghost" disabled={busy || !effectiveSigner} onClick={() => bypassSign("manual")}
+              title="Подписано собственноручно; несогласованные шаги закроются отметкой «не потребовалось»">Подписать без согласования</button>
+            {canFax && <button className="btn ghost" disabled={busy} onClick={() => bypassSign("facsimile")}>Факсимиле без согласования</button>}
           </span>
         )}
         {!isIn && d.status === "draft" && needRoute && <span className="muted">для этого документа согласование обязательно — зарегистрировать и подписать можно после него</span>}
@@ -1029,7 +1052,9 @@ function ApprovalView({ d, onDone, onErr }: { d: Doc; onDone: (d: Doc) => void; 
   };
   return (
     <div className="office-box">
-      <b>Согласование</b> <span className="muted">{a.name} · {a.mode === "seq" ? "по очереди" : "одновременно"}{a.round > 1 ? ` · круг ${a.round}` : ""}</span>
+      <b>Согласование</b> {a.steps.length > 0 && <span className="muted">{a.name} · {a.mode === "seq" ? "по очереди" : "одновременно"}{a.round > 1 ? ` · круг ${a.round}` : ""}</span>}
+      {a.bypassed && <div><span className="badge warn">подписано ЗГД без согласования</span> {new Date(a.bypassed.at).toLocaleString("ru-RU")}
+        {a.bypassed.skipped ? ` · без ответа: ${a.bypassed.skipped}` : a.steps.length ? "" : " · согласование не проводилось"}{a.bypassed.reason ? ` · «${a.bypassed.reason}»` : ""}</div>}
       <ol className="office-steps">
         {a.steps.map((s) => <li key={s.id} className={s.status}>{s.title ? `${s.title}: ` : ""}{s.who}{s.by_name && s.by_name !== s.who ? ` (${s.by_name})` : ""} — <b>{s.status_title}</b>
           {s.at ? ` ${new Date(s.at).toLocaleString("ru-RU")}` : ""}{s.comment ? ` · «${s.comment}»` : ""}</li>)}

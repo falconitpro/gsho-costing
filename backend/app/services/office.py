@@ -204,19 +204,20 @@ def post_to_deals(db: Session, doc: OfficeDoc, user_id: Optional[str]) -> None:
 
 def _approval_view(db: Session, doc: OfficeDoc, user: CurrentUser, users: dict[str, User]) -> Optional[dict]:
     a = doc.approval or {}
-    if not a.get("steps"):
+    if not a.get("steps") and not a.get("bypassed"):
         return None
     from ..core.roles import ROLE_TITLES
-    ids = {x for st in a["steps"] for x in (st.get("user_id"), st.get("by")) if x}
+    ids = {x for st in a.get("steps") or [] for x in (st.get("user_id"), st.get("by")) if x}
     missing = ids - users.keys()
     if missing:
         users.update((u.id, u) for u in db.scalars(select(User).where(User.id.in_(missing))))
     names = {uid: users[uid].display_name for uid in ids if uid in users}
     mine = is_approver(db, doc, user)
     return {"name": a.get("name", ""), "mode": a.get("mode", "seq"), "round": a.get("round", 1), "started_at": a.get("started_at"),
-            "my_step": mine["id"] if mine else None,
+            "my_step": mine["id"] if mine else None, "bypassed": a.get("bypassed"),
             "steps": [{**st, "who": names.get(st.get("user_id") or "", "") or (f"любой: {ROLE_TITLES.get(Role(st['role']), st['role'])}" if st.get("role") else ""),
-                       "by_name": names.get(st.get("by") or "", ""), "status_title": STEP_STATUS.get(st["status"], st["status"])} for st in a["steps"]]}
+                       "by_name": names.get(st.get("by") or "", ""), "status_title": STEP_STATUS.get(st["status"], st["status"])}
+                      for st in a.get("steps") or []]}
 
 
 def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[dict[str, User]] = None, full: bool = False,
@@ -312,7 +313,8 @@ def links_view(db: Session, doc: OfficeDoc) -> tuple[Optional[dict], Optional[di
 # ---------------------------------------------------------------- согласование (D-129)
 
 APPROVABLE = ("out", "order", "directive", "memo", "internal")
-STEP_STATUS = {"waiting": "ожидает очереди", "pending": "на согласовании", "approved": "согласовано", "rejected": "отклонено"}
+STEP_STATUS = {"waiting": "ожидает очереди", "pending": "на согласовании", "approved": "согласовано", "rejected": "отклонено",
+               "skipped": "не потребовалось — подписано ЗГД без согласования"}
 
 
 def routes_for(db: Session, doc: OfficeDoc) -> list[OfficeRoute]:
