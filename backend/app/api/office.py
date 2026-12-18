@@ -28,8 +28,8 @@ from ..core.roles import ROLE_TITLES, Role
 from ..core.config import get_settings
 from ..core.files import file_response
 from ..db import get_db
-from ..models import Deal, LegalEntity, OfficeDoc, OfficeRoute, OfficeSigner, User
-from ..services import letterhead, office as svc
+from ..models import Client, ClientContact, Deal, LegalEntity, OfficeDoc, OfficeRoute, OfficeSigner, User
+from ..services import letterhead, office as svc, office_clients
 from ..services.deal_service import notify
 from .common import get_deal_or_404
 from ..services.office_ai import state as office_ai_state
@@ -110,6 +110,8 @@ class DocIn(BaseModel):
     contract_id: Optional[str] = None
     claim_id: Optional[str] = None
     reply_to_id: Optional[str] = None
+    client_id: Optional[str] = None          # D-336: пусто — по ИНН / названию из письма
+    client_inn: str = Field("", max_length=12)   # ИНН отправителя из разбора письма ИИ
     allow_extra_reply: bool = False
     signer_id: Optional[str] = None
     ref_number: str = Field("", max_length=64)
@@ -143,6 +145,7 @@ class DocPatch(BaseModel):
     deal_section: Optional[str] = None
     contract_id: Optional[str] = None
     claim_id: Optional[str] = None
+    client_id: Optional[str] = None          # D-336: null — снять привязку
     effective_on: Optional[date] = None
     note: Optional[str] = None
     urgent: Optional[bool] = None
@@ -518,6 +521,10 @@ def create_doc(body: DocIn, db: Session = Depends(get_db), user: CurrentUser = D
                     address=body.address or (parent.address if parent else ""), tracking=body.tracking.strip(),
                     needs_reply=body.needs_reply if body.needs_reply is not None else (body.letter_type in ("request", "claim", "complaint", "gov", "")),
                     status="draft", created_by=user.id, files=[], history=[], comments=[], viewer_ids=_viewers(db, body.viewer_ids))
+    if body.client_id:
+        if db.get(Client, body.client_id) is None:
+            raise HTTPException(422, "Клиент не найден")
+        doc.client_id = body.client_id
     db.add(doc)
     db.flush()
     svc.hist(doc, user.id, "created")
@@ -531,8 +538,27 @@ def create_doc(body: DocIn, db: Session = Depends(get_db), user: CurrentUser = D
                 raise HTTPException(422, "Исполнитель не найден")
             doc.executor_id, doc.co_executor_ids = body.executor_id, body.co_executor_ids
         svc.post_to_deals(db, doc, user.id)
+    office_clients.sync(db, doc, user.id, body.client_inn.strip())
     db.commit()
     return svc.serialize(db, doc, user, full=True)
+
+
+@router.get("/clients/{client_id}/docs")
+def client_docs(client_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """D-336: переписка клиента для его карточки — только письма, которые пользователь видит в канцелярии."""
+    if db.get(Client, client_id) is None:
+        raise HTTPException(404, "Клиент не найден")
+    rows = [d for d in db.scalars(select(OfficeDoc).where(OfficeDoc.client_id == client_id, OfficeDoc.kind.in_(("in", "out")))
+                                  .order_by(OfficeDoc.created_at.desc()).limit(300)) if svc.can_see(user, d)]
+    numbers = {d.id: d.number for d in rows}
+    contacts = {c.id: c.full_name for c in db.scalars(select(ClientContact).where(ClientContact.id.in_({d.contact_id for d in rows if d.contact_id})))}
+    return {"items": [{"id": d.id, "kind": d.kind, "number": d.number, "reg_date": d.reg_date.isoformat() if d.reg_date else None,
+                       "status": d.status, "status_title": svc.STATUSES.get(d.status, d.status), "subject": d.subject,
+                       "sender_number": d.sender_number, "sender_date": d.sender_date.isoformat() if d.sender_date else None,
+                       "contact": contacts.get(d.contact_id or "", d.contact), "reply_to_id": d.reply_to_id,
+                       "reply_to_number": numbers.get(d.reply_to_id or "", ""),
+                       "due_on": d.due_on.isoformat() if d.due_on else None, "overdue": bool(d.due_on and d.due_on < msk_today() and svc.is_open(d))}
+                      for d in rows]}
 
 
 @router.get("/docs/{did}")
@@ -585,9 +611,21 @@ def patch_doc(did: str, body: DocPatch, db: Session = Depends(get_db), user: Cur
         if doc.pay_restricted:
             from ..services.hr_orders_access import pay_viewers_ok
             pay_viewers_ok(db, data["viewer_ids"])
+    if "client_id" in data:
+        if data["client_id"] and db.get(Client, data["client_id"]) is None:
+            raise HTTPException(422, "Клиент не найден")
+        if data["client_id"] != doc.client_id:
+            doc.contact_id = None
     for k, v in data.items():
         setattr(doc, k, v)
     svc.hist(doc, user.id, "edited", ", ".join(sorted(data)))
+    if "counterparty" in data and "client_id" not in data and not doc.client_id:
+        office_clients.link(db, doc, user.id)
+    if data.keys() & {"client_id", "counterparty", "contact", "address"}:
+        office_clients.ensure_contact(db, doc, user.id)
+    if doc.kind == "in" and doc.client_id and "client_id" in data:   # ответы без клиента — к тому же клиенту
+        for r in db.scalars(select(OfficeDoc).where(OfficeDoc.reply_to_id == doc.id, OfficeDoc.client_id.is_(None))):
+            office_clients.sync(db, r, user.id)
     db.commit()
     return svc.serialize(db, doc, user, full=True)
 

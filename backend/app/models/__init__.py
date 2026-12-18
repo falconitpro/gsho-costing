@@ -3211,6 +3211,9 @@ class OfficeDoc(TimestampMixin, Base):
     contract_id: Mapped[Optional[str]] = mapped_column(String(36))
     claim_id: Mapped[Optional[str]] = mapped_column(String(36))
     reply_to_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    # D-336: клиент (по ИНН / названию из письма или по входящему) и контакт клиента из письма
+    client_id: Mapped[Optional[str]] = mapped_column(ForeignKey("clients.id", ondelete="SET NULL"), index=True)
+    contact_id: Mapped[Optional[str]] = mapped_column(ForeignKey("client_contacts.id", ondelete="SET NULL"))
     ref_number: Mapped[str] = mapped_column(String(64), default="", server_default="")
     ref_date: Mapped[Optional[date]] = mapped_column(Date)
     signer_id: Mapped[Optional[str]] = mapped_column(ForeignKey("office_signers.id"))

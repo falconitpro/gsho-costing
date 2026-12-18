@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from ..core.auth import CurrentUser
 from ..core.roles import Role
 from ..core.workflow import add_business_days
-from ..models import Deal, FeedEntry, LegalEntity, OfficeCounter, OfficeDoc, OfficeRoute, OfficeSigner, User
+from ..models import Client, Deal, FeedEntry, LegalEntity, OfficeCounter, OfficeDoc, OfficeRoute, OfficeSigner, User
 from ..core.clock import today as msk_today
 
 KINDS = {"in": "Входящее письмо", "out": "Исходящее письмо", "order": "Приказ", "directive": "Распоряжение",
@@ -206,6 +206,8 @@ def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[di
         "is_reviewer": doc.status == "review" and user.id == doc.reviewer_id,
         "executor_id": doc.executor_id, "executor": ex.display_name if ex else "", "co_executor_ids": doc.co_executor_ids or [],
         "deal_ids": doc.deal_ids or [], "deal_section": doc.deal_section, "contract_id": doc.contract_id, "claim_id": doc.claim_id,
+        "client_id": doc.client_id, "client": (lambda c: c.name if c else "")(db.get(Client, doc.client_id) if doc.client_id else None),
+        "contact_id": doc.contact_id,
         "reply_to_id": doc.reply_to_id, "signer_id": doc.signer_id, "signer": f"{sg.position} {sg.full_name}".strip() if sg else "",
         "signed_on": doc.signed_on.isoformat() if doc.signed_on else None, "sign_method": doc.sign_method,
         "sent_on": doc.sent_on.isoformat() if doc.sent_on else None, "effective_on": doc.effective_on.isoformat() if doc.effective_on else None,
