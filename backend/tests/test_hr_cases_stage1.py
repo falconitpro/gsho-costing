@@ -300,7 +300,10 @@ def test_reminders_once(client, org):  # noqa: F811
     from app.models import NotificationLog
     from app.services.hr_case_watch import check
     from app.calc.calendar import DEFAULT_CALENDAR as CAL
-    now = datetime(2026, 12, 14, 7, 0, tzinfo=timezone.utc)      # понедельник, 10:00 МСК
+    day = date.today()                                            # ближайший рабочий день, 10:00 МСК (не фиксированная дата —
+    while not CAL.is_workday(day):                                #  срок приказа считается от сегодняшнего дня)
+        day += timedelta(days=1)
+    now = datetime(day.year, day.month, day.day, 7, 0, tzinfo=timezone.utc)
     assert CAL.is_workday(now.date())
     with SessionLocal() as db:
         check(db, now)

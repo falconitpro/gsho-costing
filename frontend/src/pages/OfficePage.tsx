@@ -33,6 +33,7 @@ type Doc = {
   sender_number: string; sender_date: string | null; ref_number?: string; ref_date?: string | null;
   due_on: string | null; overdue: boolean; executor_id: string | null; executor: string;
   co_executor_ids: string[]; deal_ids: string[]; deal_section: string; reply_to_id: string | null;
+  client_id?: string | null; client?: string; contact_id?: string | null;
   signer_id: string | null; signer: string; signer_planned?: boolean; signer_valid?: boolean;
   signed_on: string | null; sign_method: string; sent_on: string | null; effective_on: string | null; closed_on: string | null; close_note: string;
   files: { id: string; name: string; size: number; kind: string; at: string }[]; can_edit: boolean; is_executor: boolean;
@@ -200,7 +201,7 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
     letter_type: kind === "in" ? "request" : "", channel: "", tracking: "", subject: "", summary: "", body: "", counterparty: "", contact: "", address: "",
     sender_number: "", sender_date: "", received_on: todayIso(), due_on: "", executor_id: "", reviewer_id: gd?.id || "",
     signer_id: "", ref_number: "", ref_date: "",
-    route: kind === "in" ? "review" : "", deal: "", deal_section: "sale", pages: "", attachments_count: "", note: "" });
+    route: kind === "in" ? "review" : "", deal: "", deal_section: "sale", pages: "", attachments_count: "", note: "", client_inn: "" });
   useFormGuard(f, "новый документ");
   const [flags, setFlags] = useState({ urgent: false, confidential: kind === "order" && f.category === "hr", needs_reply: true });
   const [scan, setScan] = useState<File | null>(null);
@@ -225,7 +226,7 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
     setPre({ busy: true, msg: "", filled: [] });
     try {
       const r = await api.upload<{ summary?: string; letter_type?: string; due_on?: string; needs_reply?: boolean; recognized_pages?: number;
-        card?: { counterparty?: string; sender_number?: string; sender_date?: string; subject?: string; contact?: string; address?: string } }>("/api/office/ai/prefill", file, {});
+        card?: { counterparty?: string; sender_number?: string; sender_date?: string; subject?: string; contact?: string; address?: string; inn?: string } }>("/api/office/ai/prefill", file, {});
       const c = r.card || {};
       const prop: Record<string, string> = { counterparty: c.counterparty || "", sender_number: c.sender_number || "", sender_date: c.sender_date || "",
         subject: c.subject || "", contact: c.contact || "", address: c.address || "", summary: r.summary || "", due_on: r.due_on || "",
@@ -237,6 +238,7 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
           if (!v) continue;
           if (k === "letter_type" ? cur.letter_type === "request" && v !== "request" : !cur[k]) { next[k] = v; filled.push(k); }
         }
+        next.client_inn = c.inn || "";   // D-336: привязка к клиенту по ИНН отправителя
         return next;
       });
       setPre({ busy: false, filled, msg: filled.length ? `ИИ заполнил${r.recognized_pages ? ` по скану (${r.recognized_pages} стр.)` : ""} — проверьте с письмом` : "ИИ не нашёл новых реквизитов" });
@@ -436,6 +438,8 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
         {d.reg_date && <div><span className="muted">Дата регистрации</span> {fmtDate(d.reg_date)}</div>}
         <div className="span2"><span className="muted">Тема</span> <b>{d.subject}</b></div>
         {d.counterparty && <div><span className="muted">{isIn ? "Отправитель" : "Адресат"}</span> {d.counterparty}{d.contact ? ` · ${d.contact}` : ""}</div>}
+        {(isIn || isOut) && <ClientLink d={d} ed={(ed || d.can_edit) && d.status !== "cancelled"}
+          onSave={(client_id) => run(() => api.patch<Doc>(`/api/office/docs/${d.id}`, { client_id }))} />}
         {d.address && <div><span className="muted">Адрес</span> {d.address}</div>}
         {d.sender_number && <div><span className="muted">Исх. № отправителя</span> {d.sender_number}{d.sender_date ? ` от ${fmtDate(d.sender_date)}` : ""}</div>}
         {isOut && (d.ref_number || d.ref_date) && <div><span className="muted">Ссылка</span> На № {d.ref_number || "—"}{d.ref_date ? ` от ${fmtDate(d.ref_date)}` : ""}</div>}
@@ -694,6 +698,7 @@ function ReplyForm({ parent, meta, onDone, onCancel }: { parent: Doc; meta: Meta
         entity_id: draft.entity_id || parent.entity_id,
         kind: "out",
         reply_to_id: parent.id,
+        ...(ai.client ? { client_id: ai.client.id } : {}),
         counterparty,
         contact,
         address,
@@ -1210,6 +1215,39 @@ function Acks({ d, meta, ed, onDone, onErr }: { d: Doc; meta: Meta; ed: boolean;
             }}>Назначить</button>
             <button className="btn ghost" onClick={() => setOpen(false)}>Отмена</button></div>
         </div>))}
+    </div>
+  );
+}
+
+
+// D-336: клиент письма — ссылка на карточку клиента (там же контакт из письма); привязку можно сменить или снять
+const clientUrl = (id: string) => `/legal?tab=counterparties&type=clients&client=${id}`;
+function ClientLink({ d, ed, onSave }: { d: Doc; ed: boolean; onSave: (clientId: string | null) => Promise<unknown> }) {
+  const [edit, setEdit] = useState(false);
+  const [list, setList] = useState<{ id: string; name: string; inn: string }[]>([]);
+  const [q, setQ] = useState("");
+  const open = () => {
+    setEdit(true);
+    setQ("");
+    if (!list.length) api.get<{ id: string; name: string; inn: string }[]>("/api/refs/clients").then(setList).catch(() => setList([]));
+  };
+  const label = (c: { name: string; inn: string }) => `${c.name}${c.inn ? ` · ИНН ${c.inn}` : ""}`;
+  const picked = list.find((c) => label(c) === q);
+  if (edit) return (
+    <div className="span2 office-client-pick">
+      <span className="muted">Клиент</span>
+      <input list={`office-clients-${d.id}`} value={q} onChange={(e) => setQ(e.target.value)} placeholder="название или ИНН" autoFocus />
+      <datalist id={`office-clients-${d.id}`}>{list.map((c) => <option key={c.id} value={label(c)} />)}</datalist>
+      <button className="btn" disabled={!picked} onClick={() => picked && onSave(picked.id).then(() => setEdit(false))}>Привязать</button>
+      {d.client_id && <button className="btn ghost" onClick={() => onSave(null).then(() => setEdit(false))}>снять</button>}
+      <button className="btn ghost" onClick={() => setEdit(false)}>отмена</button>
+    </div>
+  );
+  return (
+    <div><span className="muted">Клиент</span>{" "}
+      {d.client_id ? <a href={clientUrl(d.client_id)}>{d.client}</a> : <span className="muted">не привязан</span>}
+      {d.client_id && d.contact_id && <> · <a href={clientUrl(d.client_id)} title="Контакт из письма — в контактах клиента, там его можно изменить">контакт в карточке</a></>}
+      {ed && <> · <button className="linkbtn" onClick={open}>{d.client_id ? "изменить" : "привязать"}</button></>}
     </div>
   );
 }
