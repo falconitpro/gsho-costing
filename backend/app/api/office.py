@@ -31,6 +31,7 @@ from ..db import get_db
 from ..models import Client, ClientContact, Deal, LegalEntity, OfficeDoc, OfficeRoute, OfficeSigner, User
 from ..services import letterhead, office as svc, office_clients
 from ..services.deal_service import notify
+from ..services.office_letter import letter_addressee
 from .common import get_deal_or_404
 from ..services.office_ai import state as office_ai_state
 from ..core.clock import today as msk_today
@@ -50,7 +51,8 @@ class OfficeRouteHandler(APIRoute):
                          "signer_id": "подписант", "on": "дата", "signed_on": "дата подписания",
                          "ref_number": "номер письма", "ref_date": "дата письма", "file": "файл",
                          "full_name": "ФИО", "action": "действие", "body": "данные документа",
-                         "executor_id": "исполнитель", "address": "адрес", "contact": "контакт",
+                         "executor_id": "исполнитель", "letter_executor_id": "исполнитель письма",
+                         "to_position": "должность адресата", "to_name": "ФИО адресата", "address": "адрес", "contact": "контакт",
                          "counterparty": "контрагент", "channel": "канал", "text": "текст"}.get(key, key)
                 reason = "Не заполнено обязательное поле" if error["type"] == "missing" else "Некорректное значение поля"
                 raise HTTPException(422, f"{reason}: {field}") from exc
@@ -115,6 +117,9 @@ class DocIn(BaseModel):
     allow_extra_reply: bool = False
     signer_id: Optional[str] = None
     ref_number: str = Field("", max_length=64)
+    to_position: str = Field("", max_length=255)     # D-337: «кому» — должность в дательном падеже
+    to_name: str = Field("", max_length=255)         # D-337: «кому» — «Петрову С.В.»
+    letter_executor_id: Optional[str] = None         # D-337: исполнитель внизу письма (необязательно)
     ref_date: Optional[date] = None
     effective_on: Optional[date] = None
     note: str = ""
@@ -130,6 +135,9 @@ class DocIn(BaseModel):
 class DocPatch(BaseModel):
     signer_id: Optional[str] = None
     ref_number: Optional[str] = Field(None, max_length=64)
+    to_position: Optional[str] = Field(None, max_length=255)
+    to_name: Optional[str] = Field(None, max_length=255)
+    letter_executor_id: Optional[str] = None
     ref_date: Optional[date] = None
     viewer_ids: Optional[list[str]] = None   # D-209: кто ещё видит
     subject: Optional[str] = Field(None, max_length=512)
@@ -198,6 +206,16 @@ class SignerIn(BaseModel):
     valid_to: Optional[date] = None
     methods: list[str] = Field(default_factory=lambda: ["manual"])
     is_active: bool = True
+
+
+def _letter_executor(db: Session, body) -> None:
+    """D-337: исполнитель внизу письма — только у исходящего и только существующий пользователь."""
+    uid = getattr(body, "letter_executor_id", None)
+    if uid:
+        if getattr(body, "kind", "out") != "out":
+            raise HTTPException(422, "Исполнитель указывается только в исходящем письме")
+        if db.get(User, uid) is None:
+            raise HTTPException(422, "Исполнитель письма не найден")
 
 
 def _check_refs(db: Session, body) -> None:
@@ -359,6 +377,17 @@ def _reply_warning(replies: list[OfficeDoc], user: CurrentUser) -> str:
     return "У входящего уже есть " + (" и ".join(parts) if parts else "ответ")
 
 
+class AddresseeIn(BaseModel):
+    contact: str = Field("", max_length=255)
+
+
+@router.post("/addressee")
+def addressee(body: AddresseeIn, user: CurrentUser = Depends(get_current_user)):
+    """D-337: подсказка «кому» по контакту — должность и ФИО в дательном падеже; человек проверяет и правит в форме."""
+    to_position, to_name = letter_addressee(body.contact)
+    return {"to_position": to_position, "to_name": to_name}
+
+
 @router.get("/docs/{did}/reply-draft")
 def reply_draft(did: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     parent = _get(db, did, user)
@@ -372,7 +401,9 @@ def reply_draft(did: str, db: Session = Depends(get_db), user: CurrentUser = Dep
     signers = [{"id": s.id, "full_name": s.full_name, "position": s.position, "valid_today": svc.signer_ok(s, today)}
                for s in db.scalars(select(OfficeSigner).where(OfficeSigner.entity_id == parent.entity_id).order_by(OfficeSigner.full_name))]
     valid = [s["id"] for s in signers if s["valid_today"]]
+    to_position, to_name = letter_addressee(parent.contact)
     return {"entity_id": parent.entity_id, "counterparty": parent.counterparty, "contact": parent.contact,
+            "to_position": to_position, "to_name": to_name,
             "address": parent.address, "subject": re.sub(r"^(?:(?:ответ\s+на\b\s*:?|re:)\s*)+", "", parent.subject.strip(), flags=re.I),
             "ref_number": parent.sender_number.strip(), "ref_date": parent.sender_date, "ref_line": line,
             "deal_ids": parent.deal_ids, "confidential": parent.confidential,
@@ -505,6 +536,7 @@ def create_doc(body: DocIn, db: Session = Depends(get_db), user: CurrentUser = D
             raise HTTPException(422, "Входящее не подписывается")
         _signer(db, body.signer_id, body.entity_id, msk_today(), "сегодня")
     _check_refs(db, body)
+    _letter_executor(db, body)
     if not body.subject.strip():
         raise HTTPException(422, "Укажите тему (заголовок) документа")
     if body.kind == "in" and not body.channel:
@@ -513,6 +545,8 @@ def create_doc(body: DocIn, db: Session = Depends(get_db), user: CurrentUser = D
         raise HTTPException(422, "Для запроса госоргана укажите срок ответа из письма")
     doc = OfficeDoc(entity_id=body.entity_id, kind=body.kind, category=body.category, subject=body.subject.strip(), summary=body.summary,
                     signer_id=body.signer_id or None, ref_number=body.ref_number.strip(), ref_date=body.ref_date,
+                    to_position=" ".join(body.to_position.split()), to_name=" ".join(body.to_name.split()),
+                    letter_executor_id=body.letter_executor_id or None,
                     body=body.body, letter_type=body.letter_type, channel=body.channel, counterparty=body.counterparty or (parent.counterparty if parent else ""),
                     contact=body.contact, sender_number=body.sender_number, sender_date=body.sender_date, deal_ids=list(dict.fromkeys(body.deal_ids or (parent.deal_ids if parent else []))),
                     deal_section=body.deal_section or (parent.deal_section if parent else ""), contract_id=body.contract_id or (parent.contract_id if parent else None),
@@ -588,7 +622,8 @@ def patch_doc(did: str, body: DocPatch, db: Session = Depends(get_db), user: Cur
             raise HTTPException(409, "Снять подписанта можно только в черновике")
         else:
             body.signer_id = None
-    if doc.kind == "out" and fields & {"subject", "body", "counterparty", "contact", "address", "ref_number", "ref_date"}:
+    if doc.kind == "out" and fields & {"subject", "body", "counterparty", "contact", "address", "ref_number", "ref_date",
+                                       "to_position", "to_name", "letter_executor_id"}:
         if doc.status != "draft":
             raise HTTPException(409, "Текст, адресата и реквизиты можно изменить только в черновике")
         if "subject" in fields and not (body.subject or "").strip():
@@ -598,10 +633,16 @@ def patch_doc(did: str, body: DocPatch, db: Session = Depends(get_db), user: Cur
     if doc.status in ("approval", "approved") and any(v is not None for k, v in body.model_dump().items() if k in ("subject", "body", "summary")):
         raise HTTPException(409, "Документ на согласовании (или согласован) — чтобы изменить текст, отзовите его с согласования")
     _check_refs(db, body)
+    _letter_executor(db, body)
     data = body.model_dump(exclude_unset=True)
-    for key in ("ref_number", "counterparty", "contact", "address", "body"):
+    for key in ("ref_number", "counterparty", "contact", "address", "body", "to_position", "to_name"):
         if key in data and data[key] is None:
             data[key] = ""
+    for key in ("to_position", "to_name"):
+        if key in data:
+            data[key] = " ".join(data[key].split())
+    if "letter_executor_id" in data:
+        data["letter_executor_id"] = data["letter_executor_id"] or None
     if doc.kind == "in" and "channel" in data and not data["channel"]:
         raise HTTPException(422, "Источник поступления — обязательный реквизит входящего")
     if "tracking" in data:

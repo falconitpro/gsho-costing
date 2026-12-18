@@ -31,6 +31,7 @@ type Doc = {
   id: string; entity_id: string; entity: string; entity_prefix: string; kind: string; kind_title: string; category: string; number: string; reg_date: string | null;
   status: string; status_title: string; subject: string; summary: string; letter_type: string; channel: string; counterparty: string; contact: string;
   sender_number: string; sender_date: string | null; ref_number?: string; ref_date?: string | null;
+  to_position?: string; to_name?: string; letter_executor_id?: string | null;
   due_on: string | null; overdue: boolean; executor_id: string | null; executor: string;
   co_executor_ids: string[]; deal_ids: string[]; deal_section: string; reply_to_id: string | null;
   client_id?: string | null; client?: string; contact_id?: string | null;
@@ -58,7 +59,7 @@ type ReplyAi = {
 };
 const REPLY_FIELD: Record<string, string> = { counterparty: "Адресат", contact: "Контакт", address: "Адрес", ref_number: "На №", ref_date: "от" };
 type ReplyDraft = {
-  entity_id: string; counterparty: string; contact: string; address: string;
+  entity_id: string; counterparty: string; contact: string; address: string; to_position: string; to_name: string;
   subject: string; ref_number: string; ref_date: string | null; ref_line: string;
   deal_ids: string[]; confidential: boolean; signer_id: string | null;
   signers: { id: string; full_name: string; position: string; valid_today: boolean }[];
@@ -200,7 +201,7 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
   const [f, setF] = useState<Record<string, string>>({ entity_id: ru?.id || "", kind, category: kind === "order" ? (meta.can_edit ? "od" : "hr") : "",
     letter_type: kind === "in" ? "request" : "", channel: "", tracking: "", subject: "", summary: "", body: "", counterparty: "", contact: "", address: "",
     sender_number: "", sender_date: "", received_on: todayIso(), due_on: "", executor_id: "", reviewer_id: gd?.id || "",
-    signer_id: "", ref_number: "", ref_date: "",
+    signer_id: "", ref_number: "", ref_date: "", to_position: "", to_name: "", letter_executor_id: "",
     route: kind === "in" ? "review" : "", deal: "", deal_section: "sale", pages: "", attachments_count: "", note: "", client_inn: "" });
   useFormGuard(f, "новый документ");
   const [flags, setFlags] = useState({ urgent: false, confidential: kind === "order" && f.category === "hr", needs_reply: true });
@@ -257,6 +258,7 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
       let d = await api.post<Doc>("/api/office/docs", { ...f, ...flags, sender_date: f.sender_date || null, received_on: isIn ? f.received_on : null,
         ref_number: isOut ? f.ref_number : "", ref_date: isOut && f.ref_date ? f.ref_date : null,
         signer_id: !isIn && f.signer_id ? f.signer_id : null,
+        to_position: isOut ? f.to_position : "", to_name: isOut ? f.to_name : "", letter_executor_id: isOut && f.letter_executor_id ? f.letter_executor_id : null,
         due_on: f.due_on || null, executor_id: isIn && f.route === "exec" ? f.executor_id || null : null, deal_ids: f.deal ? [f.deal] : [],
         deal_section: f.deal ? f.deal_section : "", pages: f.pages ? Number(f.pages) : null, attachments_count: f.attachments_count ? Number(f.attachments_count) : null,
         needs_reply: isIn ? flags.needs_reply : null });
@@ -286,6 +288,9 @@ function NewDoc({ meta, kind, onCancel, onDone }: { meta: Meta; kind: string; on
         <label className={"span2" + aiMark("subject")}>Тема *<input value={f.subject} onChange={set("subject")} /></label>
         {letter && <label className={aiMark("counterparty")}>{isIn ? "Отправитель" : "Адресат"}<input value={f.counterparty} onChange={set("counterparty")} placeholder="организация" /></label>}
         {letter && <label className={aiMark("contact")}>Контакт<input value={f.contact} onChange={set("contact")} placeholder={isIn ? "ФИО, должность подписавшего" : "должность, ФИО, телефон"} /></label>}
+        {isOut && <LetterAddressee contact={f.contact} toPosition={f.to_position} setToPosition={(v) => setF((c) => ({ ...c, to_position: v }))}
+          toName={f.to_name} setToName={(v) => setF((c) => ({ ...c, to_name: v }))} executorId={f.letter_executor_id}
+          setExecutorId={(v) => setF((c) => ({ ...c, letter_executor_id: v }))} users={meta.users} />}
         {letter && <label className={"span2" + aiMark("address")}>{isIn ? "Адрес / e-mail отправителя" : "Адрес / e-mail адресата"}<input value={f.address} onChange={set("address")} /></label>}
         {isOut && <label className="span2">На № … от …<span className="row office-ref-row"><input value={f.ref_number} onChange={set("ref_number")} placeholder="исх. № адресата" /><span className="muted">от</span><input type="date" value={f.ref_date} onChange={set("ref_date")} /></span></label>}
         {isIn && <label className={aiMark("sender_number")}>Исх. № отправителя<input value={f.sender_number} onChange={set("sender_number")} /></label>}
@@ -616,6 +621,38 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
   );
 }
 
+/** D-337: «Кому» на бланке — должность и ФИО в дательном падеже (подсказка по контакту, человек проверяет)
+ *  и необязательный исполнитель внизу письма: ФИО, рабочий телефон Берг-Хаус, e-mail. */
+function LetterAddressee({ contact, toPosition, setToPosition, toName, setToName, executorId, setExecutorId, users }: {
+  contact: string; toPosition: string; setToPosition: (v: string) => void; toName: string; setToName: (v: string) => void;
+  executorId: string; setExecutorId: (v: string) => void; users: { id: string; name: string }[];
+}) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const decline = async () => {
+    setBusy(true);
+    setMsg("");
+    try {
+      const r = await api.post<{ to_position: string; to_name: string }>("/api/office/addressee", { contact });
+      if (!r.to_position && !r.to_name) setMsg("В контакте нет должности и ФИО");
+      else { setToPosition(r.to_position); setToName(r.to_name); setMsg("Проверьте падеж"); }
+    } catch (e) { setMsg(errMsg(e)); }
+    finally { setBusy(false); }
+  };
+  return (
+    <>
+      <label>Кому — должность<input value={toPosition} onChange={(e) => setToPosition(e.target.value)} placeholder="Генеральному директору" /></label>
+      <label>Кому — ФИО<span className="row office-ref-row"><input value={toName} onChange={(e) => setToName(e.target.value)} placeholder="Петрову С.В." />
+        <button type="button" className="btn ghost" disabled={busy || !contact.trim()} onClick={decline} title="Взять должность и ФИО из контакта в дательном падеже">По контакту</button></span>
+        {msg && <span className="muted">{msg}</span>}</label>
+      <label>Исполнитель внизу письма<select value={executorId} onChange={(e) => setExecutorId(e.target.value)}>
+        <option value="">не указывать</option>
+        {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+      </select></label>
+    </>
+  );
+}
+
 /** Форма «Ответ на входящее»: предзаполняется с сервера (GET /docs/{id}/reply-draft), редактируемые реквизиты и подписант. */
 function ReplyForm({ parent, meta, onDone, onCancel }: { parent: Doc; meta: Meta; onDone: (d: Doc) => void; onCancel: () => void }) {
   const boxRef = useRef<HTMLDivElement>(null);
@@ -629,6 +666,9 @@ function ReplyForm({ parent, meta, onDone, onCancel }: { parent: Doc; meta: Meta
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [signerId, setSignerId] = useState("");
+  const [toPosition, setToPosition] = useState("");
+  const [toName, setToName] = useState("");
+  const [letterExecutor, setLetterExecutor] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [ai, setAi] = useState<{ busy: boolean; msg: string; filled: string[]; offers: { key: string; label: string; value: string; source: string }[];
@@ -685,6 +725,8 @@ function ReplyForm({ parent, meta, onDone, onCancel }: { parent: Doc; meta: Meta
         setRefDate(r.ref_date || "");
         setSubject(r.subject || "");
         setSignerId(r.signer_id || "");
+        setToPosition(r.to_position || "");
+        setToName(r.to_name || "");
       })
       .catch((e) => setLoadErr(errMsg(e)));
   }, [parent.id]);
@@ -707,6 +749,7 @@ function ReplyForm({ parent, meta, onDone, onCancel }: { parent: Doc; meta: Meta
         subject,
         body,
         signer_id: signerId || null,
+        to_position: toPosition, to_name: toName, letter_executor_id: letterExecutor || null,
         ...(allowExtra ? { allow_extra_reply: true } : {}),
       });
       onDone(created);
@@ -766,6 +809,8 @@ function ReplyForm({ parent, meta, onDone, onCancel }: { parent: Doc; meta: Meta
         )}
         <label className={aiMark("counterparty")}>Адресат (организация)<input value={counterparty} onChange={(e) => setCounterparty(e.target.value)} /></label>
         <label className={aiMark("contact")}>Контакт (ФИО, должность)<input value={contact} onChange={(e) => setContact(e.target.value)} /></label>
+        <LetterAddressee contact={contact} toPosition={toPosition} setToPosition={setToPosition} toName={toName} setToName={setToName}
+          executorId={letterExecutor} setExecutorId={setLetterExecutor} users={meta.users} />
         <label className={"span2" + aiMark("address")}>Адрес / e-mail<input value={address} onChange={(e) => setAddress(e.target.value)} /></label>
         <label className={aiMark("ref_number") || aiMark("ref_date")}>На № … от …<span className="row office-ref-row"><input value={refNumber} onChange={(e) => setRefNumber(e.target.value)} placeholder="номер письма" /><span className="muted">от</span><input type="date" value={refDate} onChange={(e) => setRefDate(e.target.value)} /></span></label>
         <label>Подписант<select value={signerId} onChange={(e) => setSignerId(e.target.value)}>
@@ -804,12 +849,16 @@ function EditOutForm({ d, meta, onDone, onCancel }: { d: Doc; meta: Meta; onDone
   const [refDate, setRefDate] = useState(d.ref_date || "");
   const [body, setBody] = useState(d.body || "");
   const [signerId, setSignerId] = useState(d.signer_id || "");
+  const [toPosition, setToPosition] = useState(d.to_position || "");
+  const [toName, setToName] = useState(d.to_name || "");
+  const [letterExecutor, setLetterExecutor] = useState(d.letter_executor_id || "");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
   const dirty = subject !== (d.subject || "") || counterparty !== (d.counterparty || "") || contact !== (d.contact || "")
     || address !== (d.address || "") || refNumber !== (d.ref_number || "") || refDate !== (d.ref_date || "")
-    || body !== (d.body || "") || signerId !== (d.signer_id || "");
+    || body !== (d.body || "") || signerId !== (d.signer_id || "")
+    || toPosition !== (d.to_position || "") || toName !== (d.to_name || "") || letterExecutor !== (d.letter_executor_id || "");
   useUnsaved(dirty, "правка черновика");
   useEffect(() => { boxRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }); }, []);
 
@@ -822,6 +871,7 @@ function EditOutForm({ d, meta, onDone, onCancel }: { d: Doc; meta: Meta; onDone
         subject, counterparty, contact, address,
         ref_number: refNumber, ref_date: refDate || null,
         body, signer_id: signerId || null,
+        to_position: toPosition, to_name: toName, letter_executor_id: letterExecutor || null,
       });
       onDone(updated);
     } catch (e) { setErr(errMsg(e)); }
@@ -835,6 +885,8 @@ function EditOutForm({ d, meta, onDone, onCancel }: { d: Doc; meta: Meta; onDone
       <div className="grid2">
         <label>Адресат (организация)<input value={counterparty} onChange={(e) => setCounterparty(e.target.value)} /></label>
         <label>Контакт (должность, ФИО)<input value={contact} onChange={(e) => setContact(e.target.value)} /></label>
+        <LetterAddressee contact={contact} toPosition={toPosition} setToPosition={setToPosition} toName={toName} setToName={setToName}
+          executorId={letterExecutor} setExecutorId={setLetterExecutor} users={meta.users} />
         <label className="span2">Адрес / e-mail<input value={address} onChange={(e) => setAddress(e.target.value)} /></label>
         <label>На № … от …<span className="row office-ref-row"><input value={refNumber} onChange={(e) => setRefNumber(e.target.value)} placeholder="номер письма" /><span className="muted">от</span><input type="date" value={refDate} onChange={(e) => setRefDate(e.target.value)} /></span></label>
         <label>Подписант<select value={signerId} onChange={(e) => setSignerId(e.target.value)}>

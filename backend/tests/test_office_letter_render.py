@@ -114,14 +114,49 @@ def test_ref_line_falls_back_to_our_incoming_number_and_doc_fields(client, lette
 
 def test_addressee_contact_and_address(client, letters):
     _, parts = _text(_get(client, letters["reg"]["id"]).content)
-    # «Иванов И.И., начальник отдела снабжения» → должность, организация, ФИО, адрес
-    i = parts.index("Начальник отдела снабжения")
-    assert parts[i:i + 4] == ["Начальник отдела снабжения", "АО «СУЭК-Кузбасс»", "Иванов И.И.",
+    # «Иванов И.И., начальник отдела снабжения» → «кому»: должность и ФИО в дательном падеже, организация, адрес (D-337)
+    i = parts.index("Начальнику отдела снабжения")
+    assert parts[i:i + 4] == ["Начальнику отдела снабжения", "АО «СУЭК-Кузбасс»", "Иванову И.И.",
                               "652507, Кемеровская обл., г. Ленинск-Кузнецкий, ул. Васильева, 1"]
     _, parts = _text(_get(client, letters["project"]["id"]).content)
-    i = parts.index("Начальник отдела снабжения")
-    assert parts[i + 1:i + 3] == ["АО «СУЭК-Кузбасс»", "Иванов И.И."]
-    assert "[Наименование организации]" not in parts and "[Фамилия И.О.]" not in parts
+    i = parts.index("Начальнику отдела снабжения")
+    assert parts[i + 1:i + 3] == ["АО «СУЭК-Кузбасс»", "Иванову И.И."]
+    assert not any(p.startswith("[") for p in parts)   # ни одной шаблонной заглушки
+
+
+def test_addressee_fields_from_form_win_over_contact(client, letters):
+    """D-337: выверенные в форме «кому» печатаются как есть; правка — только в черновике."""
+    did = letters["project"]["id"]
+    _ok(client.patch(f"/api/office/docs/{did}", headers=H(CLERK), json={"to_position": "Главному механику", "to_name": "Петровой  С.В."}))
+    _, parts = _text(_get(client, did).content)
+    i = parts.index("Главному механику")
+    assert parts[i + 1:i + 3] == ["АО «СУЭК-Кузбасс»", "Петровой С.В."]
+    assert "Начальнику отдела снабжения" not in parts
+    _ok(client.patch(f"/api/office/docs/{did}", headers=H(CLERK), json={"to_position": "", "to_name": ""}))
+    reg = letters["reg"]["id"]
+    r = client.patch(f"/api/office/docs/{reg}", headers=H(CLERK), json={"to_name": "Сидорову А.А."})
+    assert r.status_code == 409
+
+
+def test_reply_draft_and_hint_endpoint_give_dative(client, letters):
+    d = _ok(client.get(f"/api/office/docs/{letters['parent']['id']}/reply-draft", headers=H(MGR)))
+    assert (d["to_position"], d["to_name"]) == ("Начальнику отдела снабжения", "Иванову И.И.")
+    r = _ok(client.post("/api/office/addressee", headers=H(CLERK), json={"contact": "Смирнова Анна Олеговна, генеральный директор"}))
+    assert r == {"to_position": "Генеральному директору", "to_name": "Смирновой А.О."}
+
+
+def test_dative_rules():
+    from app.services.russian_case import name_dative, position_dative
+    assert position_dative("Заместитель генерального директора по производству") == "Заместителю генерального директора по производству"
+    assert position_dative("технический директор") == "Техническому директору"
+    assert position_dative("Управляющий директор") == "Управляющему директору"
+    assert position_dative("Генеральному директору") == "Генеральному директору"   # уже «кому»
+    assert name_dative("Петров Сергей Викторович") == "Петрову С.В."
+    assert name_dative("С.В. Петрова") == "Петровой С.В."
+    assert name_dative("Вишневский А.Ю.") == "Вишневскому А.Ю."
+    assert name_dative("Шевчук Ольга Ивановна") == "Шевчук О.И."
+    assert name_dative("Коваленко И.П.") == "Коваленко И.П."
+    assert name_dative("Петрову С.В.") == "Петрову С.В."
 
 
 def test_no_duplicate_farewell(client, letters):
@@ -137,16 +172,54 @@ def test_no_duplicate_farewell(client, letters):
     assert "С уважением," not in parts and parts.count("С наилучшими пожеланиями,") == 1
 
 
-def test_executor_full_name_without_brackets_phone_email(client, letters):
-    text, parts = _text(_get(client, letters["reg"]["id"]).content)
-    assert "Бочаров Егор Андреевич" in parts
-    assert "(менеджер)" not in text
-    assert "+7 (495) 287-42-95 доб. 105, manager@example.com" in parts
-    # без сотрудника «Персонала» — имя учётной записи без пояснения в скобках
+def test_executor_only_when_chosen_company_phone_and_email(client, letters):
+    """D-337: без выбранного исполнителя внизу письма ничего нет (ни подписанта, ни автора, ни mail@);
+    с исполнителем — «Исп.: ФИО» и «Тел. <рабочий Берг-Хаус>, e-mail исполнителя»."""
+    reg = letters["reg"]["id"]
+    text, parts = _text(_get(client, reg).content)
+    assert "Бочаров Егор Андреевич" not in text and "mail@berg-haus.com" not in parts and not any(p.startswith("Исп.") for p in parts)
+    mgr_id = next(u["id"] for u in _meta(client)["users"] if u["name"].startswith("Бочаров"))
+    _set(reg, letter_executor_id=mgr_id)
+    text, parts = _text(_get(client, reg).content)
+    assert "Исп.: Бочаров Егор Андреевич" in parts and "(менеджер)" not in text
+    assert "Тел. +7 (495) 287-42-95 доб. 105, manager@example.com" in parts   # добавочный Берг-Хаус сохраняется
+    with SessionLocal() as db:   # мобильный не печатается — общий рабочий телефон
+        u = db.scalar(select(User).where(User.email == MGR))
+        keep = dict(u.contacts or {})
+        u.contacts = {"mobile": "+7 999 000-00-00"}
+        db.commit()
+    _, parts = _text(_get(client, reg).content)
+    assert "Тел. +7 (495) 287-42-95, manager@example.com" in parts
+    with SessionLocal() as db:
+        db.scalar(select(User).where(User.email == MGR)).contacts = keep
+        db.commit()
+    # исполнитель через форму: черновик, без «Персонала» — имя учётной записи без пояснения в скобках
+    clerk_id = next(u["id"] for u in _meta(client)["users"] if u["name"].startswith("Ланская"))
     out = _ok(client.post("/api/office/docs", headers=H(CLERK), json={"entity_id": letters["ru"], "kind": "out", "subject": "Исполнитель",
-                                                                       "body": "Текст"}), 201)
+                                                                       "body": "Текст", "letter_executor_id": clerk_id}), 201)
+    assert out["letter_executor_id"] == clerk_id
     text, parts = _text(_get(client, out["id"]).content)
-    assert "Ланская Мария" in parts and "(офис-менеджер)" not in text
+    assert "Исп.: Ланская Мария" in parts and "(офис-менеджер)" not in text
+    _ok(client.patch(f"/api/office/docs/{out['id']}", headers=H(CLERK), json={"letter_executor_id": None}))
+    _, parts = _text(_get(client, out["id"]).content)
+    assert not any(p.startswith("Исп.") for p in parts)
+    bad = client.post("/api/office/docs", headers=H(CLERK), json={"entity_id": letters["ru"], "kind": "out", "subject": "X",
+                                                                  "letter_executor_id": "нет-такого"})
+    assert bad.status_code == 422
+
+
+def test_template_layout(client, letters):
+    """D-337: тема не жирная и не шире блока номера, обращение по центру."""
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from app.services.letterhead import FILES
+    d = Document(FILES["main"])
+    st = {s.name: s for s in d.styles}
+    subj = st["БХ Заголовок к тексту"]
+    assert not subj.font.bold
+    meta_left = d.tables[0].columns[0].width
+    page = d.sections[0].page_width - d.sections[0].left_margin - d.sections[0].right_margin
+    assert page - subj.paragraph_format.right_indent <= meta_left
+    assert st["БХ Обращение"].paragraph_format.alignment == WD_ALIGN_PARAGRAPH.CENTER
 
 
 def test_letter_pdf(client, letters):
