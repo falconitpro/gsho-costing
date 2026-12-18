@@ -3894,3 +3894,6 @@ a.wt-row-main { text-decoration: none; }
 .client-letters > summary { cursor: pointer; font-weight: 600; }
 .client-letters > summary .muted { font-weight: 400; font-size: 12px; }
 .client-letters table { font-size: 13px; margin-top: 6px; }
+/* D-338: факсимиле подписанта в справочнике */
+.office-fax { flex-wrap: wrap; gap: 6px; }
+.office-fax-img { height: 32px; max-width: 120px; object-fit: contain; background: #fff; border: 1px solid var(--line, #ddd); border-radius: 4px; padding: 2px; }
