@@ -176,6 +176,8 @@ def build_spec_equipment(ctx: dict, path: str) -> str:
     rows = []
     for it in ctx["items"]:
         desc = it.get("designation") or f"{it.get('trademark', '')} {it.get('model', '')}".strip()
+        if lang == "ru-zh" and it.get("name_zh"):
+            desc += f"\n{it['name_zh']}"
         if it.get("options"):
             desc += f"\nОпции: {it['options']}"
         if it.get("params_text"):
@@ -187,7 +189,8 @@ def build_spec_equipment(ctx: dict, path: str) -> str:
     for it in ctx["items"]:
         p = doc.add_paragraph()
         _run(p, f"{it['n']}. {it.get('designation')}: ", bold=True, color=BLACK)
-        _run(p, f"срок производства — {it.get('production_term') or '—'}; гарантия — {it.get('warranty') or '—'}" + (f"; опции, реализуемые в РФ (в договор не входят): {', '.join(it['local_options_excluded'])}" if it.get("local_options_excluded") else ""), color=BLACK)
+        _run(p, f"срок производства — {it.get('production_term') or '—'}; гарантия — {it.get('warranty') or '—'}" + (f"; опции, реализуемые в РФ (в договор не входят): {', '.join(it['local_options_excluded'])}" if it.get("local_options_excluded") else "")
+             + (f" / 生产期限：{it.get('production_term_zh') or '—'}；质保期：{it.get('warranty_zh') or '—'}" if lang == "ru-zh" else ""), color=BLACK)
     if ctx.get("params"):
         doc.add_paragraph()
         _heading(doc, "Технические характеристики / Technical parameters", 11)
