@@ -34,11 +34,17 @@ CHANNEL_DETAIL = {"email": "адрес e-mail отправителя", "edo": "�
                   "courier": "служба и № накладной", "hand": "кто передал", "portal": "портал / № обращения", "messenger": "мессенджер и отправитель",
                   "fax": "номер факса", "phone": "кто передал, телефон"}
 STATUSES = {"draft": "черновик", "review": "на рассмотрении", "approval": "на согласовании", "approved": "согласовано", "registered": "зарегистрировано", "assigned": "назначен исполнитель", "in_work": "в работе",
-            "signed": "подписано", "sent": "отправлено", "in_force": "действует", "closed": "закрыто", "cancelled": "отменено"}
+            "signed": "подписано", "sent": "отправлено", "in_force": "действует", "closed": "закрыто", "cancelled": "отменено",
+            "superseded": "заменено"}
 SIGN_METHODS = {"manual": "собственноручно", "facsimile": "факсимиле", "eds": "электронная подпись"}
 RESOLUTION_KINDS = {"execute": "к исполнению", "info": "к сведению", "file": "в дело"}
 # Сроки ответа по умолчанию (решение владельца 21.11.2026), рабочие дни по производственному календарю РФ
 DUE_DAYS = {"request": 2, "claim": 5, "complaint": 5}
+# D-339: версии документа — номер первой версии + «/N»
+VERSIONABLE = ("out", "order", "directive", "memo", "internal")
+VERSION_MODES = {"replace": "взамен", "supplement": "дополнение"}
+VERSION_FROM = ("registered", "signed", "sent", "in_force", "closed")   # от каких статусов можно выпустить версию
+VERSION_PENDING = ("draft", "approval", "approved", "registered")      # версия ещё не подписана
 DEFAULT_PREFIX = {"ru": "РФ", "kg": "КГ", "cn": "КН"}
 OPEN = ("registered", "review", "assigned", "in_work")
 
@@ -81,8 +87,15 @@ def allocate_number(db: Session, doc: OfficeDoc, on: Optional[date] = None) -> N
     """Номер под блокировкой строки счётчика (SELECT … FOR UPDATE): два одновременных запроса не получат один номер."""
     if doc.number:
         return
-    ent = db.get(LegalEntity, doc.entity_id)
     on = on or msk_today()
+    if (doc.version or 1) > 1 and doc.version_of_id:   # D-339: версия — номер первой версии + «/N», счётчик журнала не расходуется
+        root = db.get(OfficeDoc, doc.version_of_id)
+        if root is None or not root.number:
+            raise ValueError("первая версия документа без номера")
+        doc.journal, doc.year, doc.seq, doc.reg_date = root.journal, root.year, root.seq, on
+        doc.number = f"{root.number}/{doc.version}"
+        return
+    ent = db.get(LegalEntity, doc.entity_id)
     journal = journal_of(doc.kind, doc.category)
     stmt = select(OfficeCounter).where(OfficeCounter.entity_id == doc.entity_id, OfficeCounter.journal == journal, OfficeCounter.year == on.year)
     if db.get_bind().dialect.name == "postgresql":
@@ -98,6 +111,33 @@ def allocate_number(db: Session, doc: OfficeDoc, on: Optional[date] = None) -> N
     c.seq += 1
     doc.journal, doc.year, doc.seq, doc.reg_date = journal, on.year, c.seq, on
     doc.number = f"{prefix_of(ent)}-{journal}-{on.year}-{c.seq:04d}"
+
+
+def version_root_id(doc: OfficeDoc) -> str:
+    return doc.version_of_id or doc.id
+
+
+def version_chain(db: Session, doc: OfficeDoc) -> list[OfficeDoc]:
+    root = version_root_id(doc)
+    rows = db.scalars(select(OfficeDoc).where((OfficeDoc.id == root) | (OfficeDoc.version_of_id == root))).all()
+    return sorted(rows, key=lambda d: d.version or 1)
+
+
+_GENITIVE = {"out": "исх.", "order": "приказа", "directive": "распоряжения", "memo": "служебной записки", "internal": "документа"}
+
+
+def version_line(db: Session, doc: OfficeDoc) -> str:
+    """«Взамен исх. № … от …» / «В дополнение к исх. № … от …» — для бланка и карточки."""
+    if not doc.prev_version_id or doc.version_mode not in VERSION_MODES:
+        return ""
+    prev = db.get(OfficeDoc, doc.prev_version_id)
+    if prev is None or not prev.number:
+        return ""
+    what = _GENITIVE.get(doc.kind, "документа")
+    when = f" от\u00a0{prev.reg_date:%d.%m.%Y}" if prev.reg_date else ""   # дата не отрывается от «от» при переносе
+    if doc.version_mode == "replace":
+        return f"Взамен {what} №\u00a0{prev.number}{when}"
+    return f"В дополнение к {what} №\u00a0{prev.number}{when}"
 
 
 def hist(doc: OfficeDoc, user_id: Optional[str], action: str, note: str = "") -> None:
@@ -219,6 +259,8 @@ def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[di
         "is_executor": user.id == doc.executor_id or user.id in (doc.co_executor_ids or []),
         "acks_total": len(doc.acks or []), "acks_done": sum(1 for a in doc.acks or [] if a.get("acked_at")),
         "my_ack": (lambda a: None if a is None else {"acked_at": a.get("acked_at")})(acked_by(doc, user.id)),
+        "version": doc.version or 1, "version_mode": doc.version_mode or "", "version_reason": doc.version_reason or "",
+        "prev_version_id": doc.prev_version_id, "superseded_by_id": doc.superseded_by_id,
     }
     if full:
         deals = [db.get(Deal, d) for d in doc.deal_ids or []]
@@ -232,6 +274,17 @@ def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[di
         out["resolutions"] = [{**r, "author": ru.get(r.get("by"), ""), "executor": ru.get(r.get("executor_id") or "", ""),
                                "co_names": [ru.get(x, "") for x in r.get("co") or []], "kind_title": RESOLUTION_KINDS.get(r.get("kind"), "")}
                               for r in doc.resolutions or []]
+        out["version_line"] = version_line(db, doc)
+        chain = version_chain(db, doc) if (doc.version_of_id or doc.version != 1 or doc.superseded_by_id or
+                                           db.scalar(select(OfficeDoc.id).where(OfficeDoc.version_of_id == doc.id).limit(1))) else []
+        out["versions"] = [{"id": v.id, "version": v.version or 1, "number": v.number, "status": v.status,
+                            "status_title": STATUSES.get(v.status, v.status), "mode": v.version_mode or "",
+                            "reason": v.version_reason or "", "reg_date": v.reg_date.isoformat() if v.reg_date else None,
+                            "subject": v.subject} for v in chain if can_see(user, v)] if len(chain) > 1 else []
+        out["can_version"] = (doc.kind in VERSIONABLE and not (doc.kind == "order" and doc.category == "hr") and bool(doc.number)
+                              and doc.status in VERSION_FROM and (is_editor(user, doc) or user.id == doc.created_by)
+                              and not any(v.id != doc.id and v.status in VERSION_PENDING and (v.version or 1) > 1 and not v.signed_on
+                                          for v in chain))
         replies = db.scalars(select(OfficeDoc).where(OfficeDoc.reply_to_id == doc.id)).all()
         out["replies"] = [{"id": r.id, "number": r.number, "reg_date": r.reg_date.isoformat() if r.reg_date else None,
                            "status": r.status, "subject": r.subject} for r in replies if can_see(user, r)]

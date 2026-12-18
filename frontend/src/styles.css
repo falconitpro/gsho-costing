@@ -3897,3 +3897,6 @@ a.wt-row-main { text-decoration: none; }
 /* D-338: факсимиле подписанта в справочнике */
 .office-fax { flex-wrap: wrap; gap: 6px; }
 .office-fax-img { height: 32px; max-width: 120px; object-fit: contain; background: #fff; border: 1px solid var(--line, #ddd); border-radius: 4px; padding: 2px; }
+/* D-339: версии документа в карточке */
+.office-versions { display: grid; gap: 4px; margin: 4px 0 8px; }
+.office-versions .row { flex-wrap: wrap; gap: 4px 12px; }

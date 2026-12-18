@@ -200,8 +200,16 @@ def build_letter_docx(db: Session, doc: OfficeDoc, dst_path: str, doc_dir: Optio
         _set_para(c_left.paragraphs[1], "Исх. № —")
 
     line = ref_line(db, doc)
-    if line:
-        _set_para(c_left.paragraphs[2], line)
+    from .office import version_line   # D-339: «Взамен исх. № … от …» / «В дополнение к исх. № … от …»
+    vline = version_line(db, doc)
+    lines = [x for x in (line, vline) if x]
+    if lines:
+        p_ref = c_left.paragraphs[2]
+        _set_para(p_ref, lines[0])
+        if len(lines) > 1:
+            new_p = copy.deepcopy(p_ref._element)
+            p_ref._element.addnext(new_p)
+            _set_para(Paragraph(new_p, p_ref._parent), lines[1])
     else:
         _remove_para(c_left.paragraphs[2])
 

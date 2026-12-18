@@ -3181,7 +3181,8 @@ class OfficeDoc(TimestampMixin, Base):
     __tablename__ = "office_docs"
     __table_args__ = (
         Index("ix_office_docs_kind_status", "kind", "status"),
-        Index("uq_office_docs_number", "entity_id", "journal", "year", "seq", unique=True,
+        # D-339: версии документа делят номер (seq) — уникальность с учётом версии
+        Index("uq_office_docs_number", "entity_id", "journal", "year", "seq", "version", unique=True,
               postgresql_where=sa_text("seq IS NOT NULL")),
         Index("ix_office_docs_contract_id", "contract_id"),
         Index("ix_office_docs_claim_id", "claim_id"),
@@ -3255,6 +3256,14 @@ class OfficeDoc(TimestampMixin, Base):
     viewer_ids: Mapped[list[str]] = mapped_column(JSONType, default=list)
     pay_restricted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     planned_acks: Mapped[list[str]] = mapped_column(JSONType, default=list)
+    # D-339: версии — новая версия «взамен» (старая получает статус «заменено») или «дополнение» (старая действует);
+    # номер первой версии + «/N»; первая версия — version=1, version_of_id пусто
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    version_of_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)      # первая версия цепочки
+    prev_version_id: Mapped[Optional[str]] = mapped_column(String(36))               # от какой версии выпущена
+    version_mode: Mapped[str] = mapped_column(String(16), default="", server_default="")   # replace | supplement
+    version_reason: Mapped[str] = mapped_column(Text, default="", server_default="")
+    superseded_by_id: Mapped[Optional[str]] = mapped_column(String(36))
 
 
 class OfficeRoute(TimestampMixin, Base):
