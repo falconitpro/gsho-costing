@@ -24,6 +24,7 @@ from ..calc.types import EVENT_TITLES, PaymentEvent
 from ..models import (BankProfile, Deal, DealVersion, Factory, LegalEntity, LegalPackage, LegalProfile, LegalZipSet, LocalOption, Position, PositionTechParam,
                       RfqImport, Template, User)
 from . import legal_profiles as lp
+from . import legal_zh as zh
 from .legal_templates import LEGAL_KINDS
 from ..core.clock import today as msk_today
 
@@ -275,7 +276,8 @@ def build_context(db: Session, deal: Deal, ch: Choice) -> dict:
         items.append({"n": len(items) + 1, "position_id": pos.id, "name": pos.machine_type or "Оборудование", "trademark": pos.trademark, "model": pos.model, "execution": "", "machine_type": pos.machine_type,
                       "designation": pos.designation, "qty": qty, "unit": "шт", "unit_price": round(unit_price, 2), "amount": amount, "currency": (pos.currency or currency).upper(),
                       "options": "; ".join(opts), "hs_code": (pos.logistics or {}).get("hs_code", ""), "production_term": production_term_text(pos.production_term, pos.production_days),
-                      "warranty": warranty_text(pos), "name_zh": "", "params_text": "; ".join(f"{t.name_ru}: {t.value_ru}{(' ' + t.unit) if t.unit else ''}" for t in tps if t.value_ru)[:1000],
+                      "warranty": warranty_text(pos), "name_zh": zh.machine_name_zh(db, pos),
+                      "production_term_zh": zh.production_term_zh(pos.production_term, pos.production_days), "warranty_zh": zh.warranty_zh(pos.warranty_months, pos.warranty_hours), "params_text": "; ".join(f"{t.name_ru}: {t.value_ru}{(' ' + t.unit) if t.unit else ''}" for t in tps if t.value_ru)[:1000],
                       "local_options_excluded": sorted(local_names)})
     src["items"] = ("позиции сделки через компанию группы: цена, валюта, базис, срок и оплата — из ответа поставщика компании группы; опции РФ исключены" if mirror
                     else "позиции сделки этого поставщика (цена поставщика, без наценок); опции РФ исключены")
@@ -295,6 +297,8 @@ def build_context(db: Session, deal: Deal, ch: Choice) -> dict:
                 "subject": "поставка горно-шахтного оборудования и запасных частей", "currency": currency, "basis": first.basis if first else (factory.default_basis or ""),
                 "delivery_point": first.delivery_point if first else "", "production_term": production_term_text(first.production_term, first.production_days) if first else "",
                 "delivery_term": "", "warranty": warranty_text(first) if first else "", "payment_terms": pay_text(first.factory_payments or first.factory_payments_offer) if first else "",
+                "production_term_zh": zh.production_term_zh(first.production_term, first.production_days) if first else "", "warranty_zh": zh.warranty_zh(first.warranty_months, first.warranty_hours) if first else "",
+                "payment_terms_zh": zh.pay_text_zh(first.factory_payments or first.factory_payments_offer) if first else "",
                 "language": language, "deal_number": deal.number, "deal_version": str(ver.version_no) if ver else "", "client_contract_number": deal.contract_number or "",
                 "client_contract_date": _fmt_date(deal.contract_signed_at)}
     src["contract.number"] = "реквизиты контракта сделки (номер договора с заводом)" if deal.factory_contract_number else "не внесён — заполнится при подписании"
@@ -303,7 +307,9 @@ def build_context(db: Session, deal: Deal, ch: Choice) -> dict:
         contract.update({"number": framework["number"], "date": framework["date"], "spec_number": framework["spec_number"]})
         src["contract.number"] = f"рамочный договор {framework['number']}; спецификация {framework['spec_number']}"
     src["contract.payment_terms"] = "условия оплаты заводу из позиции (КД / ответ завода)"
-    totals = {"equipment_amount": round(eq_amount, 2), "zip_amount": zip_amount, "options_amount": 0.0, "amount": total, "amount_words": amount_words(total, currency), "currency": currency,
+    src["contract.payment_terms_zh"] = "китайский текст строится автоматически из того же графика оплаты, срока и гарантии позиции"
+    src["items.name_zh"] = "китайское наименование техники — классификатор техники (или каталог модели)"
+    totals = {"equipment_amount": round(eq_amount, 2), "zip_amount": zip_amount, "options_amount": 0.0, "amount": total, "amount_words": amount_words(total, currency), "amount_words_zh": zh.amount_words_zh(total, currency), "currency": currency,
               **vat_fields(db, total, currency, country == "RU"), "items_count": len(items), "units_count": units, "zip_included": included}
     return {"factory": {"id": factory.id, "name": factory.name, "short_name": factory.short_name or factory.name, "country": country}, "own_entity": {"id": own_entity.id, "name": own_entity.name, "code": own_entity.code} if own_entity else None,
             "buyer": buyer, "seller": seller, "contract": contract, "items": items, "params": params_rows, "zip": zrows, "zip_set": {"id": zs.id if zs else None, "confirmed": bool(zs and zs.confirmed_at), "pricing_mode": zs.pricing_mode if zs else "included", "lines_total": len(zs.lines) if zs else 0},
@@ -374,6 +380,8 @@ def check_purchase(ctx: dict, templates: dict[str, Optional[Template]]) -> dict:
             warnings.append(f"Позиция «{it.get('designation')}»: не указан срок производства")
         if not it.get("warranty"):
             warnings.append(f"Позиция «{it.get('designation')}»: не указана гарантия")
+        if (ctx.get("language") or "") == "ru-zh" and not it.get("name_zh"):
+            warnings.append(f"Позиция «{it.get('designation')}»: нет китайского наименования техники «{it.get('name')}» — заполните в классификаторе техники")
         if not it.get("hs_code"):
             warnings.append(f"Позиция «{it.get('designation')}»: не указан код ТН ВЭД (логист)")
     if not ctx["deal_version"]["id"]:

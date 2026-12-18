@@ -24,7 +24,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.core.workflow import DealStatus  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import Deal, DealVersion  # noqa: E402
+from app.models import Deal, DealVersion, MachineType  # noqa: E402
+from sqlalchemy import select  # noqa: E402
 from scripts.seed import run as seed  # noqa: E402
 
 H = lambda email: {"X-Dev-User": email}   # noqa: E731
@@ -51,6 +52,11 @@ def test_purchase_package_flow():
         c.post(f"/api/deals/{d['id']}/positions", headers=H(MGR), json={"factory_id": f1["id"], "model": "SHL-4000", "machine_type": "ПДМ", "qty": 1, "unit_price": 2200000, "currency": "CNY", "basis": "FCA", "factory_payments": pay})
         c.post(f"/api/deals/{d['id']}/positions", headers=H(MGR), json={"factory_id": f2["id"], "model": "ZL50", "machine_type": "погрузчик", "qty": 1, "unit_price": 100000, "currency": "USD"})
         base = f"/api/deals/{d['id']}/legal"
+        with SessionLocal() as db:   # китайское наименование техники — из классификатора
+            mt = db.scalars(select(MachineType).where(MachineType.name == "самосвал")).first() or MachineType(name="самосвал")
+            mt.name_zh = "矿用自卸车"
+            db.add(mt)
+            db.commit()
 
         # до выигрыша формировать нельзя; варианты доступны
         opts = c.get(f"{base}/purchase/options", headers=H(MGR)).json()
@@ -106,6 +112,12 @@ def test_purchase_package_flow():
         assert any("поставщика не подтверждены" in w for w in pv["checks"]["warnings"])
         assert pv["context"]["totals"]["zip_amount"] == 1400.0 and pv["context"]["totals"]["amount"] == 5200000.0   # ЗИП включён в стоимость
         assert pv["context"]["contract"]["payment_terms"].startswith("30 %")
+        # китайская колонка: тексты строятся из тех же данных позиции
+        cz, iz = pv["context"]["contract"], pv["context"]["items"][0]
+        assert cz["payment_terms_zh"] == "30% — 本合同签订时；70% — 收到货物备妥待运通知时"
+        assert iz["production_term_zh"] == "自收到预付款之日起90个日历日内" and iz["warranty_zh"] == "12个月" and cz["warranty_zh"] == "12个月"
+        assert iz["name_zh"] == "矿用自卸车"
+        assert pv["context"]["totals"]["amount_words_zh"] == "人民币伍佰贰拾万元整"
         assert pv["templates"]["purchase_contract"] is None                                                      # шаблон не загружен → встроенный
 
         # формирование: три DOCX, папка 08, пакет v1 черновик, только позиции первого завода
