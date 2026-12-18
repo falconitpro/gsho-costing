@@ -196,6 +196,7 @@ def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[di
         "sender_date": doc.sender_date.isoformat() if doc.sender_date else None, "due_on": doc.due_on.isoformat() if doc.due_on else None,
         "overdue": bool(doc.due_on and doc.due_on < today and is_open(doc)),
         "ref_number": doc.ref_number, "ref_date": doc.ref_date.isoformat() if doc.ref_date else None,
+        "to_position": doc.to_position or "", "to_name": doc.to_name or "", "letter_executor_id": doc.letter_executor_id,
         "signer_planned": bool(doc.signer_id and not doc.signed_on), "signer_valid": bool(sg and signer_ok(sg, today)),
         "urgent": doc.urgent, "confidential": doc.confidential, "needs_reply": doc.needs_reply, "has_scan": has_scan(doc),
         "pay_restricted": doc.pay_restricted, "viewer_ids": doc.viewer_ids or [], "planned_acks": doc.planned_acks or [],

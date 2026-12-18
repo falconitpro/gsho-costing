@@ -16,6 +16,9 @@ from ..core.clock import today as msk_today
 from ..models import HrEmployee, OfficeDoc, OfficeSigner, User
 
 from .letterhead import FILES, active
+from .russian_case import name_dative, position_dative
+
+COMPANY_PHONE = "+7 (495) 287-42-95"   # D-337: рабочий телефон Берг-Хаус в строке исполнителя
 
 
 def _fmt_date(d: Optional[date]) -> str:
@@ -124,9 +127,25 @@ def take_farewell(blocks: list[str]) -> str:
     return ""
 
 
+def letter_addressee(contact: str) -> tuple[str, str]:
+    """D-337: контакт карточки («Иванов И.И., начальник отдела снабжения») → «кому»: должность и ФИО в дательном падеже."""
+    role_str, person_str = _split_contact(contact or "")
+    if _looks_like_name(role_str) and not _looks_like_name(person_str):   # «Иванов И.И., снабжение» → должность, ФИО
+        role_str, person_str = person_str, role_str
+    if role_str and not person_str and _looks_like_name(role_str):
+        role_str, person_str = "", role_str
+    return position_dative(role_str), name_dative(person_str)
+
+
+def _company_phone(phone: str) -> str:
+    """Рабочий телефон Берг-Хаус; добавочный номер сотрудника сохраняется («+7 (495) 287-42-95 доб. 105»)."""
+    digits = re.sub(r"\D", "", phone or "")
+    return phone.strip() if digits.startswith("74952874295") else COMPANY_PHONE
+
+
 def executor_lines(db: Session, user_id: Optional[str]) -> tuple[str, str]:
     """Исполнитель: ФИО (из «Персонала», если учётная запись связана с сотрудником; иначе имя без пояснений в скобках),
-    рабочий телефон и e-mail."""
+    рабочий телефон Берг-Хаус (с добавочным, если он указан в контактах) и e-mail исполнителя."""
     u = db.get(User, user_id) if user_id else None
     if u is None:
         return "", ""
@@ -135,9 +154,8 @@ def executor_lines(db: Session, user_id: Optional[str]) -> tuple[str, str]:
         name = " ".join(x.strip() for x in (emp.last_name, emp.first_name, emp.middle_name) if (x or "").strip())
     else:
         name = re.sub(r"\s*\([^)]*\)", "", u.display_name or "").strip()
-    c = u.contacts or {}
-    phone = (c.get("work_phone") or c.get("mobile") or "").strip()
-    return name, ", ".join(x for x in (phone, (u.email or "").strip()) if x)
+    phone = _company_phone((u.contacts or {}).get("work_phone") or "")
+    return name, ", ".join(x for x in (f"Тел. {phone}", (u.email or "").strip()) if x)
 
 
 def _grey(p) -> None:
@@ -169,24 +187,28 @@ def build_letter_docx(db: Session, doc: OfficeDoc, dst_path: str) -> str:
 
     # 2. Блок адресата справа
     c_right = t_meta.rows[0].cells[2]
-    role_str, person_str = _split_contact(doc.contact or "")
-    if _looks_like_name(role_str) and not _looks_like_name(person_str):   # «Иванов И.И., снабжение» → должность, ФИО
-        role_str, person_str = person_str, role_str
+    role_str, person_str = (doc.to_position or "").strip(), (doc.to_name or "").strip()   # «кому», выверено в форме
+    if not (role_str or person_str):
+        role_str, person_str = letter_addressee(doc.contact or "")
     company_str = (doc.counterparty or "").strip()
     address_str = " ".join((doc.address or "").split())
     role_str = role_str[:1].upper() + role_str[1:]
-    lines = [x for x in (role_str, company_str, person_str, address_str) if x]
-    tpl = c_right.paragraphs[0]
-    for extra in c_right.paragraphs[1:]:
-        _remove_para(extra)
-    if not lines:
-        _set_para(tpl, "")
+    # оформление строки — по образцу бланка: должность (серым), организация (жирным), ФИО и адрес — обычным
+    tpls = list(c_right.paragraphs)
+    styled = [(x, tpls[min(i, len(tpls) - 1)]) for i, x in enumerate((role_str, company_str, person_str, address_str)) if x]
+    anchor = tpls[0]
+    for text, src in styled:
+        new_p = copy.deepcopy(src._element)
+        anchor._element.addprevious(new_p)
+        _set_para(Paragraph(new_p, c_right), text)
+    for old in tpls[1:] if styled else []:
+        _remove_para(old)
+    if styled:
+        _remove_para(anchor)
     else:
-        for text in lines[1:]:
-            new_p = copy.deepcopy(tpl._element)
-            c_right.paragraphs[-1]._element.addnext(new_p)
-            _set_para(Paragraph(new_p, c_right), text)
-        _set_para(tpl, lines[0])
+        for old in tpls[1:]:
+            _remove_para(old)
+        _set_para(anchor, "")
 
     # 3. Тема, обращение, текст, приложение
     p_subject = next((p for p in word.paragraphs if p.style.name == "БХ Заголовок к тексту"), None)
@@ -237,13 +259,16 @@ def build_letter_docx(db: Session, doc: OfficeDoc, dst_path: str) -> str:
             _set_para(t_sig.rows[0].cells[0].paragraphs[0], (signer.position or "").strip() or "Руководитель")
             _set_para(t_sig.rows[0].cells[2].paragraphs[0], _short_fio(signer.full_name))
 
-    # 5. Исполнитель (внизу первой страницы)
-    if len(exec_paras) >= 2:
-        name_str, contact_str = executor_lines(db, doc.executor_id or doc.created_by)
-        _set_para(exec_paras[0], name_str)
-        _set_para(exec_paras[1], contact_str or "mail@berg-haus.com")
-        if not name_str:
-            _remove_para(exec_paras[0])
+    # 5. Исполнитель внизу первой страницы — только если указан в письме (D-337); иначе блока нет
+    name_str, contact_str = executor_lines(db, doc.letter_executor_id) if doc.letter_executor_id else ("", "")
+    if name_str and len(exec_paras) >= 2:
+        _set_para(exec_paras[0], f"Исп.: {name_str}")
+        _set_para(exec_paras[1], contact_str)
+        for p in exec_paras[2:]:
+            _remove_para(p)
+    else:
+        for p in exec_paras:
+            _remove_para(p)
 
     word.save(dst_path)
     return dst_path

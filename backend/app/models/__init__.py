@@ -3217,6 +3217,9 @@ class OfficeDoc(TimestampMixin, Base):
     ref_number: Mapped[str] = mapped_column(String(64), default="", server_default="")
     ref_date: Mapped[Optional[date]] = mapped_column(Date)
     signer_id: Mapped[Optional[str]] = mapped_column(ForeignKey("office_signers.id"))
+    to_position: Mapped[str] = mapped_column(String(255), default="", server_default="")   # D-337: «кому» — должность в дательном падеже
+    to_name: Mapped[str] = mapped_column(String(255), default="", server_default="")       # D-337: «кому» — «Петрову С.В.»
+    letter_executor_id: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))   # D-337: исполнитель внизу письма, необязательно
     signed_on: Mapped[Optional[date]] = mapped_column(Date)
     sign_method: Mapped[str] = mapped_column(String(16), default="")  # manual | facsimile | eds
     sent_on: Mapped[Optional[date]] = mapped_column(Date)
