@@ -1,5 +1,6 @@
 """D-338: факсимиле подписанта (только сам подписант или ЗГД, без печати) и удаление черновиков исходящих."""
 import os
+import shutil
 import zipfile
 from io import BytesIO
 
@@ -11,6 +12,21 @@ from app.db import SessionLocal
 from app.models import OfficeDoc, User
 from tests.test_api_flow import client, H, GD, MGR, _ok  # noqa: F401
 from tests.test_office import CLERK, _meta
+
+
+@pytest.fixture(autouse=True)
+def _pdf(monkeypatch):
+    """Без LibreOffice (CI) — подмена конвертера: проверяется логика закрепления, не вёрстка."""
+    if shutil.which("soffice") or shutil.which("libreoffice"):
+        return
+    from app.services import office_letter
+
+    def fake(docx_path, out_dir, timeout=60):
+        dst = os.path.join(out_dir, "letter.pdf")
+        with open(dst, "wb") as f:
+            f.write(b"%PDF-1.4 fake " + open(docx_path, "rb").read()[:64])
+        return dst
+    monkeypatch.setattr(office_letter, "docx_to_pdf", fake)
 
 
 def _img(fmt="PNG", size=(600, 200), bg=(255, 255, 255)) -> bytes:
@@ -160,3 +176,16 @@ def test_delete_draft(client, env):
     _ok(client.post(f"/api/office/docs/{d2['id']}/register", headers=H(CLERK), json={}))
     assert client.delete(f"/api/office/docs/{d2['id']}", headers=H(CLERK)).status_code == 409
     assert client.delete(f"/api/office/docs/{parent['id']}", headers=H(CLERK)).status_code == 422
+
+
+def test_pdf_failure_rolls_back(client, env, monkeypatch):
+    from app.services import office_letter
+
+    def broken(*a, **k):
+        raise RuntimeError("LibreOffice недоступен")
+    monkeypatch.setattr(office_letter, "docx_to_pdf", broken)
+    _ok(client.post(f"/api/office/signers/{env['sid']}/facsimile", headers=H(GD), files={"file": ("f.png", _img(), "image/png")}))
+    d = _out(client, env["ru"], _in(client, env["ru"]))
+    assert _sign(client, d["id"], env["sid"], who=GD).status_code == 503
+    x = _ok(client.get(f"/api/office/docs/{d['id']}", headers=H(CLERK)))
+    assert x["status"] == "draft" and not x["number"] and not x["files"]
