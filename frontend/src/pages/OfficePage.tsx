@@ -1,7 +1,7 @@
 import PeoplePick from "../components/PeoplePick";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api, ApiError, fmtDate } from "../api";
+import { api, ApiError, fmtDate, getDevUser } from "../api";
 import { Crumbs } from "../components/Levels";
 import { askConfirm, askPrompt } from "../components/Dialogs";
 import type { Me } from "../types";
@@ -14,7 +14,8 @@ import { confirmLeave, useFormGuard, useUnsaved } from "../unsaved";
 /** Канцелярия (D-128): журналы входящих и исходящих писем, приказов, распоряжений, служебных записок и внутренних документов.
  *  Регистрирует делопроизводитель (офис-менеджер) или ЗГД; исполнитель видит свои документы; подписантов ведёт ЗГД. */
 
-type Signer = { id: string; entity_id: string; full_name: string; position: string; basis: string; valid_from: string | null; valid_to: string | null; methods: string[]; is_active: boolean; valid_today: boolean };
+type Signer = { id: string; entity_id: string; full_name: string; position: string; basis: string; valid_from: string | null; valid_to: string | null; methods: string[]; is_active: boolean; valid_today: boolean;
+  user_id?: string | null; has_facsimile?: boolean; facsimile_at?: string | null; can_facsimile?: boolean };
 type Meta = {
   entities: { id: string; code: string; name: string; prefix: string }[];
   kinds: Record<string, string>; order_categories: Record<string, string>; internal_categories: Record<string, string>;
@@ -401,6 +402,28 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
   });
 
   const signAndRegisterOut = () => run(() => api.post<Doc>(`/api/office/docs/${d.id}/sign`, { signer_id: effectiveSigner, method: "manual" }));
+  // D-338: факсимиле — только сам подписант или ЗГД (решает сервер); на претензию и письмо госоргану — после подтверждения
+  const faxSigner = meta.signers.find((s) => s.id === (d.signer_valid === false && signer ? signer : effectiveSigner));
+  const canFax = isRuOut && !!faxSigner?.can_facsimile;
+  const signFacsimile = async () => {
+    if (!faxSigner) return;
+    if (!(await askConfirm(`Поставить факсимиле ${faxSigner.full_name}? Письмо получит номер, а подписанный PDF сохранится в карточке.`, { title: "Подпись факсимиле", ok: "Подписать" }))) return;
+    const go = (confirm: boolean) => api.post<Doc>(`/api/office/docs/${d.id}/sign`, { signer_id: faxSigner.id, method: "facsimile", confirm });
+    setBusy(true); setErr("");
+    try { upd(await go(false)); }
+    catch (e) {
+      if (e instanceof ApiError && e.status === 409 && (await askConfirm(e.message, { title: "Подпись факсимиле", ok: "Поставить факсимиле" }))) {
+        try { upd(await go(true)); } catch (e2) { setErr(errMsg(e2)); }
+      } else if (!(e instanceof ApiError && e.status === 409)) setErr(errMsg(e));
+    } finally { setBusy(false); }
+  };
+  const canDelete = isOut && d.status === "draft" && !d.number && (ed || d.can_edit);
+  const deleteDraft = async () => {
+    if (!(await askConfirm(`Удалить черновик «${d.subject}»? Восстановить его будет нельзя.`, { title: "Удаление черновика", ok: "Удалить" }))) return;
+    setBusy(true); setErr("");
+    try { await api.del(`/api/office/docs/${d.id}`); onChanged(); onClose(); }
+    catch (e) { setErr(errMsg(e)); setBusy(false); }
+  };
 
   const signRegisteredOut = () => run(() => {
     const body: Record<string, unknown> = { method: "manual" };
@@ -544,6 +567,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
         {d.is_executor && d.status === "assigned" && <button className="btn" disabled={busy} onClick={() => act("take")}>Взять в работу</button>}
         {canReply && !reply && <button className="btn" disabled={busy} onClick={() => setReply(true)}>Подготовить ответ</button>}
         {canEditOut && !editing && <button className="btn ghost" disabled={busy} onClick={() => setEditing(true)}>Изменить</button>}
+        {canDelete && !editing && <button className="btn ghost" disabled={busy} onClick={deleteDraft}>Удалить черновик</button>}
         {executorMain && ["assigned", "in_work"].includes(d.status) && (
           <button className="btn ghost" disabled={busy} onClick={async () => { const n = await askPrompt("Почему возвращаете? Например: «не мой вопрос — прошу передать юристу» или «прошу продлить срок до 05.12: ждём завод»"); if (n) run(() => api.post<Doc>(`/api/office/docs/${d.id}/return`, { reason: n })); }}>Вернуть / продлить срок</button>)}
         {isIn && (d.is_executor || ed) && ["registered", "assigned", "in_work"].includes(d.status) && (
@@ -562,6 +586,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
             <input type="date" value={regDate} onChange={(e) => setRegDate(e.target.value)} aria-label="Дата регистрации" className="office-date-compact" />
             <button className="btn" disabled={busy || !effectiveSigner} onClick={registerOut}>Зарегистрировать</button>
             <button className="btn ghost" disabled={busy || !effectiveSigner} onClick={signAndRegisterOut}>Подписано и зарегистрировать</button>
+            {canFax && <button className="btn ghost" disabled={busy} onClick={signFacsimile}>Подписать факсимиле</button>}
             {signers.length === 0 && <span className="muted">нет действующих подписантов у этого юр. лица — добавляет ЗГД во вкладке «Подписанты»</span>}
           </span>
         )}
@@ -574,8 +599,11 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
               </select>
             )}
             <button className="btn" disabled={busy || (d.signer_valid === false && !signer)} onClick={signRegisteredOut}>Подписано</button>
+            {canFax && <button className="btn ghost" disabled={busy || (d.signer_valid === false && !signer)} onClick={signFacsimile}>Подписать факсимиле</button>}
           </span>
         )}
+        {!canSignRegisteredOut && isOut && d.status === "registered" && canFax && (
+          <button className="btn ghost" disabled={busy} onClick={signFacsimile}>Подписать факсимиле</button>)}
         {canSignNonOut && (
           <span className="row">
             <select value={signer} onChange={(e) => setSigner(e.target.value)}><option value="">подписант…</option>
@@ -1040,15 +1068,56 @@ function Comments({ d, onDone, onErr }: { d: Doc; onDone: (d: Doc) => void; onEr
   );
 }
 
+/** D-338: факсимиле подписанта — предпросмотр, загрузка, замена и удаление (ЗГД). Изображение — по защищённой ссылке. */
+function Facsimile({ s, onChange, onErr }: { s: Signer; onChange: (m: Meta) => void; onErr: (m: string) => void }) {
+  const [src, setSrc] = useState("");
+  const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!s.has_facsimile) { setSrc(""); return; }
+    let href = ""; let alive = true;
+    const headers: Record<string, string> = {};
+    const dev = getDevUser(); if (dev) headers["X-Dev-User"] = dev;
+    fetch(`/api/office/signers/${s.id}/facsimile.png?v=${encodeURIComponent(s.facsimile_at || "")}`, { headers, credentials: "include" })
+      .then((r) => (r.ok ? r.blob() : null)).then((b) => { if (b && alive) { href = URL.createObjectURL(b); setSrc(href); } }).catch(() => undefined);
+    return () => { alive = false; if (href) URL.revokeObjectURL(href); };
+  }, [s.id, s.has_facsimile, s.facsimile_at]);
+  const upload = async (file: File | null) => {
+    if (!file) return;
+    setBusy(true); onErr("");
+    try { onChange(await api.upload<Meta>(`/api/office/signers/${s.id}/facsimile`, file)); }
+    catch (e) { onErr(errMsg(e)); }
+    finally { setBusy(false); if (input.current) input.current.value = ""; }
+  };
+  const remove = async () => {
+    if (!(await askConfirm(`Удалить факсимиле ${s.full_name}? Уже подписанные письма не изменятся.`, { title: "Факсимиле", ok: "Удалить" }))) return;
+    setBusy(true); onErr("");
+    try { onChange(await api.del<Meta>(`/api/office/signers/${s.id}/facsimile`)); }
+    catch (e) { onErr(errMsg(e)); }
+    finally { setBusy(false); }
+  };
+  return (
+    <span className="row office-fax">
+      {s.has_facsimile && (src ? <img src={src} alt={`Факсимиле ${s.full_name}`} className="office-fax-img" /> : <span className="muted">загружено</span>)}
+      <input ref={input} type="file" accept="image/png,image/jpeg" hidden onChange={(e) => upload(e.target.files?.[0] || null)} />
+      <button type="button" className="btn ghost" disabled={busy} onClick={() => input.current?.click()} title="PNG на прозрачном фоне или скан на белом, до 1 МБ">
+        {busy ? "Загрузка…" : s.has_facsimile ? "Заменить" : "Загрузить"}</button>
+      {s.has_facsimile && <button type="button" className="btn ghost" disabled={busy} onClick={remove}>Удалить</button>}
+    </span>
+  );
+}
+
 function Signers({ meta, onChange }: { meta: Meta; onChange: (m: Meta) => void }) {
-  const empty = { entity_id: meta.entities[0]?.id || "", full_name: "", position: "", basis: "", valid_from: "", valid_to: "", methods: ["manual"] as string[], is_active: true };
+  const empty = { entity_id: meta.entities[0]?.id || "", full_name: "", position: "", basis: "", valid_from: "", valid_to: "", methods: ["manual"] as string[], is_active: true,
+    user_id: "" as string | null };
   const [f, setF] = useState<typeof empty & { id?: string }>(empty);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const save = () => {
     setBusy(true);
     setErr("");
-    const body = { ...f, valid_from: f.valid_from || null, valid_to: f.valid_to || null };
+    const body = { entity_id: f.entity_id, full_name: f.full_name, position: f.position, basis: f.basis, methods: f.methods, is_active: f.is_active,
+      valid_from: f.valid_from || null, valid_to: f.valid_to || null, user_id: f.user_id || null };
     (f.id ? api.patch<Meta>(`/api/office/signers/${f.id}`, body) : api.post<Meta>("/api/office/signers", body))
       .then((m) => { onChange(m); setF(empty); })
       .catch((e) => setErr(errMsg(e)))
@@ -1058,15 +1127,16 @@ function Signers({ meta, onChange }: { meta: Meta; onChange: (m: Meta) => void }
     <div>
       {err && <div className="alert error" role="alert">{err}</div>}
       <table className="office-table">
-        <thead><tr><th>Юр. лицо</th><th>Подписант</th><th>Основание</th><th>Полномочия</th><th>Способы подписи</th><th /></tr></thead>
+        <thead><tr><th>Юр. лицо</th><th>Подписант</th><th>Основание</th><th>Полномочия</th><th>Способы подписи</th><th>Факсимиле</th><th /></tr></thead>
         <tbody>
-          {meta.signers.length === 0 && <tr><td colSpan={6} className="muted">Подписантов нет — добавьте ниже</td></tr>}
+          {meta.signers.length === 0 && <tr><td colSpan={7} className="muted">Подписантов нет — добавьте ниже</td></tr>}
           {meta.signers.map((s) => (
             <tr key={s.id} className={s.valid_today ? "" : "muted"}>
               <td>{meta.entities.find((e) => e.id === s.entity_id)?.prefix}</td><td>{s.position} <b>{s.full_name}</b></td><td>{s.basis}</td>
               <td>{s.valid_from ? `с ${fmtDate(s.valid_from)} ` : ""}{s.valid_to ? `по ${fmtDate(s.valid_to)}` : ""}{!s.valid_today && " · не действует"}</td>
               <td>{s.methods.map((m) => meta.sign_methods[m]).join(", ")}</td>
-              <td><a href="#" onClick={(e) => { e.preventDefault(); setF({ ...empty, ...s, valid_from: s.valid_from || "", valid_to: s.valid_to || "" }); }}>Изменить</a></td>
+              <td><Facsimile s={s} onChange={onChange} onErr={setErr} /></td>
+              <td><a href="#" onClick={(e) => { e.preventDefault(); setF({ ...empty, ...s, valid_from: s.valid_from || "", valid_to: s.valid_to || "", user_id: s.user_id || "" }); }}>Изменить</a></td>
             </tr>
           ))}
         </tbody>
@@ -1080,9 +1150,12 @@ function Signers({ meta, onChange }: { meta: Meta; onChange: (m: Meta) => void }
           <label>Основание подписи<input value={f.basis} onChange={(e) => setF({ ...f, basis: e.target.value })} placeholder="Устав / доверенность № … от …" /></label>
           <label>Полномочия с<input type="date" value={f.valid_from} onChange={(e) => setF({ ...f, valid_from: e.target.value })} /></label>
           <label>по<input type="date" value={f.valid_to} onChange={(e) => setF({ ...f, valid_to: e.target.value })} /></label>
+          <label>Учётная запись в CRM<select value={f.user_id || ""} onChange={(e) => setF({ ...f, user_id: e.target.value })}>
+            <option value="">не связана</option>{meta.users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select>
+            <span className="muted">нужна, чтобы подписант сам ставил факсимиле</span></label>
           <div className="span2 row">Способы подписи:
             {Object.entries(meta.sign_methods).map(([k, v]) => <label key={k}><input type="checkbox" checked={f.methods.includes(k)} onChange={(e) => setF({ ...f, methods: e.target.checked ? [...f.methods, k] : f.methods.filter((x) => x !== k) })} /> {v}</label>)}
-            <span className="muted">факсимиле и ЭЦП заработают следующими этапами</span>
+            <span className="muted">факсимиле — после загрузки изображения в таблице выше; ЭЦП — следующим этапом</span>
           </div>
           <label><input type="checkbox" checked={f.is_active} onChange={(e) => setF({ ...f, is_active: e.target.checked })} /> действует</label>
         </div>

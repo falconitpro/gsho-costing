@@ -7,7 +7,8 @@ from datetime import date
 from typing import Optional
 
 from docx import Document
-from docx.shared import RGBColor
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.shared import Cm, RGBColor
 from docx.text.paragraph import Paragraph
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -16,6 +17,7 @@ from ..core.clock import today as msk_today
 from ..models import HrEmployee, OfficeDoc, OfficeSigner, User
 
 from .letterhead import FILES, active
+from .office_facsimile import frozen
 from .russian_case import name_dative, position_dative
 
 COMPANY_PHONE = "+7 (495) 287-42-95"   # D-337: рабочий телефон Берг-Хаус в строке исполнителя
@@ -163,8 +165,26 @@ def _grey(p) -> None:
         r.font.color.rgb = GREY
 
 
-def build_letter_docx(db: Session, doc: OfficeDoc, dst_path: str) -> str:
-    """Формирует .docx письма на фирменном бланке из карточки OfficeDoc."""
+def _put_facsimile(cell, image_path: str) -> None:
+    """Факсимиле в строке подписи — между должностью и инициалами, высота 1,5 см, не шире ячейки."""
+    from PIL import Image
+    with Image.open(image_path) as im:
+        w, h = im.size
+    height = Cm(1.5)
+    max_w = Cm(3.8)
+    width = int(height * w / h)
+    if width > max_w:
+        width, height = max_w, int(max_w * h / w)
+    p = cell.paragraphs[0]
+    _set_para(p, "")
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = p.runs[0] if p.runs else p.add_run()
+    run.add_picture(image_path, width=width, height=height)
+
+
+def build_letter_docx(db: Session, doc: OfficeDoc, dst_path: str, doc_dir: Optional[str] = None) -> str:
+    """Формирует .docx письма на фирменном бланке из карточки OfficeDoc.
+    Факсимиле (D-338) — только у подписанного факсимиле письма и только закреплённая при подписании копия из doc_dir."""
     word = Document(FILES[active(db)])
 
     # 1. Метаданные слева (дата, исходящий №, ссылка на входящий)
@@ -258,6 +278,9 @@ def build_letter_docx(db: Session, doc: OfficeDoc, dst_path: str) -> str:
             t_sig = word.tables[1]
             _set_para(t_sig.rows[0].cells[0].paragraphs[0], (signer.position or "").strip() or "Руководитель")
             _set_para(t_sig.rows[0].cells[2].paragraphs[0], _short_fio(signer.full_name))
+            image = frozen(doc_dir) if doc.sign_method == "facsimile" and doc.signed_on and doc.number else None
+            if image:
+                _put_facsimile(t_sig.rows[0].cells[1], image)
 
     # 5. Исполнитель внизу первой страницы — только если указан в письме (D-337); иначе блока нет
     name_str, contact_str = executor_lines(db, doc.letter_executor_id) if doc.letter_executor_id else ("", "")

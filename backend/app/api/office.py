@@ -30,6 +30,7 @@ from ..core.files import file_response
 from ..db import get_db
 from ..models import Client, ClientContact, Deal, LegalEntity, OfficeDoc, OfficeRoute, OfficeSigner, User
 from ..services import letterhead, office as svc, office_clients
+from ..services import office_facsimile as fax
 from ..services.deal_service import notify
 from ..services.office_letter import letter_addressee
 from .common import get_deal_or_404
@@ -186,6 +187,7 @@ class SignIn(BaseModel):
     signer_id: Optional[str] = None
     method: str = "manual"
     signed_on: Optional[date] = None
+    confirm: bool = False      # D-338: факсимиле на претензии или письме госоргану — после подтверждения
 
 
 class ActionIn(BaseModel):
@@ -276,7 +278,11 @@ def meta(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_
         "due_days": svc.DUE_DAYS,
         "signers": [{"id": s.id, "entity_id": s.entity_id, "full_name": s.full_name, "position": s.position, "basis": s.basis,
                      "valid_from": s.valid_from.isoformat() if s.valid_from else None, "valid_to": s.valid_to.isoformat() if s.valid_to else None,
-                     "methods": s.methods or [], "is_active": s.is_active, "valid_today": svc.signer_ok(s, msk_today())} for s in signers],
+                     "methods": s.methods or [], "is_active": s.is_active, "valid_today": svc.signer_ok(s, msk_today()),
+                     "user_id": s.user_id, "has_facsimile": bool(s.facsimile),
+                     "facsimile_at": (s.facsimile or {}).get("at"),
+                     "can_facsimile": bool(s.facsimile) and "facsimile" in (s.methods or []) and (user.can("office_signers", 2) or user.id == s.user_id)}
+                    for s in signers],
         "users": [{"id": u.id, "name": u.display_name} for u in users],
         "ai": office_ai_state(),
         "routes": [_route_view(r) for r in db.scalars(select(OfficeRoute).order_by(OfficeRoute.name)).all()],
@@ -818,10 +824,51 @@ def register(did: str, body: RegisterIn = RegisterIn(), db: Session = Depends(ge
     return svc.serialize(db, doc, user, full=True)
 
 
+_FACSIMILE_CAUTION = {"claim": "претензию", "complaint": "рекламацию", "gov": "письмо госоргану"}
+
+
+def _facsimile_allowed(db: Session, doc: OfficeDoc, s: OfficeSigner, user: CurrentUser, confirm: bool) -> None:
+    """D-338: факсимиле ставит только сам подписант или ЗГД; только исходящее на бланке; изображение загружено."""
+    if not (user.id == s.user_id or user.can("office_signers", 2)):
+        raise HTTPException(403, "Факсимиле ставит сам подписант или ЗГД")
+    if doc.kind != "out" or not letterhead.is_ru(db, doc.entity_id):
+        raise HTTPException(422, "Факсимиле ставится только на исходящие письма на бланке ООО «Берг-Хаус»")
+    if not s.facsimile or not os.path.isfile(fax.signer_path(s.id)):
+        raise HTTPException(422, "У подписанта не загружено факсимиле — его загружает ЗГД в справочнике подписантов")
+    parent = db.get(OfficeDoc, doc.reply_to_id) if doc.reply_to_id else None
+    kind = next((t for t in (doc.letter_type, parent.letter_type if parent else "") if t in _FACSIMILE_CAUTION), "")
+    if kind and not confirm:
+        raise HTTPException(409, f"Это ответ на {_FACSIMILE_CAUTION[kind]} — для таких писем надёжнее подпись от руки со сканом. Поставить факсимиле?")
+
+
+def _freeze_facsimile_letter(db: Session, doc: OfficeDoc, s: OfficeSigner, user: CurrentUser) -> None:
+    """Закрепляет подписанный экземпляр: копия факсимиле и PDF письма в папке письма; PDF — подписанный файл (вместо скана)."""
+    from ..services.office_letter import build_letter_docx, docx_to_pdf, letter_filename
+    d = _files_dir(doc.id)
+    fax.freeze(s.id, d)
+    work = tempfile.mkdtemp(prefix="office-fax-")
+    try:
+        pdf = docx_to_pdf(build_letter_docx(db, doc, os.path.join(work, "letter.docx"), d), work)
+        fid = uuid.uuid4().hex
+        name = letter_filename(doc, "pdf").replace(".pdf", "_факсимиле.pdf")
+        dst = os.path.join(d, f"{fid}__{name}")
+        shutil.copyfile(pdf, dst)
+        raw = open(dst, "rb").read()
+    except RuntimeError:
+        frozen_copy = fax.frozen(d)
+        if frozen_copy:
+            os.unlink(frozen_copy)
+        raise HTTPException(503, "Не удалось сформировать PDF с факсимиле — письмо не подписано, повторите позже")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    doc.files = [*(doc.files or []), {"id": fid, "name": name, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "kind": "scan",
+                                      "facsimile": True, "at": datetime.now(timezone.utc).isoformat(), "by": user.id}]
+
+
 @router.post("/docs/{did}/sign")
 def sign(did: str, body: SignIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Подпись и номер: исходящее, приказ, распоряжение, служебная записка, внутренний документ.
-    Сейчас — отметка «подписано собственноручно» и скан; факсимиле и ЭЦП — следующими этапами."""
+    «Собственноручно» — отметка и скан; «факсимиле» (D-338) — сам подписант или ЗГД, PDF закрепляется; ЭЦП — следующим этапом."""
     doc = _get(db, did, user, lock=True)
     if doc.kind == "in":
         raise HTTPException(409, "Входящее не подписывается")
@@ -837,9 +884,11 @@ def sign(did: str, body: SignIn, db: Session = Depends(get_db), user: CurrentUse
     s = _signer(db, body.signer_id or doc.signer_id, doc.entity_id, on, "дату подписания")
     if body.method not in svc.SIGN_METHODS or body.method not in (s.methods or ["manual"]):
         raise HTTPException(422, "Этот способ подписи для подписанта не разрешён")
-    if body.method in ("facsimile", "eds"):
-        raise HTTPException(409, "Факсимиле и электронная подпись подключаются следующими этапами — пока «собственноручно» со сканом")
-    if not (svc.is_editor(user, doc) or user.id == s.user_id):
+    if body.method == "eds":
+        raise HTTPException(409, "Электронная подпись подключается следующим этапом — пока «собственноручно» со сканом или факсимиле")
+    if body.method == "facsimile":
+        _facsimile_allowed(db, doc, s, user, body.confirm)
+    elif not (svc.is_editor(user, doc) or user.id == s.user_id):
         raise HTTPException(403, "Отметить подписание может делопроизводитель, ЗГД или сам подписант")
     if not doc.subject.strip():
         raise HTTPException(422, "Укажите тему документа")
@@ -848,6 +897,8 @@ def sign(did: str, body: SignIn, db: Session = Depends(get_db), user: CurrentUse
         if doc.kind == "out":
             svc.hist(doc, user.id, "registered", doc.number)
     doc.signer_id, doc.signed_on, doc.sign_method, doc.status = s.id, on, body.method, "signed"
+    if body.method == "facsimile":
+        _freeze_facsimile_letter(db, doc, s, user)
     svc.hist(doc, user.id, "signed", f"{doc.number}: {s.full_name}, {svc.SIGN_METHODS[body.method]}")
     _assign_planned_acks(db, doc, user.id)
     db.commit()
@@ -919,7 +970,7 @@ def download_letter_docx(did: str, db: Session = Depends(get_db), user: CurrentU
     fd, tmp_path = tempfile.mkstemp(suffix=".docx")
     os.close(fd)
     try:
-        build_letter_docx(db, doc, tmp_path)
+        build_letter_docx(db, doc, tmp_path, _files_dir(doc.id))
     except Exception:
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)
@@ -939,9 +990,15 @@ def download_letter_pdf(did: str, db: Session = Depends(get_db), user: CurrentUs
     doc = _get(db, did, user)
     if doc.kind != "out" or not letterhead.is_ru(db, doc.entity_id):
         raise HTTPException(422, "Бланк доступен только для исходящих писем ООО «Берг-Хаус»")
+    signed = next((f for f in (doc.files or []) if f.get("facsimile")), None)
+    if signed and doc.sign_method == "facsimile":   # D-338: подписанный факсимиле экземпляр — закреплённый файл, не пересборка
+        d = _files_dir(doc.id)
+        path = next((os.path.join(d, x) for x in os.listdir(d) if x.startswith(signed["id"])), None)
+        if path:
+            return file_response(path, signed["name"], inline=False)
     work = tempfile.mkdtemp(prefix="office-letter-")
     try:
-        src = build_letter_docx(db, doc, os.path.join(work, "letter.docx"))
+        src = build_letter_docx(db, doc, os.path.join(work, "letter.docx"), _files_dir(doc.id))
         pdf = docx_to_pdf(src, work)
     except RuntimeError:
         shutil.rmtree(work, ignore_errors=True)
@@ -996,6 +1053,86 @@ def edit_signer(sid: str, body: SignerIn, db: Session = Depends(get_db), user: C
         setattr(s, k, v)
     db.commit()
     return meta(db, user)
+
+
+def _signer_or_404(db: Session, sid: str) -> OfficeSigner:
+    s = db.get(OfficeSigner, sid)
+    if s is None:
+        raise HTTPException(404, "Подписант не найден")
+    return s
+
+
+def _signer_hist(s: OfficeSigner, user: CurrentUser, action: str, note: str = "") -> None:
+    s.history = [*(s.history or []), {"at": datetime.now(timezone.utc).isoformat(), "by": user.id, "action": action, "note": note}]
+
+
+@router.post("/signers/{sid}/facsimile")
+async def upload_facsimile(sid: str, file: UploadFile = File(...), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """D-338: факсимиле подписанта загружает и меняет ЗГД (PNG/JPEG до 1 МБ; антивирус — общий вход загрузок)."""
+    _signers_admin(user)
+    s = _signer_or_404(db, sid)
+    raw = await file.read(fax.MAX_BYTES + 1)
+    try:
+        png, w, h = fax.normalize(raw)
+    except fax.FacsimileError as e:
+        raise HTTPException(422, str(e))
+    replaced = bool(s.facsimile)
+    sha = fax.store(s.id, png)
+    s.facsimile = {"sha256": sha, "size": len(png), "width": w, "height": h, "at": datetime.now(timezone.utc).isoformat(), "by": user.id}
+    if "facsimile" not in (s.methods or []):
+        s.methods = [*(s.methods or []), "facsimile"]
+    _signer_hist(s, user, "facsimile_replaced" if replaced else "facsimile_added", sha[:12])
+    db.commit()
+    return meta(db, user)
+
+
+@router.get("/signers/{sid}/facsimile.png")
+def get_facsimile(sid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Предпросмотр факсимиле — только ЗГД и сам подписант."""
+    s = _signer_or_404(db, sid)
+    if not (user.can("office_signers", 2) or user.id == s.user_id):
+        raise HTTPException(403, "Факсимиле видят ЗГД и сам подписант")
+    path = fax.signer_path(s.id)
+    if not s.facsimile or not os.path.isfile(path):
+        raise HTTPException(404, "Факсимиле не загружено")
+    r = file_response(path, "facsimile.png", inline=True)
+    r.headers["Cache-Control"] = "private, no-store"
+    return r
+
+
+@router.delete("/signers/{sid}/facsimile")
+def delete_facsimile(sid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Удаление факсимиле: уже подписанные письма не меняются — у них своя закреплённая копия."""
+    _signers_admin(user)
+    s = _signer_or_404(db, sid)
+    if s.facsimile:
+        fax.remove(s.id)
+        s.facsimile = {}
+        s.methods = [m for m in (s.methods or []) if m != "facsimile"]
+        _signer_hist(s, user, "facsimile_removed")
+        db.commit()
+    return meta(db, user)
+
+
+@router.delete("/docs/{did}")
+def delete_draft(did: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Удаление черновика исходящего письма: без номера, не на согласовании; удаляет автор, делопроизводитель или ЗГД.
+    Отметка остаётся в истории входящего, на которое готовился ответ."""
+    doc = _get(db, did, user, lock=True)
+    if doc.kind != "out":
+        raise HTTPException(422, "Удалить можно только черновик исходящего письма")
+    if doc.status != "draft" or (doc.number or "").strip():
+        raise HTTPException(409, "Удалить можно только черновик без номера — зарегистрированное письмо отменяется с причиной")
+    if not (svc.is_editor(user, doc) or doc.created_by == user.id):
+        raise HTTPException(403, "Удалить черновик может автор, делопроизводитель или ЗГД")
+    parent = db.get(OfficeDoc, doc.reply_to_id) if doc.reply_to_id else None
+    if parent is not None:
+        svc.hist(parent, user.id, "reply_draft_deleted", (doc.subject or "").strip()[:200])
+    folder = os.path.join(get_settings().storage_local_root, "_office", doc.id)
+    db.delete(doc)
+    db.commit()
+    shutil.rmtree(folder, ignore_errors=True)
+    return {"deleted": did, "reply_to_id": doc.reply_to_id}
 
 
 class PrefixIn(BaseModel):

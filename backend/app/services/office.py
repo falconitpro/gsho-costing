@@ -213,7 +213,7 @@ def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[di
         "signed_on": doc.signed_on.isoformat() if doc.signed_on else None, "sign_method": doc.sign_method,
         "sent_on": doc.sent_on.isoformat() if doc.sent_on else None, "effective_on": doc.effective_on.isoformat() if doc.effective_on else None,
         "closed_on": doc.closed_on.isoformat() if doc.closed_on else None, "close_note": doc.close_note,
-        "files": [{k: f.get(k) for k in ("id", "name", "size", "kind", "at")} for f in (doc.files or [])],
+        "files": [{k: f.get(k) for k in ("id", "name", "size", "kind", "at", "facsimile")} for f in (doc.files or [])],
         "can_edit": is_editor(user, doc) or (user.id == doc.created_by and doc.status == "draft"),
         "approval": _approval_view(db, doc, user, users),
         "is_executor": user.id == doc.executor_id or user.id in (doc.co_executor_ids or []),

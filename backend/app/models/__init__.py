@@ -3147,7 +3147,7 @@ from .finance import (  # noqa: E402,F401
 # ---------------------------------------------------------------- Канцелярия (D-128)
 
 class OfficeSigner(TimestampMixin, Base):
-    """Подписант документов юр. лица группы: ведёт ЗГД. Факсимиле и ЭЦП — отдельными этапами."""
+    """Подписант документов юр. лица группы: ведёт ЗГД. Факсимиле — D-338; ЭЦП — отдельным этапом."""
     __tablename__ = "office_signers"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     entity_id: Mapped[str] = mapped_column(ForeignKey("legal_entities.id"), index=True)
@@ -3159,6 +3159,8 @@ class OfficeSigner(TimestampMixin, Base):
     valid_from: Mapped[Optional[date]] = mapped_column(Date)
     valid_to: Mapped[Optional[date]] = mapped_column(Date)
     methods: Mapped[list[str]] = mapped_column(JSONType, default=list)  # manual | facsimile | eds
+    facsimile: Mapped[dict] = mapped_column(JSONType, default=dict)   # D-338: {sha256, size, width, height, at, by} — изображение у сервера
+    history: Mapped[list[dict]] = mapped_column(JSONType, default=list)   # D-338: загрузка / замена / удаление факсимиле
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_by: Mapped[Optional[str]] = mapped_column(String(36))
 
