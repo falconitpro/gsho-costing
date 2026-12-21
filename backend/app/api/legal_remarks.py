@@ -27,7 +27,7 @@ def _lawyer(user: CurrentUser) -> bool:
 def _can_answer(user: CurrentUser, deal, r: LegalRemark) -> bool:
     if _lawyer(user) or r.owner_id == user.id or user.has(Role(r.owner_role)):
         return True
-    return r.owner_role == Role.MANAGER.value and user.is_manager_of(deal.manager_id)
+    return r.owner_role == Role.MANAGER.value and user.manages(deal)
 
 
 def _get(db: Session, deal, rid: str) -> LegalRemark:

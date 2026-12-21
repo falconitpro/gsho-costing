@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { api, fmtDate } from "../api";
-import type { Deal, Me } from "../types";
+import { managesDeal, type Deal, type Me } from "../types";
 
 // Ожидание результата после отправки КП: когда уточняли статус, что сказал клиент, когда ждём решение; напоминание — задача менеджеру.
 
 export default function WaitingPanel({ deal, me, onDone }: { deal: Deal; me: Me; onDone: (msg: string) => void }) {
   const has = (...r: string[]) => me.roles.some((x) => r.includes(x.code));
-  const can = has("cd", "gd") || deal.manager_id === me.id;
+  const can = has("cd", "gd") || managesDeal(me, deal);
   const [note, setNote] = useState("");
   const [on, setOn] = useState("");
   const [err, setErr] = useState("");

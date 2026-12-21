@@ -3900,3 +3900,18 @@ a.wt-row-main { text-decoration: none; }
 /* D-339: версии документа в карточке */
 .office-versions { display: grid; gap: 4px; margin: 4px 0 8px; }
 .office-versions .row { flex-wrap: wrap; gap: 4px 12px; }
+
+/* D-342: блок «Участники сделки» */
+.dp-title { margin-top: 0; }
+.dp-note { font-size: 13px; }
+.dp-lead { margin-top: 0; }
+.dp-tight { margin: 4px 0; }
+.dp-gap { margin-top: 8px; }
+.dpp-list { display: grid; }
+.dpp-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.dpp-who { flex: 1 1 200px; min-width: 0; }
+.dpp-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dpp-ctl select, .dpp-date { width: auto; }
+.dpp-user { flex: 1 1 100%; min-width: 0; }
+.dpp-user select { width: 100%; max-width: 100%; box-sizing: border-box; }
+.dpp-hist td { vertical-align: top; }

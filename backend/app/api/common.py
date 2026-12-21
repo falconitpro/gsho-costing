@@ -45,7 +45,7 @@ def can_fill_calculation(user: CurrentUser, deal: Deal) -> bool:
 
 def is_deal_owner(user: CurrentUser, deal: Deal) -> bool:
     """Ответственный по сделке: менеджер сделки или КД, заведший сделку на себя."""
-    return user.is_manager_of(deal.manager_id) and user.has(Role.MANAGER, Role.CD)
+    return user.acts_as_manager(deal) or (user.has(Role.CD) and user.manages(deal))
 
 
 def can_see_deal(user: CurrentUser, deal: Deal) -> bool:
@@ -53,7 +53,9 @@ def can_see_deal(user: CurrentUser, deal: Deal) -> bool:
         return False
     if user.has(Role.CD, Role.FD, Role.GD):
         return True
-    if user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id):
+    if user.acts_as_manager(deal):
+        return True
+    if user.deal_level(deal.id):   # D-342: участник сделки (просмотр или полный доступ), срок и снятие — в access_service.deal_grants
         return True
     if user.has(Role.LOGISTICIAN) and deal.status in LOGISTICS_VISIBLE_FROM:
         return True
@@ -109,6 +111,7 @@ def get_deal_or_404(db: Session, deal_id: str, user: CurrentUser) -> Deal:
     deal = db.get(Deal, deal_id)
     if deal is None or not can_see_deal(user, deal):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Сделка не найдена")
+    user.enter_deal(deal.id)   # D-342: права участника — и для адресов без deal_id в пути (позиции, документы)
     return deal
 
 
@@ -151,8 +154,13 @@ def deal_payload(deal: Deal, user: CurrentUser, extra: dict[str, Any] | None = N
     data["status_detail"] = status_detail(deal)
     if extra:
         data.update(extra)
-    # менеджер видит цену только после утверждения
-    if user.has(Role.MANAGER) and not user.has(Role.CD, Role.FD, Role.GD) and deal.status in (
+    # D-342: доступ участника — для интерфейса (кнопки менеджера при полном доступе)
+    data["my_access"] = user.deal_level(deal.id)
+    data["i_manage"] = user.manages(deal)
+    if user.in_deal == deal.id:
+        data["my_perms"] = dict(user.perms)   # уровни полей внутри сделки участника — для кнопок и вкладок интерфейса
+    # менеджер видит цену только после утверждения (участник с просмотром — так же, как менеджер)
+    if (user.has(Role.MANAGER) or user.deal_level(deal.id) == "view") and not user.has(Role.CD, Role.FD, Role.GD) and deal.status in (
             DealStatus.DRAFT, DealStatus.LOGISTICS_CALC, DealStatus.SERVICE_CALC, DealStatus.CALC_READY,
             DealStatus.CD_APPROVAL, DealStatus.FD_VISA, DealStatus.GD_VISA, DealStatus.REWORK):
         for v in data["variants"] + ([data["offer"]] if data["offer"] else []):

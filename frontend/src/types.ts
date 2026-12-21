@@ -19,6 +19,18 @@ export interface MeSecurity {
 /** Право по группе доступа (см. core/roles.py). */
 export const can = (me: Me | null | undefined, group: string, level = 1) => !!me && (me.perms?.[group] ?? 0) >= level;
 
+/** D-342: работает в сделке как менеджер — ответственный, его заместитель или участник сделки с полным доступом (решает сервер). */
+export const managesDeal = (me: Me, deal: { manager_id: string; i_manage?: boolean }) => !!deal.i_manage || deal.manager_id === me.id;
+
+/** D-342: права внутри сделки для участника: полный доступ — роль менеджера и его уровни полей; просмотр — уровни «видит».
+ *  Сервер проверяет то же самое на каждом запросе; здесь — только чтобы показать нужные кнопки и вкладки. */
+export function dealMe(me: Me, deal: { my_access?: string; my_perms?: Record<string, number> } | null): Me {
+  if (!deal?.my_access) return me;
+  const roles = deal.my_access === "full" && !me.roles.some((r) => r.code === "manager")
+    ? [...me.roles, { code: "manager" as RoleCode, title: "Менеджер (участник сделки)" }] : me.roles;
+  return { ...me, roles, perms: deal.my_perms ?? me.perms };
+}
+
 export const STATUS_TITLES: Record<string, string> = {
   draft: "Черновик", logistics_calc: "На расчёте логистики", service_calc: "На расчёте сервиса", calc_ready: "Расчёт сформирован",
   cd_approval: "На утверждении КД", fd_visa: "На визе ФД", gd_visa: "На визе ЗГД", rework: "На доработке",
@@ -89,7 +101,7 @@ export interface Batch { id: string; name: string; route: string; transport_unit
 
 export interface Deal {
   id: string; number: string; client_id: string; client_name?: string; contact: string; site: string; region: string; requested_at: string; created_at?: string;
-  kp_due: string | null; kp_due_time?: string; tender_platform?: string; tender_number?: string; seller?: import("./components/DealSeller").Seller; seller_entity_id?: string | null; priority: string; status: string; manager_id: string; base_currency: string; service_flag: boolean;
+  kp_due: string | null; kp_due_time?: string; tender_platform?: string; tender_number?: string; seller?: import("./components/DealSeller").Seller; seller_entity_id?: string | null; priority: string; status: string; manager_id: string; my_access?: "view" | "full" | ""; i_manage?: boolean; my_perms?: Record<string, number>; base_currency: string; service_flag: boolean;
   target_hours: number | null; client_payments: PaymentLine[]; client_payment_wishes?: string; bank_guarantee?: Record<string, unknown>;
   positions: Position[]; variants: Variant[]; batches: Batch[]; offer?: Variant | null; payment_terms_set?: boolean;
   now?: import("./components/DealHeader").Now; decision_expected_on?: string | null; status_checked_on?: string | null; status_check_note?: string; checks?: string[]; check_items?: { group: string; tab: string; position_id: string | null; fields: string[]; tech: string[] }[]; report_date?: string | null; current_version_no: number; outcome?: string | null; outcome_reason?: string; outcome_partial?: boolean; outcome_codes?: string[]; competitor?: string; status_detail?: string; archived_at?: string | null; archive_reason?: string; legal_review?: { status?: string; comment?: string; by?: string; at?: string } | null; contract_steps?: Record<string, unknown>; logistics_done: boolean; service_done: boolean;

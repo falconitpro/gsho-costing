@@ -51,6 +51,7 @@ def snapshot(db: Session, u: User) -> dict:
         "sensitive": {g: eff.get(g, 0) for g in SENSITIVE if eff.get(g, 0)},
         "overrides": overrides,
         "observer_scope": u.observer_scope or {},
+        "deal_access": _deal_access(db, u.id),   # D-342: участник отдельных сделок
         "deputy_for": deputies,
         "deputy": {"id": u.deputy_id, "from": u.deputy_from.isoformat() if u.deputy_from else None, "to": u.deputy_to.isoformat() if u.deputy_to else None} if u.deputy_id else None,
         "mfa_enabled": mfa_svc.enabled(db, u.id),
@@ -58,6 +59,19 @@ def snapshot(db: Session, u: User) -> dict:
         "inactive_days": (t - last).days if last else None,
         "taken_at": t.isoformat(),
     }
+
+
+def _deal_access(db: Session, user_id: str) -> list[dict]:
+    from ..core.clock import today as msk_today
+    from ..models import Deal, DealParticipant
+    today = msk_today()
+    out = []
+    for p in db.scalars(select(DealParticipant).where(DealParticipant.user_id == user_id, DealParticipant.revoked_at.is_(None))).all():
+        if p.valid_to is not None and p.valid_to < today:
+            continue
+        d = db.get(Deal, p.deal_id)
+        out.append({"deal_id": p.deal_id, "deal_number": d.number if d else "", "level": p.level, "valid_to": p.valid_to.isoformat() if p.valid_to else None})
+    return sorted(out, key=lambda x: x["deal_number"])
 
 
 def needs_second_reviewer(snap: dict) -> bool:
@@ -79,6 +93,9 @@ def diff(old: dict, new: dict) -> dict:
         out["overrides"] = True
     if old.get("observer_scope") != new.get("observer_scope"):
         out["observer_scope"] = True
+    dk = lambda o: (o["deal_id"], o["level"], o["valid_to"])   # noqa: E731
+    if sorted(map(dk, old.get("deal_access", []))) != sorted(map(dk, new.get("deal_access", []))):
+        out["deal_access"] = True
     if old.get("is_active") != new.get("is_active"):
         out["is_active"] = [old.get("is_active"), new.get("is_active")]
     return out

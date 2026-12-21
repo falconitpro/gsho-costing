@@ -27,7 +27,7 @@ class PlanIn(BaseModel):
 
 
 def editor(user, deal):
-    return user.has(Role.CD, Role.GD) or (user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id))
+    return user.has(Role.CD, Role.GD) or (user.acts_as_manager(deal))
 
 
 def snapshot_key(a):

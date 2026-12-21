@@ -433,7 +433,7 @@ def build(db: Session, user: CurrentUser, executive: bool = False) -> tuple[dict
         money = workplace_money(db, user, today, monday)
 
     # ---------------- воронка и команда (ГШО + заявки на запчасти — единый раздел «Сделки»)
-    mine = [d for d in deals if user.has(Role.CD, Role.GD, Role.FD, Role.OBSERVER) or d.manager_id == user.id or d.manager_id in user.acting_for]
+    mine = [d for d in deals if user.has(Role.CD, Role.GD, Role.FD, Role.OBSERVER) or user.manages(d)]
     q_start = date(today.year, 3 * ((today.month - 1) // 3) + 1, 1)
     won_q = [d for d in mine if d.status in (DealStatus.WON, DealStatus.CONTRACT, DealStatus.EXECUTION, DealStatus.CLOSED) and (d.contract_signed_at or (msk_date(d.updated_at) if d.updated_at else today)) >= q_start]
     won_q_parts = [p for p in mine_parts if p["block"] == "won" and parts_deals.as_of(p) >= q_start]
@@ -508,8 +508,8 @@ def build(db: Session, user: CurrentUser, executive: bool = False) -> tuple[dict
                 {"title": "Задачи на мне", "value": str(len(tasks)), "sub": "", "tone": "", "url": "/tasks"},
                 {"title": "Просрочено задач", "value": str(len(overdue_tasks)), "sub": "", "tone": "bad" if overdue_tasks else "ok", "url": "/tasks"}]
     elif role in ("manager", "observer", "logistician", "service_head", "purchasing"):
-        kp_week = [d for d in open_deals if d.kp_due and today <= d.kp_due <= today + timedelta(days=7) and (d.manager_id == user.id or d.manager_id in user.acting_for or role != "manager")]
-        my_open = [d for d in open_deals if role != "manager" or d.manager_id == user.id or d.manager_id in user.acting_for]
+        kp_week = [d for d in open_deals if d.kp_due and today <= d.kp_due <= today + timedelta(days=7) and (user.manages(d) or role != "manager")]
+        my_open = [d for d in open_deals if role != "manager" or user.manages(d)]
         kpis = [{"title": "Сделок в работе", "value": str(len(my_open) + len(my_open_parts)), "sub": ((_fmt_money(in_work_sum) + " · ") if fin else "") + f"ГШО {len(my_open)} · ЗЧ {len(my_open_parts)}" + (f" · машина стоит: {len(urgent_parts)}" if urgent_parts else ""), "tone": "bad" if urgent_parts else "", "url": "/deals?block=work"},
                 {"title": "КП со сроком на неделе", "value": str(len(kp_week)), "sub": f"ближайшее — {min(d.kp_due for d in kp_week):%d.%m}" if kp_week else "сроков нет", "tone": "warn" if kp_week else "", "url": "/deals?block=work&sort=kp_due"},
                 {"title": "Просрочено задач", "value": str(len(overdue_tasks)), "sub": f"и {sum(1 for r in exec_rows if r['overdue'])} этапов исполнения" if exec_rows else "", "tone": "bad" if overdue_tasks else "ok", "url": "/tasks"},
