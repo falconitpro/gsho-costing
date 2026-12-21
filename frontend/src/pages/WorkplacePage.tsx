@@ -31,11 +31,11 @@ export const WP_GROUPS: { key: string; title: string; blocks: string[] }[] = [
 const groupOf = (b: string) => WP_GROUPS.find((g) => g.blocks.includes(b))?.key || "all";
 
 type Ev = { on: string; time: string; title: string; sub: string; tone: string; url: string; kind: string };
-type TaskRow = { url?: string; id: string; title: string; due: string; days_left: number; overdue: boolean; deal_id: string; deal_number: string; client_name: string; priority: string; as_deputy: boolean };
+type TaskRow = { can_close: boolean; url?: string; id: string; title: string; due: string; days_left: number; overdue: boolean; deal_id: string; deal_number: string; client_name: string; priority: string; as_deputy: boolean };
 type DealRow = { id: string; number: string; client_name: string; site: string; equipment: string; status: string; status_title: string; price_rub: number | null; manager_name: string; action: string; tone: string; exec: { done: number; total: number; delay: number } | null; priority: string; url?: string };
 type Approval = { kind: string; title: string; sub: string; url: string; waiting_since: string | null; tone: string };
 type Att = { title: string; sub: string; url: string; tone: string };
-type Todo = { kind: string; title: string; sub: string; url: string; action: string; tone: string; due: string | null; days_left: number | null; overdue: boolean; when: string; task_id: string | null };
+type Todo = { can_close?: boolean; kind: string; title: string; sub: string; url: string; action: string; tone: string; due: string | null; days_left: number | null; overdue: boolean; when: string; task_id: string | null };
 type Data = {
   user: { name: string; first_name: string; role: string; role_title: string; greeting: string };
   date: { iso: string; text: string };
@@ -154,7 +154,7 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
             <div className={`wp-todo-top tone-${top.tone}`}>
               <div style={{ minWidth: 0 }}><div className="wp-todo-when">{top.when}</div><div className="wp-todo-title">{top.title}</div><div className="muted" style={{ fontSize: 13 }}>{top.sub}</div></div>
               <div className="row" style={{ gap: 6, flex: "0 0 auto" }}>
-                {top.task_id && <button className="btn ghost" onClick={() => closeTask(top.task_id!, top.title)}>Выполнено</button>}
+                {top.can_close && top.task_id && <button className="btn ghost" onClick={() => closeTask(top.task_id!, top.title)}>Выполнено</button>}
                 <button className="btn" onClick={() => nav(top.url)}>{top.action}</button></div>
             </div>)}
           {shown.length > 0 && <ul className="wp-todo-list">{shown.map((x, i) => (
@@ -162,7 +162,7 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
               <i className={`wp-todo-dot tone-${x.tone}`} />
               <Link to={x.url} style={{ flex: 1, minWidth: 0 }}><div className="wp-todo-t">{x.title}</div><small className="muted">{x.sub}</small></Link>
               <span className={`wp-todo-w tone-${x.tone}`}>{x.when}</span>
-              {x.task_id ? <button className="btn ghost wp-todo-done" title="Отметить выполненной" aria-label={`Выполнено: ${x.title}`} onClick={() => closeTask(x.task_id!, x.title)}>✓</button> : <span className="wp-todo-done" />}
+              {x.can_close && x.task_id ? <button className="btn ghost wp-todo-done" title="Отметить выполненной" aria-label={`Выполнено: ${x.title}`} onClick={() => closeTask(x.task_id!, x.title)}>✓</button> : <span className="wp-todo-done" />}
             </li>))}</ul>}
           {rest.length > shown.length && <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>ещё {rest.length - shown.length} — в «Мои задачи» и в списке сделок</div>}
         </div>); }
@@ -190,7 +190,7 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
           <div className="wp-head"><h2>Задачи и поручения <span className="muted">· {d.tasks_total}</span>{d.tasks_overdue > 0 && <span className="badge bad" style={{ marginLeft: 6 }}>{d.tasks_overdue} просроч.</span>}</h2><Link to="/tasks" className="muted">все →</Link></div>
           {d.tasks.length === 0 && <div className="muted" style={{ fontSize: 13 }}>Открытых задач нет.</div>}
           <ul className="wp-tasks">{d.tasks.map((t) => (
-            <li key={t.id}><input type="checkbox" aria-label="Выполнено" onChange={async () => { if ((await askConfirm(`Закрыть задачу «${t.title}»?`))) done(t); }} />
+            <li key={t.id}>{t.can_close ? <input type="checkbox" aria-label="Выполнено" onChange={async () => { if ((await askConfirm(`Закрыть задачу «${t.title}»?`))) done(t); }} /> : <span className="badge">В сделке</span>}
               <Link to={t.url || `/deals/${t.deal_id}`} style={{ flex: 1, minWidth: 0 }}><div style={{ fontWeight: 500 }}>{t.title}{t.as_deputy && <span className="badge" style={{ marginLeft: 6, fontSize: 10 }}>замещение</span>}</div>
                 <small style={{ color: t.overdue ? "var(--bad)" : "var(--muted)" }}>{t.overdue ? `просрочено ${-t.days_left} дн.` : t.days_left === 0 ? "сегодня" : t.days_left === 1 ? "завтра" : dShort(t.due)} · {t.deal_number} {t.client_name}</small></Link>
               {t.priority !== "normal" && <span className={`badge ${t.priority === "urgent" ? "bad" : "warn"}`}>{t.priority === "urgent" ? "срочно" : "важно"}</span>}</li>))}</ul>

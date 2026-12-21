@@ -19,6 +19,7 @@ from ..models import Contract, Deal, ExecutionStage, LegalPackage, NotificationL
 from ..services import draft_watch, settings_service
 from ..services.deal_service import audit
 from .common import can_see_deal
+from ..core.task_policy import requires_decision
 from ..core.clock import msk_date
 
 router = APIRouter(prefix="/api/workplace", tags=["workplace"])
@@ -124,17 +125,18 @@ def _my_tasks(db: Session, user: CurrentUser, today: date) -> list[dict]:
             continue
         d = deals.get(t.deal_id) or db.get(Deal, t.deal_id)
         deals[t.deal_id] = d
+        if not d or not can_see_deal(user, d):
+            continue
         url = f"/deals/{t.deal_id}"
         if t.block == "tech_register" or t.block.startswith("tech_reply:"):
             from ..services.tech_tasks import link
-            from .common import can_see_deal as visible
-            if not d or t.assignee_id != user.id or not user.can("tech_params") or not visible(user, d):
+            if t.assignee_id != user.id or not user.can("tech_params"):
                 continue
             url = link(t.deal_id) if t.block == "tech_register" else f"/deals/{t.deal_id}?tab=technique&machine={t.block.split(':')[1]}"
         days = (t.due - today).days
         if t.block.startswith("local_option_install_est:"):
             url += "?tab=service&option=" + t.block.split(":",1)[1]
-        out.append({"id": t.id, "url": url, "title": t.display_title, "due": t.due.isoformat(), "days_left": days, "overdue": days < 0, "deal_id": t.deal_id,
+        out.append({"id": t.id, "can_close": not requires_decision(t.block), "url": url, "title": t.display_title, "due": t.due.isoformat(), "days_left": days, "overdue": days < 0, "deal_id": t.deal_id,
                     "deal_number": d.number if d else "", "client_name": d.client.name if d and d.client else "", "block": t.block.split(":")[0],
                     "priority": "urgent" if days < 0 else "high" if days <= 1 else "normal", "as_deputy": bool(t.assignee_id and t.assignee_id in user.acting_for)})
     return out
@@ -163,7 +165,7 @@ def _todo(user: CurrentUser, today: date, tasks: list[dict], approvals: list[dic
         when = f"просрочено {-dl} дн." if dl < 0 else "сегодня" if dl == 0 else "завтра" if dl == 1 else f"до {t['due'][8:10]}.{t['due'][5:7]}"
         items.append({"kind": "task", "title": t["title"], "sub": f"{t['deal_number']} {t['client_name']}".strip() + (" · замещение" if t.get("as_deputy") else ""),
                       "url": t.get("url") or f"/deals/{t['deal_id']}", "action": "Открыть", "tone": "bad" if dl < 0 else "warn" if dl <= 1 else "info",
-                      "due": t["due"], "days_left": dl, "overdue": dl < 0, "when": when, "task_id": t["id"], "rank": 0 if dl < 0 else 2})
+                      "due": t["due"], "days_left": dl, "overdue": dl < 0, "when": when, "task_id": t["id"], "can_close": t["can_close"], "rank": 0 if dl < 0 else 2})
     for e in events:
         if e["kind"] == "task" or (e["kind"] == "kp" and any(e["url"].endswith(x) for x in task_deals)):
             continue
@@ -659,7 +661,11 @@ _gen = [0]   # поколение данных: запись, случившая
 def _cached(kind: str, user: CurrentUser, fresh: bool, make):
     import copy
     import time
-    key = (kind, user.id, tuple(sorted(r.value for r in user.roles)))
+    import json
+    from ..core.clock import today
+    # Право может истечь по времени без записей в этом процессе.
+    scope = json.dumps([user.observer_scope, user.perms, user.deal_grants, user.grant_levels], sort_keys=True)
+    key = (kind, user.id, tuple(sorted(r.value for r in user.roles)), tuple(sorted(user.acting_for)), scope, today())
     now = time.monotonic()
     if CACHE_TTL <= 0:
         return {**make(), "cached": False}
