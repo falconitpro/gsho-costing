@@ -114,3 +114,17 @@ def test_no_duplicate_when_deal_has_approved_version(c):
     assert r.status_code == 200, r.text
     mine = [x for x in c.get("/api/reports/rework", headers=H(CD)).json()["rows"] if x["deal_id"] == did]
     assert len(mine) == 2 and all("без кода" not in x["title"] for x in mine), mine
+
+
+def test_rework_with_code_on_append_only_audit_log(c):
+    """Ошибка 593e74cc: на рабочей базе журнал действий только на вставку — возврат с кодом причины не должен править запись журнала."""
+    with SessionLocal() as db:
+        assert db.execute(text("select count(*) from pg_trigger where tgname = 'trg_audit_immutable'")).scalar() == 1
+    did = _deal_at_cd(c)
+    r = c.post(f"/api/deals/{did}/rework", headers=H(CD), json={"block": "manager", "reason_code": "other", "comment": "проверка журнала"})
+    assert r.status_code == 200, r.text
+    with SessionLocal() as db:
+        after = db.execute(text("select after from audit_log where deal_id = :d and action = 'status' order by id desc limit 1"), {"d": did}).scalar()
+    assert after["status"] == "rework" and after["reason_code"] == "other"
+    rows = [x for x in c.get("/api/reports/rework", headers=H(CD)).json()["rows"] if x["deal_id"] == did]
+    assert len(rows) == 1 and rows[0]["comment"] == "проверка журнала"

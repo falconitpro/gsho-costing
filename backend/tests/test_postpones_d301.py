@@ -25,14 +25,18 @@ GD, MGR = "evgeniy@dobrov.pro", "manager@example.com"
 
 
 def _wd(d: date) -> date:
-    while d.weekday() >= 5:
+    # рабочий день по производственному календарю CRM (праздники и переносы), а не только пн–пт: иначе в конце декабря
+    # сроки попадают на 31.12 и январские праздники, и CRM сдвигает разные даты на один и тот же рабочий день
+    from app.calc.calendar import DEFAULT_CALENDAR
+    while not DEFAULT_CALENDAR.is_workday(d):
         d += timedelta(days=1)
     return d
 
 
 def _postpone_twice(c, email, tid, due):
+    from app.calc.calendar import DEFAULT_CALENDAR   # +3 и +6 рабочих дней: две разные даты и в праздники
     for k in (3, 6):
-        r = c.patch(f"/api/work-tasks/{tid}", headers=H(email), json={"due_on": _wd(due + timedelta(days=k)).isoformat(), "postpone_reason": "ждём"})
+        r = c.patch(f"/api/work-tasks/{tid}", headers=H(email), json={"due_on": DEFAULT_CALENDAR.add_working_days(due, k).isoformat(), "postpone_reason": "ждём"})
         assert r.status_code == 200, r.text
 
 
