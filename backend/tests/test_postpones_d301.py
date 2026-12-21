@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from app.calc.calendar import DEFAULT_CALENDAR as CAL
 from datetime import date, timedelta
 
 import pytest
@@ -25,14 +26,15 @@ GD, MGR = "evgeniy@dobrov.pro", "manager@example.com"
 
 
 def _wd(d: date) -> date:
-    while d.weekday() >= 5:
+    while not CAL.is_workday(d):   # производственный календарь: новогодние праздники и переносы, как на сервере
         d += timedelta(days=1)
     return d
 
 
 def _postpone_twice(c, email, tid, due):
-    for k in (3, 6):
-        r = c.patch(f"/api/work-tasks/{tid}", headers=H(email), json={"due_on": _wd(due + timedelta(days=k)).isoformat(), "postpone_reason": "ждём"})
+    for _ in range(2):   # каждый перенос — на рабочий день позже прежнего срока (в праздники +3/+6 дней могли совпасть)
+        due = _wd(due + timedelta(days=3))
+        r = c.patch(f"/api/work-tasks/{tid}", headers=H(email), json={"due_on": due.isoformat(), "postpone_reason": "ждём"})
         assert r.status_code == 200, r.text
 
 

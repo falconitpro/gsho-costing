@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from app.calc.calendar import DEFAULT_CALENDAR as CAL
 from datetime import date, timedelta
 
 import pytest
@@ -30,7 +31,7 @@ def _uid(c, email):
 
 
 def _workday(d: date) -> date:
-    while d.weekday() >= 5:
+    while not CAL.is_workday(d):   # производственный календарь: новогодние праздники и переносы, как на сервере
         d += timedelta(days=1)
     return d
 
