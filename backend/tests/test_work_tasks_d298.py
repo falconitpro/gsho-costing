@@ -30,7 +30,10 @@ def _uid(c, email):
 
 
 def _workday(d: date) -> date:
-    while d.weekday() >= 5:
+    # рабочий день по производственному календарю CRM (праздники и переносы), а не только пн–пт: иначе в конце декабря
+    # сроки попадают на 31.12 и январские праздники, и CRM сдвигает разные даты на один и тот же рабочий день
+    from app.calc.calendar import DEFAULT_CALENDAR
+    while not DEFAULT_CALENDAR.is_workday(d):
         d += timedelta(days=1)
     return d
 
