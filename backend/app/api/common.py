@@ -55,7 +55,7 @@ def can_see_deal(user: CurrentUser, deal: Deal) -> bool:
         return True
     if user.acts_as_manager(deal):
         return True
-    if user.deal_level(deal.id):   # D-341: участник сделки (просмотр или полный доступ), срок и снятие — в access_service.deal_grants
+    if user.deal_level(deal.id):   # D-342: участник сделки (просмотр или полный доступ), срок и снятие — в access_service.deal_grants
         return True
     if user.has(Role.LOGISTICIAN) and deal.status in LOGISTICS_VISIBLE_FROM:
         return True
@@ -111,7 +111,7 @@ def get_deal_or_404(db: Session, deal_id: str, user: CurrentUser) -> Deal:
     deal = db.get(Deal, deal_id)
     if deal is None or not can_see_deal(user, deal):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Сделка не найдена")
-    user.enter_deal(deal.id)   # D-341: права участника — и для адресов без deal_id в пути (позиции, документы)
+    user.enter_deal(deal.id)   # D-342: права участника — и для адресов без deal_id в пути (позиции, документы)
     return deal
 
 
@@ -154,7 +154,7 @@ def deal_payload(deal: Deal, user: CurrentUser, extra: dict[str, Any] | None = N
     data["status_detail"] = status_detail(deal)
     if extra:
         data.update(extra)
-    # D-341: доступ участника — для интерфейса (кнопки менеджера при полном доступе)
+    # D-342: доступ участника — для интерфейса (кнопки менеджера при полном доступе)
     data["my_access"] = user.deal_level(deal.id)
     data["i_manage"] = user.manages(deal)
     if user.in_deal == deal.id:

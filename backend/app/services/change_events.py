@@ -36,6 +36,29 @@ def ensure_guard(engine) -> None:
         conn.exec_driver_sql(GUARD_SQL)
 
 
+# Журнал действий audit_log — только вставка. На рабочем сервере защита стоит с первого дня (migrations/001_audit_immutable.sql),
+# а dev и тесты её не ставили — правка записи журнала проходила тесты и падала только на рабочей базе (ошибка 593e74cc,
+# POST /rework). Тот же триггер, что в migrations/001 (без REVOKE: роли БД в dev и CI другие).
+AUDIT_GUARD_SQL = """
+CREATE OR REPLACE FUNCTION audit_log_immutable() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'audit_log is append-only';
+END; $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_audit_immutable ON audit_log;
+CREATE TRIGGER trg_audit_immutable BEFORE UPDATE OR DELETE ON audit_log FOR EACH ROW EXECUTE FUNCTION audit_log_immutable();
+"""
+
+
+def ensure_audit_guard(engine) -> None:
+    if engine.dialect.name != "postgresql":
+        return
+    with engine.begin() as conn:
+        conn.exec_driver_sql("SELECT pg_advisory_xact_lock(117001)")
+        if conn.exec_driver_sql("SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_audit_immutable'").scalar():
+            return
+        conn.exec_driver_sql(AUDIT_GUARD_SQL)
+
+
 # D-191: события заказ-нарядов — тоже только добавление (тот же текст, что в migrations/060)
 WORK_ORDER_GUARD_SQL = """
 CREATE OR REPLACE FUNCTION work_order_events_append_only() RETURNS trigger LANGUAGE plpgsql AS $$

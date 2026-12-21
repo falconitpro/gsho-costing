@@ -743,15 +743,10 @@ def rework(deal_id: str, body: ReworkIn, db: Session = Depends(get_db), user: Cu
         a.reset_at = datetime.now(timezone.utc)
     complete_tasks(db, deal, block=body.block)     # прежняя доработка того же блока заменяется новой (без дублей задач)
     create_version(db, deal, "rework", user.id)
-    apply_transition(db, deal, tr, user.id)
-    if item is not None:   # код причины — для отчёта «Возвраты на доработку»
-        from ..models import AuditLog as _AL
-        # запись смены статуса этой транзакции знает, что причина — с кодом (в отчёте не будет дубля «без кода»).
-        # apply_transition мог уже сбросить её в базу, поэтому — запросом: та же сделка, тот же текст, время транзакции (now()).
-        from sqlalchemy import func as _f
-        db.flush()
-        for a in db.scalars(select(_AL).where(_AL.deal_id == deal.id, _AL.action == "status", _AL.comment == tr.audit, _AL.at == _f.now())).all():
-            a.after = {**(a.after or {}), "reason_code": item["code"]}
+    # код причины — сразу в запись о смене статуса (для отчёта «Возвраты на доработку» без дубля «без кода»);
+    # журнал только на вставку (триггер audit_log_immutable), дописывать запись после создания нельзя
+    apply_transition(db, deal, tr, user.id, audit_extra={"reason_code": item["code"]} if item is not None else None)
+    if item is not None:
         audit(db, user.id, deal.id, "deal", deal.id, "rework_reason", None,
               {"code": item["code"], "title": item["title"], "block": body.block, "comment": body.comment.strip()}, reason)
     db.commit()

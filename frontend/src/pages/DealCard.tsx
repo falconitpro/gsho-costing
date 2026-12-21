@@ -81,7 +81,7 @@ export default function DealCard({ me: meIn }: { me: Me }) {
   const bodyRef = useRef<HTMLDivElement>(null);
   const wantTab = new URLSearchParams(useLocation().search).get("tab") as Tab | null;   // /deals/:id?tab=execution — из задач и уведомлений
   const [deal, setDeal] = useState<Deal | null>(null);
-  // D-341: участник сделки — права внутри этой сделки (полный доступ: как менеджер; просмотр: только чтение)
+  // D-342: участник сделки — права внутри этой сделки (полный доступ: как менеджер; просмотр: только чтение)
   const me = useMemo(() => dealMe(meIn, deal), [meIn, deal?.my_access, deal?.my_perms]);
   const [tab, setTabState] = useState<Tab>("main");
   useAutoTableCards(bodyRef, true, deal ? `${deal.id}|${tab}` : "", "table.acc-matrix, table.adm-roles, table.no-cards");

@@ -110,7 +110,7 @@ for r in (technical.router, technical.sites, technical.control, work_tasks.route
 from .api import factory_forms
 app.include_router(factory_forms.router)
 
-from .api import deal_participants  # noqa: E402  D-341: участники сделки
+from .api import deal_participants  # noqa: E402  D-342: участники сделки
 app.include_router(deal_participants.router)
 
 

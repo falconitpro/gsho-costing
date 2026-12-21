@@ -1,4 +1,4 @@
-"""D-341: участники сделки — доступ сотрудника к конкретной сделке (просмотр или полный, как у менеджера)."""
+"""D-342: участники сделки — доступ сотрудника к конкретной сделке (просмотр или полный, как у менеджера)."""
 from datetime import timedelta
 
 from sqlalchemy import select
@@ -9,7 +9,7 @@ from app.db import SessionLocal
 from app.models import AuditLog, DealParticipant, NotificationLog, User
 
 ENG = "engineer@example.com"          # роль без доступа к сделкам продаж
-MGR2 = "manager2-d341@example.com"    # второй менеджер — чужая сделка
+MGR2 = "manager2-d342@example.com"    # второй менеджер — чужая сделка
 
 
 def _user_id(email: str) -> str:
@@ -21,7 +21,7 @@ def _mgr2() -> str:
     with SessionLocal() as db:
         u = db.scalar(select(User).where(User.email == MGR2))
         if u is None:
-            u = User(external_id=MGR2, email=MGR2, display_name="Второй менеджер D-341", roles=["manager"])
+            u = User(external_id=MGR2, email=MGR2, display_name="Второй менеджер D-342", roles=["manager"])
             db.add(u)
             db.commit()
         return u.id
@@ -29,7 +29,7 @@ def _mgr2() -> str:
 
 def _draft(client) -> str:
     clients = _ok(client.get("/api/refs/clients", headers=H(MGR)))
-    return _ok(client.post("/api/deals", headers=H(MGR), json={"client_id": clients[0]["id"], "site": "Участок D-341"}), 201)["id"]
+    return _ok(client.post("/api/deals", headers=H(MGR), json={"client_id": clients[0]["id"], "site": "Участок D-342"}), 201)["id"]
 
 
 def test_view_then_full_then_revoke(client):
@@ -65,8 +65,8 @@ def test_view_then_full_then_revoke(client):
     assert res["items"][0]["level"] == "full"
     d = _ok(client.get(base, headers=H(ENG)))
     assert d["my_access"] == "full" and d["i_manage"] is True
-    _ok(client.patch(base, headers=H(ENG), json={"site": "Участок D-341, правка участника"}))
-    assert _ok(client.get(base, headers=H(CD)))["site"] == "Участок D-341, правка участника"
+    _ok(client.patch(base, headers=H(ENG), json={"site": "Участок D-342, правка участника"}))
+    assert _ok(client.get(base, headers=H(CD)))["site"] == "Участок D-342, правка участника"
     # снятие: сделка снова закрыта, запись — в истории
     res = _ok(client.request("DELETE", f"{base}/participants/{pid}", headers=H(CD), json={"reason": "работа завершена"}))
     assert not res["items"] and res["history"][0]["revoke_reason"] == "работа завершена"

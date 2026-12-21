@@ -111,7 +111,9 @@ def close_stale_stage_tasks(db: Session, deal: Deal, user_id: str | None, status
     return len(tasks)
 
 
-def apply_transition(db: Session, deal: Deal, tr: TransitionResult, user_id: str | None) -> None:
+def apply_transition(db: Session, deal: Deal, tr: TransitionResult, user_id: str | None, audit_extra: dict | None = None) -> None:
+    """audit_extra — дополнительные поля записи о смене статуса (например, код причины возврата).
+    Журнал действий только на вставку: дописать запись после создания нельзя, поэтому поля передаются сразу."""
     before = deal.status.value
     if tr.status != deal.status:   # D-101: этап сменился — уведомления прежнего этапа (виза, расчёт готов, доработка) больше не ждут действия
         from .notification_kinds import close_stage_notices
@@ -121,7 +123,7 @@ def apply_transition(db: Session, deal: Deal, tr: TransitionResult, user_id: str
         close_stale_stage_tasks(db, deal, user_id, tr.status)
         from .tech_tasks import transition
         transition(db, deal, before)
-    audit(db, user_id, deal.id, "deal", deal.id, "status", {"status": before}, {"status": tr.status.value}, tr.audit)
+    audit(db, user_id, deal.id, "deal", deal.id, "status", {"status": before}, {"status": tr.status.value, **(audit_extra or {})}, tr.audit)
     if deal.approved_version_id:   # «Финансы»: прогноз утверждённого расчёта — по статусу сделки, в той же транзакции (D-126)
         from .finance.sources import sync_calculation
         db.flush()

@@ -19,10 +19,10 @@ export interface MeSecurity {
 /** Право по группе доступа (см. core/roles.py). */
 export const can = (me: Me | null | undefined, group: string, level = 1) => !!me && (me.perms?.[group] ?? 0) >= level;
 
-/** D-341: работает в сделке как менеджер — ответственный, его заместитель или участник сделки с полным доступом (решает сервер). */
+/** D-342: работает в сделке как менеджер — ответственный, его заместитель или участник сделки с полным доступом (решает сервер). */
 export const managesDeal = (me: Me, deal: { manager_id: string; i_manage?: boolean }) => !!deal.i_manage || deal.manager_id === me.id;
 
-/** D-341: права внутри сделки для участника: полный доступ — роль менеджера и его уровни полей; просмотр — уровни «видит».
+/** D-342: права внутри сделки для участника: полный доступ — роль менеджера и его уровни полей; просмотр — уровни «видит».
  *  Сервер проверяет то же самое на каждом запросе; здесь — только чтобы показать нужные кнопки и вкладки. */
 export function dealMe(me: Me, deal: { my_access?: string; my_perms?: Record<string, number> } | null): Me {
   if (!deal?.my_access) return me;

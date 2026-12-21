@@ -114,7 +114,7 @@ def acting_for(db, user) -> set[str]:
     return {u.id for u in rows if (u.deputy_from is None or u.deputy_from <= today) and (u.deputy_to is None or u.deputy_to >= today)}
 
 
-# ------------------------------------------------------------------ D-341: участники сделки
+# ------------------------------------------------------------------ D-342: участники сделки
 
 def deal_grants(db, user) -> dict[str, str]:
     """Действующие доступы сотрудника к отдельным сделкам: deal_id → view | full (не снят, срок не истёк, сотрудник активен)."""

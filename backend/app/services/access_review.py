@@ -51,7 +51,7 @@ def snapshot(db: Session, u: User) -> dict:
         "sensitive": {g: eff.get(g, 0) for g in SENSITIVE if eff.get(g, 0)},
         "overrides": overrides,
         "observer_scope": u.observer_scope or {},
-        "deal_access": _deal_access(db, u.id),   # D-341: участник отдельных сделок
+        "deal_access": _deal_access(db, u.id),   # D-342: участник отдельных сделок
         "deputy_for": deputies,
         "deputy": {"id": u.deputy_id, "from": u.deputy_from.isoformat() if u.deputy_from else None, "to": u.deputy_to.isoformat() if u.deputy_to else None} if u.deputy_id else None,
         "mfa_enabled": mfa_svc.enabled(db, u.id),

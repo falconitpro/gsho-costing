@@ -178,7 +178,7 @@ class CurrentUser:
     password_must_change: bool = False
     mfa_enabled: bool = False
     mfa_setup_required: bool = False                       # MFA_POLICY=required, а TOTP ещё не настроен
-    deal_grants: dict[str, str] = field(default_factory=dict)   # D-341: доступ к отдельным сделкам (участник сделки): deal_id → view | full
+    deal_grants: dict[str, str] = field(default_factory=dict)   # D-342: доступ к отдельным сделкам (участник сделки): deal_id → view | full
     grant_levels: dict[str, dict[str, int]] = field(default_factory=dict)   # уровни полей внутри такой сделки: view / full
     in_deal: str = ""                                      # сделка запроса, в которой уже действуют права участника
 
@@ -190,11 +190,11 @@ class CurrentUser:
         return bool(manager_id) and (manager_id == self.id or manager_id in self.acting_for)
 
     def manages(self, deal) -> bool:
-        """D-341: работает в сделке как менеджер — ответственный, его заместитель или участник с полным доступом."""
+        """D-342: работает в сделке как менеджер — ответственный, его заместитель или участник с полным доступом."""
         return self.is_manager_of(getattr(deal, "manager_id", None)) or self.deal_grants.get(getattr(deal, "id", "")) == "full"
 
     def acts_as_manager(self, deal) -> bool:
-        """Права менеджера в этой сделке: роль «Менеджер» и своя (или замещаемая) сделка — либо полный доступ участника (D-341)."""
+        """Права менеджера в этой сделке: роль «Менеджер» и своя (или замещаемая) сделка — либо полный доступ участника (D-342)."""
         return self.deal_grants.get(getattr(deal, "id", "")) == "full" or (Role.MANAGER in self.roles and self.is_manager_of(getattr(deal, "manager_id", None)))
 
     def deal_level(self, deal_id: str) -> str:
@@ -202,7 +202,7 @@ class CurrentUser:
         return self.deal_grants.get(deal_id or "", "")
 
     def enter_deal(self, deal_id: str) -> None:
-        """D-341: запрос к сделке, где сотрудник — участник. full — на время запроса добавляется роль менеджера и его уровни
+        """D-342: запрос к сделке, где сотрудник — участник. full — на время запроса добавляется роль менеджера и его уровни
         полей; view — уровни менеджера не выше «видит» (правка — только то, что разрешает собственная роль).
         Действует только в пределах одного запроса (CurrentUser создаётся на каждый запрос)."""
         level = self.deal_level(deal_id)
@@ -323,7 +323,7 @@ async def get_current_user(request: Request, response: Response, db: Session = D
                      step_up_fresh=sess.step_up_fresh(row), password_must_change=bool(user.password_must_change), mfa_enabled=mfa_on,
                      mfa_setup_required=(s.mfa_policy == "required" and not mfa_on),
                      deal_grants=grants, grant_levels=grant_perms(db, user) if grants else {})
-    # D-341: адрес вида /api/deals/{deal_id}/… — права участника этой сделки действуют до проверки роли (require_roles)
+    # D-342: адрес вида /api/deals/{deal_id}/… — права участника этой сделки действуют до проверки роли (require_roles)
     did = (request.path_params or {}).get("deal_id")
     if did and did in grants:
         cu.enter_deal(did)

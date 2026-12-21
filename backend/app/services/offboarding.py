@@ -93,7 +93,7 @@ def _end_overrides(db: Session, user: User) -> int:
 
 
 def _end_deal_access(db: Session, user: User, by: Optional[str]) -> int:
-    """D-341: доступы к отдельным сделкам (участник сделки) снимаются вместе с отключением."""
+    """D-342: доступы к отдельным сделкам (участник сделки) снимаются вместе с отключением."""
     from ..api.deal_participants import revoke_all_for_user
     return revoke_all_for_user(db, user.id, by, "Доступ сотрудника к CRM отключён")
 

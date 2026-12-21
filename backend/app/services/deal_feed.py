@@ -140,7 +140,7 @@ def as_current(db: Session, u: User) -> CurrentUser:
     from .access_service import acting_for, deal_grants, perms_for
     return CurrentUser(id=u.id, email=u.email, display_name=u.display_name, roles={Role(r) for r in (u.roles or [])},
                        observer_scope=u.observer_scope or {}, perms=perms_for(db, u), acting_for=acting_for(db, u),
-                       deal_grants=deal_grants(db, u))   # D-341: участника сделки можно упомянуть @ в её ленте
+                       deal_grants=deal_grants(db, u))   # D-342: участника сделки можно упомянуть @ в её ленте
 
 
 def participants(db: Session, deal: Deal, section: str = "") -> list[User]:
