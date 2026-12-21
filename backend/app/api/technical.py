@@ -75,7 +75,7 @@ def scope(db, deal_id, user, write=False):
     deal = get_deal_or_404(db, deal_id, user)
     tc.check(user.can("tech_params"), "Нет доступа", 403)
     editable = deal.status in OPEN and user.can("tech_params", 2) and (
-        user.has(Role.CD, Role.GD) or user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id))
+        user.has(Role.CD, Role.GD) or user.acts_as_manager(deal))
     tc.check(not write or editable, "Редактирование недоступно для роли или стадии сделки", 403)
     return deal, editable
 
@@ -361,7 +361,7 @@ def can_finish(user, deal):
     from ..core.workflow import OPEN_STATUSES, DealStatus
     return bool(not deal.archived_at and deal.status in OPEN_STATUSES | {DealStatus.WON, DealStatus.CONTRACT}
                 and user.can("tech_params",2) and (user.has(Role.GD,Role.CD) or
-                user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id)))
+                user.acts_as_manager(deal)))
 
 
 @router.post("/{pid}/dispatch")
@@ -1495,7 +1495,7 @@ def release_state(db, deal, pid):
 
 
 def release_access(deal, user):
-    return user.has(Role.GD,Role.CD) or (user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id))
+    return user.has(Role.GD,Role.CD) or (user.acts_as_manager(deal))
 
 
 @router.get("/release/status")

@@ -112,3 +112,30 @@ def acting_for(db, user) -> set[str]:
     today = msk_today()
     rows = db.scalars(select(User).where(User.deputy_id == user.id, User.is_active.is_(True))).all()
     return {u.id for u in rows if (u.deputy_from is None or u.deputy_from <= today) and (u.deputy_to is None or u.deputy_to >= today)}
+
+
+# ------------------------------------------------------------------ D-341: участники сделки
+
+def deal_grants(db, user) -> dict[str, str]:
+    """Действующие доступы сотрудника к отдельным сделкам: deal_id → view | full (не снят, срок не истёк, сотрудник активен)."""
+    from ..models import DealParticipant
+    if not getattr(user, "is_active", True):
+        return {}
+    today = msk_today()
+    out: dict[str, str] = {}
+    for p in db.scalars(select(DealParticipant).where(DealParticipant.user_id == user.id, DealParticipant.revoked_at.is_(None))).all():
+        if p.valid_to is None or p.valid_to >= today:
+            out[p.deal_id] = "full" if p.level == "full" or out.get(p.deal_id) == "full" else "view"
+    return out
+
+
+def grant_perms(db, user) -> dict[str, dict[str, int]]:
+    """Уровни по группам полей внутри сделки участника: full — как у менеджера; view — как у менеджера, но не выше «видит».
+    Исключения сотрудника (AccessUserOverride) действуют и здесь — закрытое исключением остаётся закрытым."""
+    from ..core.roles import READ
+    own_roles = {Role(r) for r in (user.roles or []) if r in Role._value2member_map_}
+    ov = user_overrides(db, user.id)
+    own = effective_perms(own_roles, rules(db), ov)
+    full = effective_perms(own_roles | {Role.MANAGER}, rules(db), ov)
+    view = {g: max(own.get(g, NONE), min(lvl, READ)) for g, lvl in full.items()}
+    return {"full": full, "view": view}

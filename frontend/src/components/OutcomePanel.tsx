@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import type { Deal, Me } from "../types";
+import { managesDeal, type Deal, type Me } from "../types";
 import WinnerPicker, { emptyWinner, winnerBody, winnerOk, winnerText, type Winner, type WinnerRefs, type WinnerSaved } from "./WinnerPicker";
 
 type Line = { name: string; qty: number; reason_code: string; competitor: string; competitor_price: string; currency: string; request_item_id?: string | null; position_id?: string | null; winner: Winner };
@@ -14,7 +14,7 @@ type Choice = { id:string; hash:string; no:number; variant:string; name:string; 
  *  «Выиграна» переводит сделку на стадию «Заключение контракта» с подэтапами; проигранную/отменённую КД или ЗГД могут вернуть в работу. */
 export default function OutcomePanel({ deal, me, onDone }: { deal: Deal; me: Me; onDone: (msg: string) => void }) {
   const has = (...r: string[]) => me.roles.some((x) => r.includes(x.code));
-  const isMgr = has("manager", "cd") && deal.manager_id === me.id;
+  const isMgr = has("manager", "cd") && managesDeal(me, deal);
   const canSet = isMgr || has("cd", "gd");
   const [open, setOpen] = useState<"" | "won" | "lost" | "cancelled" | "reopen">("");
   const [reason, setReason] = useState("");

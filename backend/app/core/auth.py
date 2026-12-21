@@ -178,6 +178,9 @@ class CurrentUser:
     password_must_change: bool = False
     mfa_enabled: bool = False
     mfa_setup_required: bool = False                       # MFA_POLICY=required, а TOTP ещё не настроен
+    deal_grants: dict[str, str] = field(default_factory=dict)   # D-341: доступ к отдельным сделкам (участник сделки): deal_id → view | full
+    grant_levels: dict[str, dict[str, int]] = field(default_factory=dict)   # уровни полей внутри такой сделки: view / full
+    in_deal: str = ""                                      # сделка запроса, в которой уже действуют права участника
 
     def has(self, *roles: Role) -> bool:
         return bool(self.roles & set(roles))
@@ -185,6 +188,31 @@ class CurrentUser:
     def is_manager_of(self, manager_id) -> bool:
         """Менеджер сделки — сам или как действующий заместитель."""
         return bool(manager_id) and (manager_id == self.id or manager_id in self.acting_for)
+
+    def manages(self, deal) -> bool:
+        """D-341: работает в сделке как менеджер — ответственный, его заместитель или участник с полным доступом."""
+        return self.is_manager_of(getattr(deal, "manager_id", None)) or self.deal_grants.get(getattr(deal, "id", "")) == "full"
+
+    def acts_as_manager(self, deal) -> bool:
+        """Права менеджера в этой сделке: роль «Менеджер» и своя (или замещаемая) сделка — либо полный доступ участника (D-341)."""
+        return self.deal_grants.get(getattr(deal, "id", "")) == "full" or (Role.MANAGER in self.roles and self.is_manager_of(getattr(deal, "manager_id", None)))
+
+    def deal_level(self, deal_id: str) -> str:
+        """Доступ участника к сделке: full | view | "" (не участник)."""
+        return self.deal_grants.get(deal_id or "", "")
+
+    def enter_deal(self, deal_id: str) -> None:
+        """D-341: запрос к сделке, где сотрудник — участник. full — на время запроса добавляется роль менеджера и его уровни
+        полей; view — уровни менеджера не выше «видит» (правка — только то, что разрешает собственная роль).
+        Действует только в пределах одного запроса (CurrentUser создаётся на каждый запрос)."""
+        level = self.deal_level(deal_id)
+        if not level or self.in_deal:
+            return
+        self.in_deal = deal_id
+        if level == "full":
+            self.roles = set(self.roles) | {Role.MANAGER}
+        lv = self.grant_levels.get(level) or {}
+        self.perms = {g: max(self.perms.get(g, 0), lv.get(g, 0)) for g in set(self.perms) | set(lv)}
 
     def can(self, group: str, level: int = 1) -> bool:
         """Право по группе доступа: 1 — видит, 2 — редактирует (настраивается администратором/ЗГД)."""
@@ -286,13 +314,19 @@ async def get_current_user(request: Request, response: Response, db: Session = D
     # кто выполняет запрос — для журнала скачиваний (core/download_audit.py), даже если ниже доступ будет ограничен
     request.state.audit_user_id = user.id
     request.state.audit_sid = row.sid if row else None
-    from ..services.access_service import acting_for, perms_for
+    from ..services.access_service import acting_for, deal_grants, grant_perms, perms_for
     mfa_on = mfa_svc.enabled(db, user.id)
+    grants = deal_grants(db, user)
     cu = CurrentUser(id=user.id, email=user.email, display_name=user.display_name,
                      roles={Role(r) for r in user.roles}, observer_scope=user.observer_scope or {}, perms=perms_for(db, user), acting_for=acting_for(db, user),
                      sid=row.sid if row else "", auth_method=row.auth_method if row else "", mfa_level=row.mfa_level if row else "none",
                      step_up_fresh=sess.step_up_fresh(row), password_must_change=bool(user.password_must_change), mfa_enabled=mfa_on,
-                     mfa_setup_required=(s.mfa_policy == "required" and not mfa_on))
+                     mfa_setup_required=(s.mfa_policy == "required" and not mfa_on),
+                     deal_grants=grants, grant_levels=grant_perms(db, user) if grants else {})
+    # D-341: адрес вида /api/deals/{deal_id}/… — права участника этой сделки действуют до проверки роли (require_roles)
+    did = (request.path_params or {}).get("deal_id")
+    if did and did in grants:
+        cu.enter_deal(did)
     if (cu.password_must_change or cu.mfa_setup_required) and request.url.path not in _LIMITED_OK:
         code = "password_change_required" if cu.password_must_change else "mfa_setup_required"
         msg = "Смените временный пароль, чтобы продолжить" if cu.password_must_change else "Настройте вход с кодом из приложения, чтобы продолжить"

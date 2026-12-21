@@ -236,7 +236,7 @@ def create_deal(body: DealCreate, db: Session = Depends(get_db), user: CurrentUs
     audit(db, user.id, deal.id, "deal", deal.id, "create", after=body.model_dump(mode="json"))
     # по этому клиенту уже работает коллега — предупреждение в ответе и в ленте
     others = [d for d in db.scalars(select(Deal).where(Deal.client_id == deal.client_id, Deal.id != deal.id, Deal.archived_at.is_(None), Deal.deleted_at.is_(None),
-                                                       Deal.status.notin_([DealStatus.LOST, DealStatus.CANCELLED, DealStatus.CLOSED]))).all() if not user.is_manager_of(d.manager_id)]
+                                                       Deal.status.notin_([DealStatus.LOST, DealStatus.CANCELLED, DealStatus.CLOSED]))).all() if not user.manages(d)]
     warning = None
     if others:
         from ..models import User
@@ -261,7 +261,7 @@ def colleagues_deals(db: Session = Depends(get_db), user: CurrentUser = Depends(
                                           Deal.status.notin_([DealStatus.LOST, DealStatus.CANCELLED, DealStatus.CLOSED])).order_by(Deal.updated_at.desc())).all()
     out = []
     for d in deals:
-        if user.is_manager_of(d.manager_id):
+        if user.manages(d):
             continue
         poss = list(d.positions)
         out.append({"id": d.id, "number": d.number, "client_id": d.client_id, "client_name": d.client.name if d.client else "", "site": d.site,
@@ -1072,7 +1072,7 @@ def status_check(deal_id: str, body: StatusCheckIn, db: Session = Depends(get_db
     deal = get_deal_or_404(db, deal_id, user)
     if deal.status != DealStatus.KP_SENT:
         raise HTTPException(409, "Ожидание результата — только после отправки КП")
-    if not (user.has(Role.CD, Role.GD) or user.is_manager_of(deal.manager_id)):
+    if not (user.has(Role.CD, Role.GD) or user.manages(deal)):
         raise HTTPException(403, "Статус уточняет менеджер сделки, КД или ЗГД")
     if body.expected_on and body.expected_on < msk_today():
         raise HTTPException(422, "Дата ожидаемого решения уже прошла")
@@ -1110,7 +1110,7 @@ class OutcomeIn(BaseModel):
 def handover_options(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     from ..services import accepted_kp as ak
     deal = get_deal_or_404(db,deal_id,user)
-    if not (user.has(Role.CD,Role.GD) or (user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id))):
+    if not (user.has(Role.CD,Role.GD) or (user.acts_as_manager(deal))):
         raise HTTPException(403)
     options=[]
     if ak.enabled(deal.id) and deal.status == DealStatus.KP_SENT:
@@ -1149,7 +1149,7 @@ def outcome_scope(deal_id: str, db: Session = Depends(get_db), user: CurrentUser
 def outcome_ep(deal_id: str, body: OutcomeIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     deal = get_deal_or_404(db, deal_id, user)
     # исход сделки отмечают менеджер сделки, КД и ЗГД
-    if not (user.has(Role.CD, Role.GD) or (user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id))):
+    if not (user.has(Role.CD, Role.GD) or (user.acts_as_manager(deal))):
         raise HTTPException(403, "Результат сделки отмечают менеджер сделки, КД или ЗГД")
     from ..services import outcomes as oc
     codes = [c for c in dict.fromkeys(body.codes) if c in oc.REASONS.get(body.outcome, {})]
@@ -1299,7 +1299,7 @@ def duplicate(deal_id: str, body: DuplicateIn, db: Session = Depends(get_db), us
     """Задача 9: «Дублировать заявку» — новая сделка того же клиента с копией требований, технических характеристик, изображений,
     выбранного ответа завода и (по умолчанию) расчётов логиста и сервиса. Номер — производный (D-2026-0042-2)."""
     deal = get_deal_or_404(db, deal_id, user)
-    if not (user.has(Role.GD, Role.CD) or (user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id))):
+    if not (user.has(Role.GD, Role.CD) or (user.acts_as_manager(deal))):
         raise HTTPException(403)
     from ..services.offers_service import duplicate_deal
     new = duplicate_deal(db, deal, user.id, offer_id=body.offer_id, copy_calcs=body.copy_calcs, comment=body.comment)

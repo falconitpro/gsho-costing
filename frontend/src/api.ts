@@ -67,7 +67,7 @@ export const api = {
   post: <T>(url: string, body?: unknown) => request<T>("POST", url, body),
   put: <T>(url: string, body?: unknown) => request<T>("PUT", url, body),
   patch: <T>(url: string, body?: unknown) => request<T>("PATCH", url, body),
-  del: <T>(url: string) => request<T>("DELETE", url),
+  del: <T>(url: string, body?: unknown) => request<T>("DELETE", url, body),
   /** POST с ключом идемпотентности (раздел «Финансы»: повтор запроса с тем же ключом не создаёт дубль). */
   postIdem: <T>(url: string, body: unknown, key: string) => request<T>("POST", url, body, undefined, { "Idempotency-Key": key }),
   /** multipart с несколькими файлами и необязательными заголовками (поддержка: Idempotency-Key). */

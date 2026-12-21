@@ -1,5 +1,5 @@
 import { confirmLeave } from "../unsaved";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import KpDeadline from "../components/KpDeadline";
 import DealSeller from "../components/DealSeller";
 import { useAutoTableCards } from "../components/useTableLabels";
@@ -19,8 +19,9 @@ const FEED_TITLE: Record<string, string> = { sale: "Продажа", logistics: 
   legal: "Договор и юр.", execution: "Исполнение", finance: "Финансы" };
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import TechDesk from "../components/TechDesk";
+import DealParticipants from "../components/DealParticipants";
 import { api, ApiError, fmtDate, fmtRub, designation } from "../api";
-import { DELIVERY_START, PRODUCTION_START, STATUS_TITLES, TERM_UNITS, can, type Deal, type Me, type Position } from "../types";
+import { DELIVERY_START, PRODUCTION_START, STATUS_TITLES, TERM_UNITS, can, dealMe, managesDeal, type Deal, type Me, type Position } from "../types";
 import ApprovalScreen from "./ApprovalScreen";
 import LogisticsBlock from "./LogisticsBlock";
 import { DirectorFields } from "../components/DealInput";
@@ -73,13 +74,15 @@ const TAB_HINTS: Partial<Record<Tab, string>> = { main: "клиент, конт�
   acceptance: "готовность, предварительная и окончательная приёмка", planfact: "график платежей, поступления, отклонения", documents: "файлы клиента, проверка юриста, пакеты документов",
   legal: "договоры, спецификации, доверенности по сделке", feed: "обсуждения по разделам, вопросы и ответы, письма, события", versions: "версии расчёта, Excel, КП" };
 
-export default function DealCard({ me }: { me: Me }) {
+export default function DealCard({ me: meIn }: { me: Me }) {
   const { id } = useParams();
   const nav = useNavigate();
   // D-176 (B-04, B-08): в новом виде таблицы всех вкладок карточки — единый стиль; на телефоне — карточками с подписями полей
   const bodyRef = useRef<HTMLDivElement>(null);
   const wantTab = new URLSearchParams(useLocation().search).get("tab") as Tab | null;   // /deals/:id?tab=execution — из задач и уведомлений
   const [deal, setDeal] = useState<Deal | null>(null);
+  // D-341: участник сделки — права внутри этой сделки (полный доступ: как менеджер; просмотр: только чтение)
+  const me = useMemo(() => dealMe(meIn, deal), [meIn, deal?.my_access, deal?.my_perms]);
   const [tab, setTabState] = useState<Tab>("main");
   useAutoTableCards(bodyRef, true, deal ? `${deal.id}|${tab}` : "", "table.acc-matrix, table.adm-roles, table.no-cards");
   // на телефоне группы и вкладки — строкой с прокруткой: выбранная всегда в поле зрения
@@ -152,10 +155,10 @@ export default function DealCard({ me }: { me: Me }) {
     <div className="card" style={{ maxWidth: 640, margin: "40px auto" }}>
       <h2 style={{ marginTop: 0 }}>Сделка недоступна</h2>
       <p>Сделки с таким адресом нет, она удалена или закрыта для вашей роли. Менеджер видит свои сделки; логист и сервис — сделки, переданные им на расчёт.</p>
-      <p className="muted" style={{ fontSize: 13 }}>Если сделка нужна для работы — попросите КД или ЗГД назначить вас или выдать доступ («Настройки → Уровни доступа»). Ответ сервера: {err}</p>
+      <p className="muted" style={{ fontSize: 13 }}>Если сделка нужна для работы — попросите КД или ЗГД выдать вам доступ к ней (сделка → «Основное» → «Участники сделки»). Ответ сервера: {err}</p>
       <div className="row" style={{ gap: 8 }}><button className="btn" onClick={() => nav("/deals")}>К списку сделок</button><button className="btn ghost" onClick={() => nav("/")}>На рабочее место</button></div>
     </div>);
-  const isOwner = has("gd") || (has("manager", "cd") && deal.manager_id === me.id);
+  const isOwner = has("gd") || (has("manager", "cd") && managesDeal(me, deal));
   const directorInput = !deal.archived_at && has("cd", "gd") && ["draft", "rework", "logistics_calc", "service_calc", "calc_ready"].includes(deal.status);
   const editable = directorInput || (!deal.archived_at && isOwner && ["draft", "rework", "approved", "kp_sent"].includes(deal.status));
   const canTech = (isOwner || has("cd")) && can(me, "tech_params", 2) && !POST_WIN.includes(deal.status);
@@ -395,6 +398,7 @@ export default function DealCard({ me }: { me: Me }) {
             {(deal.client_payments || []).length > 0 && <table style={{ marginTop: 6 }}><tbody>{deal.client_payments.map((l) => <tr key={l.no}><td>{l.no}</td><td>{payText(l)}</td></tr>)}</tbody></table>}
             {deal.has_alternatives && deal.variants.filter((v) => v.client_payments?.length).map((v) => <div key={v.id} className="muted"><b>{v.name}:</b> {v.client_payments.map(payText).join("; ")}</div>)}
           </div>
+          <DealParticipants dealId={deal.id} onChanged={load} />
         </div>
       )}
 

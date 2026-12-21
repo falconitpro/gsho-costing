@@ -42,7 +42,7 @@ def _deal(db: Session, deal_id: str, user: CurrentUser) -> Deal:
 
 
 def _can_build(deal: Deal, user: CurrentUser) -> None:
-    if not (user.has(Role.LAWYER, Role.CD, Role.GD) or (user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id))):
+    if not (user.has(Role.LAWYER, Role.CD, Role.GD) or (user.acts_as_manager(deal))):
         raise HTTPException(403, "Пакет формируют менеджер сделки, юрист, КД или ЗГД")
     if deal.status not in LEGAL_STATUSES:
         raise HTTPException(409, "Юридические документы формируются после выигрыша сделки (стадия контракта)")
@@ -155,7 +155,7 @@ def purchase_options(deal_id: str, db: Session = Depends(get_db), user: CurrentU
     templates = [{"id": t.id, "kind": t.kind, "title": t.title, "version": t.version, "language": t.language, "country": t.country, "unknown": (t.variables or {}).get("unknown", [])}
                  for t in db.scalars(select(Template).where(Template.kind.in_(list(LEGAL_KINDS)), Template.is_active.is_(True), Template.is_example.is_(False)).order_by(Template.kind, Template.version.desc())).all()]
     return {"suppliers": suppliers, "entities": entities, "supplier_profiles": sup_profiles, "templates": templates, "languages": LANGUAGES, "doc_titles": svc.DOC_TITLES,
-            "can_choose_entity": user.has(Role.FD, Role.GD, Role.CD), "can_build": (user.has(Role.LAWYER, Role.CD, Role.GD) or (user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id))) and deal.status in LEGAL_STATUSES,
+            "can_choose_entity": user.has(Role.FD, Role.GD, Role.CD), "can_build": (user.has(Role.LAWYER, Role.CD, Role.GD) or (user.acts_as_manager(deal))) and deal.status in LEGAL_STATUSES,
             "deal_version": {"id": deal.approved_version_id}, "contract_number": deal.factory_contract_number or "", "contract_date": deal.factory_contract_signed_at}
 
 
@@ -403,7 +403,7 @@ def package_signed_scan(pid: str, file: UploadFile = File(...), comment: str = F
     Загружают менеджер сделки, юрист, КД, ЗГД — для пакета в статусе «утверждён» или «подписан»."""
     from .documents import _save
     p, deal = _pkg(db, pid, user)
-    if not (user.has(Role.LAWYER, Role.CD, Role.GD) or (user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id))):
+    if not (user.has(Role.LAWYER, Role.CD, Role.GD) or (user.acts_as_manager(deal))):
         raise HTTPException(403, "Скан подписанного договора загружают менеджер сделки, юрист, КД или ЗГД")
     if p.status not in ("approved", "signed"):
         raise HTTPException(409, "Скан подписанного договора прикладывается к утверждённому или подписанному пакету")
@@ -493,7 +493,7 @@ def package_status(pid: str, body: StatusIn, db: Session = Depends(get_db), user
     if body.status not in svc.TRANSITIONS.get(p.status, []):
         raise HTTPException(409, f"Из статуса «{svc.STATUS_TITLES.get(p.status)}» нельзя перейти в «{svc.STATUS_TITLES.get(body.status, body.status)}»")
     allowed = svc.TRANSITION_ROLES.get(body.status, set())
-    is_mgr = user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id)
+    is_mgr = user.acts_as_manager(deal)
     if not (any(user.has(Role(r)) for r in allowed if r != "manager") or ("manager" in allowed and is_mgr)):
         raise HTTPException(403, f"Статус «{svc.STATUS_TITLES.get(body.status)}» ставят: {', '.join(allowed)}")
     if body.status == "signed":
@@ -710,7 +710,7 @@ def sale_options(deal_id: str, db: Session = Depends(get_db), user: CurrentUser 
     ai = settings.get(db, "legal_ai") or {}
     return {"sources": sources, "own_entity": {"id": ent.id, "name": ent.name} if ent else None, "own_profiles": own, "client_profiles": client_profiles, "templates": templates,
             "doc_titles": sale.SALE_TITLES, "ai": _ai_state(db, ai),
-            "can_build": (user.has(Role.LAWYER, Role.CD, Role.GD) or (user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id))) and deal.status in LEGAL_STATUSES,
+            "can_build": (user.has(Role.LAWYER, Role.CD, Role.GD) or (user.acts_as_manager(deal))) and deal.status in LEGAL_STATUSES,
             "brand_company": deal.kp_brand == "company", "variant": {"id": deal.won_variant_id}, "deal_version": {"id": deal.approved_version_id},
             "frameworks": _frameworks(db, deal.client_id, "income")}
 

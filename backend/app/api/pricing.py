@@ -602,7 +602,7 @@ def submit(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depe
         tr = cd_submit_price(st, flags, msk_today(), sla(db), _ladder(db))
     except Exception as e:
         raise HTTPException(409, str(e))
-    self_approval = user.is_manager_of(deal.manager_id)   # «считал — не утверждает»: пока только предупреждение
+    self_approval = user.manages(deal)   # «считал — не утверждает»: пока только предупреждение
     db.add(Approval(deal_id=deal.id, step="commercial", role=user.roles and sorted(r.value for r in user.roles)[0], user_id=user.id,
                     approved=True, prices_snapshot={v.id: v.price_rub for v in deal.variants},
                     comment="Внимание: утверждает менеджер этой сделки (считал и утвердил один человек)" if self_approval else ""))
@@ -1023,7 +1023,7 @@ def _pay_text(l: dict) -> str:
 # ------------------------------------------------------------------ КП: пересобрать, выгрузить Word / PDF, отправить клиенту
 
 def _kp_access(deal: Deal, user: CurrentUser) -> None:
-    if not (user.has(Role.CD, Role.GD, Role.ADMIN) or (user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id))):
+    if not (user.has(Role.CD, Role.GD, Role.ADMIN) or (user.acts_as_manager(deal))):
         raise HTTPException(403, "КП формируют и отправляют менеджер сделки, КД или ЗГД")
 
 

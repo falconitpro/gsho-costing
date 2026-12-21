@@ -37,6 +37,11 @@ def security_admin_ids(db: Session, exclude: Optional[str] = None) -> list[str]:
             if u.id != exclude and perms_for(db, u).get("security_admin", 0) >= 2]
 
 
+def _active_deal_access(db: Session, user_id: str) -> int:
+    from ..models import DealParticipant
+    return len(db.scalars(select(DealParticipant.id).where(DealParticipant.user_id == user_id, DealParticipant.revoked_at.is_(None))).all())
+
+
 def preview(db: Session, user: User) -> dict:
     from ..models.finance import FinanceQuestion
     today = msk_today()
@@ -48,6 +53,7 @@ def preview(db: Session, user: User) -> dict:
                                                                              (AccessUserOverride.valid_to.is_(None)) | (AccessUserOverride.valid_to > t))).all()),
         "deputy_links": len([u for u in db.scalars(select(User).where(User.deputy_id == user.id)).all() if u.deputy_to is None or u.deputy_to >= today])
                         + (1 if user.deputy_id and (user.deputy_to is None or user.deputy_to >= today) else 0),
+        "deal_access": _active_deal_access(db, user.id),
         "finance_questions_open": len(db.scalars(select(FinanceQuestion.id).where(FinanceQuestion.assignee_id == user.id,
                                                                                 FinanceQuestion.status.in_(["open", "answered"]))).all()),
         "support_tickets_assigned": len(db.scalars(select(SupportTicket.id).where(SupportTicket.assignee_id == user.id,
@@ -86,6 +92,12 @@ def _end_overrides(db: Session, user: User) -> int:
                           .values(valid_to=t)).rowcount or 0)
 
 
+def _end_deal_access(db: Session, user: User, by: Optional[str]) -> int:
+    """D-341: доступы к отдельным сделкам (участник сделки) снимаются вместе с отключением."""
+    from ..api.deal_participants import revoke_all_for_user
+    return revoke_all_for_user(db, user.id, by, "Доступ сотрудника к CRM отключён")
+
+
 def _flag_tasks(db: Session, user: User) -> int:
     return int(db.execute(update(Task).where(Task.assignee_id == user.id, Task.done_at.is_(None), Task.needs_reassignment.is_(False))
                           .values(needs_reassignment=True)).rowcount or 0)
@@ -120,6 +132,7 @@ def offboard(db: Session, actor: CurrentUser, user_id: str, request: Optional[Re
         "sessions_revoked": _revoke_sessions(db, user, actor.id),
         "delegations_ended": _end_delegations(db, user),
         "overrides_ended": _end_overrides(db, user),
+        "deal_access_revoked": _end_deal_access(db, user, actor.id),
         "tasks_flagged": _flag_tasks(db, user),
         "finance_questions_open": before["finance_questions_open"],   # не закрываются автоматически — видны ответственному (04 §5.2 п. 9)
         "support_tickets_unassigned": _unassign_support(db, user),
@@ -173,6 +186,7 @@ def offboard_terminated(db: Session, user_id: str, by_id: Optional[str], employe
         "sessions_revoked": _revoke_sessions(db, user, by_id),
         "delegations_ended": _end_delegations(db, user),
         "overrides_ended": _end_overrides(db, user),
+        "deal_access_revoked": _end_deal_access(db, user, by_id),
         "tasks_flagged": _flag_tasks(db, user),
         "finance_questions_open": before["finance_questions_open"],
         "support_tickets_unassigned": _unassign_support(db, user),
