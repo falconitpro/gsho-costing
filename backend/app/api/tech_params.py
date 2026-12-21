@@ -69,7 +69,7 @@ def _can_edit(user: CurrentUser, deal) -> None:
         from ..services.china_scope import china_deal
         if china_deal(deal):
             return
-    if not (user.can("tech_params", 2) and user.has(Role.MANAGER) and user.is_manager_of(deal.manager_id)):
+    if not (user.can("tech_params", 2) and user.acts_as_manager(deal)):
         raise HTTPException(403, "Таблицу технических характеристик ведёт менеджер сделки")
 
 

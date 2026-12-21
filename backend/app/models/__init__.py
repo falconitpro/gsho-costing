@@ -100,6 +100,27 @@ class AccessUserOverride(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class DealParticipant(Base):
+    """D-342: участник сделки — сотрудник с доступом к конкретной сделке сверх своей роли.
+    level: view — открыть и читать (видимость полей — как у менеджера, без правки);
+           full — работать в сделке как ответственный менеджер (правка, КП, документы, юридический пакет, исполнение).
+    Выдают и снимают КД и ЗГД. Запись не удаляется: снятие — revoked_at; срок — valid_to (включительно)."""
+    __tablename__ = "deal_participants"
+    __table_args__ = (Index("uq_deal_participants_active", "deal_id", "user_id", unique=True, postgresql_where=sa_text("revoked_at IS NULL")),
+                      CheckConstraint("level IN ('view', 'full')", name="ck_deal_participants_level"))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    deal_id: Mapped[str] = mapped_column(ForeignKey("deals.id"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    level: Mapped[str] = mapped_column(String(8), default="view")
+    valid_to: Mapped[Optional[date]] = mapped_column(Date)
+    comment: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    revoked_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    revoke_reason: Mapped[str] = mapped_column(Text, default="")
+
+
 # ------------------------------------------------------------------ справочники
 
 class Counterparty(TimestampMixin, Base):

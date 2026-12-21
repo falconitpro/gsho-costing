@@ -4,7 +4,7 @@ import SecurityModal from "./SecurityModal";
 
 /** «Отключить доступ» / «Включить доступ» (docs/operations/10 §7): последствия с фактическими количествами из backend,
  *  подтверждение вводом ФИО и подтверждение действия (step-up — диалог откроется сам). Результат — фактические counts. */
-type Preview = { active_sessions: number; open_tasks: number; active_overrides: number; deputy_links: number; finance_questions_open: number };
+type Preview = { active_sessions: number; open_tasks: number; active_overrides: number; deal_access?: number; deputy_links: number; finance_questions_open: number };
 type Counts = { sessions_revoked: number; delegations_ended: number; overrides_ended: number; tasks_flagged: number; finance_questions_open: number };
 
 export default function OffboardDialog({ user, mode, onClose, onDone }: { user: { id: string; display_name: string }; mode: "offboard" | "reactivate"; onClose: () => void; onDone: () => void }) {
@@ -46,6 +46,7 @@ export default function OffboardDialog({ user, mode, onClose, onDone }: { user: 
             <li>Активных входов будет завершено: <b>{pv.active_sessions}</b></li>
             <li>Открытых задач — пометить «передать другому»: <b>{pv.open_tasks}</b></li>
             <li>Исключений прав — завершить: <b>{pv.active_overrides}</b></li>
+            {!!pv.deal_access && <li>Доступов к отдельным сделкам — снять: <b>{pv.deal_access}</b></li>}
             <li>Замещений — завершить: <b>{pv.deputy_links}</b></li>
             {pv.finance_questions_open > 0 && <li>Открытых финансовых вопросов (останутся открытыми): <b>{pv.finance_questions_open}</b></li>}
           </ul> : !err && <p className="muted">Подсчёт…</p>}

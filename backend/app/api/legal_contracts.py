@@ -683,7 +683,7 @@ def contract_packages(cid: str, db: Session = Depends(get_db), user: CurrentUser
     c = _get(db, cid, user)
     names = lp.user_names(db)
     d = db.get(Deal, c.deal_id) if c.deal_id else None
-    is_mgr = bool(d and user.has(Role.MANAGER) and user.is_manager_of(d.manager_id))
+    is_mgr = bool(d and user.acts_as_manager(d))
     def can(to: str) -> bool:
         allowed = lp.TRANSITION_ROLES.get(to, set())
         return any(user.has(Role(r)) for r in allowed if r != "manager") or ("manager" in allowed and is_mgr)
