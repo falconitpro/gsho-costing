@@ -32,6 +32,30 @@ def junit(p: Path) -> dict:
     return {"found": True, **tot, "skipped_list": skipped}
 
 
+def recovery_evidence(p: Path) -> dict:
+    """Только агрегаты безопасной синтетической копии; не публикуем строки, пути и секреты."""
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return {"found": False}
+    except (OSError, ValueError):
+        return {"found": False}
+    keys = ("postgres_major", "schema_tables", "tables_with_data", "total_rows", "dump_bytes")
+    return {"found": True, **{k: data[k] for k in keys if type(data.get(k)) is int and data[k] >= 0},
+            "passed": data.get("postgres_major") == 16 and data.get("schema_and_row_counts_match") is True
+            and data.get("all_table_contents_match") is True}
+
+
+def field_shift_evidence(p: Path) -> dict:
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {"found": False}
+    offline = "OK offline · 3 events · reload · sync" in lines
+    conflict = "OK offline · conflict · supervisor · receipt" in lines
+    return {"found": True, "offline_sync": offline, "conflict_resolution": conflict, "passed": offline and conflict}
+
+
 def git(*a: str) -> str:
     try:
         return subprocess.check_output(["git", *a], cwd=ROOT, text=True).strip()
@@ -47,6 +71,8 @@ def main() -> int:
     be = junit(art / "backend-junit" / "backend-junit.xml")
     acc = junit(art / "acceptance-report" / "junit.xml")
     accn = junit(art / "acceptance-report" / "new-ui" / "junit.xml")
+    recovery = recovery_evidence(art / "recovery-report" / "recovery.json")
+    field = field_shift_evidence(art / "acceptance-report" / "field-shift.log")
     m = {
         "commit": sha_full, "short": sha_full[:7], "subject": git("log", "-1", "--format=%s", sha_full),
         "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -55,6 +81,7 @@ def main() -> int:
         "lockfiles": {f: sha(ROOT / f) for f in ("backend/requirements.txt", "backend/constraints.txt", "frontend/package-lock.json")},
         "migrations": {"count": len(migs), "last": migs[-1].name if migs else "", "lock": sha(ROOT / "scripts/ci/migrations.lock")},
         "checks": {"backend_pytest": be, "acceptance": acc, "acceptance_new_ui": accn,
+                   "recovery": recovery, "field_shift": field,
                    "frontend": "tsc --noEmit + vite build + eslint + храповик стилей — задание frontend зелёное",
                    "ui": "разделы по ролям, сквозные сценарии, приёмка ЗГД (обычный и новый вид), доступность 1440/390 — задание ui зелёное",
                    "schema": "миграции накатываются на образец схемы рабочего сервера и сверяются с моделями (test_prod_schema_baseline)"},
@@ -67,12 +94,19 @@ def main() -> int:
         ok = j["failures"] == 0 and j["errors"] == 0
         return f"| {name} | {'✅' if ok else '❌'} тестов {j['tests']}, упало {j['failures'] + j['errors']}, пропущено {j['skipped']} |"
 
+    def evidence_line(name: str, report: dict, detail: str) -> str:
+        if not report.get("found"):
+            return f"| {name} | отчёт не найден |"
+        return f"| {name} | {'✅' if report.get('passed') else '❌'} {detail} |"
+
     md = [f"# Пакет доказательств версии {m['short']}", "",
           f"- Коммит: `{m['commit']}` — {m['subject']}", f"- Собрано: {m['built_at']}", f"- Прогон CI: {m['run']}",
           f"- Окружение: Python {m['environment']['python']}, Node {m['environment']['node']}, PostgreSQL {m['environment']['postgres']}, {m['environment']['browser']}",
           "", "## Проверки", "", "| Проверка | Результат |", "|---|---|",
           line("Backend: pytest на PostgreSQL 16", be), line("Приёмка в браузере (обычный вид)", acc), line("Приёмка в браузере (новый вид)", accn),
           f"| Frontend | ✅ {m['checks']['frontend']} |", f"| Интерфейс | ✅ {m['checks']['ui']} |", f"| Схема | ✅ {m['checks']['schema']} |",
+          evidence_line("Восстановление тестовой БД", recovery, f"таблиц: {recovery.get('schema_tables', '—')}, строк: {recovery.get('total_rows', '—')}; проверка схемы и содержимого всех таблиц"),
+          evidence_line("Офлайн-сервис", field, "запись трёх событий, перезапуск, синхронизация и разрешение конфликта"),
           "", "## Миграции", "", f"Файлов: {m['migrations']['count']}, последняя: `{m['migrations']['last']}`, сумма замка: `{m['migrations']['lock'][:16]}…`",
           "", "## Зависимости (sha256)", ""] + [f"- `{k}`: `{v[:16]}…`" for k, v in m["lockfiles"].items()]
     if be.get("skipped_list"):

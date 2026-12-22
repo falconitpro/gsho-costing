@@ -1,8 +1,18 @@
 """Проверка смены без сети. Только отдельная база с синтетическим назначенным нарядом."""
 import os
+from urllib.parse import urlparse
+
+import httpx
 from playwright.sync_api import sync_playwright, expect
 
-base = os.environ.get("BASE_URL", "http://127.0.0.1:5173")
+base = os.environ.get("BASE_URL", "http://127.0.0.1:5173").rstrip("/")
+# Этот сценарий изменяет наряд. Никогда не запускать на рабочем или общем стенде.
+url = urlparse(base)
+if os.getenv("BH_DISPOSABLE_DB") != "1" or url.scheme != "http" or url.hostname not in {"127.0.0.1", "localhost", "::1"}:
+    raise SystemExit("Нужен локальный одноразовый стенд (BH_DISPOSABLE_DB=1)")
+health = httpx.get(base + "/api/health", timeout=10, trust_env=False).json()
+if health.get("env") != "dev" or health.get("auth") != "dev" or health.get("storage") != "local":
+    raise SystemExit("Требуется dev-стенд с тестовым входом и локальным хранилищем")
 order = os.environ["BH_TEST_ORDER"]
 with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=os.environ.get("BROWSER_EXECUTABLE") or None, args=["--no-sandbox"])

@@ -73,7 +73,20 @@ else
   echo "ОСТАНОВЛЕНО: нет отметки проверенной версии (ветка verified). Дождитесь зелёного CI на main или запустите с UNVERIFIED=\"причина\"." >&2
   exit 1
 fi
-if [ "$CUR" = "$NEW" ]; then echo "Обновлений нет: $(git rev-parse --short HEAD)"; exit 0; fi
+if [ "$CUR" = "$NEW" ]; then
+  # Равенство git-версий не гарантирует, что контейнеры были успешно собраны и запущены.
+  EXPECTED_SHA="$(git rev-parse --short HEAD)"
+  if ! timeout 20 "${DC[@]}" exec -T backend python -c '
+import json, sys, urllib.request
+with urllib.request.urlopen("http://localhost:8000/api/health", timeout=10) as response:
+    data = json.load(response)
+sys.exit(0 if data.get("status") == "ok" and data.get("database") == "ok" and data.get("version") == sys.argv[1] else 1)
+' "$EXPECTED_SHA" >/dev/null 2>&1; then
+    echo "Код уже выбран ($EXPECTED_SHA), но готовность API, базы или версия не подтверждены. Проверьте контейнеры и /api/health: повторное применение SQL не выполнялось." >&2
+    exit 1
+  fi
+  echo "Обновлений нет: $EXPECTED_SHA — готовность подтверждена"; exit 0
+fi
 
 echo "Изменения $(git rev-parse --short "$CUR") → $(git rev-parse --short "$NEW"):"
 git log --oneline --no-merges "$CUR..$NEW" | sed 's/^/  /'

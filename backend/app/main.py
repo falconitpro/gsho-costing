@@ -7,13 +7,14 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .api import work_tasks, entity_docs, fin_plan, changes, service_desk, client_contacts, client_sites, acceptance, admin, assistant, briefing, competitors, finance, logistics_workspace, negotiation, auth, catalog, model_docs, notifications, operations, security, summary, support, legal_profiles, legal_templates, legal_packages, legal_poa, legal_contracts, legal_claims, workplace, deal_trash, deals, documents, execution, images_options, logistics, parts_catalog, parts_fleet, parts_po, parts_requests, parts_rfq, parts_inventory, parts_setup, parts_reports, parts_stock, parts_warranty, pricing, references, service, tasks_files_planfact, team, tech_params, public_quote, deal_feed, office, management, hr, hr_personal, hr_admissions, hr_orders, hr_cases, hr_stage3, hr_stage4, hr_stage5, contacts_review, search, ui_mode, ai_gateway, deal_spec, hr_import, data_quality, china, fleet, counterparties, wecom, client_requests, deviations, legal_remarks, plan_baseline, mail_inbound, delivery
 from .core.config import get_settings
-from .db import init_db
+from .db import engine, init_db
+from sqlalchemy import text
 
 log = logging.getLogger("gsho")
 settings = get_settings()
@@ -132,8 +133,18 @@ _VERSION = (lambda p: open(p).read().strip() if os.path.isfile(p) else "dev")(os
 
 
 @app.get("/api/health")
-def health():
-    out = {"status": "ok", "version": _VERSION, "env": settings.env, "auth": settings.auth_provider, "storage": settings.storage_provider, "file_scan": settings.file_scan}
+def health(response: Response):
+    # Проверка готовности, а не только наличия процесса: без базы CRM не работает.
+    # Не возвращаем информацию об исключении (маршрут не требует входа).
+    response.headers["Cache-Control"] = "no-store"
+    out = {"status": "ok", "version": _VERSION, "env": settings.env, "auth": settings.auth_provider, "storage": settings.storage_provider, "file_scan": settings.file_scan, "database": "ok"}
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1")).scalar_one()
+    except Exception:
+        response.status_code = 503
+        out.update(status="unavailable", database="unavailable", jobs={"runner": "unknown"})
+        return out
     try:   # D-143: фоновые задания — кто выполняет и не застряли ли (без подробностей: адрес открыт без входа)
         from . import jobs
         st = jobs.status()

@@ -28,7 +28,7 @@ def sandbox(tmp_path):
     _stub(bin_, "git", f'echo "git $*" >> {log}; [ "$1" = rev-parse ] && echo abc1234; '
                        '[ "$1" = reset ] && [ -n "${STUB_ON_RESET:-}" ] && eval "$STUB_ON_RESET"; exit 0\n')
     _stub(bin_, "docker", f'echo "docker $*" >> {log}\n'
-                          'case "$*" in *is_dev*) exit "${STUB_IS_DEV_RC:-0}" ;; *"ps -q clamav"*) echo "${STUB_CLAMAV_ID:-}" ;; esac; exit 0\n')
+                          'case "$*" in *api/health*) exit "${STUB_HEALTH_RC:-0}" ;; *is_dev*) exit "${STUB_IS_DEV_RC:-0}" ;; *"ps -q clamav"*) echo "${STUB_CLAMAV_ID:-}" ;; esac; exit 0\n')
     _stub(bin_, "backup", f'echo "backup $*" >> {log}; exit "${{STUB_BACKUP_RC:-0}}"\n')
     # не root (как в CI) — деплой зовёт `sudo -n <backup>`; заглушка проверяет -n и запускает команду с тем же окружением
     _stub(bin_, "sudo", f'echo "sudo $*" >> {log}; [ "$1" = -n ] || exit 97; shift; exec "$@"\n')
@@ -128,3 +128,22 @@ def test_new_version_of_script_continues_after_reset(sandbox):
     assert c[-1].startswith("new-version stage=after_reset")
     assert len([x for x in c if x.startswith("backup")]) == 1 and len([x for x in c if x.startswith("git reset")]) == 1
     assert not any("up -d" in x for x in c)   # сборку делает уже новая версия (здесь — заглушка)
+
+
+def test_unconfirmed_health_or_version_fails_deployment_without_cleanup(sandbox):
+    _, env, log = sandbox
+    p = _deploy(env, STUB_HEALTH_RC="1", GSHO_HEALTH_ATTEMPTS="2", GSHO_HEALTH_RETRY_SLEEP="0")
+    assert p.returncode != 0 and "НЕ ПОДТВЕРЖДЕНО" in p.stderr
+    assert "deployed " not in p.stdout
+    c = _calls(log)
+    assert len([x for x in c if "api/health" in x]) == 2
+    assert not any("scripts.seed" in x or "image prune" in x for x in c)
+
+
+def test_readiness_check_uses_expected_version(sandbox):
+    _, env, log = sandbox
+    p = _deploy(env)
+    assert p.returncode == 0 and "версия abc1234" in p.stdout
+    c = log.read_text()
+    assert 'data.get("database") == "ok"' in c
+    assert 'data.get("version") == sys.argv[1]' in c and 'abc1234' in c
