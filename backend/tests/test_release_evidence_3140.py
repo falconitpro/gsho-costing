@@ -32,3 +32,23 @@ def test_field_shift_report_requires_both_scenarios(tmp_path):
     assert not module.field_shift_evidence(p)["passed"]
     p.write_text("OK offline · 3 events · reload · sync\nOK offline · conflict · supervisor · receipt\n", encoding="utf-8")
     assert module.field_shift_evidence(p)["passed"]
+
+
+def test_load_evidence_requires_full_consistent_counts_and_all_three_modes(tmp_path):
+    p = tmp_path / "load.json"
+    assert module.load_evidence(p) == {"found": False}
+    mode = {"requests": 20, "successful": 20, "failed": 0, "p50_seconds": 0.1, "p95_seconds": 0.2, "p99_seconds": 0.3}
+    data = {"concurrent_clients": 10, "rounds": 2, "results": {m: dict(mode) for m in ("cold", "cached", "actions")}, "secret": "DO NOT LOG"}
+    p.write_text(json.dumps(data))
+    success = module.load_evidence(p)
+    assert success["passed"] and "DO NOT LOG" not in str(success)
+    data["results"]["cold"].update(successful=19, failed=1)
+    p.write_text(json.dumps(data))
+    assert not module.load_evidence(p)["passed"]
+    data["results"]["cached"]["requests"] = 1
+    p.write_text(json.dumps(data))
+    assert not module.load_evidence(p)["found"]
+    data["results"]["cached"]["requests"] = 20
+    del data["results"]["actions"]
+    p.write_text(json.dumps(data))
+    assert not module.load_evidence(p)["found"]

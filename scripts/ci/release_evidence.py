@@ -7,6 +7,7 @@
 """
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -56,6 +57,37 @@ def field_shift_evidence(p: Path) -> dict:
     return {"found": True, "offline_sync": offline, "conflict_resolution": conflict, "passed": offline and conflict}
 
 
+def load_evidence(p: Path) -> dict:
+    """Only anonymous aggregates from the disposable benchmark; no real SLA claim."""
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        clients, rounds = data["concurrent_clients"], data["rounds"]
+        if type(clients) is not int or clients not in (10, 20, 30) or type(rounds) is not int or not 1 <= rounds <= 20:
+            return {"found": False}
+        expected = clients * rounds
+        modes = {}
+        for mode in ("cold", "cached", "actions"):
+            row = data["results"][mode]
+            counts = {k: row[k] for k in ("requests", "successful", "failed")}
+            if any(type(x) is not int or x < 0 for x in counts.values()):
+                return {"found": False}
+            if counts["requests"] != expected or counts["successful"] + counts["failed"] != expected:
+                return {"found": False}
+            times = {k: row[k] for k in ("p50_seconds", "p95_seconds", "p99_seconds")}
+            if counts["successful"]:
+                if any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in times.values()):
+                    return {"found": False}
+                if list(times.values()) != sorted(times.values()):
+                    return {"found": False}
+            elif any(v is not None for v in times.values()):
+                return {"found": False}
+            modes[mode] = {**counts, **times}
+        return {"found": True, "environment": "disposable local dev", "concurrent_clients": clients, "rounds": rounds,
+                "results": modes, "passed": all(r["failed"] == 0 for r in modes.values())}
+    except (OSError, ValueError, TypeError, KeyError):
+        return {"found": False}
+
+
 def git(*a: str) -> str:
     try:
         return subprocess.check_output(["git", *a], cwd=ROOT, text=True).strip()
@@ -73,6 +105,7 @@ def main() -> int:
     accn = junit(art / "acceptance-report" / "new-ui" / "junit.xml")
     recovery = recovery_evidence(art / "recovery-report" / "recovery.json")
     field = field_shift_evidence(art / "acceptance-report" / "field-shift.log")
+    load = load_evidence(art / "acceptance-report" / "workplace-load.json")
     m = {
         "commit": sha_full, "short": sha_full[:7], "subject": git("log", "-1", "--format=%s", sha_full),
         "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -81,7 +114,7 @@ def main() -> int:
         "lockfiles": {f: sha(ROOT / f) for f in ("backend/requirements.txt", "backend/constraints.txt", "frontend/package-lock.json")},
         "migrations": {"count": len(migs), "last": migs[-1].name if migs else "", "lock": sha(ROOT / "scripts/ci/migrations.lock")},
         "checks": {"backend_pytest": be, "acceptance": acc, "acceptance_new_ui": accn,
-                   "recovery": recovery, "field_shift": field,
+                   "recovery": recovery, "field_shift": field, "workplace_load": load,
                    "frontend": "tsc --noEmit + vite build + eslint + храповик стилей — задание frontend зелёное",
                    "ui": "разделы по ролям, сквозные сценарии, приёмка ЗГД (обычный и новый вид), доступность 1440/390 — задание ui зелёное",
                    "schema": "миграции накатываются на образец схемы рабочего сервера и сверяются с моделями (test_prod_schema_baseline)"},
@@ -107,6 +140,11 @@ def main() -> int:
           f"| Frontend | ✅ {m['checks']['frontend']} |", f"| Интерфейс | ✅ {m['checks']['ui']} |", f"| Схема | ✅ {m['checks']['schema']} |",
           evidence_line("Восстановление тестовой БД", recovery, f"таблиц: {recovery.get('schema_tables', '—')}, строк: {recovery.get('total_rows', '—')}; проверка схемы и содержимого всех таблиц"),
           evidence_line("Офлайн-сервис", field, "запись трёх событий, перезапуск, синхронизация и разрешение конфликта"),
+          evidence_line("Нагрузка (локальная тестовая БД)", load,
+                        f"клиентов: {load.get('concurrent_clients', '—')}; " +
+                        ", ".join(f"{mode}: p95 {r['p95_seconds']} с, ошибки {r['failed']}"
+                                  for mode, r in load.get("results", {}).items()) +
+                        "; не подтверждает SLA рабочего сервера"),
           "", "## Миграции", "", f"Файлов: {m['migrations']['count']}, последняя: `{m['migrations']['last']}`, сумма замка: `{m['migrations']['lock'][:16]}…`",
           "", "## Зависимости (sha256)", ""] + [f"- `{k}`: `{v[:16]}…`" for k, v in m["lockfiles"].items()]
     if be.get("skipped_list"):

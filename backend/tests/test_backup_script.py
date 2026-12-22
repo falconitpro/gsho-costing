@@ -269,3 +269,18 @@ esac
     assert st["status"] == "success" and st["files_count"] == 2 and st["storage_provider"] == "local"
     log = calls.read_text()
     assert "compose run --rm --no-deps -T --entrypoint sh backend" in log and log.count("compose exec -T backend true") == 1
+
+
+@pytest.mark.parametrize("extra", [
+    {"PGHOST": "remote.example.invalid"},
+    {"PGHOSTADDR": "192.0.2.1"},
+    {"PGSERVICE": "production"},
+    {"PGSERVICEFILE": "/tmp/service.conf"},
+])
+def test_restore_refuses_remote_or_indirect_db_before_restic(tmp_path, extra):
+    target = tmp_path / "never-created"
+    env = {**os.environ, "RESTIC_REPOSITORY": str(tmp_path / "fake-repo"),
+           "PGHOST": "127.0.0.1", "PGHOSTADDR": "", "PGSERVICE": "", "PGSERVICEFILE": "", **extra}
+    p = subprocess.run(["bash", str(VERIFY), "--snapshot=abcdef12", f"--target={target}",
+                        "--pg-restore-to=acceptance_db"], env=env, capture_output=True, text=True, timeout=5)
+    assert p.returncode == 3 and "СТОП" in p.stderr and not target.exists()

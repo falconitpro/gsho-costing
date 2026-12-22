@@ -64,6 +64,12 @@ async def import_zup(file: UploadFile = File(...), employer_id: str = Form(...),
         shutil.rmtree(d, ignore_errors=True)
     if not recs and not errs:
         raise HTTPException(422, "В файле нет строк с сотрудниками")
+    # Один файл — один работодатель. Не позволяем смешанному отчёту
+    # создать кадровые события/оклады другого юрлица даже при прямом вызове API.
+    # При проверке оставляем только предварительный результат и блокируем запись.
+    orgs = sorted({r["org"] for r in recs if r["org"]})
+    if len(orgs) > 1 and not dry_run:
+        raise HTTPException(422, "В файле несколько организаций — выгрузите отдельный отчёт по каждому работодателю")
     can_personal = user.can("hr_personal", EDIT)
     can_pay = user.can("hr_payroll", EDIT)
     eff = on or today()
@@ -72,7 +78,6 @@ async def import_zup(file: UploadFile = File(...), employer_id: str = Form(...),
         # Один импорт на работодателя; повторный файл перепроверяет актуальное состояние.
         db.execute(select(func.pg_advisory_xact_lock(143, func.hashtext(le.id))))
     res = zi.apply(db, user.id, le.id, recs, eff, dry_run, can_personal, can_pay)
-    orgs = sorted({r["org"] for r in recs if r["org"]})
     res.update({
         "file_hash": digest,
         "parse_errors": errs,

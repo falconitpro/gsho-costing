@@ -57,3 +57,24 @@ def test_watchdog_notify_reaches_admins_and_counts_restart(client):
         assert not db.scalars(select(NotificationLog).where(NotificationLog.user_id == mgr.id, NotificationLog.text.like("Сторож сервера:%тест%"))).all()
     after = client.get("/api/admin/server-health", headers=H(ADM)).json()
     assert after["restarts_7d"] >= before + 1 or before >= 1   # одно событие — одна запись, сколько бы ни было получателей
+
+
+def test_unavailable_or_degraded_subsystems_are_not_green(client, monkeypatch):
+    from app import jobs
+    from app.services import backup_status
+
+    monkeypatch.setattr(jobs, "status", lambda: {"stale": False, "worker_alive": True, "failing": ["test_job"]})
+    monkeypatch.setattr(backup_status, "compute", lambda *_: {"state": "not_configured"})
+    b = client.get("/api/admin/server-health", headers=H(GD)).json()
+    assert not b["ok"] and any("фоновых заданий с ошибками" in w for w in b["warnings"])
+    assert "резервная копия: не настроена" in b["warnings"]
+
+    def fail(*_):
+        raise RuntimeError("PRIVATE DIAGNOSTIC")
+    monkeypatch.setattr(jobs, "status", fail)
+    monkeypatch.setattr(backup_status, "compute", fail)
+    r = client.get("/api/admin/server-health", headers=H(GD))
+    assert r.status_code == 200 and not r.json()["ok"]
+    assert "статус фоновых заданий не получен" in r.json()["warnings"]
+    assert "статус резервной копии не получен" in r.json()["warnings"]
+    assert "PRIVATE DIAGNOSTIC" not in r.text
