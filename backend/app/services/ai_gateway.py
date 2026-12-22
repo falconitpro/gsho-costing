@@ -102,7 +102,10 @@ DEFAULT_PRICES: dict[str, Any] = {
     "vision-ocr": {"in": 110.0, "out": 0.0},
 }
 
+CONTRACT_REVIEW_DEFAULTS = {"max_file_mb": 100, "max_pages": 0, "max_chars": 0, "max_ocr_pages": 0}
+
 DEFAULTS: dict[str, Any] = {
+    "contract_review_limits": CONTRACT_REVIEW_DEFAULTS,  # 0 — без ограничения проверки; загрузка до 100 МБ
     "stopped": False,            # аварийная остановка: ни один вызов ИИ не уходит наружу
     "routing": {},               # {task: {"provider": "yandex", "model": "…"}} — переопределение; пусто — по умолчанию
     "prices": {},                # {model: ₽ за 1000 токенов | {"in", "out"}}

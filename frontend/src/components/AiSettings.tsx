@@ -3,6 +3,7 @@ import { api } from "../api";
 import { askConfirm } from "./Dialogs";
 import { ErrorState, Loading } from "./States";
 import { notifySaved } from "../toast";
+import "./ContractReviewSettings.css";
 
 /** D-228: Настройки → «ИИ» (ЗГД, администратор): модели по задачам, лимиты, аварийная остановка, расходы, проверка подключения.
  *  Ключи провайдеров здесь не вводятся и не показываются — только на сервере (вводит владелец). */
@@ -10,7 +11,14 @@ type Price = { in: number; out: number } | null;
 type Task = { key: string; title: string; class: number; class_title: string; where: string; live: boolean; provider: string; model: string; default_model: string;
   custom: boolean; price: Price; masked: boolean; provider_ready: boolean };
 type Prov = { key: string; title: string; configured: boolean; enabled?: boolean; ru: boolean; note: string; model?: string };
-type D = { stopped: boolean; user_daily_limit: number; month_budget_rub: number; month_spent_rub: number; tasks: Task[]; class_models: Record<string, string>;
+type ReviewLimits = { max_file_mb: number; max_pages: number; max_chars: number; max_ocr_pages: number };
+const reviewFields: { key: keyof ReviewLimits; label: string; max: number; suggested: number }[] = [
+  { key: "max_file_mb", label: "Размер одного файла, МБ", max: 100, suggested: 100 },
+  { key: "max_pages", label: "Страниц в одном документе", max: 10000, suggested: 500 },
+  { key: "max_chars", label: "Символов в одном документе", max: 20000000, suggested: 1000000 },
+  { key: "max_ocr_pages", label: "Страниц OCR в документе", max: 10000, suggested: 500 },
+];
+type D = { contract_review_limits: ReviewLimits; stopped: boolean; user_daily_limit: number; month_budget_rub: number; month_spent_rub: number; tasks: Task[]; class_models: Record<string, string>;
   prices: { model: string; in: number | null; out: number | null }[]; providers: Prov[]; provider_titles: Record<string, string>; provider_models?: Record<string, string>;
   mask: "foreign" | "always"; assistant_on: boolean; assistant_ready: boolean; ocr_engine?: "auto" | "vision" | "llm"; ocr_active?: "vision" | "llm" };
 type Agg = { key: string; calls: number; tokens: number; cost_rub: number; errors: number; unpriced: number; title?: string; name?: string };
@@ -27,6 +35,7 @@ export default function AiSettings() {
   const [route, setRoute] = useState<Record<string, { provider: string; model: string }>>({});
   const [price, setPrice] = useState<Record<string, { in: string; out: string }>>({});
   const [lim, setLim] = useState({ daily: "", budget: "" });
+  const [reviewLimits, setReviewLimits] = useState<Record<string, string>>({});
   const [test, setTest] = useState("");
   const load = () => {
     setErr("");
@@ -35,6 +44,7 @@ export default function AiSettings() {
       setRoute(Object.fromEntries(r.tasks.filter((t) => t.custom).map((t) => [t.key, { provider: t.provider, model: t.model }])));
       setPrice(Object.fromEntries(r.prices.map((p) => [p.model, { in: p.in == null ? "" : String(p.in), out: p.out == null ? "" : String(p.out) }])));
       setLim({ daily: String(r.user_daily_limit), budget: String(r.month_budget_rub) });
+      setReviewLimits(Object.fromEntries(reviewFields.map((f) => [f.key, String(r.contract_review_limits[f.key])])));
     }).catch((e) => setErr((e as Error).message));
     api.get<U>("/api/ai/usage?days=30").then(setU).catch(() => setU(null));
   };
@@ -54,6 +64,8 @@ export default function AiSettings() {
       setTest(r.ok ? `Работает: модель ${r.model}, ответ за ${r.ms} мс` : r.message || "Не работает"); load(); }
     catch (e) { setTest((e as Error).message); }
   };
+  const reviewLimitsValid = reviewFields.every((f) => reviewLimits[f.key] !== "" && Number.isInteger(Number(reviewLimits[f.key])) && Number(reviewLimits[f.key]) >= 0 && Number(reviewLimits[f.key]) <= f.max);
+  const reviewLimitsChanged = reviewFields.some((f) => Number(reviewLimits[f.key]) !== d.contract_review_limits[f.key]);
   const budgetPct = d.month_budget_rub > 0 ? Math.min(100, Math.round(d.month_spent_rub / d.month_budget_rub * 100)) : 0;
   return (
     <div className="ai-set">
@@ -105,6 +117,24 @@ export default function AiSettings() {
             <tbody>{u.by_user.map((x) => <tr key={x.key}><td>{x.name}</td><td className="num">{num(x.calls)}</td><td className="num">{rub(x.cost_rub)}</td></tr>)}</tbody></table></div>
         </div>)}
         {u && u.by_task.some((x) => x.unpriced) && <p className="muted">* у части моделей не задана цена — стоимость занижена; задайте цену ниже.</p>}
+      </div>
+
+      <div className="card">
+        <h2>Комплексная проверка договоров</h2>
+        <p className="muted">0 — без ограничения анализа. Лимиты применяются к каждому выбранному документу. Максимальный размер новой загрузки — 100 МБ. Дневной лимит и бюджет ИИ действуют отдельно.</p>
+        <div className="ai-review-limits">
+          {reviewFields.map((f) => <div className="ai-review-limit" key={f.key}>
+            <label className="f">{f.label}
+              <input type="number" min={0} max={f.max} step={1} value={reviewLimits[f.key] ?? ""} onChange={(e) => setReviewLimits((old) => ({ ...old, [f.key]: e.target.value }))} />
+            </label>
+            <label className="ai-tg"><input type="checkbox" checked={reviewLimits[f.key] === "0"} onChange={(e) => setReviewLimits((old) => ({ ...old, [f.key]: e.target.checked ? "0" : String(f.suggested) }))} />Без лимита анализа</label>
+          </div>)}
+        </div>
+        <div className="row">
+          <button className="btn" disabled={!reviewLimitsValid || !reviewLimitsChanged} onClick={() => put({ contract_review_limits: Object.fromEntries(reviewFields.map((f) => [f.key, Number(reviewLimits[f.key])])) }, "Лимиты проверки договоров сохранены")}>Сохранить лимиты проверки</button>
+          <button className="btn ghost" onClick={() => setReviewLimits({ max_file_mb: "100", max_pages: "0", max_chars: "0", max_ocr_pages: "0" })}>Рекомендуемые значения</button>
+        </div>
+        <small className="muted">Изменения применяются к новым проверкам. Уже запущенные сохраняют исходные параметры.</small>
       </div>
 
       <div className="card">

@@ -49,6 +49,7 @@ def _dto(db: Session) -> dict:
             "month_spent_rub": round(gw.spent_month(db), 2), "tasks": tasks, "classes": gw.CLASSES, "class_models": gw.CLASS_MODELS,
             "mask": cfg.get("mask", "foreign"), "assistant_on": bool(cfg.get("assistant_on")), "assistant_ready": gw.assistant_on(db),
             "ocr_engine": cfg.get("ocr_engine", "auto"), "ocr_active": gw.ocr_engine(cfg),
+            "contract_review_limits": {**gw.CONTRACT_REVIEW_DEFAULTS, **(cfg.get("contract_review_limits") or {})},
             "prices": [{"model": k, "in": (v or {}).get("in"), "out": (v or {}).get("out")} for k, v in sorted(pr.items())],
             "providers": _providers(), "provider_titles": {k: p["title"] for k, p in gw.PROVIDERS.items()},
             "provider_models": {k: gw.provider_model(k) for k in gw.PROVIDERS}}
@@ -69,7 +70,16 @@ class PriceIn(BaseModel):
     out: Optional[float] = Field(None, ge=0)
 
 
+class ContractReviewLimitsIn(BaseModel):
+    # Отдельные лимиты анализа; транспортный предел загрузки 100 МБ сохраняется.
+    max_file_mb: int = Field(100, ge=0, le=100)
+    max_pages: int = Field(0, ge=0, le=10000)
+    max_chars: int = Field(0, ge=0, le=20_000_000)
+    max_ocr_pages: int = Field(0, ge=0, le=10000)
+
+
 class SettingsIn(BaseModel):
+    contract_review_limits: Optional[ContractReviewLimitsIn] = None
     stopped: Optional[bool] = None
     user_daily_limit: Optional[int] = Field(None, ge=0, le=10000)
     month_budget_rub: Optional[float] = Field(None, ge=0, le=10_000_000)
@@ -87,6 +97,8 @@ def put_settings(body: SettingsIn, db: Session = Depends(get_db), user: CurrentU
     for k in ("stopped", "user_daily_limit", "month_budget_rub", "assistant_on"):
         if getattr(body, k) is not None:
             cur[k] = getattr(body, k)
+    if body.contract_review_limits is not None:
+        cur["contract_review_limits"] = body.contract_review_limits.model_dump()
     if body.ocr_engine is not None:
         if body.ocr_engine not in ("auto", "vision", "llm"):
             raise HTTPException(422, "Распознавание сканов: auto, vision или llm")

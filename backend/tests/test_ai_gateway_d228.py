@@ -29,6 +29,11 @@ def _reset(client):
 def test_ai_settings_access_and_routing(client):  # noqa: F811
     assert client.get("/api/ai/settings", headers=H(MGR)).status_code == 403
     assert client.put("/api/ai/settings", headers=H(MGR), json={"stopped": True}).status_code == 403
+    assert client.put("/api/ai/settings", headers=H(MGR), json={"contract_review_limits": {"max_pages": 0}}).status_code == 403
+    assert client.put("/api/ai/settings", headers=H(GD), json={"contract_review_limits": {"max_pages": -1}}).status_code == 422
+    limits = {"max_file_mb": 100, "max_pages": 0, "max_chars": 0, "max_ocr_pages": 0}
+    saved = _ok(client.put("/api/ai/settings", headers=H(GD), json={"contract_review_limits": limits}))
+    assert saved["contract_review_limits"] == limits
     _reset(client)
     r = _ok(client.get("/api/ai/settings", headers=H(GD)))
     t = {x["key"]: x for x in r["tasks"]}
