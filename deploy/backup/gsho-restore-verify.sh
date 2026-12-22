@@ -26,7 +26,7 @@ done
 [ -n "${RESTIC_REPOSITORY:-}" ] || { echo "RESTIC_REPOSITORY не задан" >&2; exit 2; }
 
 if [ "${GSHO_RECOVERY_ALLOW_PROD_HOST:-}" != "yes" ] && command -v docker >/dev/null 2>&1 && \
-   docker ps --format '{{.Names}}' 2>/dev/null | grep -q -E '(^|[-_])backend([-_]|$)' && [ -d /opt/gsho-costing ]; then
+   docker ps --format '{{.Names}}' 2>/dev/null | grep -E '(^|[-_])backend([-_]|$)' >/dev/null && [ -d /opt/gsho-costing ]; then
   echo "СТОП: похоже на рабочий стенд (запущен backend и есть /opt/gsho-costing). Восстановление — только на отдельной recovery-ВМ." >&2
   exit 3
 fi
@@ -62,7 +62,7 @@ rm -f "$DIR/.db.list"
 if [ -n "$PGDB" ]; then
   [[ "$PGDB" =~ ^[a-z_][a-z0-9_]*$ ]] || { echo "имя БД: только [a-z0-9_]" >&2; exit 2; }
   echo "== Восстановление в новую БД $PGDB (${PGHOST:-local socket})"
-  if psql -d postgres -Atc "select 1 from pg_database where datname='$PGDB'" | grep -q 1; then
+  if psql -d postgres -Atc "select 1 from pg_database where datname='$PGDB'" | grep 1 >/dev/null; then
     echo "БД $PGDB уже существует — восстанавливаем только в новую пустую" >&2; exit 2
   fi
   srv=$(psql -d postgres -Atc "show server_version_num"); cli=$(pg_restore --version | sed -n 's/.* \([0-9][0-9]*\)\..*/\1/p')
