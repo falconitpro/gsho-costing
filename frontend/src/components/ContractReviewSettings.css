@@ -1,0 +1,4 @@
+.ai-review-limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; margin-block: 12px; }
+.ai-review-limit { display: grid; gap: 6px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.ai-review-limit .ai-tg { margin: 0; }
+.ai-review-limit input[type="number"] { width: 100%; }

@@ -47,13 +47,14 @@ def test_long_text_and_partial_answer():
     result = risk.analyze(text, Model(), {"direction": "expense"}, [], {})
     assert result["coverage"]["chunks"] > 1
     assert result["coverage"]["chunks"] == result["coverage"]["checked_chunks"]
-    assert result["findings"][0]["verified"] and result["status"] == "partial"
+    assert result["findings"][0]["verified"] and result["status"] == "complete"
+    assert result["coverage"]["synthesis_complete"]
     class Broken(Model):
         def complete_json(self, *args, **kwargs):
             return {"roles": ["legal"], "findings": []}
     assert risk.analyze(QUOTE, Broken(), {}, [], {})["status"] == "failed"
     diff = risk.comparison(result, {"findings": [], "status": "complete"})
-    assert diff["not_repeated"] and not diff["comparable"]
+    assert diff["not_repeated"] and diff["comparable"]
 
 
 def test_docx_table_and_truncation(tmp_path):
@@ -64,9 +65,12 @@ def test_docx_table_and_truncation(tmp_path):
     d.add_table(rows=1, cols=1).cell(0, 0).text = QUOTE
     d.add_paragraph("текст " * 10000)
     d.save(p)
-    text, warnings, coverage = risk.extract(p, lambda _: pytest.fail("No OCR"))
+    text, warnings, coverage = risk.extract(p, lambda _: pytest.fail("No OCR"), {"max_chars": 48000})
     assert QUOTE in text and "Условия без номера" in text
-    assert len(text) == risk.MAX_CHARS and coverage["source_chars"] > len(text) and warnings
+    assert len(text) == 48000 and coverage["source_chars"] > len(text) and warnings
+    assert not coverage["extraction_complete"]
+    text, warnings, coverage = risk.extract(p, lambda _: pytest.fail("No OCR"))
+    assert len(text) > 48000 and coverage["extraction_complete"] and not warnings
 
 
 def test_mixed_pdf_and_ocr_limit(tmp_path, monkeypatch):
@@ -78,11 +82,71 @@ def test_mixed_pdf_and_ocr_limit(tmp_path, monkeypatch):
     d.new_page()
     d.save(p)
     d.close()
-    monkeypatch.setattr(risk, "MAX_OCR", 1)
-    text, warnings, coverage = risk.extract(p, lambda _: "Распознанная страница договора с условием об оплате")
+    text, warnings, coverage = risk.extract(p, lambda _: "Распознанная страница договора с условием об оплате", {"max_ocr_pages": 1})
     assert "full page" in text and "Распознанная" in text
     assert coverage["pages"] == 3 and coverage["read_pages"] == 2 and coverage["ocr_pages"] == 1
     assert warnings
+
+
+
+def test_pdf_without_old_page_and_ocr_limits(tmp_path):
+    import pymupdf
+    p = tmp_path / "long.pdf"
+    d = pymupdf.open()
+    for _ in range(201):
+        d.new_page().insert_text((20, 50), "This is a full page of text conditions with more than fifty characters.")
+    for _ in range(10):
+        d.new_page()
+    d.save(p)
+    d.close()
+    progress = []
+    text, warnings, coverage = risk.extract(p, lambda _: "Распознанная страница договора", progress=progress.append)
+    assert coverage["pages"] == coverage["read_pages"] == 211
+    assert coverage["ocr_pages"] == coverage["ocr_success"] == 10
+    assert coverage["extraction_complete"] and "[Страница 211]" in text
+    assert len(progress) >= 211
+    result = risk.analyze(text, Model(), {}, warnings, coverage)
+    assert result["status"] == "complete"  # информационное предупреждение об OCR не означает пропуск
+    _, _, limited = risk.extract(p, lambda _: "Текст", {"max_pages": 200})
+    assert limited["read_pages"] == 200 and not limited["extraction_complete"]
+
+
+def test_resume_same_hash_and_multiple_documents():
+    documents = [{"id": "a", "name": "Договор", "text": QUOTE},
+                 {"id": "b", "name": "Приложение", "text": "Текст приложения " + QUOTE}]
+    state = {}
+    class Stops(Model):
+        def complete_json(self, system, prompt, max_tokens):
+            if json.loads(prompt).get("section") == 2:
+                raise ValueError("synthetic quota")
+            return super().complete_json(system, prompt, max_tokens)
+    partial = risk.analyze("", Stops(), {}, [], {}, documents=documents, save_checkpoint=lambda x: state.update(x))
+    assert partial["status"] == "partial" and partial["coverage"]["checked_chunks"] == 1
+    calls = []
+    class Continues(Model):
+        def complete_json(self, system, prompt, max_tokens):
+            calls.append(json.loads(prompt).get("section"))
+            return super().complete_json(system, prompt, max_tokens)
+    complete = risk.analyze("", Continues(), {}, [], {}, documents=documents, checkpoint=state)
+    assert complete["status"] == "complete" and complete["coverage"]["checked_chunks"] == 2
+    assert 1 not in calls and 2 in calls and None in calls
+    assert complete["findings"][0]["file_name"] == "Договор"
+    calls.clear()
+    changed = [documents[0], {**documents[1], "text": "Изменённый файл"}]
+    risk.analyze("", Continues(), {}, [], {}, documents=changed, checkpoint=state)
+    assert 1 in calls  # изменившийся текст нельзя смешивать с предыдущими ответами
+
+
+def test_xlsx_attachment_extraction(tmp_path):
+    from openpyxl import Workbook
+    path = tmp_path / "spec.xlsx"
+    book = Workbook()
+    book.active.title = "Спецификация"
+    book.active.append(["Артикул", "Количество", QUOTE])
+    book.save(path)
+    text, warnings, coverage = risk.extract(path, lambda _: pytest.fail("No OCR"))
+    assert "Спецификация" in text and QUOTE in text
+    assert coverage["extraction_complete"] and not warnings
 
 
 @pytest.mark.skipif(not os.environ.get("DATABASE_URL"), reason="API requires disposable database")
@@ -147,3 +211,26 @@ def test_api_review_acl_version_and_export(monkeypatch):
         comp = c.get(f"{url}/{two['id']}/compare", headers=owner, params={"previous": rid}).json()
         assert comp["comparable"] and len(comp["repeated"]) == 1
         assert c.get(base, headers=owner).json()["status"] == "draft"
+        payload = {**body, "file_id": f2["id"], "attachment_ids": [f1["id"]], "mode": "full"}
+        assert c.post(url, headers=owner, json={**payload, "attachment_ids": [f2["id"]]}).status_code == 422
+        class Interrupt(Model):
+            def complete_json(self, system, prompt, max_tokens):
+                if json.loads(prompt).get("section") == 2:
+                    raise ValueError("synthetic interruption")
+                return super().complete_json(system, prompt, max_tokens)
+        monkeypatch.setattr(risk, "provider", lambda *_: Interrupt())
+        res = c.post(url, headers=owner, json=payload)
+        assert res.status_code == 202, res.text
+        resume_id = res.json()["id"]
+        partial = c.get(f"{url}/{resume_id}", headers=owner).json()
+        assert partial["status"] == "partial" and partial["can_resume"], partial
+        assert partial["coverage"]["documents"] == 2 and partial["coverage"]["checked_chunks"] == 1
+        assert "checkpoint" not in partial["result"]
+        assert c.post(f"{url}/{resume_id}/resume", headers=lawyer, json=body).status_code == 403
+        monkeypatch.setattr(risk, "provider", lambda *_: Model())
+        resumed = c.post(f"{url}/{resume_id}/resume", headers=owner, json=body)
+        assert resumed.status_code == 202, resumed.text
+        completed = c.get(f"{url}/{resume_id}", headers=owner).json()
+        assert completed["status"] == "complete", completed
+        assert completed["coverage"]["checked_chunks"] == 2
+        assert len(completed["source"]["documents"]) == 2

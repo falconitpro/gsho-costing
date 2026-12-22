@@ -9,7 +9,7 @@ from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -473,15 +473,18 @@ def _risk_row(db, cid, rid):
     return row
 
 
-def _risk_out(row, details=False):
+def _risk_out(row, details=False, user_id=None):
     # После перезапуска сервера прерванная проверка не выдаётся за законченную.
     status = row.status
     if status == "running" and row.updated_at < datetime.now(timezone.utc) - timedelta(minutes=45):
         status = "interrupted"
     result = row.result or {}
-    return {"id": row.id, "source": row.source, "status": status, "created_at": row.created_at.isoformat(),
+    source = {k: v for k, v in row.source.items() if k != "run_token"}
+    public_result = {k: v for k, v in result.items() if k not in ("checkpoint", "ocr_checkpoint")}
+    return {"id": row.id, "source": source, "status": status, "created_at": row.created_at.isoformat(),
             "coverage": result.get("coverage", {}), "count": len(result.get("findings", [])),
-            **({"result": result} if details else {})}
+            "can_resume": row.created_by == user_id and status in ("interrupted", "partial", "failed") and bool(source.get("documents")),
+            **({"result": public_result} if details else {})}
 
 
 @router.get("/legal/contracts/{cid}/risk-reviews")
@@ -502,12 +505,14 @@ def list_risk_reviews(cid: str, db: Session = Depends(get_db), user: CurrentUser
     except (LLMNotConfigured, LLMProviderError):
         pass
     return {"files": [{k: f.get(k) for k in ("id", "name", "kind", "version", "uploaded_at")}
-                      for f in c.files or [] if risk.supported(f)], "reviews": [_risk_out(r) for r in rows],
-            "roles": risk.ROLES, **provider_info}
+                      for f in c.files or [] if risk.supported(f)], "reviews": [_risk_out(r, user_id=user.id) for r in rows],
+            "roles": risk.ROLES, "limits": risk.limits_for(db), "modes": risk.MODES, **provider_info}
 
 
 class RiskRunIn(BaseModel):
     file_id: str
+    attachment_ids: list[str] = Field(default_factory=list, max_length=50)
+    mode: str = "full"
     consent: bool = False
     provider: str
     model: str
@@ -524,36 +529,105 @@ def start_risk_review(cid: str, body: RiskRunIn, background: BackgroundTasks, db
     if not c or not _can_see(db, user, c) or not _can_risk(user, c):
         raise HTTPException(403, "Нет доступа к договору")
     for previous in db.scalars(select(ContractRiskReview).where(ContractRiskReview.contract_id == cid,
-                                                                 ContractRiskReview.status == "running")).all():
+                                                                 ContractRiskReview.status == "running").with_for_update().execution_options(populate_existing=True)).all():
         if _risk_out(previous)["status"] == "running":
             raise HTTPException(409, "Анализ уже выполняется")
         previous.status = "interrupted"
     directory = _files_dir(cid)
+    if body.mode not in risk.MODES:
+        raise HTTPException(422, "Неизвестный режим проверки")
+    ids = [body.file_id, *body.attachment_ids]
+    if len(set(ids)) != len(ids):
+        raise HTTPException(422, "Не выбирайте один документ дважды")
+    limits = risk.limits_for(db)
     try:
-        f, path = risk.source_file(c.files or [], body.file_id, directory)
-        sha = risk.digest(path)
+        documents = []
+        for file_id in ids:
+            f, path = risk.source_file(c.files or [], file_id, directory, limits)
+            documents.append({**{k: f.get(k) for k in ("id", "name", "kind", "version", "uploaded_at")},
+                              "sha256": risk.digest(path)})
         llm = risk.provider(db, user.id)
-    except (ValueError, OSError):
-        raise HTTPException(422, "Выберите доступный файл договора размером до 30 МБ")
+    except ValueError as ex:
+        raise HTTPException(422, str(ex))
+    except OSError:
+        raise HTTPException(422, "Файл договора или приложения недоступен")
     except (LLMNotConfigured, LLMProviderError):
         raise HTTPException(409, "ИИ недоступен. Проверьте настройки и лимиты")
     if (llm.name, llm.model) != (body.provider, body.model):
         raise HTTPException(409, "Настройки ИИ изменились. Обновите вкладку и подтвердите заново")
     # OCR использует только отдельно подтверждённый настроенный маршрут.
+    token = str(uuid.uuid4())
     row = ContractRiskReview(contract_id=cid, created_by=user.id, status="running", result={},
-                             source={**{k: f.get(k) for k in ("id", "name", "kind", "version", "uploaded_at")},
-                                     "sha256": sha, "provider": llm.name, "model": llm.model,
+                             source={**documents[0], "documents": documents, "limits": limits, "mode": body.mode,
+                                     "run_token": token, "provider": llm.name, "model": llm.model,
                                      "ocr_provider": body.ocr_provider, "ocr_model": body.ocr_model})
     db.add(row)
     db.commit()
-    background.add_task(risk.run, row.id, directory)
-    return _risk_out(row)
+    background.add_task(risk.run, row.id, directory, token)
+    return _risk_out(row, user_id=user.id)
+
+
+class RiskResumeIn(BaseModel):
+    consent: bool = False
+    provider: str
+    model: str
+    ocr_provider: str = ""
+    ocr_model: str = ""
+
+
+@router.post("/legal/contracts/{cid}/risk-reviews/{rid}/resume", status_code=202)
+def resume_risk_review(cid: str, rid: str, body: RiskResumeIn, background: BackgroundTasks,
+                       db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    _risk_contract(db, cid, user)
+    if not body.consent:
+        raise HTTPException(422, "Подтвердите повторную передачу текста выбранных документов в ИИ")
+    c = db.scalar(select(Contract).where(Contract.id == cid).with_for_update().execution_options(populate_existing=True))
+    if not c or not _can_see(db, user, c) or not _can_risk(user, c):
+        raise HTTPException(403, "Нет доступа к договору")
+    row = db.scalar(select(ContractRiskReview).where(ContractRiskReview.id == rid, ContractRiskReview.contract_id == cid)
+                    .with_for_update().execution_options(populate_existing=True))
+    if not row:
+        raise HTTPException(404, "Заключение не найдено")
+    if row.created_by != user.id:
+        raise HTTPException(403, "Продолжить проверку может её автор")
+    if not _risk_out(row, user_id=user.id)["can_resume"]:
+        raise HTTPException(409, "Проверку нельзя продолжить; при необходимости запустите новую")
+    for previous in db.scalars(select(ContractRiskReview).where(ContractRiskReview.contract_id == cid,
+                                                                 ContractRiskReview.status == "running")).all():
+        if _risk_out(previous)["status"] == "running":
+            raise HTTPException(409, "Анализ уже выполняется")
+        if previous.id != row.id:
+            previous.status = "interrupted"
+    source = row.source
+    if any(source.get(k, "") != getattr(body, k) for k in ("provider", "model", "ocr_provider", "ocr_model")):
+        raise HTTPException(409, "Маршруты ИИ изменились. Создайте новое заключение")
+    if (source.get("limits") or {}) != risk.limits_for(db):
+        raise HTTPException(409, "Лимиты изменились. Запустите новую проверку документов")
+    try:
+        llm = risk.provider(db, user.id)
+        if (llm.name, llm.model) != (body.provider, body.model):
+            raise ValueError("Маршрут изменился")
+        for item in source["documents"]:
+            _, path = risk.source_file(c.files or [], item["id"], _files_dir(cid), source.get("limits"))
+            if risk.digest(path) != item["sha256"]:
+                raise ValueError("Документ изменился")
+    except (ValueError, OSError):
+        raise HTTPException(409, "Исходники или маршрут изменились. Запустите новую проверку")
+    except (LLMNotConfigured, LLMProviderError):
+        raise HTTPException(409, "ИИ недоступен. Проверьте настройки и лимиты")
+    token = str(uuid.uuid4())
+    row.source = {**source, "run_token": token}
+    row.status = "running"
+    row.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    background.add_task(risk.run, row.id, _files_dir(cid), token)
+    return _risk_out(row, user_id=user.id)
 
 
 @router.get("/legal/contracts/{cid}/risk-reviews/{rid}")
 def get_risk_review(cid: str, rid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     _risk_contract(db, cid, user)
-    return _risk_out(_risk_row(db, cid, rid), True)
+    return _risk_out(_risk_row(db, cid, rid), True, user.id)
 
 
 @router.get("/legal/contracts/{cid}/risk-reviews/{rid}/compare")
@@ -877,7 +951,12 @@ async def upload_file(cid: str, file: UploadFile = File(...), kind: str = Form("
     c = _get(db, cid, user)
     if not (_can_edit(user, c) or c.curator_id == user.id or user.has(Role.LAWYER, Role.GD)):
         raise HTTPException(403, "Загружают куратор, юрист, ФД, КД и ЗГД")
-    save_file(db, c, user.id, file.filename, await file.read(), kind, note)
+    if file.size is not None and file.size > risk.UPLOAD_MAX_BYTES:
+        raise HTTPException(413, "Максимальный размер файла договора — 100 МБ")
+    content = await file.read(risk.UPLOAD_MAX_BYTES + 1)
+    if len(content) > risk.UPLOAD_MAX_BYTES:
+        raise HTTPException(413, "Максимальный размер файла договора — 100 МБ")
+    save_file(db, c, user.id, file.filename, content, kind, note)
     db.commit()
     return _out(db, user, c)
 
