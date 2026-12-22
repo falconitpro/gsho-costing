@@ -1,0 +1,87 @@
+name: Review personal deal removal (isolated)
+on:
+  push:
+    branches: [codex/private-deal-removal]
+    paths: ['review/personal_deal_removal.patch', '.github/workflows/review-deal-removal.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [api, ui]
+    services:
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:16
+        env: { POSTGRES_USER: gsho, POSTGRES_PASSWORD: gsho, POSTGRES_DB: gsho }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U gsho" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://gsho:gsho@localhost:5432/gsho
+      APP_ENV: dev
+      AUTH_PROVIDER: dev
+      TZ: Europe/Moscow
+      STORAGE_PROVIDER: local
+      STORAGE_LOCAL_ROOT: /tmp/gsho-review-storage
+      BH_DISPOSABLE_DB: "1"
+      MAIL_PROVIDER: console
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Apply reviewed changes in disposable checkout
+        run: |
+          git apply --unidiff-zero --check review/personal_deal_removal.patch
+          git apply --unidiff-zero review/personal_deal_removal.patch
+          git diff --check
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - run: pip install -r backend/requirements.txt -c backend/constraints.txt playwright
+      - run: python scripts/ci/migrations_lock.py
+      - name: PostgreSQL and business process scenarios
+        if: matrix.suite == 'api'
+        run: |
+          cd backend
+          python -m pytest -q tests/test_personal_purge.py tests/test_purge_postgres.py tests/test_workflow_roles.py tests/test_api_flow.py tests/test_finance_calculation.py tests/test_role_intl_cn_d246.py tests/test_roles_deputy.py tests/test_role_tails_d252.py tests/test_parts_requests_api.py tests/test_parts_po_api.py tests/test_parts_stock_api.py tests/test_acceptance_api.py tests/test_service_core.py tests/test_service_stock_d273.py tests/test_legal_contract_delete.py --junitxml=/tmp/review-junit.xml
+      - name: Build and lint
+        if: matrix.suite == 'ui'
+        run: |
+          cd frontend
+          npm install
+          npm run build
+          npm run lint
+      - name: Isolated browser stand
+        if: matrix.suite == 'ui'
+        run: |
+          cd backend
+          python -m scripts.seed
+          nohup uvicorn app.main:app --port 8000 > /tmp/review-backend.log 2>&1 &
+          cd ../frontend
+          nohup npx vite --port 5173 > /tmp/review-frontend.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf localhost:8000/api/auth/providers >/dev/null && curl -sf localhost:5173/ >/dev/null && exit 0; sleep 2; done
+          exit 1
+      - name: All 16 roles and end-to-end sales and service
+        if: matrix.suite == 'ui'
+        run: |
+          CHROME="$(command -v google-chrome || command -v chromium)"
+          python scripts/e2e/ui_smoke.py http://localhost:5173 http://localhost:8000 "$CHROME"
+          python scripts/e2e/scenarios.py http://localhost:5173 http://localhost:8000 "$CHROME"
+          E2E_DATABASE_URL="$DATABASE_URL" python scripts/e2e/service_scenario.py /tmp/review-acceptance http://localhost:5173 http://localhost:8000 "$CHROME"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: review-${{ matrix.suite }}
+          path: |
+            /tmp/review-junit.xml
+            /tmp/review-backend.log
+            /tmp/review-frontend.log
+            /tmp/review-acceptance
+          if-no-files-found: warn
+          retention-days: 7
