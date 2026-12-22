@@ -69,7 +69,7 @@ export default function LegalPage({ me }: { me: Me }) {
       </div>
       {msg && <div className="alert error">{msg}</div>}
       {overview && <EntryGrid entries={tabs.map(entryOf)} />}
-      {tab === "contracts" && <ContractsBlock />}
+      {tab === "contracts" && <ContractsBlock userId={String(me.id)} />}
       {tab === "claims" && <ClaimsBlock />}
       {tab === "poa" && <PoaBlock />}
       {tab === "templates" && <LegalTemplates />}
@@ -84,4 +84,5 @@ export default function LegalPage({ me }: { me: Me }) {
     </>
   );
 }
+
 

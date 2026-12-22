@@ -232,6 +232,53 @@ def contracts_registry(kind: str = "", status: str = "", direction: str = "", en
             "can_create": True, "can_manage": user.has(*EDIT_ROLES)}
 
 
+@router.get("/legal/contracts/export.xlsx")
+def contracts_xlsx(registry: dict = Depends(contracts_registry)):
+    """Используем тот же набор строк, права и фильтры, что в реестре."""
+    from io import BytesIO
+    from openpyxl import Workbook
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Договоры"
+    sheet.freeze_panes = "C2"
+    columns = [
+        ("number", "Договор", 22), ("cp_name", "Контрагент", 36), ("subject", "Предмет", 46),
+        ("kind_title", "Вид", 25), ("direction_title", "Направление", 18), ("own_entity_name", "Компания", 30),
+        ("amount", "Сумма", 20), ("currency", "Валюта", 12), ("status_title", "Статус", 22),
+        ("signed_on", "Подписан", 16), ("valid_to", "Действует до", 16), ("curator_name", "Куратор", 26),
+        ("pending_text", "Ожидает", 28), ("late_count", "Просрочено обязательств", 28),
+        ("scan", "Скан", 12), ("terms_text", "Условия оплаты", 60), ("deal_number", "Сделка", 20),
+        ("cp_number", "Номер контрагента", 24),
+    ]
+    for j, (_, title, width) in enumerate(columns, 1):
+        sheet.column_dimensions[get_column_letter(j)].width = width
+        head = sheet.cell(1, j, title)
+        head.font = Font(bold=True, color="FFFFFF")
+        head.fill = PatternFill("solid", fgColor="19324C")
+    for i, item in enumerate(registry["items"], 2):
+        data = dict(item, pending_text=", ".join(item.get("pending") or []),
+                    late_count=(item.get("exec") or {}).get("overdue"), scan="Есть" if item.get("has_scan") else "Нет")
+        for j, (key, _, _) in enumerate(columns, 1):
+            value = data.get(key)
+            cell = sheet.cell(i, j)
+            if isinstance(value, str):
+                cell.value = ILLEGAL_CHARACTERS_RE.sub("", value)
+                cell.data_type = "s"  # Внешние реквизиты никогда не исполняются как формулы.
+            else:
+                cell.value = value
+            if key == "amount":
+                cell.number_format = "#,##0.00"
+    sheet.auto_filter.ref = sheet.dimensions
+    buffer = BytesIO()
+    book.save(buffer)
+    return Response(content=buffer.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": "attachment; filename=contracts.xlsx", "Cache-Control": "no-store"})
+
+
 @router.get("/deals/{deal_id}/contracts")
 def deal_contracts(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     d = db.get(Deal, deal_id)
@@ -1058,3 +1105,4 @@ def delete_file(cid: str, fid: str, db: Session = Depends(get_db), user: Current
 @router.post("/legal/contracts/{cid}/check")
 def check_contract(cid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     return svc.check(_get(db, cid, user))
+

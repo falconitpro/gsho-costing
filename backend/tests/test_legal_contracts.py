@@ -97,6 +97,18 @@ def test_contract_registry_lifecycle():
         assert c.get("/api/legal/contracts?q=ТрансЛогистик", headers=H(OBS)).json()["items"][0]["id"] == k["id"]
         assert all(x["id"] != k["id"] for x in c.get("/api/legal/contracts", headers=H(MGR)).json()["items"])
         assert c.get(f"/api/legal/contracts/{k['id']}", headers=H(MGR)).status_code == 404
+        # Excel uses the same server-side visibility, search and status filters.
+        from io import BytesIO
+        from openpyxl import load_workbook
+        for role in (LAW, OBS, MGR):
+            params = {"q": k["number"], "direction": "expense", "status": "active"}
+            visible = c.get("/api/legal/contracts", headers=H(role), params=params).json()["items"]
+            export = c.get("/api/legal/contracts/export.xlsx", headers=H(role), params=params)
+            assert export.status_code == 200, export.text
+            sheet = load_workbook(BytesIO(export.content)).active
+            assert [r[0] for r in sheet.iter_rows(min_row=2, values_only=True)] == [x["number"] for x in visible]
+            assert (k["number"] in [x["number"] for x in visible]) == (role != MGR)
+
         # доходный договор: за просрочку поставки платим мы, за просрочку оплаты — клиент
         cl = c.get("/api/refs/clients", headers=H(CD)).json()[0]
         inc = c.post("/api/legal/contracts", headers=H(CD), json={"kind": "client_parts", "own_entity_id": ent["id"], "cp_kind": "client", "cp_id": cl["id"], "amount": 500000,

@@ -1,3 +1,4 @@
+import RegistryDesk from "./RegistryDesk";
 import { useAllColumns } from "./Levels";
 import ContractRecognize from "./ContractRecognize";
 import ContractRiskReview from "./ContractRiskReview";
@@ -21,7 +22,8 @@ type PerfTerm = { code: string; title?: string; event: string; offset_days: numb
 type Penalty = { payer: string; reason: string; rate_kind: string; rate: number | null; base: string; grace_days: number; cap_kind: string; cap_value: number | null; term?: string; note?: string };
 type Sched = { no: number; amount: number | null; currency: string; event_title: string; event_on: string | null; event_fact: boolean; event_source: string; due_on: string | null; due_legal: boolean; days_overdue: number; text: string };
 type CFile = { id: string; kind: string; kind_title: string; name: string; size: number; version: number; uploaded_by_name: string; uploaded_at: string; note: string };
-type Row = {
+export type Row = {
+  unconfirmed?: boolean;
   id: string; doc_type: string; doc_type_title: string; kind: string; kind_title: string; direction: string; direction_title: string; number: string; cp_number: string; title: string; subject: string;
   is_framework?: boolean; framework?: { specs: number; signed: number; by_currency: Record<string, number>; limit: number | null; currency: string; remaining: number | null; exceeded: boolean } | null;
   status: string; status_title: string; locked: boolean; own_entity_id: string | null; own_entity_name: string; cp_kind: string; cp_id: string | null; cp_name: string; cp_inn: string;
@@ -34,7 +36,7 @@ type Pen = { key: string; fin_paid?: number; payer: string; payer_title: string;
   currency: string; capped: boolean; status: string; status_title: string; mark: { comment?: string; on?: string; amount?: number } };
 type Obligations = { payments: Ob[]; performance: Ob[]; penalties: Pen[]; totals: { receivable: number; payable: number; receivable_accruing: number; payable_accruing: number; net: number; currency: string } };
 type Step = { code: string; title: string; decision: string | null; by_name: string; at: string | null; comment: string; pending: boolean };
-type Full = Row & {
+export type Full = Row & {
   vat_mode: string; vat_rate: number | null; price_type: string; fx_clause: string; effective_from: string | null; auto_renew: boolean; signatory: { name?: string; position?: string; basis?: string };
   payment_terms: PayLine[]; performance_terms: PerfTerm[]; penalties: Penalty[]; liability_cap_pct: number | null; security: Record<string, string>; warranty: Record<string, string>;
   law: { law?: string; court?: string; claim_days?: number; pre_trial?: boolean }; edo: { operator?: string; doc_id?: string }; original: { received_on?: string; location?: string };
@@ -48,10 +50,10 @@ type Full = Row & {
   unconfirmed?: boolean; can_confirm?: boolean; register_needs_confirm?: boolean; confirm_due?: string; escalate_on?: string; confirm_missing?: string[]; source?: string;
   statement_payments?: { id: string; booked_at: string; direction: string; amount: string; currency: string; purpose: string; account_title: string; url: string }[];
 };
-type Catalog = { kinds: Record<string, { title: string; direction: string; cp_kind: string }>; directions: Record<string, string>; statuses: Record<string, string>; file_kinds: Record<string, string>;
+export type Catalog = { kinds: Record<string, { title: string; direction: string; cp_kind: string }>; directions: Record<string, string>; statuses: Record<string, string>; file_kinds: Record<string, string>;
   events: Record<string, string>; performance_codes: Record<string, string>; penalty_payers: Record<string, string>; penalty_reasons: Record<string, string>; rate_kinds: Record<string, string>;
   penalty_bases: Record<string, string>; cap_kinds: Record<string, string> };
-type Registry = { items: Row[]; summary: Record<string, number>; entities: { id: string; name: string }[]; default_entity_id?: string | null; can_manage: boolean };
+export type Registry = { items: Row[]; summary: Record<string, number>; entities: { id: string; name: string }[]; default_entity_id?: string | null; can_manage: boolean };
 
 const FLAGS: Record<string, string> = { no_scan: "без скана", overdue: "с просрочкой", expiring: "истекают в 30 дней", no_terms: "без условий оплаты", unconfirmed: "не подтверждены" };
 const STATUS_CLASS: Record<string, string> = { draft: "", legal_review: "info", approval: "info", approved: "info", signing: "warn", active: "ok", closed: "", terminated: "bad", cancelled: "" };
@@ -59,7 +61,7 @@ const d = (s?: string | null) => (s ? new Date(s).toLocaleDateString("ru-RU") : 
 const money = (v: number | null | undefined, cur = "") => (v == null ? "—" : `${v.toLocaleString("ru-RU", { maximumFractionDigits: 2 })}${cur ? " " + cur : ""}`);
 const ACTION: Record<string, string> = { created: "создан", edited: "изменён", package: "обновлён из пакета", pull_terms: "условия из расчёта", status: "статус", file: "файл", file_removed: "файл удалён", imported: "импорт из сделки", correction: "исправление ЗГД", submitted: "на согласование", visa: "виза", recalled: "возвращён в проект", route_reset: "согласование заново", amendment: "доп. соглашение", renewed: "продлён", fact: "исполнение", claim: "претензия" };
 
-export default function ContractsBlock({ dealId, entityId, compact }: { dealId?: string; entityId?: string; compact?: boolean }) {
+export default function ContractsBlock({ dealId, entityId, compact, userId }: { userId?: string; dealId?: string; entityId?: string; compact?: boolean }) {
   const [reg, setReg] = useState<Registry | null>(null);
   const [cat, setCat] = useState<Catalog | null>(null);
   const tblRef = useRef<HTMLTableElement>(null);
@@ -72,17 +74,32 @@ export default function ContractsBlock({ dealId, entityId, compact }: { dealId?:
   const [msg, setMsg] = useState("");
   // реестр договоров: в «Новом виде» — ключевые колонки, полный набор по кнопке «Все колонки»
   const [allC, colsEl] = useAllColumns("gsho.contractsAllCols", [...(compact ? [] : ["компания группы"]), "сумма"]);
+  const [start, setStart] = useState<Tab>("main");
+  const request = useRef(0);
+  const [busy, setBusy] = useState(false);
   const load = () => {
+    const seq = ++request.current;
+    setBusy(true); setMsg("");
     const p = new URLSearchParams({ ...f, ...(dealId ? { deal_id: dealId } : {}), ...(entityId ? { entity_id: entityId } : {}) });
-    api.get<Registry>(`/api/legal/contracts?${p}`).then(setReg).catch((e) => setMsg((e as Error).message));
+    api.get<Registry>(`/api/legal/contracts?${p}`).then(data => {
+      if (request.current === seq) setReg(data);
+    }).catch(e => { if (request.current === seq) setMsg(e.message); })
+      .finally(() => { if (request.current === seq) setBusy(false); });
   };
-  useEffect(() => { load(); }, [f.q, f.status, f.direction, f.kind, f.flag, dealId, entityId]);
+  useEffect(() => {
+    const timer = window.setTimeout(load, f.q ? 240 : 0);
+    setBusy(true);
+    return () => { window.clearTimeout(timer); request.current++; };
+  }, [f.q, f.status, f.direction, f.kind, f.flag, dealId, entityId]);
   const loadCat = () => api.get<Catalog>("/api/legal/contracts/catalog").then(setCat).catch((e) => setMsg((e as Error).message));   // D-220: не молча
   useEffect(() => { loadCat(); }, []);
   if (!reg || !cat) return msg ? <ErrorState title="Не удалось загрузить договоры" hint={msg} onRetry={() => { setMsg(""); load(); loadCat(); }} /> : <Loading card />;
   const s = reg.summary;
   return (
     <div className="card">
+      {userId && !dealId && !compact && !entityId ?
+        <RegistryDesk key={userId} {...{ userId, reg, cat, f, setF, busy, msg, flags: FLAGS, retry: load }}
+          create={() => setCreating(true)} open={(id, tab) => { setStart(tab); setOpen(id); }} /> : <>
       <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
         <div>
           <b>{dealId ? "Договоры сделки" : "Реестр договоров"}</b>
@@ -123,8 +140,9 @@ export default function ContractsBlock({ dealId, entityId, compact }: { dealId?:
           </tbody>
         </table>
       </div>
+      </>}
       {creating && <CreateDialog cat={cat} reg={reg} dealId={dealId} onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); load(); setOpen(id); }} />}
-      {open && <ContractCard id={open} cat={cat} onClose={() => { setOpen(null); load(); }} onOpen={setOpen} />}
+      {open && <ContractCard key={open} id={open} initial={start} cat={cat} onClose={() => { setStart("main"); setOpen(null); load(); }} onOpen={id => { setStart("main"); setOpen(id); }} />}
     </div>
   );
 }
@@ -170,8 +188,8 @@ function CreateDialog({ cat, reg, dealId, onClose, onCreated }: { cat: Catalog; 
 }
 
 // ------------------------------------------------------------------ карточка
-type Tab = "main" | "pay" | "perf" | "exec" | "files" | "risk" | "history";
-function ContractCard({ id, cat, onClose, onOpen }: { id: string; cat: Catalog; onClose: () => void; onOpen: (id: string) => void }) {
+export type Tab = "main" | "pay" | "perf" | "exec" | "files" | "risk" | "history";
+function ContractCard({ id, cat, onClose, onOpen, initial = "main" }: { initial?: Tab; id: string; cat: Catalog; onClose: () => void; onOpen: (id: string) => void }) {
   const [c, setC] = useState<Full | null>(null);
   const [draft, setDraft] = useState<Partial<Full>>({});
   const [tab, setTab] = useState<Tab>("main");
@@ -182,7 +200,7 @@ function ContractCard({ id, cat, onClose, onOpen }: { id: string; cat: Catalog; 
   const [fix, setFix] = useState(false);            // ЗГД: исправление ошибки в подписанном договоре
   const [fixReason, setFixReason] = useState("");
   const load = () => api.get<Full>(`/api/legal/contracts/${id}`).then((x) => { setC(x); setDraft({}); }).catch((e) => setErr([(e as Error).message]));
-  useEffect(() => { load(); setTab("main"); }, [id]);
+  useEffect(() => { load(); setTab(initial); }, [id, initial]);
   const v = useMemo(() => (c ? { ...c, ...draft } as Full : null), [c, draft]);
   useUnsaved(Object.keys(draft).length > 0, "договор");
   if (!c || !v) return <Modal title="Договор" onClose={onClose}><div className="poa-body">{err.length ? <ErrorState hint={err.join("; ")} onRetry={() => { setErr([]); load(); }} /> : <Loading />}</div></Modal>;
@@ -621,3 +639,4 @@ function PackagesSection({ contractId }: { contractId: string }) {
       {hidden > 0 && <button className="btn ghost" style={{ fontSize: 12 }} onClick={() => setOld(!old)}>{old ? "скрыть старые версии" : `показать старые версии (${hidden})`}</button>}
     </div>);
 }
+

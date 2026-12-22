@@ -1,0 +1,78 @@
+/* Registry desk: scoped to the legal department, with existing shell and brand. */
+.rd { color:var(--ink); font-size:14px; line-height:1.45; min-width:0; container-type:inline-size; }
+.rd h2 { font-size:22px; line-height:1.2; margin:0 auto 0 0; }
+.rd h3 { font-size:18px; margin:12px 0 4px; overflow-wrap:anywhere; }
+.rd p { margin:8px 0; }
+.rd button,.rd select,.rd input { font:inherit; }
+.rd button:focus-visible,.rd a:focus-visible,.rd-grip:focus-visible { outline:2px solid #315e95; outline-offset:2px; }
+.rd .rd-bar,.rd .rd-tools { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+.rd .rd-tools input[type=search] { flex:1 1 240px; min-width:0; max-width:460px; }
+.rd .rd-tools select { min-width:0; max-width:100%; }
+.rd .rd-modes { display:flex; background:#eef1f5; border:1px solid var(--line); padding:3px; border-radius:8px; gap:3px; }
+.rd .rd-modes button,.rd-flags button { color:var(--ink); background:transparent; border:1px solid transparent; padding:7px 12px; border-radius:6px; cursor:pointer; font-weight:600; }
+.rd .rd-modes button[aria-pressed=true] { background:#fff; border-color:#cdd7e1; box-shadow:0 1px 2px #17202b14; }
+.rd .rd-flags button { background:#f7f9fb; border-color:var(--line); text-transform:none; font-weight:500; }
+.rd .rd-flags button[aria-pressed=true] { background:#263749; border-color:#263749; color:white; }
+.rd .rd-flags b { margin-left:5px; font-variant-numeric:tabular-nums; }
+.rd .rd-flags button[aria-pressed=true] b { color:#fff; }
+.rd .rd-info { color:var(--muted); font-size:13px; flex:1 1 auto; }
+.rd .rd-settings { border:1px solid var(--line); border-radius:8px; padding:12px; background:#f8fafc; margin:0 0 12px; }
+.rd .rd-settings .rd-tools:last-child { margin-bottom:0; }
+.rd .rd-settings label { display:flex; gap:5px; align-items:center; cursor:pointer; }
+.rd .rd-settings input[type=checkbox] { width:16px; height:16px; }
+.rd .rd-work { margin-top:12px; border:1px solid var(--line); border-radius:8px; background:#fff; min-width:0; overflow:hidden; }
+.rd .rd-work.rd-split { display:grid; grid-template-columns:minmax(0,1fr) minmax(290px,32%); }
+.rd .rd-work.rd-reader { grid-template-columns:minmax(220px,38%) minmax(0,1fr); }
+.rd .rd-body { min-width:0; overflow:auto; max-height:min(65vh,720px); }
+.rd table { table-layout:fixed; width:100%; border-collapse:separate; border-spacing:0; color:var(--ink); font-size:14px; margin:0; }
+.rd th,.rd td { padding:12px 10px; white-space:normal; overflow-wrap:anywhere; vertical-align:top; border-bottom:1px solid var(--line); text-align:left; }
+.rd th { position:sticky; top:0; z-index:2; background:#f3f6f9; padding:9px 13px 9px 10px; }
+.rd th button { background:none; border:0; color:#4a5b70; font-weight:600; text-align:left; cursor:pointer; padding:0; }
+.rd .rd-grip { position:absolute; inset:0 0 0 auto; width:10px; cursor:col-resize; touch-action:none; }
+.rd .rd-grip::after { content:""; position:absolute; top:9px; bottom:9px; right:3px; border-right:1px solid #b8c5d2; }
+.rd td { background:#fff; }
+.rd tbody tr { cursor:pointer; }
+.rd tbody tr:hover td,.rd .rd-selected td { background:#f0f5fa; }
+.rd .rd-selected td:first-child { box-shadow:inset 3px 0 #315e95; }
+.rd .rd-number,.rd .rd-name { text-align:left; border:0; background:none; color:var(--ink); font-weight:650; padding:0; cursor:pointer; overflow-wrap:anywhere; max-width:100%; }
+.rd .rd-number { color:#315e95; text-decoration:underline; text-underline-offset:2px; }
+.rd .rd-amount { text-align:right; font-variant-numeric:tabular-nums; }
+.rd small { display:block; font-size:12px; line-height:1.45; color:var(--muted); overflow-wrap:anywhere; margin-top:4px; }
+.rd .rd-state { display:inline-block; font-size:12px; padding:3px 7px; color:#46566b; background:#eef1f5; border-radius:5px; }
+.rd .rd-active { color:#15624d; background:#e2f2eb; }
+.rd .rd-approval,.rd .rd-legal_review,.rd .rd-approved { color:#315e95; background:#e8f0fb; }
+.rd .rd-signing { color:#885500; background:#fff3dd; }
+.rd .rd-terminated,.rd .rd-bad { color:var(--bad); }
+.rd .rd-terminated { background:#fdecec; }
+.rd aside { border-left:1px solid var(--line); background:#f8fafc; padding:16px; min-width:0; max-height:min(65vh,720px); overflow:auto; overflow-wrap:anywhere; }
+.rd aside .rd-bar { justify-content:space-between; }
+.rd aside small { margin-top:12px; font-weight:600; }
+.rd .rd-links { display:flex; flex-direction:column; align-items:stretch; gap:6px; margin-top:16px; }
+.rd .rd-links a { padding:6px; color:#315e95; text-align:center; }
+.rd .rd-risk { margin-top:12px; padding-top:8px; border-top:1px solid var(--line); }
+.rd .rd-brief { display:block; text-align:left; background:#fff; border:0; border-bottom:1px solid var(--line); color:var(--ink); width:100%; padding:12px; cursor:pointer; overflow-wrap:anywhere; }
+.rd .rd-brief span { display:block; margin-top:5px; }
+.rd .rd-brief:hover,.rd .rd-brief[aria-pressed=true] { background:#eef4fa; }
+.rd .rd-brief[aria-pressed=true] { box-shadow:inset 3px 0 #315e95; }
+.rd .rd-board { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; background:#f3f6f9; padding:10px; }
+.rd .rd-board>div { min-width:0; }
+.rd .rd-board .rd-brief { margin-top:8px; border:1px solid var(--line); border-radius:7px; }
+.rd .rd-mobile { display:none; }
+.rd.rd-density0 td,.rd.rd-density0 .rd-brief { padding-block:7px; }
+.rd.rd-density2 td,.rd.rd-density2 .rd-brief { padding-block:17px; }
+@container (max-width:740px) {
+  .rd .rd-work.rd-split,.rd .rd-work.rd-reader { display:flex; flex-direction:column; }
+  .rd aside { border-left:0; border-top:1px solid var(--line); max-height:none; }
+  .rd .rd-work.rd-split .rd-body { max-height:330px; }
+  .rd .rd-board { grid-template-columns:1fr; }
+}
+@container (max-width:560px) {
+  .rd h2 { width:100%; }
+  .rd .rd-tools input[type=search] { max-width:none; }
+  .rd table { display:none; }
+  .rd .rd-mobile { display:block; }
+  .rd .rd-tools button,.rd .rd-tools select,.rd .rd-modes button,.rd .rd-bar button { min-height:44px; }
+  .rd .rd-tools select,.rd .rd-tools input[type=search] { font-size:16px; }
+  .rd .rd-body { max-height:55vh; }
+}
+
