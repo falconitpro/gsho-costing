@@ -464,7 +464,7 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
     <div className="bh-columns">
       <div className="bh-rail">
         {on("focus") && d.focus && block("focus")}
-        <ActionQueue meId={me.id} />
+        <ActionQueue key={me.id} meId={me.id} />
         {homeBlock && homeBlock !== "todo" && block(homeBlock)}
         <RecentActivity limit={5} />
       </div>
