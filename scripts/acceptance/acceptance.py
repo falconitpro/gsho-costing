@@ -293,7 +293,14 @@ def a02(_):
     if WORKSPACE:
         blocks[0] = "Что требует внимания"
         assert p.locator(".bh-overview .bh-brief").is_visible()
-        assert p.locator(".bh-overview .bh-depts").count() == 2
+        # В единой сетке сроки и контроль подразделений — разные панели.
+        departments = p.locator(".bh-overview .bh-dept-panel")
+        deadlines = p.locator(".bh-overview .bh-deadlines")
+        assert departments.count() == 1 and departments.is_visible(), "нет панели контроля подразделений"
+        assert deadlines.count() == 1 and deadlines.is_visible(), "нет панели ближайших сроков"
+        assert departments.get_by_role("heading", name="Контроль подразделений", exact=True).is_visible()
+        assert deadlines.get_by_role("heading", name="Ближайшие сроки", exact=True).is_visible()
+        assert deadlines.get_by_role("region", name="Список ближайших сроков").is_visible()
     if UI == "new":   # D-222: в новом виде «Обзор» — решения и очередь, остальное — на вкладке «Аналитика»
         for t in blocks[:2]:
             assert p.locator(f"h2:has-text('{t}')").count() >= 1, f"нет блока «{t}»"
