@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, StatementError
 from sqlalchemy.orm import Session
 
 from ..models import AppError, NotificationLog, User
@@ -42,6 +42,29 @@ def clean(text: str, limit: int = MAX_MESSAGE) -> str:
     t = _PHONE.sub("<телефон>", t)
     t = _LONGNUM.sub("<число>", t)
     return t.strip()[:limit]
+
+
+_DB_KINDS = {"StatementError", "DBAPIError", "ProgrammingError", "IntegrityError", "DataError", "OperationalError", "InterfaceError", "InternalError", "NotSupportedError", "DatabaseError"}
+_DB_PREFIX = "Ошибка операции с базой данных"
+
+
+def exception_message(exc: BaseException) -> str:
+    # SQLAlchemy StatementError содержит SQL, параметры, а psycopg DETAIL — реальные значения полей.
+    # Не переносим их в бизнес-журнал, даже если исключение было обрезано до 500 символов.
+    orig = getattr(exc, "orig", None)
+    code = getattr(orig, "sqlstate", None) or getattr(exc, "sqlstate", None)
+    if isinstance(exc, StatementError) or type(exc).__name__ in _DB_KINDS or code:
+        return _DB_PREFIX + (f" (SQLSTATE {code})" if isinstance(code, str) and re.fullmatch(r"[0-9A-Z]{5}", code) else "")
+    return str(exc)
+
+
+def safe_stored_message(kind: str, message: str) -> str:
+    """Старые строки скрываются при выдаче, не переписывая историю ошибок."""
+    if kind in _DB_KINDS or "[SQL:" in message or "[parameters:" in message or message.startswith("(psycopg.errors."):
+        if re.fullmatch(r"Ошибка операции с базой данных(?: \(SQLSTATE [0-9A-Z]{5}\))?", message):
+            return message
+        return _DB_PREFIX + " (подробности скрыты)"
+    return clean(message)
 
 
 def path_template(path: str) -> str:
@@ -125,7 +148,7 @@ def record_exception(exc: BaseException, *, method: str, path: str, user_id: Opt
     from ..db import SessionLocal
     try:
         with SessionLocal() as db:
-            record(db, source="server", kind=type(exc).__name__, message=str(exc), where=f"{method} {path}", trace=_app_frames(exc),
+            record(db, source="server", kind=type(exc).__name__, message=exception_message(exc), where=f"{method} {path}", trace=_app_frames(exc),
                    user_id=user_id, request_id=request_id)
             db.commit()
     except Exception:  # pragma: no cover — сбор ошибок не должен ронять обработку ошибки
@@ -138,7 +161,7 @@ def record_background(job: str, exc: BaseException) -> None:
     from ..db import SessionLocal
     try:
         with SessionLocal() as db:
-            record(db, source="server", kind=type(exc).__name__, message=str(exc), where=f"фоновое задание: {job}", trace=_app_frames(exc),
+            record(db, source="server", kind=type(exc).__name__, message=exception_message(exc), where=f"фоновое задание: {job}", trace=_app_frames(exc),
                    user_id=None)
             db.commit()
     except Exception:  # pragma: no cover
