@@ -26,7 +26,7 @@ export default function PublicQuotePage({ token }: { token: string }) {
   const [lines, setLines] = useState<Record<string, Line>>({});
 
   useEffect(() => {
-    document.title = "Ответ на запрос расчёта доставки";
+    document.title = "Ответ на запрос расчёта доставки — BERG-HAUS";
     fetch(`/api/public/quote/${encodeURIComponent(token)}`).then(async (r) => {
       const j = await r.json().catch(() => ({}));
       if (!r.ok) { setErr(typeof j.detail === "string" ? j.detail : "Ссылка не действует"); return; }
@@ -39,6 +39,7 @@ export default function PublicQuotePage({ token }: { token: string }) {
         return [s.code, { amount: l ? String(l.amount) : "", currency: l?.currency || "RUB", transit_days: l?.transit_days ? String(l.transit_days) : "" }];
       })));
     }).catch(() => setErr("Сервер недоступен, попробуйте позже"));
+    return () => { document.title = "BERG-HAUS"; };
   }, [token]);
 
   async function submit() {

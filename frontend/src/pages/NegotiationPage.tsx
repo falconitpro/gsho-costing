@@ -14,7 +14,7 @@ export default function NegotiationPage({ me }: { me: Me }) {
   const load = () => api.get<Deal>(`/api/deals/${id}`).then(setDeal).catch((e) => setErr((e as Error).message));
   useEffect(() => { load(); }, [id]);
   const allowed = me.roles.some((r) => r.code === "cd" || r.code === "gd");
-  useEffect(() => { document.title = deal ? `Торги · ${deal.number} — ERP BH` : "Торги — ERP BH"; return () => { document.title = "ERP BH"; }; }, [deal]);
+  useEffect(() => { document.title = deal ? `Торги · ${deal.number} — BERG-HAUS` : "Торги — BERG-HAUS"; return () => { document.title = "BERG-HAUS"; }; }, [deal]);
   if (!allowed) return <div className="card"><div className="alert warn">Торги доступны только КД и ЗГД.</div><Link to={`/deals/${id}`}>← к сделке</Link></div>;
   if (err) return <div className="card"><div className="alert error">{err}</div></div>;
   if (!deal) return <Loading card />;
