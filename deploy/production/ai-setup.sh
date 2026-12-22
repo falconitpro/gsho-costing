@@ -18,12 +18,12 @@ if [ -z "$FOLDER" ] || [ -z "$KEY" ]; then echo "Каталог и ключ об
 # D-228: проверка ввода — частая ошибка: вставлена ссылка, ID облака вместо каталога или лишний текст
 FOLDER="$(printf '%s' "$FOLDER" | tr -d '[:space:]')"
 case "$FOLDER" in *folders/*) FOLDER="${FOLDER##*folders/}"; FOLDER="${FOLDER%%[/?#]*}";; esac   # вставили адрес из консоли
-if ! printf '%s' "$FOLDER" | grep -Eq '^b1g[a-z0-9]{17}$'; then
+if ! [[ "$FOLDER" =~ ^b1g[a-z0-9]{17}$ ]]; then
   echo "ID каталога «$FOLDER» не похож на ID каталога (20 символов, начинается с b1g; в адресе консоли — после /folders/). Ничего не изменено."; exit 1; fi
 for M in "$MODEL" "$TMODEL"; do
-  if ! printf '%s' "$M" | grep -Eq '^[a-z0-9][a-z0-9._/-]*$'; then echo "Имя модели «$M» неверно (пример: yandexgpt/rc). Ничего не изменено."; exit 1; fi
+  if ! [[ "$M" =~ ^[a-z0-9][a-z0-9._/-]*$ ]]; then echo "Имя модели «$M» неверно (пример: yandexgpt/rc). Ничего не изменено."; exit 1; fi
 done
-if printf '%s' "$KEY" | grep -q '[[:space:]]'; then echo "В ключе есть пробел или перевод строки — вставьте только секрет ключа. Ничего не изменено."; exit 1; fi
+if [[ "$KEY" == *[[:space:]]* ]]; then echo "В ключе есть пробел или перевод строки — вставьте только секрет ключа. Ничего не изменено."; exit 1; fi
 
 cp -p "$ENVF" "$ENVF.bak-ai-$(date +%Y%m%d%H%M%S)"
 setenv() { sed -i "/^$1=/d" "$ENVF"; printf '%s=%s\n' "$1" "$2" >> "$ENVF"; }

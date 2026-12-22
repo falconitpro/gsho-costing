@@ -126,7 +126,8 @@ def test_system_send_keeps_cc_separate(client, monkeypatch):  # noqa: F811
     kp = [m for m in sent if m.subject.startswith("Коммерческое предложение")]
     assert Path(kp[0].attachments[0]).read_bytes() == original
     assert len(kp) == 1 and kp[0].to == [a["work_email"]] and kp[0].cc == [b["work_email"]]   # копия — копией, а не «Кому»
-    assert _ok(client.post(f"/api/deals/{did}/kp/send", headers=H(MGR), json={"to": [a["work_email"]], "format": "docx", "dispatch_key": key}))["repeated"] is True
+    assert _ok(client.post(f"/api/deals/{did}/kp/send", headers=H(MGR), json={**payload, "sent_file_hash": digest}))["repeated"] is True
+    assert client.post(url + "/send", headers=H(MGR), json={**payload, "sent_file_hash": digest, "cc": []}).status_code == 409
     assert len([m for m in sent if m.subject.startswith("Коммерческое предложение")]) == 1
 
 
@@ -172,3 +173,71 @@ def test_legacy_card_list_is_not_offered_for_kp(client):  # noqa: F811
     assert all(c["source"] == "справочник" for c in rc["candidates"])
     r = client.post(f"/api/deals/{did}/kp/recipients/preview", headers=H(MGR), json={"to": [old]})
     assert r.status_code == 422 and r.json()["detail"]["unknown"] == [old]
+
+
+def test_uncertain_mail_reconciled_once(client, monkeypatch):
+    from app.adapters.mail import ConsoleMail
+    from app.api import pricing
+    did, _, _ = _approved(client)
+    url = f"/api/deals/{did}/kp"
+    deal = _ok(client.get(f"/api/deals/{did}", headers=H(CD)))
+    email = _contact(client, deal["client_id"])["work_email"]
+    assert client.get(url + "/file", headers=H(MGR)).status_code == 200
+    digest = _ok(client.get(url + "/recipients", headers=H(MGR)))["candidate_file"]["hash"]
+    monkeypatch.setattr(pricing, "_mail_provider", lambda: "smtp")
+    calls = []
+
+    def lost(self, msg):
+        if msg.ref != "kp":
+            return "notification"
+        calls.append(msg)
+        raise TimeoutError()
+
+    monkeypatch.setattr(ConsoleMail, "send", lost)
+    key = uuid.uuid4().hex
+    payload = {"to": [email], "format": "docx", "dispatch_key": key, "sent_file_hash": digest}
+    assert client.post(url + "/send", headers=H(MGR), json=payload).status_code == 502
+    assert client.post(url + "/send", headers=H(MGR), json={**payload, "dispatch_key": uuid.uuid4().hex}).status_code == 409
+    assert client.post(url + "-sent", headers=H(MGR), json={"recipients": [email]}).status_code == 409
+    assert client.get(url + "/pending", headers=H(MGR)).status_code == 403
+    assert _ok(client.get(url + "/pending", headers=H(CD)))["pending"]["file_hash"] == digest
+    proof = {"dispatch_key": key, "delivered": True, "message_id": "test-item", "reason": "Сверено по журналу почты"}
+    assert _ok(client.post(url + "/reconcile", headers=H(CD), json=proof))["status"] == "kp_sent"
+    assert client.post(url + "/reconcile", headers=H(CD), json=proof).status_code == 409
+    assert _ok(client.post(url + "/send", headers=H(MGR), json=payload))["repeated"]
+    assert len(calls) == 1
+
+
+def test_concurrent_send_one_mail(client, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from app.adapters.mail import ConsoleMail
+    from app.api import pricing
+    did, _, _ = _approved(client)
+    url = f"/api/deals/{did}/kp"
+    deal = _ok(client.get(f"/api/deals/{did}", headers=H(CD)))
+    email = _contact(client, deal["client_id"])["work_email"]
+    assert client.get(url + "/file", headers=H(MGR)).status_code == 200
+    digest = _ok(client.get(url + "/recipients", headers=H(MGR)))["candidate_file"]["hash"]
+    calls = []
+
+    def sent(self, msg):
+        if msg.ref == "kp":
+            calls.append(msg)
+        return "mail-id"
+
+    monkeypatch.setattr(pricing, "_mail_provider", lambda: "smtp")
+    monkeypatch.setattr(ConsoleMail, "send", sent)
+    payload = {"to": [email], "format": "docx", "dispatch_key": uuid.uuid4().hex, "sent_file_hash": digest}
+    ready = Barrier(2)
+
+    def send():
+        ready.wait(timeout=10)
+        return _ok(client.post(url + "/send", headers=H(MGR), json=payload))
+
+    with ThreadPoolExecutor(2) as pool:
+        jobs = [pool.submit(send) for _ in range(2)]
+        results = [job.result(timeout=30) for job in jobs]
+    assert len(calls) == 1
+    assert sum(bool(r.get("repeated")) for r in results) == 1
+    assert {r["message_id"] for r in results} == {"mail-id"}

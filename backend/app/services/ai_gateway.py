@@ -19,7 +19,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from ..adapters.llm import LLMAdapter, LLMNotConfigured
-from ..models import AiUsage
+from ..models import AiUsage, AiReservation
 
 KEY = "ai_gateway"
 
@@ -243,8 +243,34 @@ def _tokens(usage: dict) -> tuple[int, int]:
         return 0, 0
 
 
+def reserve(db: Session, user_id: Optional[str], task: str, model: str, inputs: int, outputs: int):
+    """Атомарный допуск. Блокировка освобождается до обращения к провайдеру."""
+    from sqlalchemy import delete
+    with Session(bind=db.get_bind(), expire_on_commit=False) as journal:
+        journal.execute(select(func.pg_advisory_xact_lock(141, 1)))
+        journal.execute(delete(AiReservation).where(AiReservation.expires <= func.now()))
+        cfg = guard(journal, user_id, task)
+        limit = int(cfg.get("user_daily_limit") or 0)
+        if user_id and limit > 0:
+            cutoff = datetime.now(timezone.utc) - timedelta(days=1)
+            used = journal.scalar(select(func.count()).select_from(AiUsage).where(AiUsage.user_id == user_id, AiUsage.at >= cutoff))
+            busy = journal.scalar(select(func.count()).select_from(AiReservation).where(AiReservation.user_id == user_id))
+            if used + busy >= limit:
+                raise AiBlocked("Лимит обращений к ИИ занят активными запросами")
+        tariff = prices(cfg).get(model_key(model))
+        cost = round((inputs * tariff["in"] + outputs * tariff["out"]) / 1000, 4) if tariff else 0
+        budget = float(cfg.get("month_budget_rub") or 0)
+        pending = float(journal.scalar(select(func.sum(AiReservation.amount))) or 0)
+        if budget > 0 and spent_month(journal) + pending + cost > budget:
+            raise AiBlocked("Бюджет ИИ с учётом текущих запросов недостаточен")
+        row = AiReservation(user_id=user_id, amount=cost, expires=datetime.now(timezone.utc) + timedelta(hours=1))
+        journal.add(row)
+        journal.commit()
+        return row.id, cfg
+
+
 def record(db: Session, user_id: Optional[str], task: str, provider: str, model: str, usage: Optional[dict], ok: bool,
-           ms: int = 0, error: str = "", cfg: Optional[dict] = None) -> AiUsage:
+           ms: int = 0, error: str = "", cfg: Optional[dict] = None, reservation: Optional[str] = None) -> AiUsage:
     """Строка учёта. Пишется в отдельной сессии — не теряется, если основная операция откатилась."""
     from ..db import SessionLocal
     tin, tout = _tokens(usage or {})
@@ -253,6 +279,10 @@ def record(db: Session, user_id: Optional[str], task: str, provider: str, model:
                   cost_rub=round((tin * pr["in"] + tout * pr["out"]) / 1000, 4) if pr else None, ok=ok, error=(error or "")[:64], ms=int(ms))
     s = SessionLocal(bind=db.get_bind())
     try:
+        if reservation:
+            from sqlalchemy import delete
+            s.execute(select(func.pg_advisory_xact_lock(141, 1)))
+            s.execute(delete(AiReservation).where(AiReservation.id == reservation))
         s.add(row)
         s.commit()
     finally:
@@ -313,16 +343,18 @@ class Metered(LLMAdapter):
         return getattr(self._inner, item)
 
     def _call(self, fn, *a, **kw):
-        cfg = guard(self._db, self._user, self._task)
+        # Оценка текста по байтам UTF-8 плюс запас на служебные поля и страницы.
+        inputs = 64 + sum(len(x.encode()) if isinstance(x, str) else 4096 * len(x) for x in a)
+        token, cfg = reserve(self._db, self._user, self._task, self.model, inputs, kw.get("max_tokens", 4000))
         started = time.monotonic()
         try:
             r = fn(*a, **kw)
         except Exception as e:
             record(self._db, self._user, self._task, self.name, self.model, getattr(self._inner, "_last_usage", None), False,
-                   int((time.monotonic() - started) * 1000), type(e).__name__, cfg)
+                   int((time.monotonic() - started) * 1000), type(e).__name__, cfg, reservation=token)
             raise
         self._last_usage = r.usage
-        record(self._db, self._user, self._task, r.provider or self.name, r.model or self.model, r.usage, True, int((time.monotonic() - started) * 1000), cfg=cfg)
+        record(self._db, self._user, self._task, r.provider or self.name, r.model or self.model, r.usage, True, int((time.monotonic() - started) * 1000), cfg=cfg, reservation=token)
         return r
 
     def complete(self, system: str, user: str, temperature: float = 0.1, max_tokens: int = 4000):
@@ -346,17 +378,18 @@ class Metered(LLMAdapter):
         """D-237: страницы — Yandex Vision OCR; страница, которую сервис не прочитал (ошибка или почти пусто), — модель задачи."""
         from ..adapters import vision_ocr
         from ..adapters.llm import LLMResult
-        cfg = guard(self._db, self._user, self._task)
+        guard(self._db, self._user, self._task)
         texts: list[str] = []
         fallback = 0
         for mime, data in images:
+            token, cfg = reserve(self._db, self._user, self._task, "vision-ocr", 1, 0)
             started, text = time.monotonic(), ""
             try:
                 text = vision_ocr.recognize(data, mime)
                 record(self._db, self._user, self._task, "yandex", "vision-ocr", {"prompt_tokens": 1, "completion_tokens": 0}, True,
-                       int((time.monotonic() - started) * 1000), cfg=cfg)
+                       int((time.monotonic() - started) * 1000), cfg=cfg, reservation=token)
             except vision_ocr.VisionOcrError as e:
-                record(self._db, self._user, self._task, "yandex", "vision-ocr", None, False, int((time.monotonic() - started) * 1000), type(e).__name__, cfg)
+                record(self._db, self._user, self._task, "yandex", "vision-ocr", None, False, int((time.monotonic() - started) * 1000), type(e).__name__, cfg, reservation=token)
             if len(text.strip()) < 20:
                 try:
                     text = self._llm_vision(prompt, [(mime, data)], max_tokens).text or ""

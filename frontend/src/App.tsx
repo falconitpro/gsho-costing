@@ -1,11 +1,11 @@
+import { WorkspaceDock, WorkspaceSwitch, WorkspaceView, useWorkspacePreference } from "./components/WorkspaceView";
 import type React from "react";
 import FilePreviewHost from "./components/FilePreview";
 import AssistantDrawer from "./components/AssistantDrawer";
 import { SupportAdmin, SupportList, SupportTicketRoute } from "./pages/SupportPage";
 import { HelpMenu, UserMenu } from "./components/HeaderMenus";
-import WhatsNewPage from "./pages/WhatsNewPage";
 import ErrorBoundary from "./components/ErrorBoundary";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import BrandLogo, { BrandImg } from "./components/BrandLogo";
 import FloatingScrollbar from "./components/FloatingScrollbar";
 import NotificationBell from "./components/NotificationBell";
@@ -15,41 +15,43 @@ import InfoBar from "./components/InfoBar";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import { api, setDevUser } from "./api";
 import type { Me } from "./types";
-import DealsList from "./pages/DealsList";
-import TechnicalControl from "./pages/TechnicalControl";
 import WorkplacePage from "./pages/WorkplacePage";
-import DealCard from "./pages/DealCard";
-import NegotiationPage from "./pages/NegotiationPage";
-import TasksPage from "./pages/TasksPage";
-import DataQualityPage from "./pages/DataQualityPage";
-import ChinaPage from "./pages/ChinaPage";
-import FleetPage from "./pages/FleetPage";
-import MachinePassport from "./pages/MachinePassport";
-import WarrantyCasePage from "./pages/WarrantyCasePage";
-import SummaryPage from "./pages/SummaryPage";
-import FinanceQuestionPage from "./pages/FinanceQuestionPage";
-import FinancePage from "./pages/FinancePage";
-import BoardPage from "./pages/BoardPage";
-import SettingsHub from "./pages/SettingsHub";
 import SecuritySettingsPage from "./pages/SecuritySettingsPage";
 import StepUpDialog from "./components/StepUpDialog";
 import SessionExpiryWarning from "./components/SessionExpiryWarning";
-import CounterpartiesRedirect from "./pages/CounterpartiesPage";
-import LegalPage from "./pages/LegalPage";
-import CatalogHub from "./pages/CatalogHub";
-import SupplyPage from "./pages/PartsSetupPage";
-import OfficePage from "./pages/OfficePage";
-import ServicePage from "./pages/ServicePage";
-import HrPage from "./pages/HrPage";
-import ClientsPage from "./pages/ClientsPage";
-import ContactsMigrationPage from "./pages/ContactsMigrationPage";
-import FinancePlanPage from "./pages/FinancePlanPage";
-import AssignmentsPage from "./pages/AssignmentsPage";
-import DirectionPage from "./pages/DirectionPage";
 import SideNav, { useSection } from "./components/SideNav";
 import { useNewUi, useSideCollapsed, useSideHidden } from "./uiMode";
 import { PartsRequestView } from "./components/PartsRequests";
 import LoginPage from "./pages/LoginPage";
+
+const WhatsNewPage = lazy(() => import("./pages/WhatsNewPage"));
+const DealsList = lazy(() => import("./pages/DealsList"));
+const TechnicalControl = lazy(() => import("./pages/TechnicalControl"));
+const DealCard = lazy(() => import("./pages/DealCard"));
+const NegotiationPage = lazy(() => import("./pages/NegotiationPage"));
+const TasksPage = lazy(() => import("./pages/TasksPage"));
+const DataQualityPage = lazy(() => import("./pages/DataQualityPage"));
+const ChinaPage = lazy(() => import("./pages/ChinaPage"));
+const FleetPage = lazy(() => import("./pages/FleetPage"));
+const MachinePassport = lazy(() => import("./pages/MachinePassport"));
+const WarrantyCasePage = lazy(() => import("./pages/WarrantyCasePage"));
+const SummaryPage = lazy(() => import("./pages/SummaryPage"));
+const FinanceQuestionPage = lazy(() => import("./pages/FinanceQuestionPage"));
+const FinancePage = lazy(() => import("./pages/FinancePage"));
+const BoardPage = lazy(() => import("./pages/BoardPage"));
+const SettingsHub = lazy(() => import("./pages/SettingsHub"));
+const CounterpartiesRedirect = lazy(() => import("./pages/CounterpartiesPage"));
+const LegalPage = lazy(() => import("./pages/LegalPage"));
+const CatalogHub = lazy(() => import("./pages/CatalogHub"));
+const SupplyPage = lazy(() => import("./pages/PartsSetupPage"));
+const OfficePage = lazy(() => import("./pages/OfficePage"));
+const ServicePage = lazy(() => import("./pages/ServicePage"));
+const HrPage = lazy(() => import("./pages/HrPage"));
+const ClientsPage = lazy(() => import("./pages/ClientsPage"));
+const ContactsMigrationPage = lazy(() => import("./pages/ContactsMigrationPage"));
+const FinancePlanPage = lazy(() => import("./pages/FinancePlanPage"));
+const AssignmentsPage = lazy(() => import("./pages/AssignmentsPage"));
+const DirectionPage = lazy(() => import("./pages/DirectionPage"));
 
 export const MeContext = { current: null as Me | null };
 
@@ -86,11 +88,14 @@ function SectionMark() {
 /** D-117: ошибка одного экрана не роняет шапку и меню; при переходе на другой адрес экран открывается заново. */
 function RouteBoundary({ children }: { children: React.ReactNode }) {
   const loc = useLocation();
-  return <ErrorBoundary key={loc.pathname}>{children}</ErrorBoundary>;
+  return <ErrorBoundary key={loc.pathname}>
+    <Suspense fallback={<div className="card" role="status">Загружаем раздел…</div>}>{children}</Suspense>
+  </ErrorBoundary>;
 }
 
 export default function App() {
   const [me, setMe] = useState<Me | null>(null);
+  const workspace = useWorkspacePreference(me?.id);
   const [checked, setChecked] = useState(false);          // сессия проверена: до этого ничего не показываем, чтобы рабочее место не мелькало
   useNewUi();                                               // D-234: только новый вид (класс body.ui-new)
   const [sideCollapsed, setSideCollapsed] = useSideCollapsed();
@@ -233,8 +238,9 @@ export default function App() {
   // D-159 «Новый вид» (с D-234 — единственный): тёмная боковая панель со всеми разделами роли + светлая рабочая область
   return (
     <BrowserRouter>
+      <WorkspaceView.Provider key={me.id} value={{ enabled: workspace.enabled, openAssistant: perm("assistant_use") ? () => setAiOpen(true) : undefined }}>
       <SectionMark />
-      <div className={`app-shell${sideCollapsed ? " collapsed" : ""}${sideHidden ? " side-hidden" : ""}${drawer ? " drawer-open" : ""}`}>
+      <div className={`app-shell${workspace.enabled ? " bh-view" : ""}${sideCollapsed ? " collapsed" : ""}${sideHidden ? " side-hidden" : ""}${drawer ? " drawer-open" : ""}`}>
         <aside className="app-sidebar" aria-label="Основная навигация">
           <div className="app-brand"><BrandLogo variant="full-dark" extra="mark" placement="sidebar" /></div>
           <SideNav me={me} collapsed={sideCollapsed} onCollapse={setSideCollapsed} onNavigate={() => setDrawer(false)} onHide={() => setSideHidden(true)} />
@@ -249,6 +255,7 @@ export default function App() {
               <BrandLogo variant="full-light" placement="topbar" />
               <SectionTitle me={me} />
               {me && <GlobalSearch />}
+              <WorkspaceSwitch {...workspace} />
               {accountBlock}
             </div>
           </header>
@@ -257,8 +264,10 @@ export default function App() {
             {routes}
           </main>
         </div>
+        {workspace.enabled && <WorkspaceDock me={me} menu={() => setDrawer(true)} />}
         <Toaster />
       </div>
+      </WorkspaceView.Provider>
     </BrowserRouter>);
 }
 

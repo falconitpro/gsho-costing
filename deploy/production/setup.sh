@@ -16,7 +16,7 @@ DIR=/opt/gsho-costing
 if [ -f "$DIR/backend/.env" ]; then echo "$DIR/backend/.env уже есть — сервер настроен раньше. Остановлено, ничего не изменено."; exit 1; fi
 
 echo "== файл подкачки"
-if [ "$SWAP_GB" != 0 ] && ! swapon --show | grep -q .; then
+if [ "$SWAP_GB" != 0 ] && ! swapon --show | grep . >/dev/null; then
   fallocate -l "${SWAP_GB}G" /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile
   grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi

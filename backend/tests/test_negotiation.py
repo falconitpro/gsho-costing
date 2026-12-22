@@ -294,3 +294,36 @@ def test_kp_history_in_deal_currency_per_unit(client):
     assert abs(line["unit_rub"] * n - line["total_rub"]) < n
     assert abs(last["price"] - s["price_rub"] / k) < 0.05 and abs(last["unit_price"] - last["price"] / n) < 0.05
     assert h["rows"][0]["price"] > last["price"]          # исходное КП дороже
+
+
+def test_step_timeout_blocks_revision_until_reconciliation(client, monkeypatch):
+    from app.adapters.mail import ConsoleMail
+    from app.api import pricing
+    from uuid import uuid4
+    did, vid, _ = _approved(client)
+    url = f"/api/deals/{did}"
+    create = url + "/negotiation/steps"
+    change = {"prices": {vid: {"mode": "pct", "value": 1}}}
+    step = _ok(client.post(create, headers=H(CD), json=change), 201)
+    send = create + "/" + step["id"] + "/send"
+    key = uuid4().hex
+    payload = {"to": [kp_rcpt(client, did)], "format": "docx", "dispatch_key": key}
+    calls = []
+
+    def lost(self, msg):
+        if msg.ref == "kp":
+            calls.append(msg)
+            raise TimeoutError()
+        return "notification"
+
+    monkeypatch.setattr(pricing, "_mail_provider", lambda: "smtp")
+    monkeypatch.setattr(ConsoleMail, "send", lost)
+    assert client.post(send, headers=H(CD), json=payload).status_code == 502
+    assert client.post(create, headers=H(CD), json=change).status_code == 409
+    assert client.post(send, headers=H(CD), json={**payload, "manual": True}).status_code == 409
+    proof = {"dispatch_key": key, "delivered": True, "message_id": "step-mail", "reason": "Проверена почта"}
+    assert _ok(client.post(url + "/kp/reconcile", headers=H(GD), json=proof))["status"] == "kp_sent"
+    assert _ok(client.post(send, headers=H(CD), json=payload))["sent_at"]
+    assert client.post(send, headers=H(CD), json={**payload, "subject": "2"}).status_code == 409
+    assert client.post(send, headers=H(CD), json={**payload, "dispatch_key": uuid4().hex}).status_code == 409
+    assert len(calls) == 1

@@ -122,3 +122,10 @@ def test_hr_order_visibility_approval_acks(client):  # noqa: F811
     d = _ok(client.post(f"/api/office/docs/{o['office_doc_id']}/sign", headers=H(PAYROLL), json={"signer_id": sid, "method": "manual"}))
     assert d["status"] == "signed" and [a["user_id"] for a in d["acks"]] == [emp_uid]
     assert client.get(f"/api/office/docs/{o['office_doc_id']}", headers=H(CLERK)).status_code == 404
+    root = f"/api/office/docs/{o['office_doc_id']}"
+    assert client.post(root + "/acks", headers=H(GD), json={"user_ids": [ids[CLERK]]}).status_code == 422
+    assert client.post(root + "/acks", headers=H(GD), json={"everyone": True}).status_code == 422
+    assert client.get(root, headers=H(CLERK)).status_code == 404
+    own = H(f"ord{t}@example.com")
+    assert _ok(client.get(root, headers=own))["my_ack"] == {"acked_at": None}
+    assert _ok(client.post(root + "/ack", headers=own))["my_ack"]["acked_at"]

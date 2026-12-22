@@ -79,10 +79,12 @@ write_status() {
   return 0
 }
 
+# shellcheck disable=SC2329  # обработчик зарегистрирован через trap
 cleanup() {
   if [ -n "$STAGE" ] && [ -d "$STAGE" ]; then rm -rf --one-file-system "$STAGE"; fi
 }
 
+# shellcheck disable=SC2329  # обработчик зарегистрирован через trap
 on_error() {
   local rc=$?
   trap - ERR
@@ -217,7 +219,7 @@ rm -f "$STAGING_ROOT/.restic-backup.json"
 STEP="snapshot_missing"
 [[ "$SNAPSHOT" =~ ^[0-9a-f]{8,64}$ ]] || false
 SNAPSHOT="${SNAPSHOT:0:16}"
-restic snapshots --json --tag "run=$RUN_KEY" | grep -q "\"${SNAPSHOT:0:8}" || false
+restic snapshots --json --tag "run=$RUN_KEY" | grep "\"${SNAPSHOT:0:8}" >/dev/null || false
 log "снимок ${SNAPSHOT:0:8} создан (${REASON})"
 
 # копия уже в Яндексе — staging больше не нужен

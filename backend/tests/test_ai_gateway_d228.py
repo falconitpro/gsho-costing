@@ -102,3 +102,28 @@ def test_ai_gateway_guard_record_and_budget(client):  # noqa: F811
     with SessionLocal() as db:
         db.query(AiUsage).delete()
         db.commit()
+
+
+def test_parallel_admission(client, monkeypatch):
+    from app.db import SessionLocal
+    from app.models import AiReservation
+    from app.services import ai_gateway as gw
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    import uuid
+    uid = uuid.uuid4().hex
+    start = Barrier(2)
+    monkeypatch.setattr(gw, "config", lambda db: {**gw.DEFAULTS, "user_daily_limit": 1})
+    def run(_):
+        with SessionLocal() as db:
+            start.wait(timeout=10)
+            try:
+                return gw.reserve(db, uid, "assistant", "yandexgpt", 100, 100)[0]
+            except gw.AiBlocked:
+                return None
+    with ThreadPoolExecutor(2) as pool:
+        ids = list(pool.map(run, range(2)))
+    with SessionLocal() as db:
+        db.query(AiReservation).filter_by(user_id=uid).delete()
+        db.commit()
+    assert ids.count(None) == 1

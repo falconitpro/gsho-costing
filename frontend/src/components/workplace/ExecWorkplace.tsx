@@ -1,3 +1,4 @@
+import { useWorkspaceView } from "../WorkspaceView";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, workplaceUrl } from "../../api";
@@ -62,6 +63,7 @@ const money = (v: number, ccy = "RUB") => {
 const ddmm = (iso: string) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}`;
 
 export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: () => void }) {
+  const view = useWorkspaceView();
   const [d, setD] = useState<Data | null>(null);
   const [err, setErr] = useState("");
   const [tab, setTab] = useState<"overview" | "ops" | "analytics">("overview");
@@ -128,12 +130,12 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
   const header = (
     <header className="wp-exec-head">
       <div>
-        <h1>{d.user.greeting}, {d.user.first_name || d.user.name}</h1>
+        <h1>{view.enabled ? "Пульт управления" : `${d.user.greeting}, ${d.user.first_name || d.user.name}`}</h1>
         <div className="muted">{d.user.role_title} · {d.date.text} · период показателей: {x.meta.period}{<> · <span className="wp-exec-upd">обновлено {hhmm(x.meta.generated_at)} МСК</span> · <button type="button" className="wp-exec-refresh" onClick={() => load(true)} title="Пересчитать показатели сейчас">обновить</button></>}</div>
       </div>
       <div className="wp-exec-head-act">
         <div className="wp-exec-switch" role="group" aria-label="Вид рабочего места">
-          <button onClick={onClassic}>Обычный вид</button><button className="cur" aria-pressed="true">Пульт</button>
+          <button onClick={onClassic}>{view.enabled ? "Мои блоки" : "Обычный вид"}</button><button className="cur" aria-pressed="true">Пульт</button>
         </div>
         {x.can_assign && <button className="btn add" onClick={() => setAsg({})}>Создать поручение</button>}
       </div>
@@ -239,13 +241,17 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
             </article>))}
         </BandSlider>}
       </section>);
+    const overviewKeys = ["revenue_plan", "active", "risk", "receivable", "exec", "won"];
+    const indicators = view.enabled && tab === "overview"
+      ? overviewKeys.flatMap(key => x.kpis.filter(k => k.key === key)).slice(0, 4)
+      : x.kpis;
     const kpiTiles = (
       <section className="wpx-kpis" aria-label="Показатели компании">
-        {x.kpis.map((k) => {
+        {indicators.map((k) => {
           const empty = k.value === null || k.value === undefined;
           return (
             <button key={k.key} type="button" onClick={() => setDrill(k)} className={`wpx-kpi ${k.tone}`} title={`${k.method}\nИсточник: ${k.source}`} aria-label={`${k.title}: открыть расшифровку`}>
-              <small>{k.title}</small>
+              <small>{view.enabled && <Ico name={k.key === "risk" ? "alert" : k.key === "active" ? "deals" : k.key === "receivable" ? "clock" : "finance"} size={16} />}{k.title}</small>
               <b>{empty ? "нет данных" : k.value}{!empty && k.unit && k.unit !== "%" ? <em> {k.unit}</em> : null}</b>
               <span>{k.sub}</span>
               {k.data_quality !== "confirmed" && <i className={`wp-exec-q ${k.data_quality}`}>{qt[k.data_quality]}</i>}
@@ -382,6 +388,60 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
             <span><b className="wp-exec-dl-on">{e.urgency === "overdue" ? `просрочено с ${ddmm(e.on)}` : e.urgency === "today" ? "сегодня" : ddmm(e.on)}</b> · {e.type}{e.who ? ` · ${e.who}` : ""}</span></li>))}
           {!x.deadlines.length && <li className="muted">В ближайшие 14 дней сроков нет.</li>}</ul>
       </div></>);
+    const overview = (
+      <div className="bh-overview">
+        {kpiTiles}
+        <div className="bh-columns">
+          <section className="card bh-queue">
+            <div className="bh-title"><h2>Что требует внимания</h2>
+              <button type="button" onClick={() => { setPrio(""); setTab("ops"); }}>Все проблемы · {x.escalations.length} →</button>
+            </div>
+            {groups.length === 0 && <p className="muted">Нет открытых проблем.</p>}
+            {groups.slice(0, 5).map(({ g, items }) => {
+              const e = items[0];
+              return <div key={g} className="bh-line">
+                <span className={`bh-prio ${PRIO[e.priority][1]}`}>{PRIO[e.priority][0]}</span>
+                <Link to={e.url}><strong>{e.title}</strong>
+                  <span>{e.reason}{items.length > 1 && ` · ещё ${items.length - 1}`}</span>
+                  <span>{[e.owner || e.head, e.react_by ? "до " + ddmm(e.react_by) : "", e.next_action].filter(Boolean).join(" · ")}</span>
+                </Link>
+                {e.assignment ? <Link className="bh-act" to={e.assignment.url}>{e.assignment.number}</Link>
+                  : x.can_assign ? <button className="bh-act" onClick={() => setAsg(fromEsc(e, "task"))}>Поручить</button>
+                  : <Link className="bh-act" to={e.url}>Открыть</Link>}
+              </div>;
+            })}
+          </section>
+          <div className="bh-rail">
+            {decisionsCard}
+            <section className="card bh-brief">
+              <div className="bh-title"><h2>Сводка дня</h2><span className="muted">{hhmm(x.meta.generated_at)} МСК</span></div>
+              <button onClick={() => { setPrio("critical"); setTab("ops"); }}>Критические проблемы <strong>{counts.critical}</strong></button>
+              <Link to="/assignments?scope=all&status=overdue">Просроченные поручения <strong>{a.overdue}</strong></Link>
+              <Link to="/assignments?scope=all&status=today">Поручения на сегодня <strong>{a.today}</strong></Link>
+              {view.openAssistant && <button className="btn bh-assistant" type="button" onClick={view.openAssistant}>Открыть ИИ-помощника</button>}
+            </section>
+          </div>
+        </div>
+        <div className="bh-lower">
+          <section className="card bh-depts"><div className="bh-title"><h2>Контроль подразделений</h2>
+            {x.can_assign && <button onClick={() => setDirs(true)}>Руководители</button>}
+          </div>
+          {x.directions.map(r => <Link key={r.key} to={r.card_url}>
+            <span>{r.title}</span><b className={r.tone || "ok"}>{r.tone === "ok" || !r.tone ? "В норме" : r.objects?.length ? "Отклонений " + r.objects.length : "Проверить"}</b>
+          </Link>)}
+          {!x.directions.length && <p className="muted">Направления не настроены.</p>}</section>
+          {asgCard}
+          <section className="card bh-depts">
+            <div className="bh-title"><h2>Ближайшие сроки</h2><span className="muted">14 дней</span></div>
+            {x.deadlines.slice(0, 5).map((e, i) => <Link key={i} to={e.url}><span>{e.title}</span>
+              <b className={e.urgency === "overdue" ? "bad" : ""}>{ddmm(e.on)}</b></Link>)}
+            {!x.deadlines.length && <p className="muted">На ближайшие две недели сроков нет.</p>}
+            <button type="button" className="bh-act" onClick={() => setTab("analytics")}>Перейти к аналитике →</button>
+          </section>
+        </div>
+        {tailsRow}
+      </div>);
+
     if (tab === "analytics") return (
       <div className="wp-exec wpx">
         {header}{tabs}{kpiTiles}
@@ -400,9 +460,11 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
       </div>);
     return (
       <div className="wp-exec wpx">
-        {header}{tailsRow}{tabs}{band}{kpiTiles}{dirStrip}
+        {header}{!view.enabled && tailsRow}{tabs}
+        {view.enabled ? overview : <>{band}{kpiTiles}{dirStrip}
         <section className="wpx-grid2 main">{queue}<div className="wpx-col">{decisionsCard}{asgCard}
           <button type="button" className="card wpx-to-an" onClick={() => setTab("analytics")}><Ico name="summary" size={22} /><span><b>Воронка, конверсия, деньги, сервис</b><small>вкладка «Аналитика»</small></span><span aria-hidden="true">→</span></button></div></section>
+        </>}
         <RecentActivity live />
         {modals}
       </div>);

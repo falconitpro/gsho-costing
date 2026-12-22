@@ -15,8 +15,8 @@ read -rsp "API-ключ Kimi с platform.kimi.ai (ввод не отобража
 read -rp "Модель по умолчанию [kimi-k3]: " MODEL; MODEL="${MODEL:-kimi-k3}"
 read -rp "Глубина рассуждений low/high/max [low — дешевле и быстрее]: " EFF; EFF="${EFF:-low}"
 if [ -z "$KEY" ]; then echo "Ключ обязателен — ничего не изменено"; exit 1; fi
-if printf '%s' "$KEY" | grep -q '[[:space:]]'; then echo "В ключе есть пробел или перевод строки — вставьте только ключ. Ничего не изменено."; exit 1; fi
-if ! printf '%s' "$MODEL" | grep -Eq '^[a-z0-9][a-z0-9._-]*$'; then echo "Имя модели «$MODEL» неверно (пример: kimi-k3). Ничего не изменено."; exit 1; fi
+if [[ "$KEY" == *[[:space:]]* ]]; then echo "В ключе есть пробел или перевод строки — вставьте только ключ. Ничего не изменено."; exit 1; fi
+if ! [[ "$MODEL" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then echo "Имя модели «$MODEL» неверно (пример: kimi-k3). Ничего не изменено."; exit 1; fi
 case "$EFF" in low|high|max) ;; *) echo "Глубина рассуждений: low, high или max. Ничего не изменено."; exit 1;; esac
 
 cp -p "$ENVF" "$ENVF.bak-kimi-$(date +%Y%m%d%H%M%S)"

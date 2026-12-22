@@ -321,7 +321,8 @@ def test_i2_photo_upload_geo_limits_and_rights(client):  # noqa: F811
     assert r["event"]["kind"] == "photo" and ph["geo_source"] == "exif" and round(ph["latitude"], 2) == 55.35 and ph["map_url"]
     assert ph["retain_until"][:4] == str(int(ph["uploaded_at"][:4]) + 10) and ph["size_bytes"] == len(img)
     assert "storage_path" not in ph
-    again = _ok(up(r["order"], event_id=eid))                                       # повтор очереди — второй копии нет
+    assert up(wo, data=img + b"changed", event_id=eid, caption="течь", checklist_item_id=wo["checklist"][0]["id"]).status_code == 409
+    again = _ok(up(wo, event_id=eid, caption="течь", checklist_item_id=wo["checklist"][0]["id"]))                                       # повтор очереди — второй копии нет
     assert len(again["order"]["photos"]) == 1
     r2 = _ok(up(again["order"], latitude=69.35, longitude=88.2, accuracy_m=12))
     assert r2["order"]["photos"][1]["geo_source"] == "device" and r2["order"]["photos"][1]["accuracy_m"] == 12
@@ -344,3 +345,32 @@ def test_i2_plan(client):  # noqa: F811
     o = next(x for x in eng["orders"] if x["id"] == wo["id"])
     assert o["start"] == "2026-12-02" and o["end"] == "2026-12-03"
     assert client.get("/api/service/plan", headers=H(ENG)).status_code == 403
+
+
+def test_concurrent_devices_and_conflicting_replay(client):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    wo = _assign(client, _order(client)[1])
+    start = Barrier(2)
+    item = wo["checklist"][0]["id"]
+    def change(done):
+        start.wait(timeout=10)
+        return _ok(_ev(client, wo, "checklist", payload={"item_id": item, "done": done}))["event"]
+    with ThreadPoolExecutor(2) as pool:
+        events = list(pool.map(change, [True, False]))
+    assert sorted(e["result"] for e in events) == ["applied", "conflict"]
+    eid = str(uuid.uuid4())
+    _ok(_ev(client, wo, "note", id=eid, payload={"text": "один"}))
+    assert _ev(client, wo, "note", id=eid, payload={"text": "два"}).status_code == 409
+
+
+def test_offline_session_change_and_supervisor_action(client):
+    wo = _assign(client, _order(client)[1])
+    payload = {"expected_user_id": _me(client, ENG), "events": [{
+        "order_id": wo["id"], "id": str(uuid.uuid4()), "base_version": wo["version"],
+        "kind": "note", "payload": {"text": "осмотр"}, "offline": True}]}
+    assert client.post("/api/service/sync/push", headers=H(SVC), json=payload).status_code == 409
+    assert _ok(client.post("/api/service/sync/push", headers=H(ENG), json=payload))["results"][0]["result"] == "applied"
+    result = _ok(_ev(client, wo, "cancel", who=SVC, offline=True, payload={"reason": "есть замена"}))
+    assert result["event"]["result"] == "rejected"
+    assert result["order"]["status"] == wo["status"]

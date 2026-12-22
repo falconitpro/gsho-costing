@@ -60,6 +60,10 @@ KIND_TITLES = {"create": "Создан", "assign": "Назначен инжен�
                "work_add": "Добавлена работа", "work_update": "Работа", "diagnosis": "Диагностика", "photo": "Фото", "billing": "Вид оплаты"}
 
 
+class EventConflict(ValueError):
+    pass
+
+
 class Forbidden(Exception):
     pass
 
@@ -320,20 +324,27 @@ def submit(db: Session, wo: WorkOrder, actor: Actor, *, event_id: Optional[str],
     """Принять событие наряда. Повтор того же id возвращает сохранённый результат и ничего не меняет."""
     payload = dict(payload or {})
     event_id = event_id or str(uuid.uuid4())
+    # Обновляем и версию, и назначение после ожидания другого устройства.
+    db.refresh(wo, with_for_update=True)
+    _check_rights(wo, actor, kind)
     prev = db.get(WorkOrderEvent, event_id)
     if prev is not None:
         if prev.work_order_id != wo.id or prev.actor_id != actor.id or prev.kind != kind:
             raise ValueError("Событие с таким идентификатором уже есть у другого наряда или автора")
+        if (prev.payload != payload or prev.base_version != base_version or prev.offline != offline
+                or prev.device_id != (device_id or "web")[:64]):
+            raise EventConflict("Событие с таким идентификатором уже принято с другими данными")
         return prev
     if kind not in KINDS:
         raise ValueError(f"Неизвестное событие «{kind}»")
-    _check_rights(wo, actor, kind)
     ev = WorkOrderEvent(id=event_id, work_order_id=wo.id, kind=kind, base_version=int(base_version), payload=payload,
                         actor_id=actor.id, device_id=(device_id or "web")[:64], offline=bool(offline),
                         occurred_at=occurred_at or _now())
     before = {"status": wo.status, "engineer_id": wo.engineer_id, "version": wo.version}
 
-    if kind == "resolve":
+    if offline and kind in HEAD_ONLY:
+        result, reason = "rejected", "Действие руководителя требует подключения к CRM"
+    elif kind == "resolve":
         result, reason = _resolve(db, wo, actor, payload)
     elif ev.base_version > wo.version:
         result, reason = "rejected", "Версия наряда у отправителя новее серверной"

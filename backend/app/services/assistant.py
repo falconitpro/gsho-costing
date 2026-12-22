@@ -227,14 +227,13 @@ def tool_finance_summary(db: Session, user: CurrentUser, direction: str, counter
 
 def tool_tasks_my(db: Session, user: CurrentUser, days: int = 7, limit: int = 10) -> list[dict]:
     today = _msk_today()
-    who = [user.id] + list(user.acting_for or [])
-    rows = db.scalars(select(Task).where(Task.done_at.is_(None), Task.assignee_id.in_(who), Task.due <= today + timedelta(days=days)).order_by(Task.due).limit(min(limit, 20))).all()
-    from ..api.common import can_see_deal
+    from ..core.task_policy import visible_open_tasks
+    from itertools import islice
+    rows = visible_open_tasks(db, user, until=today + timedelta(days=days), personal=True)
     out = []
-    for t in rows:
-        d = db.get(Deal, t.deal_id)
-        out.append({"id": t.id, "title": t.title, "due": t.due.isoformat(), "overdue": t.due < today, "deputy": t.assignee_id != user.id,
-                    "deal": d.number if d and can_see_deal(user, d) else "", "url": f"/deals/{t.deal_id}" if d and can_see_deal(user, d) else "/tasks"})
+    for t, d in islice(rows, max(0, min(limit, 20))):
+        out.append({"id": t.id, "title": t.display_title, "due": t.due.isoformat(), "overdue": t.due < today,
+                    "deputy": t.assignee_id != user.id, "deal": d.number, "url": f"/deals/{t.deal_id}"})
     return out
 
 

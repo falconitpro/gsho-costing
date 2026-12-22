@@ -71,7 +71,12 @@ def deal_id() -> str:
 
 def task(uid, title, due_in, done=False) -> str:
     with SessionLocal() as db:
-        t = Task(deal_id=deal_id(), role="manager", assignee_id=uid, title=title, due=today() + timedelta(days=due_in),
+        from app.models import DealParticipant
+        did = deal_id()
+        for person in filter(None, (uid, db.get(User, uid).deputy_id)):
+            if not db.query(DealParticipant).filter_by(deal_id=did, user_id=person).first():
+                db.add(DealParticipant(deal_id=did, user_id=person, level="view"))
+        t = Task(deal_id=did, role="manager", assignee_id=uid, title=title, due=today() + timedelta(days=due_in),
                  done_at=datetime.now(timezone.utc) if done else None)
         db.add(t)
         db.commit()

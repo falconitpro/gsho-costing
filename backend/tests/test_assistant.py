@@ -107,19 +107,43 @@ def test_ai02_deal_tools_respect_visibility_and_sources(c):
     assert "недоступна" in r4["text"] and not r4["facts"]
 
 
-def test_ai02_tasks_only_mine_and_deputy(c):
+def test_ai02_tasks_only_mine_and_deputy(c, monkeypatch):
     boss_id, boss = user()
     dep_id, dep = user()
     with SessionLocal() as db:
         b = db.get(User, boss_id)
         b.deputy_id, b.deputy_from, b.deputy_to = dep_id, datetime.now().date() - timedelta(days=1), datetime.now().date() + timedelta(days=3)
         db.commit()
-    d = deal_of(c, MGR, "задачи помощника")
+    d = deal_of(c, boss, "задачи помощника")
     with SessionLocal() as db:
         db.add(Task(deal_id=d["id"], role="manager", assignee_id=boss_id, title="Задача начальника для помощника", due=datetime.now().date()))
-        o_id, _ = user()
+        o_id, outside = user()
         db.add(Task(deal_id=d["id"], role="manager", assignee_id=o_id, title="Чужая задача помощника", due=datetime.now().date()))
         db.commit()
+    assert "Чужая задача помощника" not in ask(c, outside, "мои задачи").json()["answer"]["text"]
+    from app.api import workplace as wp
+    from app.models import DealParticipant
+    monkeypatch.setattr(wp, "CACHE_TTL", 60)
+    monkeypatch.setattr(wp, "_cache", {})
+    with SessionLocal() as db:
+        grant = DealParticipant(deal_id=d["id"], user_id=o_id, level="view")
+        db.add(grant)
+        db.commit()
+    assert "Чужая задача помощника" in ask(c, outside, "мои задачи").json()["answer"]["text"]
+    def home():
+        return c.get("/api/workplace", headers=H(outside)).json()
+    assert "Чужая задача помощника" in str(home()) and home()["cached"]
+    with SessionLocal() as db:
+        db.get(DealParticipant, grant.id).revoked_at = datetime.now(timezone.utc)
+        db.commit()
+    assert "Чужая задача помощника" not in str(home())
+    for path in ("/api/notifications", "/api/notifications/popups", "/api/tasks/my"):
+        response = c.get(path, headers=H(outside))
+        assert response.status_code == 200 and "Чужая задача помощника" not in response.text
+    from app.services.notify_digest import build
+    with SessionLocal() as db:
+        assert "Чужая задача помощника" not in str(build(db, db.get(User, o_id)))
+    assert "Чужая задача помощника" not in ask(c, outside, "мои задачи").json()["answer"]["text"]
     t = ask(c, dep, "мои задачи").json()["answer"]["text"]
     assert "Задача начальника для помощника" in t and "по замещению" in t and "Чужая задача" not in t
 
@@ -279,7 +303,7 @@ def test_status_notice_and_admin_metrics(c):
 
 def test_workplace_summary_tool_matches_briefing(c):
     uid, me = user()
-    d = deal_of(c, MGR, "сводка помощника")
+    d = deal_of(c, me, "сводка помощника")
     with SessionLocal() as db:
         db.add(Task(deal_id=d["id"], role="manager", assignee_id=uid, title="Срочная задача для помощника", due=datetime.now().date() - timedelta(days=1)))
         db.commit()

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#17202b"><title>Наряд на смену · BERGHAUS</title>
+<link rel="manifest" href="./app.webmanifest"><link rel="stylesheet" href="./field.css">
+<script type="module" src="./field.js"></script></head>
+<body><header><img src="/brand/vector/berghaus-logo-on-dark.svg" width="116" alt="BERGHAUS"><span id="network"></span></header>
+<main><a href="/service">← Вернуться в сервис</a>
+<h1 id="title">Наряд на смену</h1>
+<p role="status" id="status">Подготовка…</p>
+<form id="gate" hidden>
+<label id="label" for="secret">Пароль для этой копии наряда</label>
+<input id="secret" type="password" minlength="10" autocomplete="off" required>
+<p>Минимум 10 символов. Пароль остаётся на устройстве. Без него восстановить неотправленные данные нельзя.</p>
+<button id="unlock">Открыть</button></form>
+<div id="work" hidden>
+<section><h2>Проверки</h2><div id="checks"></div></section>
+<form id="notes"><label for="text">Заметка инженера</label>
+<textarea id="text" rows="3" maxlength="2000" placeholder="Что проверили и что нужно сделать"></textarea>
+<label for="meter">Показание счётчика, м·ч</label><input id="meter" type="number" min="0" max="9999999" step="0.1" inputmode="decimal">
+<p>Замер сохранится в истории наряда. В паспорт машины его вносит ответственный за парк.</p>
+<button>Сохранить на устройстве</button></form>
+<form id="photos"><label for="file">Фото до 10 МБ</label>
+<input id="file" type="file" accept=".jpg,.jpeg,.png,.webp,.heic" required>
+<button>Добавить фото в очередь</button></form>
+<section><h2 id="count">Очередь</h2><ol id="queue"></ol>
+<button id="sync">Синхронизировать</button>
+<p>При восстановлении связи очередь отправится автоматически, пока наряд открыт. Закрыть наряд можно только в CRM с подключением к сети.</p>
+</section>
+<button id="lock" class="light">Заблокировать</button>
+<button id="clear" class="light">Удалить синхронизированную копию</button>
+</div></main></body></html>

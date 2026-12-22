@@ -28,7 +28,7 @@ yc resource-manager folder add-access-binding "$FOLDER_ID" --role postbox.sender
 [ -z "$VM_SA_ID" ] || yc resource-manager folder add-access-binding "$FOLDER_ID" --role postbox.sender \
   --subject "serviceAccount:$VM_SA_ID" >/dev/null
 yc compute instance add-access-binding "$VM_NAME" --role compute.editor --service-account-id "$SA_ID" >/dev/null
-yc resource-manager folder list-access-bindings "$FOLDER_ID" | grep -q "postbox.sender.*$SA_ID" || echo "ВНИМАНИЕ: нет postbox.sender у $SA_NAME"
+yc resource-manager folder list-access-bindings "$FOLDER_ID" | grep "postbox.sender.*$SA_ID" >/dev/null || echo "ВНИМАНИЕ: нет postbox.sender у $SA_NAME"
 
 yc storage bucket get "$STATE_BUCKET" >/dev/null 2>&1 \
   || yc storage bucket create --name "$STATE_BUCKET" --default-storage-class standard --max-size 10485760 >/dev/null

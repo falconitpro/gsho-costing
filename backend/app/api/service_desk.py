@@ -511,6 +511,8 @@ def _submit(db: Session, user: CurrentUser, wo: WorkOrder, ev: EventIn) -> WorkO
     try:
         return wos.submit(db, wo, wos.actor_of(user), event_id=ev.id, kind=ev.kind, base_version=ev.base_version,
                           payload=ev.payload, device_id=ev.device_id, offline=ev.offline, occurred_at=ev.occurred_at)
+    except wos.EventConflict as e:
+        raise HTTPException(409, str(e))
     except wos.Forbidden as e:
         raise HTTPException(403, str(e))
     except ValueError as e:
@@ -532,13 +534,20 @@ class PushItem(EventIn):
 
 
 class PushIn(BaseModel):
+    expected_user_id: Optional[str] = None
     events: list[PushItem] = Field(max_length=500)
 
 
 @router.post("/sync/push")
 def sync_push(body: PushIn, user: CurrentUser = Depends(_orders_reader), db: Session = Depends(get_db)):
     """Очередь событий с устройства: применяются по порядку; каждое — в своей точке сохранения, ошибка одного не мешает другим."""
+    if body.expected_user_id and body.expected_user_id != user.id:
+        raise HTTPException(409, "Сменилась учётная запись. Войдите под именем исполнителя.")
     out = []
+    # Пакеты с обратным порядком нарядов не должны взаимно блокироваться.
+    ids = {e.order_id for e in body.events}
+    if ids:
+        db.scalars(_visible(user).where(WorkOrder.id.in_(ids)).order_by(WorkOrder.id).with_for_update()).all()
     for item in body.events:
         sp = db.begin_nested()
         try:
@@ -607,14 +616,15 @@ def _exif_geo(path: str) -> tuple[Optional[float], Optional[float], Optional[dat
 def photo_upload(order_id: str, file: UploadFile = File(...), base_version: int = Form(...), event_id: str = Form(""),
                  caption: str = Form(""), latitude: Optional[float] = Form(None), longitude: Optional[float] = Form(None),
                  accuracy_m: Optional[float] = Form(None), taken_at: Optional[datetime] = Form(None),
-                 checklist_item_id: str = Form(""), work_id: str = Form(""), device_id: str = Form("web"), offline: bool = Form(False),
+                 expected_user_id: str = Form(""), checklist_item_id: str = Form(""), work_id: str = Form(""), device_id: str = Form("web"), offline: bool = Form(False),
                  user: CurrentUser = Depends(_orders_reader), db: Session = Depends(get_db)):
     """Фото к наряду: до 10 МБ, хранится 10 лет, с координатами устройства или из EXIF. Событие photo — как у прочих действий."""
+    if expected_user_id and expected_user_id != user.id:
+        raise HTTPException(409, "Сменилась учётная запись. Войдите под именем исполнителя.")
     wo = _get_order(db, user, order_id)
+    db.refresh(wo, with_for_update=True)
     eid = event_id or str(uuid.uuid4())
     prev = db.get(WorkOrderEvent, eid)
-    if prev is not None:                       # повтор из очереди: файл второй раз не сохраняем
-        return {"event": wos.event_payload(prev), "order": _order_payload(db, wo, full=True, user=user)}
     act = wos.actor_of(user)
     if not (act.is_head or (wo.engineer_id and wo.engineer_id == user.id)):
         raise HTTPException(403, "Наряд назначен другому инженеру")
@@ -623,6 +633,16 @@ def photo_upload(order_id: str, file: UploadFile = File(...), base_version: int 
     if ext not in PHOTO_TYPES:
         raise HTTPException(415, "Фото — JPG, PNG, WEBP или HEIC")
     data = read_limited(file, PHOTO_LIMIT)
+    if prev is not None:
+        if prev.work_order_id != wo.id or prev.actor_id != user.id or prev.kind != "photo":
+            raise HTTPException(409, "Идентификатор уже использован")
+        original = db.scalar(select(WorkOrderPhoto).where(WorkOrderPhoto.event_id == eid))
+        if (not original or original.sha256 != hashlib.sha256(data).hexdigest()
+                or original.caption != caption[:2000] or original.checklist_item_id != (checklist_item_id or None)
+                or original.work_id != (work_id or None) or base_version != prev.base_version
+                or prev.device_id != device_id or prev.offline != offline):
+            raise HTTPException(409, "С этим идентификатором принято другое фото или описание")
+        return {"event": wos.event_payload(prev), "order": _order_payload(db, wo, full=True, user=user)}
     if (latitude is None) != (longitude is None) or (latitude is not None and not (-90 <= latitude <= 90 and -180 <= longitude <= 180)):
         raise HTTPException(422, "Координаты — парой, в допустимых пределах")
     items = {i.id for i in db.scalars(select(WorkOrderChecklistItem).where(WorkOrderChecklistItem.work_order_id == wo.id)).all()}
@@ -655,7 +675,7 @@ def photo_upload(order_id: str, file: UploadFile = File(...), base_version: int 
                         latitude=latitude, longitude=longitude, accuracy_m=accuracy_m, geo_source=geo, uploaded_by=user.id, retain_until=keep)
     db.add(ph)
     db.flush()
-    ev = _submit(db, user, wo, EventIn(id=eid, kind="photo", base_version=base_version, device_id=device_id, offline=offline,
+    ev = _submit(db, user, wo, EventIn(id=eid, kind="photo", occurred_at=taken_at, base_version=base_version, device_id=device_id, offline=offline,
                                        payload={"photo_id": pid, "filename": name, "geo": bool(geo)}))
     db.commit()
     return {"event": wos.event_payload(ev), "order": _order_payload(db, wo, full=True, user=user)}

@@ -81,6 +81,13 @@ def test_task_done_marks_its_notification_read(c):
         notify_new_task(db, t)
         db.commit()
         tid = t.id
+    assert c.get("/api/notifications/unread-count", headers=H(LOG)).json()["unread"] == 0
+    # Уведомление не выдаёт доступа к черновику. Проверяем снятие после явного допуска.
+    assert c.post(f"/api/tasks/{tid}/done", headers=H(LOG), json={}).status_code == 404
+    from app.models import DealParticipant
+    with SessionLocal() as db:
+        db.add(DealParticipant(deal_id=did, user_id=_uid(LOG), level="full"))
+        db.commit()
     assert c.get("/api/notifications/unread-count", headers=H(LOG)).json()["unread"] >= 1
     assert c.post(f"/api/tasks/{tid}/done", headers=H(LOG), json={}).status_code == 200
     with SessionLocal() as db:

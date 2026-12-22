@@ -2745,6 +2745,7 @@ class KpDispatch(Base):
     subject: Mapped[str] = mapped_column(Text, default="")
     message_id: Mapped[str] = mapped_column(String(255), default="")
     dispatch_key: Mapped[str] = mapped_column(String(64), unique=True)
+    request_hash: Mapped[Optional[str]] = mapped_column(String(64))
 
 
 class KpDispatchRecipient(Base):
@@ -2786,6 +2787,7 @@ class ClientContactView(Base):
 class ClientMachine(TimestampMixin, Base):
     """Машина клиента: из закрытой сделки ГШО (по позиции и номеру единицы) или заведённая вручную."""
     __tablename__ = "client_machines"
+    __table_args__ = (Index("uq_client_machine_unit", "deal_id", "position_id", "unit_no", unique=True),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     client_id: Mapped[str] = mapped_column(ForeignKey("clients.id"), index=True)
     deal_id: Mapped[Optional[str]] = mapped_column(ForeignKey("deals.id"), index=True)
@@ -4037,3 +4039,39 @@ from .hr_ops import (  # noqa: E402,F401
     HrNdflDeduction, HrNdflPeriod, HrSheetMember, HrWrit, HrWritMonth,
     HrContract, HrEfsItem, HrEventZup, HrOrgOrder, HrWorkBook, HrWorkBookEntry, HrWorkBookMove,
 )
+
+
+class KpSendPending(Base):
+    """Резерв одной отправки на сделку. При неизвестном результате необходима сверка."""
+    __tablename__ = "kp_send_pending"
+    deal_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    dispatch_key: Mapped[str] = mapped_column(String(64), unique=True)
+    request_hash: Mapped[Optional[str]] = mapped_column(String(64))
+    step_id: Mapped[Optional[str]] = mapped_column(String(36))
+    actor_id: Mapped[str] = mapped_column(String(36))
+    version_id: Mapped[str] = mapped_column(String(36))
+    revision_no: Mapped[int] = mapped_column(Integer)
+    file_hash: Mapped[str] = mapped_column(String(64))
+    recipients: Mapped[list] = mapped_column(JSONB)
+    subject: Mapped[str] = mapped_column(Text)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class OfficeAckProof(Base):
+    """Отдельный факт ознакомления с редакцией. Старые листы не дополняются задним числом."""
+    __tablename__ = "office_ack_proofs"
+    doc_id: Mapped[str] = mapped_column(ForeignKey("office_docs.id"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer)
+    document_hash: Mapped[str] = mapped_column(String(64))
+    files: Mapped[dict] = mapped_column(JSONB)
+    assigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AiReservation(Base):
+    __tablename__ = "ai_reservations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[Optional[str]] = mapped_column(String(36))
+    amount: Mapped[float] = mapped_column(_Numeric(12, 4, asdecimal=False))
+    expires: Mapped[datetime] = mapped_column(DateTime(timezone=True))

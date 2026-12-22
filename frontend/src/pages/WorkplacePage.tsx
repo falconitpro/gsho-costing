@@ -1,3 +1,6 @@
+import { useWorkspaceView } from "../components/WorkspaceView";
+import { navItems } from "../components/RoleNav";
+import { Icon } from "../components/SideNav";
 import DownloadRequests from "../components/DownloadRequests";
 import ExecWorkplace from "../components/workplace/ExecWorkplace";
 import RecentActivity from "../components/workplace/RecentActivity";
@@ -31,11 +34,11 @@ export const WP_GROUPS: { key: string; title: string; blocks: string[] }[] = [
 const groupOf = (b: string) => WP_GROUPS.find((g) => g.blocks.includes(b))?.key || "all";
 
 type Ev = { on: string; time: string; title: string; sub: string; tone: string; url: string; kind: string };
-type TaskRow = { url?: string; id: string; title: string; due: string; days_left: number; overdue: boolean; deal_id: string; deal_number: string; client_name: string; priority: string; as_deputy: boolean };
+type TaskRow = { can_close: boolean; url?: string; id: string; title: string; due: string; days_left: number; overdue: boolean; deal_id: string; deal_number: string; client_name: string; priority: string; as_deputy: boolean };
 type DealRow = { id: string; number: string; client_name: string; site: string; equipment: string; status: string; status_title: string; price_rub: number | null; manager_name: string; action: string; tone: string; exec: { done: number; total: number; delay: number } | null; priority: string; url?: string };
 type Approval = { kind: string; title: string; sub: string; url: string; waiting_since: string | null; tone: string };
 type Att = { title: string; sub: string; url: string; tone: string };
-type Todo = { kind: string; title: string; sub: string; url: string; action: string; tone: string; due: string | null; days_left: number | null; overdue: boolean; when: string; task_id: string | null };
+type Todo = { can_close?: boolean; kind: string; title: string; sub: string; url: string; action: string; tone: string; due: string | null; days_left: number | null; overdue: boolean; when: string; task_id: string | null };
 type Data = {
   user: { name: string; first_name: string; role: string; role_title: string; greeting: string };
   date: { iso: string; text: string };
@@ -109,7 +112,8 @@ export default function WorkplacePage({ me }: { me: Me }) {
 }
 
 function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
-  void me;
+  const view = useWorkspaceView();
+  const [profile, setProfile] = useState("");
   const nav = useNavigate();
   const loc = useLocation();
   const [w] = useQueryParam("w");                       // уровень: null — входы, "all" — все блоки, иначе — направление
@@ -154,7 +158,7 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
             <div className={`wp-todo-top tone-${top.tone}`}>
               <div style={{ minWidth: 0 }}><div className="wp-todo-when">{top.when}</div><div className="wp-todo-title">{top.title}</div><div className="muted" style={{ fontSize: 13 }}>{top.sub}</div></div>
               <div className="row" style={{ gap: 6, flex: "0 0 auto" }}>
-                {top.task_id && <button className="btn ghost" onClick={() => closeTask(top.task_id!, top.title)}>Выполнено</button>}
+                {top.can_close && top.task_id && <button className="btn ghost" onClick={() => closeTask(top.task_id!, top.title)}>Выполнено</button>}
                 <button className="btn" onClick={() => nav(top.url)}>{top.action}</button></div>
             </div>)}
           {shown.length > 0 && <ul className="wp-todo-list">{shown.map((x, i) => (
@@ -162,7 +166,7 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
               <i className={`wp-todo-dot tone-${x.tone}`} />
               <Link to={x.url} style={{ flex: 1, minWidth: 0 }}><div className="wp-todo-t">{x.title}</div><small className="muted">{x.sub}</small></Link>
               <span className={`wp-todo-w tone-${x.tone}`}>{x.when}</span>
-              {x.task_id ? <button className="btn ghost wp-todo-done" title="Отметить выполненной" aria-label={`Выполнено: ${x.title}`} onClick={() => closeTask(x.task_id!, x.title)}>✓</button> : <span className="wp-todo-done" />}
+              {x.can_close && x.task_id ? <button className="btn ghost wp-todo-done" title="Отметить выполненной" aria-label={`Выполнено: ${x.title}`} onClick={() => closeTask(x.task_id!, x.title)}>✓</button> : <span className="wp-todo-done" />}
             </li>))}</ul>}
           {rest.length > shown.length && <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>ещё {rest.length - shown.length} — в «Мои задачи» и в списке сделок</div>}
         </div>); }
@@ -190,7 +194,7 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
           <div className="wp-head"><h2>Задачи и поручения <span className="muted">· {d.tasks_total}</span>{d.tasks_overdue > 0 && <span className="badge bad" style={{ marginLeft: 6 }}>{d.tasks_overdue} просроч.</span>}</h2><Link to="/tasks" className="muted">все →</Link></div>
           {d.tasks.length === 0 && <div className="muted" style={{ fontSize: 13 }}>Открытых задач нет.</div>}
           <ul className="wp-tasks">{d.tasks.map((t) => (
-            <li key={t.id}><input type="checkbox" aria-label="Выполнено" onChange={async () => { if ((await askConfirm(`Закрыть задачу «${t.title}»?`))) done(t); }} />
+            <li key={t.id}>{t.can_close ? <input type="checkbox" aria-label="Выполнено" onChange={async () => { if ((await askConfirm(`Закрыть задачу «${t.title}»?`))) done(t); }} /> : <span className="badge">В сделке</span>}
               <Link to={t.url || `/deals/${t.deal_id}`} style={{ flex: 1, minWidth: 0 }}><div style={{ fontWeight: 500 }}>{t.title}{t.as_deputy && <span className="badge" style={{ marginLeft: 6, fontSize: 10 }}>замещение</span>}</div>
                 <small style={{ color: t.overdue ? "var(--bad)" : "var(--muted)" }}>{t.overdue ? `просрочено ${-t.days_left} дн.` : t.days_left === 0 ? "сегодня" : t.days_left === 1 ? "завтра" : dShort(t.due)} · {t.deal_number} {t.client_name}</small></Link>
               {t.priority !== "normal" && <span className={`badge ${t.priority === "urgent" ? "bad" : "warn"}`}>{t.priority === "urgent" ? "срочно" : "важно"}</span>}</li>))}</ul>
@@ -286,7 +290,7 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
 
   const kpiRow = visibleAll.includes("kpis") && (
     <section className="wp-kpis">{d.kpis.map((k) => (
-      <button key={k.title} type="button" className={`wp-kpi ${k.url ? "link" : ""}`} title={k.url ? "открыть" : undefined}
+      <button key={k.title} type="button" className={`wp-kpi ${view.enabled ? k.tone : ""} ${k.url ? "link" : ""}`} title={k.url ? "открыть" : undefined}
         onClick={() => { if (!k.url) return; if (k.url.startsWith("#")) {
           const b = k.url.slice(1);
           const el = rootRef.current?.querySelector<HTMLElement>(`[data-block="${b}"]`);
@@ -297,9 +301,9 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
   const quickRest = visibleAll.includes("quick") ? d.quick.slice(1) : [];
   const head = (
     <header className="wp-top">
-      <div><h1>{d.user.greeting}, {d.user.first_name || d.user.name}</h1><div className="muted" style={{ fontSize: 13 }}>{d.date.text} · {d.user.role_title} · {d.today.events.length} событий сегодня{d.tasks_overdue ? ` · ${d.tasks_overdue} задач просрочено` : ""}</div></div>
+      <div><h1>{view.enabled ? d.user.role_title : `${d.user.greeting}, ${d.user.first_name || d.user.name}`}</h1><div className="muted" style={{ fontSize: 13 }}>{d.date.text} · {view.enabled ? d.user.name : d.user.role_title} · {d.today.events.length} событий сегодня{d.tasks_overdue ? ` · ${d.tasks_overdue} задач просрочено` : ""}</div></div>
       <div className="row" style={{ gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
-        {onPult && <div className="wp-exec-switch" role="group" aria-label="Вид рабочего места"><button className="cur" aria-pressed="true">Обычный вид</button><button onClick={onPult}>Пульт</button></div>}
+        {onPult && <div className="wp-exec-switch" role="group" aria-label="Вид рабочего места"><button className="cur" aria-pressed="true">{view.enabled ? "Мои блоки" : "Обычный вид"}</button><button onClick={onPult}>Пульт</button></div>}
         <button className="btn ghost" onClick={() => nav("/support?new=1&from=/")} title="Обращение в поддержку внутри CRM">Сообщить о проблеме</button>
         {level === "entries" && <ActionMenu label="Быстрые действия" items={quickRest} onPick={(u) => nav(u)} />}
         {d.quick[0] && <button className="btn add" onClick={() => nav(d.quick[0].url)}>{d.quick[0].title}</button>}
@@ -444,6 +448,30 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
   // вход без видимых данных (блоки направления скрыты в настройках) — с пояснением, что внутри
   const HINTS: Record<string, string> = { deals: "реестр сделок и заявок на запчасти, карточки, расчёты и исполнение", tasks: "задачи и поручения по сделкам, сроки" };
   mainEntries.forEach((e) => { if (!e.stats?.length && !e.top) e.hint = HINTS[e.key]; });
+  const { items, primary: allPrimary } = navItems(me);
+  const selected = me.roles.find(r => r.code === profile);
+  const primary = selected ? navItems({ ...me, roles: [selected] }).primary : allPrimary;
+  const links = [...primary].flatMap(key => items.filter(i => i.key === key && key !== "work"));
+  const homeBlock = ["todo", "tasks", "today", "deadlines"].find(on);
+  const roleFocus = view.enabled && (
+    <div className="bh-columns">
+      <div className="bh-rail">
+        {on("focus") && d.focus && block("focus")}
+        {homeBlock && block(homeBlock)}
+        <RecentActivity limit={5} />
+      </div>
+      <section className="card bh-depts">
+        <h2>Мои разделы</h2>
+        {me.roles.length > 1 && <label className="f">Быстрые переходы для роли
+          <select value={selected?.code || ""} onChange={e => setProfile(e.target.value)}>
+            <option value="">Все мои роли</option>
+            {me.roles.map(r => <option key={r.code} value={r.code}>{r.title}</option>)}
+          </select>
+        </label>}
+        {links.map(i => <Link key={i.key} to={i.to}><Icon k={i.key} /><span>{i.label}</span><b aria-hidden="true">→</b></Link>)}
+        {view.openAssistant && <button type="button" className="btn bh-assistant" onClick={view.openAssistant}>Открыть ИИ-помощника</button>}
+      </section>
+    </div>);
   const narrow = typeof window !== "undefined" && window.matchMedia?.("(max-width: 760px)").matches;   // телефон: «Задачи» (что сделать) — первыми
   return (
     <div className="wp" ref={rootRef}>
@@ -453,14 +481,15 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
       {me.roles.some((r) => r.code === "gd") && <DownloadRequests />}
       <NewsStrip me={me} />
       {kpiRow}
-      {on("focus") && d.focus && (
+      {roleFocus}
+      {!view.enabled && on("focus") && d.focus && (
         <div className="lv-alert" style={{ borderLeftColor: TONE_DOT[d.focus.tone] || "var(--accent)" }}>
           <div style={{ minWidth: 0 }}><div className="wp-h" style={{ color: "var(--accent)" }}>Главное сейчас</div><div className="t">{d.focus.title}</div><div className="muted" style={{ fontSize: 13 }}>{d.focus.text}</div></div>
           <button className="btn" onClick={() => nav(d.focus!.url)}>{d.focus.action}</button>
         </div>)}
       {mainEntries.length > 0 && <EntryGrid className="main" entries={narrow ? [...mainEntries].sort((a) => (a.key === "tasks" ? -1 : 0)) : mainEntries} />}
       {entries.length > 0 && <EntryGrid entries={entries} />}
-      <RecentActivity limit={6} />
+      {!view.enabled && <RecentActivity limit={6} />}
       <div className="lv-views"><Link to="/?w=all">Все блоки рабочего места в полном виде</Link><Link to="/settings?s=workplace">Настроить блоки</Link></div>
     </div>
   );

@@ -17,6 +17,7 @@ from ..core.download_audit import note
 from ..core.files import file_response
 from ..core.config import get_settings
 from ..core.roles import Role
+from ..core.task_policy import requires_decision, visible_open_tasks
 from ..core.workflow import DealStatus, STATUS_TITLES, overdue
 from ..db import get_db
 from ..models import Attachment, Deal, DealVersion, PlanFactEntry, Task
@@ -30,39 +31,30 @@ router = APIRouter(prefix="/api", tags=["tasks-files-planfact"])
 
 # ------------------------------------------------------------------ задачи
 
-DECISION_BLOCKS = {"tech_reply", "tech_register", "visa", "pricing", "negotiation_review", "catalog_approve"}   # D-303
-
-
 @router.get("/tasks/my")
 def my_tasks(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    rows = db.scalars(select(Task).where(Task.done_at.is_(None)).order_by(Task.due)).all()
     today = msk_today()
     out = []
-    for t in rows:
-        if t.assignee_id == user.id or t.assignee_id in user.acting_for or (t.assignee_id is None and Role(t.role) in user.roles):
-            deal = db.get(Deal, t.deal_id)
-            d = serialize(t)
-            if t.block == "tech_register" or t.block.startswith("tech_reply:"):
-                from ..services.tech_tasks import link
-                from .common import can_see_deal
-                if not deal or t.assignee_id != user.id or not user.can("tech_params") or not can_see_deal(user, deal):
-                    continue
-                d["url"] = link(deal.id) if t.block == "tech_register" else f"/deals/{deal.id}?tab=technique&machine={t.block.split(':')[1]}"
-            d["as_deputy"] = bool(t.assignee_id and t.assignee_id in user.acting_for)
-            poss = list(deal.positions) if deal else []
-            d["title"] = t.display_title
-            if t.block.startswith("local_option_install_est:"):
-                option_id = t.block.split(":", 1)[1]
-                d["url"] = f"/deals/{t.deal_id}?tab=service&option={option_id}"
-            d.update({"deal_number": deal.number if deal else None, "deal_status": deal.status.value if deal else None, "overdue": overdue(t.due, today),
-                      "days_left": (t.due - today).days,
-                      "client_name": deal.client.name if deal and deal.client else "", "site": deal.site if deal else "",
-                      "equipment": "; ".join(f"{int(p.qty or 1)} × {p.designation}" for p in poss[:3]) + (f" … ещё {len(poss) - 3}" if len(poss) > 3 else ""),
-                      "hint": TASK_HINTS.get(t.block.split(":")[0], ""), "tab": TASK_TABS.get(t.block.split(":")[0], "main"),
-                      "can_close": t.block != "tech_register" and not t.block.startswith("tech_reply:") and (t.assignee_id == user.id or user.has(Role.CD, Role.GD)),
-                      # D-303: согласования и решения закрываются только действием в сделке (виза, цена, решение КД) — галочки нет
-                      "closes_in_deal": t.block.split(":")[0] in DECISION_BLOCKS})
-            out.append(d)
+    for t, deal in visible_open_tasks(db, user, with_positions=True):
+        d = serialize(t)
+        if t.block == "tech_register" or t.block.startswith("tech_reply:"):
+            from ..services.tech_tasks import link
+            d["url"] = link(deal.id) if t.block == "tech_register" else f"/deals/{deal.id}?tab=technique&machine={t.block.split(':')[1]}"
+        d["as_deputy"] = bool(t.assignee_id and t.assignee_id in user.acting_for)
+        poss = list(deal.positions) if deal else []
+        d["title"] = t.display_title
+        if t.block.startswith("local_option_install_est:"):
+            option_id = t.block.split(":", 1)[1]
+            d["url"] = f"/deals/{t.deal_id}?tab=service&option={option_id}"
+        d.update({"deal_number": deal.number if deal else None, "deal_status": deal.status.value if deal else None, "overdue": overdue(t.due, today),
+                  "days_left": (t.due - today).days,
+                  "client_name": deal.client.name if deal and deal.client else "", "site": deal.site if deal else "",
+                  "equipment": "; ".join(f"{int(p.qty or 1)} × {p.designation}" for p in poss[:3]) + (f" … ещё {len(poss) - 3}" if len(poss) > 3 else ""),
+                  "hint": TASK_HINTS.get(t.block.split(":")[0], ""), "tab": TASK_TABS.get(t.block.split(":")[0], "main"),
+                  "can_close": not requires_decision(t.block),
+                  # D-303: согласования и решения закрываются только действием в сделке (виза, цена, решение КД) — галочки нет
+                  "closes_in_deal": requires_decision(t.block)})
+        out.append(d)
     from ..services.finance import questions as fin_questions   # уточнения «Финансов» — task-like элементы (D-141), без финансового контекста
     out.extend(fin_questions.task_items(db, user))
     from ..services.finance import contract_refs   # D-263: договоры из банковских выписок — заполнить и приложить скан
@@ -91,8 +83,8 @@ class TaskDoneIn(BaseModel):
 @router.post("/tasks/{task_id}/done")
 def task_done(task_id: str, body: TaskDoneIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Закрыть задачу вручную (исполнитель, КД, ЗГД) — например, «уточнить статус у клиента» или задача, сделанная вне системы."""
-    t = db.get(Task, task_id)
-    if t is None or t.done_at is not None:
+    t = db.get(Task, task_id, with_for_update=True, populate_existing=True)
+    if t is None or t.done_at is not None or not (deal := db.get(Deal, t.deal_id)) or not can_see_deal(user, deal):
         raise HTTPException(404, "Задача не найдена или уже закрыта")
     if not (t.assignee_id == user.id or t.assignee_id in user.acting_for or (t.assignee_id is None and Role(t.role) in user.roles) or user.has(Role.CD, Role.GD)):
         raise HTTPException(403, "Закрыть задачу может исполнитель, КД или ЗГД")
@@ -100,6 +92,8 @@ def task_done(task_id: str, body: TaskDoneIn, db: Session = Depends(get_db), use
         raise HTTPException(409, "Отметьте получение или отмену запроса в «Технике»")
     if t.block == "tech_register":
         raise HTTPException(409, "Отметьте исполнение в реестре обязательств")
+    if requires_decision(t.block):
+        raise HTTPException(409, "Откройте сделку и зафиксируйте решение. Вручную закрыть этот шаг нельзя.")
     t.done_at = datetime.now(timezone.utc)
     audit(db, user.id, t.deal_id, "task", t.id, "done", None, {"title": t.title, "comment": body.comment, "manual": True})
     db.commit()

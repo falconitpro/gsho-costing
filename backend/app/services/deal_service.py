@@ -186,6 +186,10 @@ def notify(db: Session, deal: Deal | None, user_id: str | None, event: str, chan
     chs = _channels_of(user)
     if email and user is not None and "email" not in chs and ((user.prefs or {}).get("notify") or {}).get("task_email", True):
         chs.append("email")
+    if deal and any(ch != "app" for ch in chs):
+        from ..core.task_policy import TASK_EVENTS, may_send_task
+        if event in TASK_EVENTS and not may_send_task(db, user, deal):
+            chs = ["app"]
     app_row = None
     for ch in chs:
         if ch == "wecom":   # этап C: копия в WeChat — после «в системе», через очередь с задержкой (services/wechat.py)

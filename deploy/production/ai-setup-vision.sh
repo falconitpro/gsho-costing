@@ -15,7 +15,7 @@ grep -q '^YANDEX_FOLDER_ID=' "$ENVF" || { echo "Сначала подключи�
 
 echo "Ключ Vision OCR. Пустой ввод — использовать общий ключ Yandex AI Studio (если у него есть область yc.ai.vision.execute)."
 read -rsp "API-ключ (ввод не отображается): " KEY; echo
-if printf '%s' "$KEY" | grep -q '[[:space:]]'; then echo "В ключе есть пробел или перевод строки — вставьте только ключ. Ничего не изменено."; exit 1; fi
+if [[ "$KEY" == *[[:space:]]* ]]; then echo "В ключе есть пробел или перевод строки — вставьте только ключ. Ничего не изменено."; exit 1; fi
 
 cp -p "$ENVF" "$ENVF.bak-vision-$(date +%Y%m%d%H%M%S)"
 sed -i '/^YANDEX_VISION_API_KEY=/d' "$ENVF"

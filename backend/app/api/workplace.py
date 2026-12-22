@@ -19,6 +19,7 @@ from ..models import Contract, Deal, ExecutionStage, LegalPackage, NotificationL
 from ..services import draft_watch, settings_service
 from ..services.deal_service import audit
 from .common import can_see_deal
+from ..core.task_policy import requires_decision, visible_open_tasks
 from ..core.clock import msk_date
 
 router = APIRouter(prefix="/api/workplace", tags=["workplace"])
@@ -117,24 +118,15 @@ def _equipment(d: Deal) -> str:
 
 def _my_tasks(db: Session, user: CurrentUser, today: date) -> list[dict]:
     out = []
-    deals = {}
-    for t in db.scalars(select(Task).where(Task.done_at.is_(None)).order_by(Task.due)).all():
-        mine = t.assignee_id == user.id or t.assignee_id in user.acting_for or (t.assignee_id is None and Role(t.role) in user.roles)
-        if not mine:
-            continue
-        d = deals.get(t.deal_id) or db.get(Deal, t.deal_id)
-        deals[t.deal_id] = d
+    for t, d in visible_open_tasks(db, user):
         url = f"/deals/{t.deal_id}"
         if t.block == "tech_register" or t.block.startswith("tech_reply:"):
             from ..services.tech_tasks import link
-            from .common import can_see_deal as visible
-            if not d or t.assignee_id != user.id or not user.can("tech_params") or not visible(user, d):
-                continue
             url = link(t.deal_id) if t.block == "tech_register" else f"/deals/{t.deal_id}?tab=technique&machine={t.block.split(':')[1]}"
         days = (t.due - today).days
         if t.block.startswith("local_option_install_est:"):
             url += "?tab=service&option=" + t.block.split(":",1)[1]
-        out.append({"id": t.id, "url": url, "title": t.display_title, "due": t.due.isoformat(), "days_left": days, "overdue": days < 0, "deal_id": t.deal_id,
+        out.append({"id": t.id, "can_close": not requires_decision(t.block), "url": url, "title": t.display_title, "due": t.due.isoformat(), "days_left": days, "overdue": days < 0, "deal_id": t.deal_id,
                     "deal_number": d.number if d else "", "client_name": d.client.name if d and d.client else "", "block": t.block.split(":")[0],
                     "priority": "urgent" if days < 0 else "high" if days <= 1 else "normal", "as_deputy": bool(t.assignee_id and t.assignee_id in user.acting_for)})
     return out
@@ -163,7 +155,7 @@ def _todo(user: CurrentUser, today: date, tasks: list[dict], approvals: list[dic
         when = f"просрочено {-dl} дн." if dl < 0 else "сегодня" if dl == 0 else "завтра" if dl == 1 else f"до {t['due'][8:10]}.{t['due'][5:7]}"
         items.append({"kind": "task", "title": t["title"], "sub": f"{t['deal_number']} {t['client_name']}".strip() + (" · замещение" if t.get("as_deputy") else ""),
                       "url": t.get("url") or f"/deals/{t['deal_id']}", "action": "Открыть", "tone": "bad" if dl < 0 else "warn" if dl <= 1 else "info",
-                      "due": t["due"], "days_left": dl, "overdue": dl < 0, "when": when, "task_id": t["id"], "rank": 0 if dl < 0 else 2})
+                      "due": t["due"], "days_left": dl, "overdue": dl < 0, "when": when, "task_id": t["id"], "can_close": t["can_close"], "rank": 0 if dl < 0 else 2})
     for e in events:
         if e["kind"] == "task" or (e["kind"] == "kp" and any(e["url"].endswith(x) for x in task_deals)):
             continue
@@ -435,8 +427,10 @@ def build(db: Session, user: CurrentUser, executive: bool = False) -> tuple[dict
     # ---------------- воронка и команда (ГШО + заявки на запчасти — единый раздел «Сделки»)
     mine = [d for d in deals if user.has(Role.CD, Role.GD, Role.FD, Role.OBSERVER) or user.manages(d)]
     q_start = date(today.year, 3 * ((today.month - 1) // 3) + 1, 1)
-    won_q = [d for d in mine if d.status in (DealStatus.WON, DealStatus.CONTRACT, DealStatus.EXECUTION, DealStatus.CLOSED) and (d.contract_signed_at or (msk_date(d.updated_at) if d.updated_at else today)) >= q_start]
-    won_q_parts = [p for p in mine_parts if p["block"] == "won" and parts_deals.as_of(p) >= q_start]
+    from ..services.summary_overview import _status_dates, won_on
+    dates = _status_dates(db, [d.id for d in mine if d.status in (DealStatus.WON, DealStatus.CONTRACT, DealStatus.EXECUTION, DealStatus.CLOSED)], {"won", "contract"})
+    won_q = [d for d in mine if (day := won_on(d, dates)) and q_start <= day <= today]
+    won_q_parts = [p for p in mine_parts if p["block"] == "won" and q_start <= parts_deals.as_of(p) <= today]
     pst = lambda *st: sum(1 for p in mine_parts if p["block"] == "work" and p["stage"] in st)   # noqa: E731
     funnel = [{"code": "request", "title": "запросы", "count": sum(1 for d in mine if d.status in (DealStatus.DRAFT, DealStatus.LOGISTICS_CALC, DealStatus.SERVICE_CALC)), "parts": pst("request")},
               {"code": "calc", "title": "расчёт", "count": sum(1 for d in mine if d.status in (DealStatus.CALC_READY, DealStatus.REWORK)), "parts": pst("calc")},
@@ -542,7 +536,9 @@ def build(db: Session, user: CurrentUser, executive: bool = False) -> tuple[dict
         focus = sorted(cands, key=lambda x: x[0])[0][1]
 
     # ---------------- уведомления, юр. блок (курсы ЦБ — в шапке, /api/refs/fx-today)
-    notes = db.scalars(select(NotificationLog).where(NotificationLog.user_id == user.id, NotificationLog.channel == "app").order_by(NotificationLog.at.desc()).limit(8)).all()
+    from ..core.task_policy import visible_notices
+    q = select(NotificationLog).where(NotificationLog.user_id == user.id, NotificationLog.channel == "app")
+    notes = db.scalars(visible_notices(db, user, q).order_by(NotificationLog.at.desc()).limit(8)).all()
     notifications = [{"id": n.id, "text": n.text, "at": n.at.isoformat() if n.at else None, "read": n.read_at is not None, "deal_id": n.deal_id, "event": n.event} for n in notes]
     legal = None
     if user.has(Role.LAWYER, Role.GD):
@@ -560,24 +556,26 @@ def build(db: Session, user: CurrentUser, executive: bool = False) -> tuple[dict
     from ..services.deal_feed import SECTIONS
     qrows = db.execute(select(FeedEntry, Deal.number).join(Deal, Deal.id == FeedEntry.deal_id).where(
         FeedEntry.user_id == user.id, FeedEntry.awaiting.is_(True), FeedEntry.resolved_at.is_(None), FeedEntry.deleted_at.is_(None),
-        Deal.deleted_at.is_(None)).order_by(FeedEntry.due_on).limit(50)).all()
+        Deal.id.in_([d.id for d in deals])).order_by(FeedEntry.due_on).limit(50)).all()
     questions = [{"deal_id": e.deal_id, "deal_number": num, "body": e.body, "due_on": e.due_on, "section_title": SECTIONS.get(e.section, "")} for e, num in qrows]
     from ..models import OfficeDoc
+    from ..services import office as office_svc
     orows = db.scalars(select(OfficeDoc).where(OfficeDoc.kind != "out", OfficeDoc.status.in_(("registered", "assigned", "in_work"))).order_by(OfficeDoc.due_on)).all()
     office_items = [{"id": d.id, "number": d.number, "subject": d.subject, "counterparty": d.counterparty, "due_on": d.due_on,
                      "verb": "Ответить на письмо" if d.kind == "in" else "Исполнить"}
-                    for d in orows if d.executor_id == user.id or user.id in (d.co_executor_ids or [])][:50]
-    from ..services import office as office_svc   # D-129: документы, ждущие моего согласования
+                    for d in orows if (d.executor_id == user.id or user.id in (d.co_executor_ids or [])) and office_svc.can_see(user, d)][:50]
     for d in db.scalars(select(OfficeDoc).where(OfficeDoc.status == "review", OfficeDoc.reviewer_id == user.id)).all():   # D-130
+        if not office_svc.can_see(user, d):
+            continue
         office_items.append({"id": d.id, "number": d.number, "subject": d.subject, "counterparty": d.counterparty, "due_on": d.due_on,
                              "verb": "Рассмотреть, наложить резолюцию"})
     for d in db.scalars(select(OfficeDoc).where(OfficeDoc.status.in_(("signed", "in_force")), cast(OfficeDoc.acks, String).like(f'%"{user.id}"%'))).all():   # D-140
         a = office_svc.acked_by(d, user.id)
-        if a is not None and not a.get("acked_at"):
+        if a is not None and not a.get("acked_at") and office_svc.can_see(user, d):
             office_items.append({"id": d.id, "number": d.number, "subject": d.subject, "counterparty": office_svc.KINDS.get(d.kind, ""), "due_on": None,
                                  "verb": "Ознакомиться"})
     for d in db.scalars(select(OfficeDoc).where(OfficeDoc.status == "approval")).all():
-        if office_svc.is_approver(db, d, user):
+        if office_svc.is_approver(db, d, user) and office_svc.can_see(user, d):
             office_items.append({"id": d.id, "number": "", "subject": d.subject, "counterparty": office_svc.KINDS.get(d.kind, ""), "due_on": None,
                                  "verb": "Согласовать"})
     from ..models import WorkTask
@@ -659,7 +657,11 @@ _gen = [0]   # поколение данных: запись, случившая
 def _cached(kind: str, user: CurrentUser, fresh: bool, make):
     import copy
     import time
-    key = (kind, user.id, tuple(sorted(r.value for r in user.roles)))
+    import json
+    from ..core.clock import today
+    # Право может истечь по времени без записей в этом процессе.
+    scope = json.dumps([user.observer_scope, user.perms, user.deal_grants, user.grant_levels], sort_keys=True)
+    key = (kind, user.id, tuple(sorted(r.value for r in user.roles)), tuple(sorted(user.acting_for)), scope, today())
     now = time.monotonic()
     if CACHE_TTL <= 0:
         return {**make(), "cached": False}

@@ -93,7 +93,7 @@ def _ack_reminders(db: Session, today: date) -> int:
     from sqlalchemy import String, cast
     from .deal_service import notify
     sent = 0
-    for doc in db.scalars(select(OfficeDoc).where(OfficeDoc.status.in_(("signed", "in_force")), cast(OfficeDoc.acks, String) != "[]")).all():
+    for doc in db.scalars(select(OfficeDoc).where(OfficeDoc.status.in_(("signed", "in_force")), cast(OfficeDoc.acks, String) != "[]").order_by(OfficeDoc.id).with_for_update(skip_locked=True).execution_options(populate_existing=True)).all():
         changed = False
         acks = []
         for a in doc.acks or []:
@@ -104,7 +104,15 @@ def _ack_reminders(db: Session, today: date) -> int:
             wd = CAL.working_days_between(given, today)
             key = today.isoformat()
             if wd >= ACK_REMIND_WD and wd % ACK_REMIND_WD == 0 and key not in (a.get("reminded") or []):
-                notify(db, None, a["user_id"], "office_ack", None, f"Канцелярия: напоминание — ознакомьтесь с {_title(doc)}")
+                if doc.pay_restricted:
+                    from .hr_orders_access import has_pay_access, order_employee
+                    recipient = db.get(User, a["user_id"])
+                    if not recipient or not recipient.is_active or (
+                            not has_pay_access(db, recipient) and order_employee(db, doc.id) != recipient.id):
+                        acks.append(a)
+                        continue
+                text = "Напоминание об ознакомлении с кадровым документом" if doc.pay_restricted else f"Канцелярия: напоминание — ознакомьтесь с {_title(doc)}"
+                notify(db, None, a["user_id"], "office_ack", None, text)
                 a = {**a, "reminded": [*(a.get("reminded") or []), key]}
                 sent += 1
                 changed = True

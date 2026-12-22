@@ -75,3 +75,8 @@ def test_broken_check_does_not_break_screen(client, monkeypatch):
     first = d["areas"][0]["checks"][0]
     assert first["error"] is True and first["count"] is None
     assert any(c["count"] is not None for a in d["areas"] for c in a["checks"])
+    assert d["errors"] >= 1 and first["status"] == "error"
+    from app.db import SessionLocal
+    with SessionLocal() as db:
+        q = dq.summary(db)
+        assert q["errors"] >= 1 and q["checked"] < q["total"] and q["bad"] >= 1

@@ -117,7 +117,9 @@ def preview(deal_id: str, body: StepIn, db: Session = Depends(get_db), user: Cur
 def create_step(deal_id: str, body: StepIn, db: Session = Depends(get_db), user: CurrentUser = Depends(CD_GD)):
     """Зафиксировать шаг торгов: цена и (или) условия → пересчёт → новая редакция КП с файлом."""
     from .pricing import _build_kp_file, revision_totals
-    deal = get_deal_or_404(db, deal_id, user)
+    from ..services import kp_dispatch as kd
+    deal = kd.lock_send(db, deal_id, user)
+    kd.check_pending(db, deal.id, "")
     ver = _need_ver(db, deal)
     prices, terms, inputs = _compute(db, deal, ver, body)
     if not prices and not terms:
@@ -234,20 +236,32 @@ class SendIn(BaseModel):
 def step_send(deal_id: str, step_id: str, body: SendIn, db: Session = Depends(get_db), user: CurrentUser = Depends(CD_GD)):
     """КП шага — клиенту: письмом из системы (когда почта подключена) или отметка «отправлено вручную»."""
     import html
-    from ..adapters.mail import MailNotAllowed, OutgoingMail
+    from ..adapters.mail import OutgoingMail
     from ..services.letterhead import branded
-    from .deals import mark_kp_sent
+    from ..services import kp_dispatch as kd
+    from ..services.mirror_offers import require_chain_visa
     from .pricing import _mail_provider, _to_pdf
-    deal = get_deal_or_404(db, deal_id, user)
+    deal = kd.lock_send(db, deal_id, user)
     s = db.get(NegotiationStep, step_id)
     if s is None or s.deal_id != deal.id:
         raise HTTPException(404)
     rev = db.get(KpRevision, s.kp_revision_id) if s.kp_revision_id else None
     if rev is None:
         raise HTTPException(404, "КП шага не найдено")
-    from ..services import kp_dispatch as kd
-    if kd.existing(db, body.dispatch_key) is not None:
+    key = body.dispatch_key.strip()
+    if not body.manual and not key:
+        raise HTTPException(409, "Откройте отправку заново для получения ключа отправки")
+    request_hash = kd.fingerprint(body, step_id=s.id)
+    prev = kd.existing(db, key)
+    if prev:
+        if prev.deal_id != deal.id or prev.sent_by != user.id or prev.request_hash != request_hash:
+            raise HTTPException(409, "Ключ использован другой отправкой")
         return ng.step_dict(s, ng.names(db))
+    kd.check_pending(db, deal.id, key)
+    ver = _need_ver(db, deal)
+    require_chain_visa(db, deal)
+    if s.sent_at or rev.sent_at or s.version_id != ver.id or ng._last_rev(db, deal, ver) is not rev:
+        raise HTTPException(409, "КП шага уже отправлено или заменено новой редакцией")
     items = kd.resolve(db, deal, body.to, body.cc)   # D-188: только контакты клиента; «Кому» и «Копия» раздельно
     to = [i["email"] for i in items if i["kind"] == "to"]
     cc = [i["email"] for i in items if i["kind"] == "cc"]
@@ -257,17 +271,30 @@ def step_send(deal_id: str, step_id: str, body: SendIn, db: Session = Depends(ge
         if _mail_provider() == "console":
             raise HTTPException(409, "Почта не подключена — выгрузите КП, отправьте своей почтой и отметьте «отправлено вручную»")
         docx = adapters.storage().download(rev.kp_path, os.path.join(tempfile.mkdtemp(), os.path.basename(rev.kp_path)))
+        from hashlib import sha256
+        from pathlib import Path
+        from docx import Document
+        digest = (rev.client_offer or {}).get("sha256")
+        if not digest or sha256(Path(docx).read_bytes()).hexdigest() != digest or Document(docx).core_properties.identifier != "bh-kp-v2":
+            raise HTTPException(409, "Файл КП изменился или устарел. Проверьте последнюю редакцию.")
         files = [docx] if body.format == "docx" else [_to_pdf(docx)] if body.format == "pdf" else [docx, _to_pdf(docx)]
         subject = body.subject or f"Коммерческое предложение {deal.number} (ред. {rev.no})"
         html_body = "".join(f"<p>{html.escape(par).replace(chr(10), '<br>')}</p>" for par in (body.body or "").split("\n\n"))
-        try:
-            msg_id = adapters.mail().send(OutgoingMail(to=to, cc=cc, subject=subject, body_html=branded(db, html_body, deal.seller_entity_id), attachments=files, sender=user.email or "", box="sales", actor=user.id,
-                                                          deal_id=deal.id, ref="kp"))
-        except MailNotAllowed as e:
-            raise HTTPException(403, f"Письмо не отправлено: {e}")
-        except Exception as e:
-            raise HTTPException(502, f"Письмо не отправлено: {e}")
+        mail = OutgoingMail(to=to, cc=cc, subject=subject, body_html=branded(db, html_body, deal.seller_entity_id),
+                            attachments=files, sender=user.email or "", box="sales", actor=user.id, deal_id=deal.id, ref="kp")
+        msg_id = kd.send_once(db, deal, user, ver, rev, key, request_hash, digest, items, mail, step_id=s.id)
         via = "система"
+    confirm_step(db, deal, user, s, rev, items, via)
+    kd.record(db, deal, items, "manual" if body.manual else "system", user.id, subject=f"КП ред. {rev.no} (торги, шаг {s.no})", message_id=msg_id or "",
+              revision_no=rev.no, key=key, version_id=ver.id, request_hash=request_hash)
+    db.commit()
+    return ng.step_dict(s, ng.names(db))
+
+
+def confirm_step(db, deal, user, s, rev, items, via):
+    from .deals import mark_kp_sent
+    to = [i["email"] for i in items if i["kind"] == "to"]
+    cc = [i["email"] for i in items if i["kind"] == "cc"]
     s.sent_at = rev.sent_at = ng.now()
     s.sent_to = to + cc
     if deal.status == DealStatus.APPROVED:
@@ -275,11 +302,7 @@ def step_send(deal_id: str, step_id: str, body: SendIn, db: Session = Depends(ge
     else:
         db.add(FeedEntry(deal_id=deal.id, kind="mail_out", direction="out", counterparty=", ".join(to + cc), subject=f"КП ред. {rev.no} (торги, шаг {s.no})",
                          body=f"Отправлено: {via}", user_id=user.id))
-    kd.record(db, deal, items, "manual" if body.manual else "system", user.id, subject=f"КП ред. {rev.no} (торги, шаг {s.no})", message_id=msg_id or "",
-              revision_no=rev.no, key=body.dispatch_key)
     audit(db, user.id, deal.id, "negotiation", s.id, "negotiation_kp_sent", after={"to": to, "cc": cc, "via": via, "revision": rev.no})
-    db.commit()
-    return ng.step_dict(s, ng.names(db))
 
 
 class ReviewIn(BaseModel):

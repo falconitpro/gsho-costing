@@ -113,7 +113,7 @@ def file_text(doc: OfficeDoc, files_dir: str, limit: int = MAX_CHARS) -> str:
 
 
 def _guard(db: Session, doc: OfficeDoc, user_id: str) -> None:
-    if doc.confidential or (doc.kind == "order" and doc.category == "hr"):
+    if doc.pay_restricted or doc.confidential or (doc.kind == "order" and doc.category == "hr"):
         raise HTTPException(409, "Конфиденциальные документы и приказы по личному составу в ИИ не отправляются")
     since = datetime.now(timezone.utc) - timedelta(days=1)
     n = db.scalar(select(func.count(AuditLog.id)).where(AuditLog.user_id == user_id, AuditLog.entity == "office_ai", AuditLog.at >= since)) or 0

@@ -188,27 +188,33 @@ def collect(db: Session, user: CurrentUser) -> dict:
             db.rollback()
             log.exception("check %s", key)
             item = {"key": key, "title": title, "hint": hint, "owner": owner, "url": url, "severity": sev, "count": None, "sample": [], "more": 0, "error": True}
+        item["status"] = "error" if item["error"] else "fail" if item["count"] else "pass"
         out[area].append(item)
     blocks = [{"key": a, "title": AREAS[a], "checks": out[a]} for a in areas]
     open_ = [c for b in blocks for c in b["checks"] if c["count"]]
-    return {"generated_at": datetime.now(timezone.utc).isoformat(), "issues": len(open_), "bad": sum(1 for c in open_ if c["severity"] == "bad"),
+    errors = sum(c["error"] for b in blocks for c in b["checks"])
+    return {"errors": errors, "generated_at": datetime.now(timezone.utc).isoformat(), "issues": len(open_), "bad": sum(1 for c in open_ if c["severity"] == "bad"),
             "checked": sum(len(b["checks"]) for b in blocks), "areas": blocks}
 
 
 def summary(db: Session) -> dict:
     """D-256: сводка для рабочего места и утренней сводки ЗГД (владелец отвечает за качество данных): все участки."""
     issues = []
+    errors = 0
     for key, area, title, hint, owner, url, sev, fn in CHECKS:
         try:
             n = fn(db)["count"]
         except Exception:   # noqa: BLE001
             db.rollback()
             log.exception("check %s", key)
+            errors += 1
+            issues.append({"key": key, "title": title + " — проверка недоступна", "count": None,
+                           "severity": "bad", "owner": "Поддержка", "status": "error"})
             continue
         if n:
             issues.append({"key": key, "title": title, "count": n, "owner": owner, "severity": sev})
-    issues.sort(key=lambda x: (x["severity"] != "bad", -x["count"]))
-    return {"issues": len(issues), "bad": sum(1 for i in issues if i["severity"] == "bad"), "items": issues, "url": "/data-quality"}
+    issues.sort(key=lambda x: (x["severity"] != "bad", -(x["count"] or 0)))
+    return {"checked": len(CHECKS) - errors, "total": len(CHECKS), "errors": errors, "issues": len(issues), "bad": sum(1 for i in issues if i["severity"] == "bad"), "items": issues, "url": "/data-quality"}
 
 
 @router.get("")

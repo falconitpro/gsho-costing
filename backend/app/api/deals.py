@@ -1003,15 +1003,18 @@ class KpSentIn(BaseModel):
 
 @router.post("/{deal_id}/kp-sent")
 def kp_sent_ep(deal_id: str, body: KpSentIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    deal = get_deal_or_404(db, deal_id, user)
+    from ..services import kp_dispatch as kd
+    deal = kd.lock_send(db, deal_id, user)
     _editable_by_manager(deal, user)
     from ..services.mirror_offers import require_chain_visa
     require_chain_visa(db, deal)
-    from ..services import kp_dispatch as kd
-    if kd.existing(db, body.dispatch_key) is not None:
+    previous = kd.existing(db, body.dispatch_key)
+    if previous:
+        if previous.deal_id != deal.id or previous.sent_by != user.id or previous.method != "manual" or previous.request_hash != kd.fingerprint(body):
+            raise HTTPException(409, "Ключ использован другой отправкой")
         return {"status": deal.status.value, "repeated": True}
+    kd.check_pending(db, deal.id, body.dispatch_key)
     items = kd.resolve(db, deal, body.recipients, body.cc)   # D-188: только контакты клиента, «Кому» и «Копия» раздельно
-    mark_kp_sent(db, deal, user, [i["email"] for i in items], body.sent_via)
     from .pricing import _last_revision
     ver=db.get(DealVersion,deal.approved_version_id) if deal.approved_version_id else None
     last=_last_revision(db,deal,ver) if ver else None
@@ -1021,7 +1024,8 @@ def kp_sent_ep(deal_id: str, body: KpSentIn, db: Session = Depends(get_db), user
     from ..services.accepted_kp import enabled
     if enabled(deal.id) and not body.sent_file_hash:
         raise HTTPException(409,"Нужно подтвердить конкретный файл КП")
-    kd.record(db, deal, items, "manual", user.id, subject=f"КП по сделке {deal.number}", version_id=deal.approved_version_id, revision_no=(last.no if last else 0) if body.sent_file_hash else None, key=body.dispatch_key)
+    mark_kp_sent(db, deal, user, [i["email"] for i in items], body.sent_via)
+    kd.record(db, deal, items, "manual", user.id, request_hash=kd.fingerprint(body), subject=f"КП по сделке {deal.number}", version_id=deal.approved_version_id, revision_no=(last.no if last else 0) if body.sent_file_hash else None, key=body.dispatch_key)
     db.commit()
     return {"status": deal.status.value}
 
