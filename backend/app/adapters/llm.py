@@ -84,7 +84,11 @@ class LLMAdapter:
 
 
 class LLMProviderError(RuntimeError):
-    """Провайдер ответил ошибкой: код, сообщение провайдера и что проверить."""
+    """Провайдер ответил ошибкой; метаданные безопасны для диагностики без текста ответа."""
+
+    def __init__(self, message: str = "", *, status_code: int | None = None, transient: bool = False, billing: bool = False):
+        super().__init__(message)
+        self.status_code, self.transient, self.billing = status_code, transient, billing
 
 
 def _raise_for(r, name: str, hint_403: str = "") -> None:
@@ -99,9 +103,11 @@ def _raise_for(r, name: str, hint_403: str = "") -> None:
         msg = (r.text or "")[:300]
     hint = {401: "ключ не принят — проверьте значение ключа", 403: hint_403 or "у ключа нет доступа к модели", 404: "модель не найдена — проверьте имя модели",
             429: "превышена квота или частота запросов"}.get(r.status_code, "")
-    if r.status_code in (402, 429) and re.search(r"balance|insufficient|余额|quota_exceeded|billing", msg, re.I):   # D-236: Kimi при пустом счёте отвечает 429
+    billing = r.status_code == 402 or (r.status_code == 429 and bool(re.search(r"balance|insufficient|余额|quota_exceeded|billing", str(msg), re.I)))
+    if billing:   # D-236: Kimi при пустом счёте отвечает 429
         hint = "на счёте провайдера закончились деньги — пополните баланс в его кабинете"
-    raise LLMProviderError(f"{name}: HTTP {r.status_code}" + (f" — {msg}" if msg else "") + (f". Что проверить: {hint}" if hint else ""))
+    raise LLMProviderError(f"{name}: HTTP {r.status_code}" + (f" — {msg}" if msg else "") + (f". Что проверить: {hint}" if hint else ""),
+                           status_code=r.status_code, transient=not billing and (r.status_code in (408, 429) or 500 <= r.status_code < 600), billing=billing)
 
 
 def _timeout(default: float) -> float:
@@ -119,9 +125,9 @@ def _post(url: str, **kw):
         return httpx.post(url, **kw)
     except httpx.TimeoutException:
         raise LLMProviderError(f"модель не ответила за {int(kw.get('timeout') or 0)} с. Что проверить: длинный документ или модель с рассуждениями "
-                               "(DeepSeek) — выберите для этой задачи более быструю модель (YandexGPT Pro) в «Настройки → ИИ» и повторите") from None
+                               "(DeepSeek) — выберите для этой задачи более быструю модель (YandexGPT Pro) в «Настройки → ИИ» и повторите", transient=True) from None
     except httpx.TransportError as e:
-        raise LLMProviderError(f"нет связи с сервисом модели ({type(e).__name__}) — повторите через минуту") from None
+        raise LLMProviderError(f"нет связи с сервисом модели ({type(e).__name__}) — повторите через минуту", transient=True) from None
 
 
 class YandexGPT(LLMAdapter):

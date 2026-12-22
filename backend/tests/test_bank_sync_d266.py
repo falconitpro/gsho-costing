@@ -28,6 +28,18 @@ def test_parse_sber_and_ready():
     assert bs.AlfaApiProvider().ready()[0] is False
 
 
+def test_parse_explicit_alphabetic_contract_reference():
+    from app.services.finance import contract_refs as crf
+    assert crf.parse("Оплата по договору № Z-abcdef от 01.11.2026") == {
+        "number": "Z-abcdef", "on": "2026-11-01", "raw": "договору № Z-abcdef от 01.11.2026"}
+    assert crf.parse("Оплата по договору № Z-abcde1 от 01.11.2026")["number"] == "Z-abcde1"
+    assert crf.parse("Оплата по договору № АБВ")["number"] == "АБВ"
+    assert crf.parse("Оплата по договору № Z-abcdef и договору № 77")["number"] == "Z-abcdef"
+    assert crf.parse("Оплата по договору ABC") is None
+    assert crf.parse("Оплата по договору поставки") is None
+    assert crf.parse("Оплата по счёту № ABC") is None
+
+
 if not os.environ.get("DATABASE_URL"):
     pytest.skip("DATABASE_URL не задан", allow_module_level=True)
 os.environ.setdefault("APP_ENV", "dev")
@@ -99,7 +111,8 @@ def test_sber_authorize_requires_setup():
         assert c.get("/api/finance/bank/sber/callback?code=x&state=nope", headers=H(GD), follow_redirects=False).headers["location"].endswith("bank=error")
 
 
-def test_auto_mode_posts_clean_rows_d268(monkeypatch):
+@pytest.mark.parametrize("alpha_only", [False, True])
+def test_auto_mode_posts_clean_rows_d268(monkeypatch, alpha_only):
     """D-268: режим auto — исправная строка (контрагент по ИНН есть в справочнике, ссылки на договор нет) проводится сама,
     спорная (ссылка на договор не найдена в реестре) — в предпросмотр; уведомление называет оба числа; повтор не дублирует."""
     seed()
@@ -112,9 +125,11 @@ def test_auto_mode_posts_clean_rows_d268(monkeypatch):
             db.add(Counterparty(name="ООО «Демо-Перевозчик»", inn="7728168971", group="logistics"))
             db.commit()
     run = uuid.uuid4().hex[:6]
+    # Две детерминированные формы номера: с цифрой и без цифр (буквенный идентификатор).
+    contract_number = "Z-" + (run.translate(str.maketrans("0123456789", "ghijklmnop")) if alpha_only else "1" + run)
     # предсказуемая выписка: ссылка на договор с уникальным номером (в реестре его нет) и перевозчик без ссылки
     monkeypatch.setattr(bs.DemoProvider, "fetch", lambda self, conn, acc, day: [
-        bs.Txn(day, "in", Decimal("1000"), 'АО "Демо-Клиент"', "7707083893", f"Оплата по договору № Z-{run} от 01.11.2026", f"z-{run}-{day}-1"),
+        bs.Txn(day, "in", Decimal("1000"), 'АО "Демо-Клиент"', "7707083893", f"Оплата по договору № {contract_number} от 01.11.2026", f"z-{run}-{day}-1"),
         bs.Txn(day, "out", Decimal("500"), 'ООО "Демо-Перевозчик"', "7728168971", "Оплата за перевозку по счёту 15", f"z-{run}-{day}-2")])
     with TestClient(app) as c:
         aid = _account(c, run, OUR)

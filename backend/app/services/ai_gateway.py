@@ -129,6 +129,10 @@ class AiBlocked(LLMNotConfigured):
     """Вызов ИИ не допущен шлюзом (остановка, класс 4, лимит, бюджет, провайдер не подключён). Наследует LLMNotConfigured —
     существующие вызовы показывают такие ошибки как «ИИ недоступен» и продолжают работу без модели."""
 
+    def __init__(self, message: str = "", *, reason: str = "configuration"):
+        super().__init__(message)
+        self.reason = reason
+
 
 def config(db: Session) -> dict:
     from . import settings_service
@@ -223,16 +227,16 @@ def guard(db: Session, user_id: Optional[str], task: str, cfg: Optional[dict] = 
     if t[1] == 4:
         raise AiBlocked("Кадровые и личные данные во внешние модели не отправляются")
     if cfg.get("stopped"):
-        raise AiBlocked("ИИ остановлен в «Настройки → ИИ» — работа продолжается без модели")
+        raise AiBlocked("ИИ остановлен в «Настройки → ИИ» — работа продолжается без модели", reason="stopped")
     budget = float(cfg.get("month_budget_rub") or 0)
     if budget > 0 and spent_month(db) >= budget:
-        raise AiBlocked(f"Бюджет ИИ на месяц ({budget:,.0f} ₽) исчерпан — до 1-го числа ИИ отключён".replace(",", " "))
+        raise AiBlocked(f"Бюджет ИИ на месяц ({budget:,.0f} ₽) исчерпан — до 1-го числа ИИ отключён".replace(",", " "), reason="budget")
     limit = int(cfg.get("user_daily_limit") or 0)
     if user_id and limit > 0:
         since = datetime.now(timezone.utc) - timedelta(days=1)
         n = db.scalar(select(func.count(AiUsage.id)).where(AiUsage.user_id == user_id, AiUsage.at >= since)) or 0
         if n >= limit:
-            raise AiBlocked(f"Лимит обращений к ИИ на сутки ({limit}) исчерпан")
+            raise AiBlocked(f"Лимит обращений к ИИ на сутки ({limit}) исчерпан", reason="daily_limit")
     return cfg
 
 
@@ -259,15 +263,15 @@ def reserve(db: Session, user_id: Optional[str], task: str, model: str, inputs: 
             used = journal.scalar(select(func.count()).select_from(AiUsage).where(AiUsage.user_id == user_id, AiUsage.at >= cutoff))
             busy = journal.scalar(select(func.count()).select_from(AiReservation).where(AiReservation.user_id == user_id))
             if used + busy >= limit:
-                raise AiBlocked("Лимит обращений к ИИ занят активными запросами")
+                raise AiBlocked("Лимит обращений к ИИ занят активными запросами", reason="daily_limit")
         tariff = prices(cfg).get(model_key(model))
         cost = round((inputs * tariff["in"] + outputs * tariff["out"]) / 1000, 4) if tariff else 0
         budget = float(cfg.get("month_budget_rub") or 0)
         pending = float(journal.scalar(select(func.sum(AiReservation.amount))) or 0)
         if budget > 0 and tariff is None:
-            raise AiBlocked("Для модели не задан тариф — укажите стоимость в Настройки → ИИ перед вызовом")
+            raise AiBlocked("Для модели не задан тариф — укажите стоимость в Настройки → ИИ перед вызовом", reason="tariff")
         if budget > 0 and spent_month(journal) + pending + cost > budget:
-            raise AiBlocked("Бюджет ИИ с учётом текущих запросов недостаточен")
+            raise AiBlocked("Бюджет ИИ с учётом текущих запросов недостаточен", reason="budget")
         row = AiReservation(user_id=user_id, amount=cost, expires=datetime.now(timezone.utc) + timedelta(hours=1))
         journal.add(row)
         journal.commit()
