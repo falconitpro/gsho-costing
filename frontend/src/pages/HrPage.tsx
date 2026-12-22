@@ -102,7 +102,7 @@ function ZupImport({ me, employers }: { me: Me; employers: Employer[] }) {
   const [err, setErr] = useState("");
   const [only, setOnly] = useState(true);
   const run = async (dry: boolean) => {
-    if (!file) return;
+    if (!file || (!dry && (!res?.dry_run || res.orgs.length > 1))) return;
     setBusy(true); setErr("");
     try {
       const r = await api.upload<ZupRes>("/api/hr/import/zup", file, { employer_id: emp, on, dry_run: dry ? "true" : "false", expected_hash: dry ? "" : res?.file_hash || "" });
@@ -119,11 +119,11 @@ function ZupImport({ me, employers }: { me: Me; employers: Employer[] }) {
         кого добавит и что изменит, ничего не записывая. Повторная загрузка того же файла дублей не создаёт: сотрудник находится по табельному номеру ЗУП,
         а если его нет — по ФИО и дате приёма. ИИ не используется, файл после разбора не хранится.</p>
       <div className="row hr-filters">
-        <EmployerPick employers={employers} value={emp} onChange={(v) => { setEmp(v); setRes(null); }} />
-        <label className="f">Файл из 1С (.xlsx или .csv)<input type="file" accept=".xlsx,.xlsm,.csv" onChange={(e) => reset(e.target.files?.[0] || null)} /></label>
-        <label className="f">Изменения действуют с<input type="date" value={on} onChange={(e) => { setOn(e.target.value); setRes(null); }} /></label>
+        <EmployerPick employers={employers} value={emp} disabled={busy} onChange={(v) => { setEmp(v); setRes(null); }} />
+        <label className="f">Файл из 1С (.xlsx или .csv)<input type="file" accept=".xlsx,.xlsm,.csv" disabled={busy} onChange={(e) => reset(e.target.files?.[0] || null)} /></label>
+        <label className="f">Изменения действуют с<input type="date" value={on} disabled={busy} onChange={(e) => { setOn(e.target.value); setRes(null); }} /></label>
         <button className="btn" disabled={!file || busy} onClick={() => run(true)}>{busy && !res ? "Проверяю…" : "Проверить"}</button>
-        {res?.dry_run && (res.counts.create + res.counts.update) > 0 &&
+        {res?.dry_run && res.orgs.length <= 1 && (res.counts.create + res.counts.update) > 0 &&
           <button className="btn primary" disabled={busy} onClick={() => run(false)}>Загрузить в CRM ({res.counts.create + res.counts.update})</button>}
       </div>
       {!can(me, "hr_personal", 2) && <p className="muted">Личные данные (паспорт, СНИЛС, адреса) из файла не загрузятся: нужно право «Личные данные: правка».</p>}
@@ -135,7 +135,9 @@ function ZupImport({ me, employers }: { me: Me; employers: Employer[] }) {
           новых {res.counts.create}, изменится {res.counts.update}, без изменений {res.counts.none}, ошибок {res.counts.error + res.parse_errors.length}
           {(res.created.departments + res.created.positions) > 0 && <> · {res.dry_run ? "будут созданы" : "созданы"} {[res.created.departments ? `подразделений: ${res.created.departments}` : "", res.created.positions ? `должностей: ${res.created.positions}` : ""].filter(Boolean).join(", ")}</>}
           <div className="pc-sub">Найдены колонки: {res.columns.join(", ")}</div>
-          {res.orgs.length > 1 && <div className="pc-sub warn">В файле несколько организаций ({res.orgs.join(", ")}) — все строки будут загружены в «{empName}». Отберите в 1С одну организацию.</div>}
+          {res.orgs.length === 0 && <div className="pc-sub warn">В отчёте не указана организация. Проверьте, что файл относится к выбранному работодателю.</div>}
+          {res.orgs.length === 1 && <div className="pc-sub">Организация в файле: {res.orgs[0]} — сверьте с выбранным работодателем.</div>}
+          {res.orgs.length > 1 && <div className="pc-sub warn">Загрузка заблокирована: в файле несколько организаций ({res.orgs.join(", ")}). Сформируйте отдельный отчёт 1С для каждого работодателя.</div>}
         </div>
         {res.parse_errors.length > 0 && <ul className="hr-zup-errs">{res.parse_errors.map((e) => <li key={e.row}>Строка {e.row}{e.name ? ` (${e.name})` : ""}: {e.error}</li>)}</ul>}
         <label className="hr-zup-only"><input type="checkbox" checked={only} onChange={(e) => setOnly(e.target.checked)} /> только изменения и ошибки</label>
@@ -171,9 +173,9 @@ function useRefs(employerId: string) {
   return { depts, pos, slots, load };
 }
 
-function EmployerPick({ employers, value, onChange, all }: { employers: Employer[]; value: string; onChange: (v: string) => void; all?: boolean }) {
+function EmployerPick({ employers, value, onChange, all, disabled }: { employers: Employer[]; value: string; onChange: (v: string) => void; all?: boolean; disabled?: boolean }) {
   if (employers.length === 1 && !all) return null;
-  return <label className="f">Работодатель<select value={value} onChange={(e) => onChange(e.target.value)}>
+  return <label className="f">Работодатель<select disabled={disabled} value={value} onChange={(e) => onChange(e.target.value)}>
     {all && <option value="">все</option>}{employers.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}</select></label>;
 }
 

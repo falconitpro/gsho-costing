@@ -6,7 +6,7 @@
 # Окружение: RESTIC_REPOSITORY, RESTIC_PASSWORD (или RESTIC_PASSWORD_FILE) и ключ restore SA (storage.viewer) — из защищённого env recovery-ВМ.
 # Шаги: restic restore → SHA256SUMS → manifest → pg_restore --list → (опционально) pg_restore в НОВУЮ пустую БД по PG* → распаковка файлов.
 # Печатает отчёт без секретов и без содержимого данных: только ID, размеры, хэши, число объектов.
-# Отказывается работать, если в окружении есть признаки production-стенда (каталог /opt/gsho-costing с запущенным backend).
+# Отказывается работать на хосте с рабочим деревом /opt/gsho-costing, даже если backend остановлен.
 set -Eeuo pipefail
 umask 077
 # --no-lock: ключ восстановления только читает хранилище (sa-gsho-restore, storage.viewer) и не может поставить блокировку;
@@ -25,9 +25,27 @@ done
 [ -n "$TARGET" ] || { echo "укажите --target=<каталог>" >&2; exit 2; }
 [ -n "${RESTIC_REPOSITORY:-}" ] || { echo "RESTIC_REPOSITORY не задан" >&2; exit 2; }
 
-if [ "${GSHO_RECOVERY_ALLOW_PROD_HOST:-}" != "yes" ] && command -v docker >/dev/null 2>&1 && \
-   docker ps --format '{{.Names}}' 2>/dev/null | grep -E '(^|[-_])backend([-_]|$)' >/dev/null && [ -d /opt/gsho-costing ]; then
-  echo "СТОП: похоже на рабочий стенд (запущен backend и есть /opt/gsho-costing). Восстановление — только на отдельной recovery-ВМ." >&2
+# Runbook разрешает восстановление PostgreSQL только в локальный сервер
+# recovery-ВМ. Сервисное имя libpq и PGHOSTADDR могут незаметно перенаправить
+# psql/createdb/pg_restore даже при корректном PGHOST. Проверяем ДО restic.
+if [ -n "$PGDB" ]; then
+  [[ "$PGDB" =~ ^[a-z_][a-z0-9_]*$ ]] || { echo "имя БД: только [a-z0-9_]" >&2; exit 2; }
+  case "${PGHOST:-}" in
+    ""|localhost|127.0.0.1|::1|/var/run/postgresql|/tmp) ;;
+    *) echo "СТОП: для восстановления PostgreSQL разрешён только локальный сервер recovery-ВМ." >&2; exit 3 ;;
+  esac
+  case "${PGHOSTADDR:-}" in
+    ""|127.0.0.1|::1) ;;
+    *) echo "СТОП: PGHOSTADDR должен быть локальным." >&2; exit 3 ;;
+  esac
+  if [ -n "${PGSERVICE:-}" ] || [ -n "${PGSERVICEFILE:-}" ]; then
+    echo "СТОП: PGSERVICE/PGSERVICEFILE не разрешены при восстановлении." >&2; exit 3
+  fi
+fi
+
+
+if [ -d /opt/gsho-costing ]; then
+  echo "СТОП: найден рабочий каталог /opt/gsho-costing. Восстановление — только на отдельной recovery-ВМ (исходники в /opt/recovery-src)." >&2
   exit 3
 fi
 if [ -e "$TARGET" ] && [ -n "$(ls -A "$TARGET" 2>/dev/null)" ]; then echo "каталог $TARGET не пустой" >&2; exit 2; fi
@@ -60,7 +78,6 @@ echo "  таблиц с данными: $(grep -c 'TABLE DATA' "$DIR/.db.list" |
 rm -f "$DIR/.db.list"
 
 if [ -n "$PGDB" ]; then
-  [[ "$PGDB" =~ ^[a-z_][a-z0-9_]*$ ]] || { echo "имя БД: только [a-z0-9_]" >&2; exit 2; }
   echo "== Восстановление в новую БД $PGDB (${PGHOST:-local socket})"
   if psql -d postgres -Atc "select 1 from pg_database where datname='$PGDB'" | grep 1 >/dev/null; then
     echo "БД $PGDB уже существует — восстанавливаем только в новую пустую" >&2; exit 2

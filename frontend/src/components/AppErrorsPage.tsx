@@ -45,9 +45,15 @@ const BACKUP_STATE: Record<string, string> = { ok: "в порядке", failed: 
 
 function ServerHealthBox() {
   const [h, setH] = useState<Health | null>(null);
-  const load = () => api.get<Health>("/api/admin/server-health").then(setH).catch(() => setH(null));
+  const [failed, setFailed] = useState(false);
+  const load = () => api.get<Health>("/api/admin/server-health")
+    .then((data) => { setH(data); setFailed(false); })
+    .catch(() => { setH(null); setFailed(true); });
   useEffect(() => { load(); }, []);
-  if (!h) return null;
+  if (!h) return failed ? <div className="alert warn jobs-box server-health" role="status">
+    <b>Состояние сервера не подтверждено.</b> Не удалось получить диагностику.{" "}
+    <a href="#" onClick={(e) => { e.preventDefault(); load(); }}>Повторить</a>
+  </div> : null;
   const conns = h.db ? Object.values(h.db.by_state).reduce((a, x) => a + x.count, 0) : null;
   return (
     <div className={"alert " + (h.ok ? "ok" : "warn") + " jobs-box server-health"}>

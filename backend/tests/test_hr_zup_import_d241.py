@@ -129,3 +129,25 @@ def test_zup_parse_and_rights_unit():
         raise AssertionError
     except ValueError as e:
         assert "Сотрудник" in str(e)
+
+
+def test_zup_mixed_employers_cannot_commit(client):
+    t = uuid.uuid4().hex[:8]
+    ru, _ = _employers(client)
+    a = [f"Приемка{t} Иван Иванович", f"M{t}01", "Организация 1", f"Цех {t}", f"Инженер {t}", D(-30)]
+    b = [f"Приемка{t} Петр Петрович", f"M{t}02", "Организация 2", f"Цех {t}", f"Инженер {t}", D(-30)]
+    data = _xlsx([a, b])
+    chk = _ok(_send(client, GD, ru, data, True))
+    assert chk["dry_run"] and len(chk["orgs"]) == 2
+    from app.db import SessionLocal
+    from app.models import HrEmployment, HrDepartment, HrPosition
+    from sqlalchemy import select
+    with SessionLocal() as db:
+        assert not db.scalars(select(HrEmployment).where(HrEmployment.external_id.in_([a[1], b[1]]))).all()
+    # Direct API call with dry_run=false must also be rejected, not merely hidden in UI.
+    r = _send(client, GD, ru, data, False)
+    assert r.status_code == 422 and "несколько организаций" in r.json()["detail"]
+    with SessionLocal() as db:
+        assert not db.scalars(select(HrEmployment).where(HrEmployment.external_id.in_([a[1], b[1]]))).all()
+        assert not db.scalars(select(HrDepartment).where(HrDepartment.name == a[3])).all()
+        assert not db.scalars(select(HrPosition).where(HrPosition.name == a[4])).all()

@@ -38,6 +38,7 @@ def report(db: Session) -> dict:
             out["warnings"].append(f"занято {out_now} из {cap} соединений приложения с базой")
     except Exception:   # noqa: BLE001 — не QueuePool (тесты на SQLite)
         out["pool"] = None
+        out["warnings"].append("статус пула соединений не получен")
     try:
         rows = db.execute(text("select state, count(*), coalesce(extract(epoch from max(now() - query_start)), 0) from pg_stat_activity "
                                "where datname = current_database() and pid <> pg_backend_pid() group by state")).all()
@@ -50,6 +51,7 @@ def report(db: Session) -> dict:
             out["warnings"].append("соединение «в транзакции» простаивает больше 5 минут")
     except Exception:   # noqa: BLE001
         out["db"] = None
+        out["warnings"].append("статистика базы не получена")
     s = get_settings()
     disks = [d for d in (_disk("/"), _disk(s.storage_local_root) if os.path.isdir(s.storage_local_root) else None) if d]
     seen, out["disks"] = set(), []
@@ -61,6 +63,8 @@ def report(db: Session) -> dict:
         out["disks"].append(d)
         if d["warn"]:
             out["warnings"].append(f"на диске ({d['path']}) свободно {d['free_gb']} ГБ ({d['free_pct']} %)")
+    if not out["disks"]:
+        out["warnings"].append("статус дисков не получен")
     day = datetime.now(timezone.utc) - timedelta(days=1)
     out["errors_24h"] = db.scalar(select(func.count()).select_from(AppError).where(AppError.last_seen >= day, AppError.resolved_at.is_(None))) or 0
     if out["errors_24h"]:
@@ -75,16 +79,34 @@ def report(db: Session) -> dict:
         out["jobs"] = {"stale": js["stale"], "failing": js["failing"], "worker_alive": js["worker_alive"]}
         if js["stale"]:
             out["warnings"].append("фоновые задания не выполнялись больше 2 часов")
+        if js["failing"]:
+            out["warnings"].append(f"фоновых заданий с ошибками: {len(js['failing'])}")
+        if s.env == "prod" and not js["worker_alive"]:
+            out["warnings"].append("отдельный процесс фоновых заданий не отвечает")
     except Exception:   # noqa: BLE001
         out["jobs"] = None
+        out["warnings"].append("статус фоновых заданий не получен")
     try:
         from .backup_status import compute, read_host
         bs = compute(db, read_host())
         out["backup"] = {"state": bs.get("state"), "last_ok": (bs.get("last_success") or {}).get("finished_at")}
-        if bs.get("state") in ("failed", "stale"):
-            out["warnings"].append("резервная копия: " + ("ошибка" if bs.get("state") == "failed" else "нет успешной копии больше 26 ч"))
+        backup_warnings = {
+            "failed": "ошибка", "stale": "нет успешной копии больше 26 ч",
+            "warning": "есть замечания по проверке или хранению",
+            "not_configured": "не настроена",
+        }
+        state = bs.get("state")
+        if state in backup_warnings:
+            out["warnings"].append("резервная копия: " + backup_warnings[state])
+        elif state not in ("ok", "running"):
+            out["warnings"].append("состояние резервной копии неизвестно")
+        if bs.get("status_errors"):
+            out["warnings"].append("есть ошибки чтения статуса резервной копии")
+        if s.env == "prod" and not bs.get("host_status_available"):
+            out["warnings"].append("нет актуального статуса копирования с хоста")
     except Exception:   # noqa: BLE001
         out["backup"] = None
+        out["warnings"].append("статус резервной копии не получен")
     out["ok"] = not out["warnings"]
     return out
 

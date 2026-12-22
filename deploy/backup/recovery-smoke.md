@@ -1,6 +1,6 @@
 # Проверка восстановления (restore drill) на изолированной ВМ
 
-Выполняется для gate отключения Timeweb (03 §7, BKP-10) и повторно на итоговой схеме (BKP-11). Полный runbook — `docs/operations/13` §4. Восстановление поверх рабочей БД и на сервере стенда **запрещено**; `gsho-restore-verify.sh` останавливается, если видит запущенный backend стенда.
+Выполняется для gate отключения Timeweb (03 §7, BKP-10) и повторно на итоговой схеме (BKP-11). Полный runbook — `docs/operations/13` §4. Восстановление поверх рабочей БД и на сервере стенда **запрещено**; PostgreSQL для опции `--pg-restore-to` должен быть локальным на recovery-ВМ (Unix-сокет, localhost или loopback). Переменные PGSERVICE/PGSERVICEFILE и удалённые PGHOST/PGHOSTADDR блокируются до обращения к restic; `gsho-restore-verify.sh` останавливается при наличии /opt/gsho-costing, даже если backend остановлен. На recovery-ВМ исходники размещаются отдельно: /opt/recovery-src.
 
 ## 1. Recovery-ВМ
 
