@@ -286,10 +286,12 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
     const decisionsCard = (
       <div className="card wpx-mydec">
         <div className="wp-exec-h"><h2>Мои решения {decTotal > 0 && <span className="wp-exec-count">{decTotal}</span>}</h2></div>
+        <div className="bh-decisions-body" role={view.enabled ? "region" : undefined} aria-label={view.enabled ? "Ожидающие решения" : undefined} tabIndex={view.enabled ? 0 : undefined}>
         {!decs.length ? <p className="muted">Вашего решения ничего не ждёт.</p> :
           <ul className="wpx-mydec-list">{decs.map((g) => (
             <li key={g.key}><Link to={g.url}><b>{g.count}</b><span>{g.title}</span></Link>
               {g.items[0] && <Link className="muted wpx-mydec-first" to={g.items[0].url}>{g.items[0].title}{g.items[0].sub ? ` · ${g.items[0].sub}` : ""}</Link>}</li>))}</ul>}
+        </div>
       </div>);
     const dirStrip = x.directions.length ? (
       <section className="wpx-dirstrip" aria-label="Контроль направлений">
@@ -399,29 +401,29 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
     const overview = (
       <div className="bh-overview">
         {kpiTiles}
-        <div className="bh-columns">
-          <section className="card bh-queue">
-            <div className="bh-title"><h2>Что требует внимания</h2>
-              <button type="button" onClick={() => { setPrio(""); setTab("ops"); }}>Все проблемы · {x.escalations.length} →</button>
-            </div>
-            {groups.length === 0 && <p className="muted">Нет открытых проблем.</p>}
-            {groups.slice(0, 5).map(({ g, items }) => {
-              const e = items[0];
-              return <div key={g} className="bh-line">
-                <span className={`bh-prio ${PRIO[e.priority][1]}`}>{PRIO[e.priority][0]}</span>
-                <Link to={e.url}><strong>{e.title}</strong>
-                  <span>{e.reason}{items.length > 1 && ` · ещё ${items.length - 1}`}</span>
-                  <span>{[e.owner || e.head, e.react_by ? "до " + ddmm(e.react_by) : "", e.next_action].filter(Boolean).join(" · ")}</span>
-                </Link>
-                {e.assignment ? <Link className="bh-act" to={e.assignment.url}>{e.assignment.number}</Link>
-                  : x.can_assign ? <button className="bh-act" onClick={() => setAsg(fromEsc(e, "task"))}>Поручить</button>
-                  : <Link className="bh-act" to={e.url}>Открыть</Link>}
-              </div>;
-            })}
-          </section>
-          <div className="bh-rail">
-            {decisionsCard}
-            <ActionQueue meId={me.id} heading="Мои решения и действия" />
+        <div className="bh-exec-grid">
+          <div className="bh-exec-stack" aria-label="Контроль компании">
+            <section className="card bh-queue">
+              <div className="bh-title"><h2>Что требует внимания</h2>
+                <button type="button" onClick={() => { setPrio(""); setTab("ops"); }}>Все проблемы · {x.escalations.length} →</button>
+              </div>
+              <div className="bh-panel-scroll" role="region" aria-label="Список проблем" tabIndex={0}>
+              {groups.length === 0 && <p className="muted">Нет открытых проблем.</p>}
+              {groups.slice(0, 5).map(({ g, items }) => {
+                const e = items[0];
+                return <div key={g} className="bh-line">
+                  <span className={`bh-prio ${PRIO[e.priority][1]}`}>{PRIO[e.priority][0]}</span>
+                  <Link to={e.url}><strong>{e.title}</strong>
+                    <span>{e.reason}{items.length > 1 && ` · ещё ${items.length - 1}`}</span>
+                    <span>{[e.owner || e.head, e.react_by ? "до " + ddmm(e.react_by) : "", e.next_action].filter(Boolean).join(" · ")}</span>
+                  </Link>
+                  {e.assignment ? <Link className="bh-act" to={e.assignment.url}>{e.assignment.number}</Link>
+                    : x.can_assign ? <button className="bh-act" onClick={() => setAsg(fromEsc(e, "task"))}>Поручить</button>
+                    : <Link className="bh-act" to={e.url}>Открыть</Link>}
+                </div>;
+              })}
+              </div>
+            </section>
             <section className="card bh-brief">
               <div className="bh-title"><h2>Сводка дня</h2><span className="muted">{hhmm(x.meta.generated_at)} МСК</span></div>
               <button onClick={() => { setPrio("critical"); setTab("ops"); }}>Критические проблемы <strong>{counts.critical}</strong></button>
@@ -429,24 +431,26 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
               <Link to="/assignments?scope=all&status=today">Поручения на сегодня <strong>{a.today}</strong></Link>
               {view.openAssistant && <button className="btn bh-assistant" type="button" onClick={view.openAssistant}>Открыть ИИ-помощника</button>}
             </section>
+            <section className="card bh-depts"><div className="bh-title"><h2>Контроль подразделений</h2>
+              {x.can_assign && <button onClick={() => setDirs(true)}>Руководители</button>}
+            </div>
+            {x.directions.map(r => <Link key={r.key} to={r.card_url}>
+              <span>{r.title}</span><b className={r.tone || "ok"}>{r.tone === "ok" || !r.tone ? "В норме" : r.objects?.length ? "Отклонений " + r.objects.length : "Проверить"}</b>
+            </Link>)}
+            {!x.directions.length && <p className="muted">Направления не настроены.</p>}</section>
           </div>
-        </div>
-        <div className="bh-lower">
-          <section className="card bh-depts"><div className="bh-title"><h2>Контроль подразделений</h2>
-            {x.can_assign && <button onClick={() => setDirs(true)}>Руководители</button>}
+          <div className="bh-exec-stack" aria-label="Действия, поручения и сроки">
+            <ActionQueue key={me.id} meId={me.id} heading="Мои решения и действия" />
+            {decisionsCard}
+            {asgCard}
+            <section className="card bh-depts">
+              <div className="bh-title"><h2>Ближайшие сроки</h2><span className="muted">14 дней</span></div>
+              {x.deadlines.slice(0, 5).map((e, i) => <Link key={i} to={e.url}><span>{e.title}</span>
+                <b className={e.urgency === "overdue" ? "bad" : ""}>{ddmm(e.on)}</b></Link>)}
+              {!x.deadlines.length && <p className="muted">На ближайшие две недели сроков нет.</p>}
+              <button type="button" className="bh-act" onClick={() => setTab("analytics")}>Перейти к аналитике →</button>
+            </section>
           </div>
-          {x.directions.map(r => <Link key={r.key} to={r.card_url}>
-            <span>{r.title}</span><b className={r.tone || "ok"}>{r.tone === "ok" || !r.tone ? "В норме" : r.objects?.length ? "Отклонений " + r.objects.length : "Проверить"}</b>
-          </Link>)}
-          {!x.directions.length && <p className="muted">Направления не настроены.</p>}</section>
-          {asgCard}
-          <section className="card bh-depts">
-            <div className="bh-title"><h2>Ближайшие сроки</h2><span className="muted">14 дней</span></div>
-            {x.deadlines.slice(0, 5).map((e, i) => <Link key={i} to={e.url}><span>{e.title}</span>
-              <b className={e.urgency === "overdue" ? "bad" : ""}>{ddmm(e.on)}</b></Link>)}
-            {!x.deadlines.length && <p className="muted">На ближайшие две недели сроков нет.</p>}
-            <button type="button" className="bh-act" onClick={() => setTab("analytics")}>Перейти к аналитике →</button>
-          </section>
         </div>
         {tailsRow}
       </div>);
@@ -468,7 +472,7 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
         {modals}
       </div>);
     return (
-      <div className="wp-exec wpx">
+      <div className={view.enabled ? "wp-exec wpx bh-exec-overview" : "wp-exec wpx"}>
         {header}{!view.enabled && tailsRow}{tabs}
         {view.enabled ? overview : <>{band}{kpiTiles}{dirStrip}
         <section className="wpx-grid2 main">{queue}<div className="wpx-col">{decisionsCard}{asgCard}
