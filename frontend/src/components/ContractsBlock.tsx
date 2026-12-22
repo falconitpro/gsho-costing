@@ -121,8 +121,8 @@ export default function ContractsBlock({ dealId, entityId, compact, userId }: { 
       </div>
       {msg && <div className="alert error" style={{ marginTop: 8 }}>{msg}</div>}
       {colsEl}
-      <div style={{ overflowX: "auto" }}>
-        <table ref={tblRef} className="table nv-cards" style={{ marginTop: 8, fontSize: 13 }}>
+      <div className="ct-legacy-scroll">
+        <table ref={tblRef} className="table nv-cards ct-legacy-table">
           <thead><tr><th>Номер</th><th>Вид</th><th>Контрагент</th>{allC && !compact && <th>Компания</th>}{allC && <th className="num">Сумма</th>}<th>Условия оплаты</th><th>Подписан</th><th>Статус</th></tr></thead>
           <tbody>
             {reg.items.length === 0 && <tr><td colSpan={8} className="muted">Договоров нет — нажмите «+ Договор». Проекты договоров сделки появляются и при формировании юридического пакета.</td></tr>}

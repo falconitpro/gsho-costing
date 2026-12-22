@@ -76,3 +76,7 @@
   .rd .rd-body { max-height:55vh; }
 }
 
+
+/* Embedded registries keep the previous compact presentation. */
+.ct-legacy-scroll { overflow-x:auto; }
+.ct-legacy-table { margin-top:8px; font-size:13px; }
