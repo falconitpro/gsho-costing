@@ -136,9 +136,9 @@ def run(db: Session, now: Optional[datetime] = None) -> int:
         if u is None or not u.is_active or not u.wecom_user_id or not settings_of(u)["on"]:
             r.status, r.error = "skipped", "WeChat отключён или нет WeCom ID"
             continue
-        from ..core.task_policy import TASK_EVENTS, may_send_task
+        from ..core.task_policy import may_send_deal_notice
         from ..models import Deal
-        if r.deal_id and r.event in TASK_EVENTS and not may_send_task(db, u, db.get(Deal, r.deal_id)):
+        if r.deal_id and not may_send_deal_notice(db, u, db.get(Deal, r.deal_id)):
             r.status, r.error = "skipped", "Нет доступа к сделке"
             continue
         if p is not None and (p.read_at is not None or p.popup_closed_at is not None) and level(r.event, p.text) != "urgent":

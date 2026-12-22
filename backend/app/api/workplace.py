@@ -132,6 +132,30 @@ def _my_tasks(db: Session, user: CurrentUser, today: date) -> list[dict]:
     return out
 
 
+def _office_action_rows(db: Session, user: CurrentUser) -> list[dict]:
+    from ..models import OfficeDoc
+    from ..services import office as office_svc
+    orows = db.scalars(select(OfficeDoc).where(OfficeDoc.kind != "out", OfficeDoc.status.in_(("registered", "assigned", "in_work"))).order_by(OfficeDoc.due_on)).all()
+    office_items = [{"id": d.id, "number": d.number, "subject": d.subject, "counterparty": d.counterparty, "due_on": d.due_on,
+                     "verb": "Ответить на письмо" if d.kind == "in" else "Исполнить"}
+                    for d in orows if (d.executor_id == user.id or user.id in (d.co_executor_ids or [])) and office_svc.can_see(user, d)][:50]
+    for d in db.scalars(select(OfficeDoc).where(OfficeDoc.status == "review", OfficeDoc.reviewer_id == user.id)).all():   # D-130
+        if not office_svc.can_see(user, d):
+            continue
+        office_items.append({"id": d.id, "number": d.number, "subject": d.subject, "counterparty": d.counterparty, "due_on": d.due_on,
+                             "verb": "Рассмотреть, наложить резолюцию"})
+    for d in db.scalars(select(OfficeDoc).where(OfficeDoc.status.in_(("signed", "in_force")), cast(OfficeDoc.acks, String).like(f'%"{user.id}"%'))).all():   # D-140
+        a = office_svc.acked_by(d, user.id)
+        if a is not None and not a.get("acked_at") and office_svc.can_see(user, d):
+            office_items.append({"id": d.id, "number": d.number, "subject": d.subject, "counterparty": office_svc.KINDS.get(d.kind, ""), "due_on": None,
+                                 "verb": "Ознакомиться"})
+    for d in db.scalars(select(OfficeDoc).where(OfficeDoc.status == "approval")).all():
+        if office_svc.is_approver(db, d, user) and office_svc.can_see(user, d):
+            office_items.append({"id": d.id, "number": "", "subject": d.subject, "counterparty": office_svc.KINDS.get(d.kind, ""), "due_on": None,
+                                 "verb": "Согласовать"})
+    return office_items
+
+
 def _todo(user: CurrentUser, today: date, tasks: list[dict], approvals: list[dict], open_deals: list[Deal], events: list[dict], idle: dict[str, int] | None = None,
           questions: list[dict] | None = None, office: list[dict] | None = None, work: list | None = None) -> list[dict]:
     """Лента «Что сделать»: решения, задачи, сроки и черновики без движения — без повторов, по срочности.
@@ -558,30 +582,11 @@ def build(db: Session, user: CurrentUser, executive: bool = False) -> tuple[dict
         FeedEntry.user_id == user.id, FeedEntry.awaiting.is_(True), FeedEntry.resolved_at.is_(None), FeedEntry.deleted_at.is_(None),
         Deal.id.in_([d.id for d in deals])).order_by(FeedEntry.due_on).limit(50)).all()
     questions = [{"deal_id": e.deal_id, "deal_number": num, "body": e.body, "due_on": e.due_on, "section_title": SECTIONS.get(e.section, "")} for e, num in qrows]
-    from ..models import OfficeDoc
-    from ..services import office as office_svc
-    orows = db.scalars(select(OfficeDoc).where(OfficeDoc.kind != "out", OfficeDoc.status.in_(("registered", "assigned", "in_work"))).order_by(OfficeDoc.due_on)).all()
-    office_items = [{"id": d.id, "number": d.number, "subject": d.subject, "counterparty": d.counterparty, "due_on": d.due_on,
-                     "verb": "Ответить на письмо" if d.kind == "in" else "Исполнить"}
-                    for d in orows if (d.executor_id == user.id or user.id in (d.co_executor_ids or [])) and office_svc.can_see(user, d)][:50]
-    for d in db.scalars(select(OfficeDoc).where(OfficeDoc.status == "review", OfficeDoc.reviewer_id == user.id)).all():   # D-130
-        if not office_svc.can_see(user, d):
-            continue
-        office_items.append({"id": d.id, "number": d.number, "subject": d.subject, "counterparty": d.counterparty, "due_on": d.due_on,
-                             "verb": "Рассмотреть, наложить резолюцию"})
-    for d in db.scalars(select(OfficeDoc).where(OfficeDoc.status.in_(("signed", "in_force")), cast(OfficeDoc.acks, String).like(f'%"{user.id}"%'))).all():   # D-140
-        a = office_svc.acked_by(d, user.id)
-        if a is not None and not a.get("acked_at") and office_svc.can_see(user, d):
-            office_items.append({"id": d.id, "number": d.number, "subject": d.subject, "counterparty": office_svc.KINDS.get(d.kind, ""), "due_on": None,
-                                 "verb": "Ознакомиться"})
-    for d in db.scalars(select(OfficeDoc).where(OfficeDoc.status == "approval")).all():
-        if office_svc.is_approver(db, d, user) and office_svc.can_see(user, d):
-            office_items.append({"id": d.id, "number": "", "subject": d.subject, "counterparty": office_svc.KINDS.get(d.kind, ""), "due_on": None,
-                                 "verb": "Согласовать"})
+    office_items = _office_action_rows(db, user)
     from ..models import WorkTask
     from ..services import work_tasks as wt_svc
-    work = [w for w in db.scalars(wt_svc.visible_query(user.id).where(WorkTask.status.in_(wt_svc.OPEN), WorkTask.due_on.is_not(None),
-                                                                      WorkTask.due_on <= today + timedelta(days=7))).all()
+    work = [w for w in wt_svc.visible_rows(db, user, wt_svc.visible_query(user.id).where(WorkTask.status.in_(wt_svc.OPEN), WorkTask.due_on.is_not(None),
+                                                                      WorkTask.due_on <= today + timedelta(days=7)))
             if user.id in (w.assignee_ids or []) or (w.author_id == user.id and not w.assignee_ids)]
     todo = _todo(user, today, tasks, approvals, open_deals, events, idle, questions, office_items, work)
 
@@ -679,10 +684,28 @@ def _cached(kind: str, user: CurrentUser, fresh: bool, make):
 
 
 def drop_cache(user_id: Optional[str] = None) -> None:
-    if user_id is None:
-        _gen[0] += 1
+    _gen[0] += 1  # не кэшировать ответ, строящийся одновременно с точечной инвалидацией
     for k in [k for k in _cache if user_id is None or k[1] == user_id]:
         _cache.pop(k, None)
+
+
+@router.get("/actions")
+def workplace_actions(kind: str = "all", offset: int = 0, limit: int = 30,
+                      db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Доступная очередь из исходных доменных объектов, без копирования статусов."""
+    from ..services.action_items import collect
+    from ..core.clock import today
+    if kind not in ("all", "task", "work_task", "assignment", "office"):
+        raise HTTPException(422, "Неизвестный вид действия")
+    if offset < 0 or not 1 <= limit <= 100:
+        raise HTTPException(422, "Недопустимый диапазон")
+    rows = collect(db, user, today(), _office_action_rows(db, user))
+    counts = {"all": len(rows)}
+    for row in rows:
+        counts[row["source_type"]] = counts.get(row["source_type"], 0) + 1
+    selected = rows if kind == "all" else [r for r in rows if r["source_type"] == kind]
+    return {"items": selected[offset:offset + limit], "total": len(selected), "counts": counts,
+            "offset": offset, "limit": limit, "generated_at": datetime.now(timezone.utc).isoformat()}
 
 
 @router.get("/executive")
@@ -958,7 +981,7 @@ def executive_analytics(db: Session = Depends(get_db), user: CurrentUser = Depen
     wcm = {}
     for cid, _at in db.execute(select(WorkTaskComment.task_id, WorkTaskComment.at).where(WorkTaskComment.body.like("Срок перенесён:%"), WorkTaskComment.at >= month)).all():
         wcm[cid] = wcm.get(cid, 0) + 1
-    for t in db.scalars(wt_svc.visible_query(user.id).where(WorkTask.status.in_(wt_svc.OPEN), WorkTask.postpone_count > 0)).all():
+    for t in wt_svc.visible_rows(db, user, wt_svc.visible_query(user.id).where(WorkTask.status.in_(wt_svc.OPEN), WorkTask.postpone_count > 0)):
         who = (t.assignee_ids or [t.author_id])[0]
         bump(who, wcm.get(t.id, 0), t.postpone_count)
         if t.postpone_count >= 2:

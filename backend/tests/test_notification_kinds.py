@@ -134,3 +134,54 @@ def test_overdue_copy_for_leaders_is_info_and_backfill_closes_done(c):
         db.commit()
         left = db.scalars(select(NotificationLog).where(NotificationLog.text.contains("[тест-101b]"), NotificationLog.channel == "app", NotificationLog.read_at.is_(None))).all()
         assert not left
+
+
+def test_revoked_scope_hides_decisions_and_feed_notifications(c):
+    from app.models import DealParticipant
+    did = _draft(c)
+    uid = _uid(LOG)
+    with SessionLocal() as db:
+        grant = DealParticipant(deal_id=did, user_id=uid, level="view")
+        db.add(grant)
+        db.flush()
+        for kind in ("visa_required", "feed_mention", "brand_new_event"):
+            db.add(NotificationLog(deal_id=did, user_id=uid, event=kind, channel="app",
+                                   text="scope-regression", popup=True, status="sent"))
+        db.commit()
+        grant_id = grant.id
+    def notices():
+        return c.get("/api/notifications", headers=H(LOG)).json()["items"]
+    assert sum(r["deal_id"] == did for r in notices()) == 3
+    with SessionLocal() as db:
+        db.delete(db.get(DealParticipant, grant_id))
+        db.commit()
+    assert not any(r["deal_id"] == did for r in notices())
+    assert "scope-regression" not in c.get("/api/workplace?fresh=true", headers=H(LOG)).text
+    assert "scope-regression" not in c.get("/api/notifications/popups", headers=H(LOG)).text
+
+
+def test_work_task_link_does_not_grant_deal_access(c):
+    did = _draft(c)
+    uid = _uid(LOG)
+    from app.models import DealParticipant
+    with SessionLocal() as db:
+        g = DealParticipant(deal_id=did, user_id=uid, level="view")
+        db.add(g)
+        db.commit()
+        gid = g.id
+    t = c.post("/api/work-tasks", headers=H(MGR), json={
+        "title": "private-linked-task", "project": "private-project", "deal_id": did, "assignee_ids": [uid]}).json()
+    tid = t["id"]
+    assert c.get(f"/api/work-tasks/{tid}", headers=H(LOG)).status_code == 200
+    with SessionLocal() as db:
+        db.add(NotificationLog(user_id=uid, event="work_task_assigned", channel="app",
+                               text="legacy-private-linked-task", link=f"/tasks?t={tid}", status="sent"))
+        db.commit()
+    assert "legacy-private-linked-task" in c.get("/api/notifications", headers=H(LOG)).text
+    with SessionLocal() as db:
+        db.get(DealParticipant, gid).revoked_at = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+        db.commit()
+    assert c.get(f"/api/work-tasks/{tid}", headers=H(LOG)).status_code == 404
+    assert "private-linked-task" not in c.get("/api/work-tasks", headers=H(LOG)).text
+    assert "private-project" not in c.get("/api/work-tasks/meta", headers=H(LOG)).text
+    assert "private-linked-task" not in c.get("/api/notifications", headers=H(LOG)).text

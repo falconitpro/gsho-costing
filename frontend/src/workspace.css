@@ -139,3 +139,35 @@
   .ui-new .app-shell .app-topbar .account { grid-area:2/1/3/-1; justify-self:end; }
   .ui-new .app-shell .app-topbar .app-topbar-title { display:block; grid-area:2/1/3/3; }
 }
+
+/* Внутренние разделы нового вида: не меняем DOM, кнопки и бизнес-формы старого вида. */
+.ui-new .bh-view main { min-width:0; }
+.bh-view main :is(.page-head,.section-head) { flex-wrap:wrap; gap:10px; align-items:center; }
+.bh-view main :is(.page-head,.section-head) :is(h1,h2) { min-width:0; overflow-wrap:anywhere; letter-spacing:-.02em; }
+.bh-view main .page-head h1 { font-size:clamp(23px,2.1vw,32px); line-height:1.2; }
+.bh-view main :is(.card,.panel) { min-width:0; border-radius:12px; }
+.bh-view main :is(.tabs,.subtabs) { overflow-x:auto; max-width:100%; scrollbar-width:thin; }
+.bh-view main :is(.tabs,.subtabs) > * { flex-shrink:0; }
+.bh-view main :is(.table-wrap,.pf-table-wrap,.table-scroll) { max-width:100%; overflow-x:auto; }
+.bh-view main :is(input,textarea,select) { max-width:100%; }
+.bh-view main :is(.card,.page-head) :is(.muted,.badge) { overflow-wrap:anywhere; }
+@media (max-width:760px) {
+  .bh-view main :is(.page-head,.section-head) { align-items:flex-start; }
+  .bh-view main :is(.page-head,.section-head) .btn { min-height:44px; }
+  .bh-view main :is(.tabs,.subtabs) :is(button,a) { min-height:44px; }
+}
+.bh-action-filter { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:8px; }
+.bh-action-filter button { background:var(--bg); border:1px solid var(--line); color:var(--ink); font:inherit; font-size:12px; padding:6px 9px; border-radius:7px; cursor:pointer; }
+.bh-action-filter button[aria-pressed=true] { border-color:var(--info); color:var(--info); font-weight:700; }
+.bh-action-list { list-style:none; margin:0; padding:0; }
+.bh-action-list li { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; gap:10px; padding:10px 0; border-top:1px solid var(--line); }
+.bh-action-list li div { display:grid; gap:4px; min-width:0; overflow-wrap:anywhere; }
+.bh-action-list li a { color:var(--ink); text-decoration:none; }
+.bh-action-list li a:hover { color:var(--info); text-decoration:underline; }
+.bh-action-list small,.bh-action-list li>span,.bh-action-pager { font-size:12px; color:var(--muted); }
+.bh-action-list li>span.bad { color:var(--bad); }
+.bh-action-pager { display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap; padding-top:8px; border-top:1px solid var(--line); }
+@media (max-width:760px) {
+  .bh-action-list li { grid-template-columns: minmax(0,1fr); gap:3px; }
+  .bh-action-filter button { min-height:44px; }
+}

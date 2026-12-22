@@ -1,3 +1,4 @@
+import ActionQueue from "../components/workplace/ActionQueue";
 import { useWorkspaceView } from "../components/WorkspaceView";
 import { navItems } from "../components/RoleNav";
 import { Icon } from "../components/SideNav";
@@ -113,7 +114,13 @@ export default function WorkplacePage({ me }: { me: Me }) {
 
 function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
   const view = useWorkspaceView();
-  const [profile, setProfile] = useState("");
+  const profileKey = "bh.roleFocus." + me.id;
+  const [choice, setChoice] = useState<{key:string; value:string} | null>(null);
+  const profile = choice?.key === profileKey ? choice.value : (()=>{try {return localStorage.getItem(profileKey) || "";} catch {return "";}})();
+  const setProfile = (value:string) => {
+    setChoice({key:profileKey,value});
+    try {localStorage.setItem(profileKey,value);} catch { /* selection remains in memory */ }
+  };
   const nav = useNavigate();
   const loc = useLocation();
   const [w] = useQueryParam("w");                       // уровень: null — входы, "all" — все блоки, иначе — направление
@@ -457,7 +464,8 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
     <div className="bh-columns">
       <div className="bh-rail">
         {on("focus") && d.focus && block("focus")}
-        {homeBlock && block(homeBlock)}
+        <ActionQueue meId={me.id} />
+        {homeBlock && homeBlock !== "todo" && block(homeBlock)}
         <RecentActivity limit={5} />
       </div>
       <section className="card bh-depts">

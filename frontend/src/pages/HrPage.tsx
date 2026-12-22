@@ -89,7 +89,7 @@ export default function HrPage({ me }: { me: Me }) {
 /* ───────── D-241: загрузка из 1С ЗУП */
 
 type ZupRow = { row: number; name: string; tab_no: string; action: string; changes: string[]; warnings: string[]; error?: string };
-type ZupRes = { rows: ZupRow[]; counts: Record<string, number>; created: { departments: number; positions: number }; dry_run: boolean;
+type ZupRes = { file_hash: string; rows: ZupRow[]; counts: Record<string, number>; created: { departments: number; positions: number }; dry_run: boolean;
   parse_errors: { row: number; name?: string; error: string }[]; columns: string[]; orgs: string[]; on: string; skipped_personal: boolean; skipped_salary: boolean };
 const ZUP_ACT: Record<string, [string, string]> = { create: ["новый", "info"], update: ["изменится", "warn"], none: ["без изменений", ""], error: ["ошибка", "bad"] };
 
@@ -105,7 +105,7 @@ function ZupImport({ me, employers }: { me: Me; employers: Employer[] }) {
     if (!file) return;
     setBusy(true); setErr("");
     try {
-      const r = await api.upload<ZupRes>("/api/hr/import/zup", file, { employer_id: emp, on, dry_run: dry ? "true" : "false" });
+      const r = await api.upload<ZupRes>("/api/hr/import/zup", file, { employer_id: emp, on, dry_run: dry ? "true" : "false", expected_hash: dry ? "" : res?.file_hash || "" });
       setRes(r);
       if (!dry) notifySaved(() => undefined, `Загружено: новых ${r.counts.create}, изменено ${r.counts.update}`);
     } catch (e) { setErr((e as Error).message); setRes(null); } finally { setBusy(false); }

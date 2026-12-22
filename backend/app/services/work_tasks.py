@@ -61,9 +61,21 @@ def role_of(user_id: str, t: WorkTask) -> set[str]:
     return r
 
 
-def get_visible(db: Session, user_id: str, tid: str) -> WorkTask:
+def visible_rows(db: Session, user, query):
+    """Связанная со сделкой задача не расширяет объектный доступ."""
+    from ..api.common import can_see_deal
+    rows = db.scalars(query).all()
+    ids = {t.deal_id for t in rows if t.deal_id}
+    allowed = {d.id for d in db.scalars(select(Deal).where(Deal.id.in_(ids))).all()
+               if can_see_deal(user, d)} if ids else set()
+    return [t for t in rows if not t.deal_id or t.deal_id in allowed]
+
+
+def get_visible(db: Session, user, tid: str) -> WorkTask:
+    from ..api.common import can_see_deal
     t = db.get(WorkTask, tid)
-    if t is None or not role_of(user_id, t):
+    if t is None or not role_of(user.id, t) or (t.deal_id and
+            ((deal := db.get(Deal, t.deal_id)) is None or not can_see_deal(user, deal))):
         raise HTTPException(404, "Задача не найдена")
     return t
 
@@ -221,7 +233,7 @@ def list_for(db: Session, user, today: date, done_days: int = 60, deal_id: Optio
     q = visible_query(user.id)
     if deal_id:
         q = q.where(WorkTask.deal_id == deal_id, WorkTask.status != "cancelled")
-    rows = db.scalars(q.order_by(WorkTask.due_on.is_(None), WorkTask.due_on, WorkTask.seq.desc())).all()
+    rows = visible_rows(db, user, q.order_by(WorkTask.due_on.is_(None), WorkTask.due_on, WorkTask.seq.desc()))
     if not deal_id:
         cutoff = now().timestamp() - done_days * 86400
         rows = [t for t in rows if t.status in OPEN or (t.completed_at or t.updated_at or now()).timestamp() >= cutoff]

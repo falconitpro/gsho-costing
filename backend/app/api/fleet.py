@@ -798,12 +798,15 @@ def import_template(user: CurrentUser = Depends(_editor)):
 
 
 @router.post("/import")
-async def import_fleet(file: UploadFile = File(...), apply: bool = Form(False), db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
+async def import_fleet(file: UploadFile = File(...), apply: bool = Form(False), expected_hash: str = Form(""), db: Session = Depends(get_db), user: CurrentUser = Depends(_editor)):
     from ..services import fleet_import as fi
     name = (file.filename or "").lower()
     if not name.endswith((".xlsx", ".xlsm")):
         raise HTTPException(422, "Нужен файл Excel (.xlsx) по шаблону")
     data = await file.read(fi.MAX_BYTES + 1)
+    import hashlib
+    if apply and expected_hash and hashlib.sha256(data).hexdigest() != expected_hash:
+        raise HTTPException(409, "Файл изменился после проверки — проверьте его снова")
     try:
         return fi.run(db, user.id, data, apply)
     except ValueError as e:

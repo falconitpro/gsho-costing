@@ -69,9 +69,9 @@ def test_ai_summary_and_case_draft(client, monkeypatch):
                                                                           "serial": f"AI-{T}", "delivered_on": (date.today() - timedelta(days=200)).isoformat()}), 201)
     _ok(client.post(f"/api/fleet/machines/{m['id']}/events", headers=H(GD),
                     data={"on": (date.today() - timedelta(days=20)).isoformat(), "kind": "letter", "party": "client", "title": "Жалоба на течь",
-                          "text": "Механик Петров, +7 912 345-67-89, petrov@client.ru"}), 201)
+                          "text": "Тестовый механик, +7 000 000-00-01, fixture@example.invalid"}), 201)
     c = _ok(client.post(f"/api/fleet/machines/{m['id']}/cases", headers=H(GD), json={
-        "component": "Гидроцилиндр", "symptom": "Течь по штоку", "hours": 840, "contact_name": "Сидоров Пётр", "contact_phone": "+7 900 111-22-33"}), 201)
+        "component": "Гидроцилиндр", "symptom": "Течь по штоку", "hours": 840, "contact_name": "Тестовый контакт", "contact_phone": "+7 000 000-00-02"}), 201)
     seen = []
 
     def fake_chat(self, messages, temperature=0.1, max_tokens=4000):
@@ -86,10 +86,10 @@ def test_ai_summary_and_case_draft(client, monkeypatch):
     assert s["draft"] and s["summary"].startswith("Машина") and s["risks"] == ["открытый гарантийный случай"]
     ctx = seen[-1]
     assert f"AI-{T}" in ctx and "Жалоба на течь" in ctx
-    assert "petrov@client.ru" not in ctx and "345-67-89" not in ctx                       # почта и телефоны в модель не уходят
+    assert "fixture@example.invalid" not in ctx and "000-00-01" not in ctx                       # почта и телефоны в модель не уходят
     d = _ok(client.post(f"/api/fleet/cases/{c['id']}/ai-draft", headers=H("warranty@example.com")))
     assert d["claim_text"].startswith("Просим") and d["missing"] == ["фото"]
-    assert "Течь по штоку" in seen[-1] and "Сидоров" not in seen[-1] and "111-22-33" not in seen[-1]   # контакт клиента не отправляется
+    assert "Течь по штоку" in seen[-1] and "Тестовый контакт" not in seen[-1] and "000-00-02" not in seen[-1]   # контакт клиента не отправляется
     with SessionLocal() as db:                                                             # ничего не записано в ленту; обращение учтено
         assert db.query(MachineEvent).filter(MachineEvent.machine_id == m["id"]).count() == before
         assert db.query(AiUsage).filter(AiUsage.task.in_(["fleet_summary", "warranty_draft"])).count() >= 2
@@ -140,7 +140,8 @@ def test_import_dry_run_and_apply(client):
     assert p2["warranty"]["factory"]["months"] == 18 and not p2["warranty"]["factory"]["same"]
     # повторная загрузка того же файла — номера уже в парке, дублей нет
     r = _ok(client.post("/api/fleet/import", headers=H("office@example.com"), files=files(), data={"apply": "true"}))
-    assert r["created"] == 1 and all("уже есть в парке" in x["errors"][0] for x in r["rows"][:2])   # строка без номера грузится снова (с предупреждением)
+    assert r["created"] == 0 and all("уже есть в парке" in x["errors"][0] for x in r["rows"][:3])
+    assert client.post("/api/fleet/import", headers=H(GD), files=files(), data={"apply":"true","expected_hash":"0"*64}).status_code == 409
     assert client.post("/api/fleet/import", headers=H("lawyer@example.com"), files=files(), data={"apply": "false"}).status_code == 403
     assert client.post("/api/fleet/import", headers=H(GD), files=[("file", ("x.csv", b"a,b", "text/csv"))]).status_code == 422
     r = client.post("/api/fleet/import", headers=H(GD), files=[("file", ("x.xlsx", b"not excel", "application/octet-stream"))])
