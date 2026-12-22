@@ -35,16 +35,22 @@ def test_kimi_route_body_mask_price(client, monkeypatch):  # noqa: F811
         with pytest.raises(gw.AiBlocked):              # ключа нет — понятный отказ, без обращения к провайдеру
             gw.llm_for(db, None, "office_translate")
         monkeypatch.setenv("LLM_KIMI_API_KEY", "sk-test")
-        out = gw.llm_for(db, None, "office_translate").complete("Переводчик", "Иванов Иван Иванович просит прислать ковш")
+        out = gw.llm_for(db, None, "office_translate").complete("Переводчик", "Тестов Тест Тестович просит прислать ковш")
         b = seen["body"]
         assert seen["url"] == "https://api.moonshot.ai/v1/chat/completions" and seen["auth"] == "Bearer sk-test"
         assert b["model"] == "kimi-k3" and b["reasoning_effort"] == "low" and "temperature" not in b
-        assert "Иванов" not in b["messages"][-1]["content"]                    # личные данные — метками
-        assert out.text == "铲斗 · Иванов Иван Иванович"
+        assert "Тестов" not in b["messages"][-1]["content"]                    # личные данные — метками
+        assert out.text == "铲斗 · Тестов Тест Тестович"
         row = db.query(AiUsage).order_by(AiUsage.at.desc()).first()
         assert row.provider == "kimi" and row.cost_rub == pytest.approx(1.44)   # 1000 × 0,24 + 1000 × 1,20
         monkeypatch.setenv("LLM_KIMI_REASONING", "high")
         monkeypatch.setenv("LLM_KIMI_MODEL", "kimi-k2.6")
+        # Бюджет активен: модель без тарифа не должна попасть к провайдеру.
+        with pytest.raises(gw.AiBlocked, match="тариф"):
+            gw.llm_for(db, None, "office_translate").complete("s", "ковш")
+        assert seen["body"]["model"] == "kimi-k3"  # HTTP-вызова не было
+        # Условная цена только тестового сценария, не реальный тариф Kimi.
+        _ok(client.put("/api/ai/settings", headers=H(GD), json={"prices": {"kimi-k2.6": {"in": 1, "out": 2}}}))
         gw.llm_for(db, None, "office_translate").complete("s", "ковш")
         assert seen["body"]["reasoning_effort"] == "high" and seen["body"]["model"] == "kimi-k2.6"
         # класс 4 (кадры) во внешние модели не уходит даже при маршруте на Kimi
