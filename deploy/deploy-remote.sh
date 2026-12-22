@@ -43,7 +43,8 @@ if [ -f deploy/deploy-remote.sh ] && [ "$(sum_of deploy/deploy-remote.sh)" != "$
   GSHO_DEPLOY_STAGE=after_reset GSHO_CADDY_BEFORE="$CADDY_BEFORE" exec bash deploy/deploy-remote.sh
 fi
 fi
-{ [ -d backend ] && git rev-parse --short HEAD > backend/VERSION; } 2>/dev/null || true   # D-309: версия в /api/health — видно снаружи, что стоит на сервере
+EXPECTED_SHA="$(git rev-parse --short HEAD)"
+if [ -d backend ]; then printf '%s\n' "$EXPECTED_SHA" > backend/VERSION; fi   # D-309: версия в /api/health
 # антивирус (deploy/clamav): если владелец его уже запустил — пересобираем вместе с остальными; сам деплой его не включает
 SERVICES=(backend worker frontend caddy); PROFILE=()   # worker — фоновые задания (D-143)
 if [ -n "$(docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile scanner ps -q clamav 2>/dev/null)" ]; then
@@ -63,7 +64,24 @@ if [ "$(sum_of deploy/Caddyfile)" != "$CADDY_BEFORE" ]; then
 else
   docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || true
 fi
-for _ in $(seq 1 30); do docker compose exec -T backend python -c "import urllib.request;urllib.request.urlopen('http://localhost:8000/api/health')" >/dev/null 2>&1 && break; sleep 3; done
+# Нельзя объявлять успех, если запущена старая версия или база недоступна.
+healthy=0
+for i in $(seq 1 "${GSHO_HEALTH_ATTEMPTS:-30}"); do
+  if timeout 20 docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T backend python -c '
+import json, sys, urllib.request
+with urllib.request.urlopen("http://localhost:8000/api/health", timeout=10) as response:
+    data = json.load(response)
+sys.exit(0 if data.get("status") == "ok" and data.get("database") == "ok" and data.get("version") == sys.argv[1] else 1)
+' "$EXPECTED_SHA" >/dev/null 2>&1; then
+    healthy=1; break
+  fi
+  if [ "$i" != "${GSHO_HEALTH_ATTEMPTS:-30}" ]; then sleep "${GSHO_HEALTH_RETRY_SLEEP:-3}"; fi
+done
+if [ "$healthy" != 1 ]; then
+  echo "ОБНОВЛЕНИЕ НЕ ПОДТВЕРЖДЕНО: API/база или версия $EXPECTED_SHA не прошли проверку. Код уже сменён; проверьте docker compose ps, журналы backend и /api/health. Автоматического отката нет." >&2
+  exit 1
+fi
+echo "Готовность API и базы, версия $EXPECTED_SHA — подтверждены"
 # демо-данные — только на стенде с APP_ENV=dev; в рабочем режиме (APP_ENV=prod) seed не запускается (03 §9)
 if docker compose exec -T backend python -c "import sys; from app.core.config import get_settings; sys.exit(0 if get_settings().is_dev else 1)" >/dev/null 2>&1; then
   docker compose exec -T backend python -m scripts.seed >/dev/null || true

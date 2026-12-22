@@ -348,7 +348,14 @@ def test_full_flow(client, tmp_path):
         assert t_ is None or t_.due >= shp.planned_on                                            # срок задачи — по новому прогнозу
     assert client.post(f"/api/deals/{did}/execution/stages/{fa['id']}/actual", headers=H(MGR), json={"actual_on": acc}).status_code == 409
     # изменение условий контракта в исполнении → повторная виза → возврат в исполнение
-    assert _ok(client.post(f"/api/deals/{did}/execution/terms-changed", headers=H(CD), json={"reason": "аванс 40 %"}))["status"] == "cd_approval"
+    reason = "аванс 40 %; " + "Уточнение условий поставки и оплаты. " * 20
+    assert _ok(client.post(f"/api/deals/{did}/execution/terms-changed", headers=H(CD), json={"reason": reason}))["status"] == "cd_approval"
+    with _SL() as db_:
+        from app.models import AuditLog
+        task = db_.scalars(select(_T).where(_T.deal_id == did, _T.role == "cd", _T.block == "pricing", _T.done_at.is_(None), _T.title.startswith("Повторное утверждение:"))).one()
+        assert len(task.title) == 255 and task.title.endswith("…")
+        entry = db_.scalars(select(AuditLog).where(AuditLog.deal_id == did, AuditLog.action == "status").order_by(AuditLog.id.desc())).first()
+        assert reason in entry.comment
     # D-104: повторное утверждение — от цены после скидки 5 % в редакции КП, поэтому маржа ниже порога и нужны визы
     stt = _ok(client.post(f"/api/deals/{did}/submit", headers=H(CD)))["status"]
     for who in ((FD, GD) if stt != "execution" else ()):

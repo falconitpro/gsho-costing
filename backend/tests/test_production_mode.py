@@ -172,7 +172,8 @@ case "$*" in
 esac
 exit 0
 ''')
-    _stub(bin_, "docker", f'cat >/dev/null 2>&1 < /dev/stdin || true; echo "docker $*" >> {log}; exit 0\n')
+    _stub(bin_, "docker", f'cat >/dev/null 2>&1 < /dev/stdin || true; echo "docker $*" >> {log}\n'
+                          'case "$*" in *api/health*) exit "${STUB_HEALTH_RC:-0}";; esac; exit 0\n')
     _stub(bin_, "timeout", 'shift; exec "$@"\n')
     _stub(bin_, "backup", f'echo "backup $*" >> {log}; exit "${{STUB_BACKUP_RC:-0}}"\n')
     (tmp_path / "deploy").mkdir()
@@ -194,7 +195,18 @@ def test_update_no_changes_does_nothing(box):
     tmp, env, log = box
     p = _update(env, "--yes", STUB_NEW="aaa111")
     assert p.returncode == 0 and "Обновлений нет" in p.stdout
-    assert not any(x.startswith(("backup", "docker", "deploy-remote")) for x in _calls(log))
+    c = _calls(log)
+    assert any("api/health" in x for x in c)
+    assert not any(x.startswith(("backup", "deploy-remote")) or "up -d" in x or "psql" in x for x in c)
+
+
+def test_update_no_changes_but_unconfirmed_readiness_is_not_success(box):
+    _, env, log = box
+    p = _update(env, "--yes", STUB_NEW="aaa111", STUB_HEALTH_RC="1")
+    assert p.returncode != 0 and "не подтверждены" in p.stderr
+    c = _calls(log)
+    assert any("api/health" in x for x in c)
+    assert not any(x.startswith(("backup", "deploy-remote")) or "up -d" in x or "psql" in x for x in c)
 
 
 def test_update_order_backup_then_sql_then_deploy(box):

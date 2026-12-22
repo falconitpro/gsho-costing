@@ -44,6 +44,12 @@ def test_workplace_by_role_and_layout():
         assert f["money"] is not None and "team" not in f["layout"]["order"] and f["fin"] is True
         law = c.get("/api/workplace", headers=H(LAW)).json()
         assert law["legal"] is not None and "legal" in law["layout"]["order"] and law["money"] is None
+        legal_kpis = {k["title"]: k for k in law["kpis"]}
+        assert set(legal_kpis) == {"Договоры на согласовании", "Договоры на подписи", "Договоры без скана", "Претензии в работе", "Просрочено задач"}
+        for title, field in (("Договоры на согласовании", "contracts_review"), ("Договоры на подписи", "contracts_signing"), ("Договоры без скана", "contracts_no_scan"), ("Претензии в работе", "claims_open")):
+            assert legal_kpis[title]["value"] == str(law["legal"][field])
+            assert legal_kpis[title]["url"].startswith("/legal?tab=")
+        assert legal_kpis["Просрочено задач"]["value"] == str(law["tasks_overdue"])
         lg = c.get("/api/workplace", headers=H(LOG)).json()
         assert lg["user"]["role"] == "logistician" and lg["money"] is None
         # личная раскладка: скрыть и переставить; чужие блоки отбрасываются

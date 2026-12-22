@@ -480,6 +480,19 @@ def build(db: Session, user: CurrentUser, executive: bool = False) -> tuple[dict
         mx = max((v["open"] + v["exec"] for v in load.values()), default=1) or 1
         team = sorted([{"name": names.get(k, "?"), **v, "share": round((v["open"] + v["exec"]) / mx, 2)} for k, v in load.items() if k], key=lambda x: -(x["open"] + x["exec"]))[:8]
 
+    # ---------------- юридическая сводка (те же доступные данные для блока и KPI)
+    legal = None
+    if user.has(Role.LAWYER, Role.GD):
+        pk = db.scalars(select(LegalPackage.status)).all()
+        legal = {"lawyer_review": sum(1 for s in pk if s == "lawyer_review"), "commercial_review": sum(1 for s in pk if s == "commercial_review"),
+                 "poa_active": len(poas), "poa_expiring": sum(1 for p in poas if p.valid_to and (p.valid_to - today).days <= 30),
+                 "poa_no_scan": sum(1 for p in poas if not any(f.get("kind") == "signed_scan" for f in (p.files or []))),
+                 "contracts_review": db.scalar(select(func.count()).select_from(Contract).where(Contract.status.in_(("legal_review", "approval")))) or 0,
+                 "contracts_signing": cin["counts"]["signing"], "contracts_expiring": cin["counts"]["expiring"], "contracts_no_scan": cin["counts"]["no_scan"], "contracts_visas": cin["counts"]["visas"],
+                 "claims_open": sum(1 for cl in claims), "claims_signing": sum(1 for cl in claims if cl.status == "signing"),
+                 "claims_answer_overdue": sum(1 for cl in claims if cl.answer_due and cl.answer_due < today and cl.status in ("sent", "received"))}
+
+
     # ---------------- показатели по роли
     kpis: list[dict] = []
     in_work_sum = sum(_price(d) or 0 for d in open_deals) + sum(p["price_rub"] for p in open_parts)
@@ -507,6 +520,14 @@ def build(db: Session, user: CurrentUser, executive: bool = False) -> tuple[dict
                 {"title": "Ждут начала", "value": str(mine.get("assigned", 0)), "sub": "назначенные наряды", "tone": "warn" if mine.get("assigned") else "", "url": "/service?tab=orders"},
                 {"title": "Задачи на мне", "value": str(len(tasks)), "sub": "", "tone": "", "url": "/tasks"},
                 {"title": "Просрочено задач", "value": str(len(overdue_tasks)), "sub": "", "tone": "bad" if overdue_tasks else "ok", "url": "/tasks"}]
+    elif role == "lawyer" and legal is not None:
+        # Юристу — юридические показатели вместо общей коммерческой воронки.
+        # Источники и доступ совпадают с существующим блоком «Юридический блок».
+        kpis = [{"title": "Договоры на согласовании", "value": str(legal["contracts_review"]), "sub": "юридическая проверка и согласование", "tone": "warn" if legal["contracts_review"] else "ok", "url": "/legal?tab=contracts"},
+                {"title": "Договоры на подписи", "value": str(legal["contracts_signing"]), "sub": "ожидают подписания", "tone": "warn" if legal["contracts_signing"] else "ok", "url": "/legal?tab=contracts"},
+                {"title": "Договоры без скана", "value": str(legal["contracts_no_scan"]), "sub": "подписанные договоры", "tone": "bad" if legal["contracts_no_scan"] else "ok", "url": "/legal?tab=contracts"},
+                {"title": "Претензии в работе", "value": str(legal["claims_open"]), "sub": f"просрочен ответ: {legal['claims_answer_overdue']}", "tone": "bad" if legal["claims_answer_overdue"] else "", "url": "/legal?tab=claims"},
+                {"title": "Просрочено задач", "value": str(len(overdue_tasks)), "sub": "мои задачи", "tone": "bad" if overdue_tasks else "ok", "url": "/tasks"}]
     elif role == "clerk":   # D-296: делопроизводитель — документы Канцелярии в работе, просрочка, незавершённое ознакомление
         from ..models import OfficeDoc
         work = db.scalars(select(OfficeDoc).where(OfficeDoc.kind != "out", OfficeDoc.status.in_(("registered", "assigned", "in_work", "review")))).all()
@@ -564,16 +585,6 @@ def build(db: Session, user: CurrentUser, executive: bool = False) -> tuple[dict
     q = select(NotificationLog).where(NotificationLog.user_id == user.id, NotificationLog.channel == "app")
     notes = db.scalars(visible_notices(db, user, q).order_by(NotificationLog.at.desc()).limit(8)).all()
     notifications = [{"id": n.id, "text": n.text, "at": n.at.isoformat() if n.at else None, "read": n.read_at is not None, "deal_id": n.deal_id, "event": n.event} for n in notes]
-    legal = None
-    if user.has(Role.LAWYER, Role.GD):
-        pk = db.scalars(select(LegalPackage.status)).all()
-        legal = {"lawyer_review": sum(1 for s in pk if s == "lawyer_review"), "commercial_review": sum(1 for s in pk if s == "commercial_review"),
-                 "poa_active": len(poas), "poa_expiring": sum(1 for p in poas if p.valid_to and (p.valid_to - today).days <= 30),
-                 "poa_no_scan": sum(1 for p in poas if not any(f.get("kind") == "signed_scan" for f in (p.files or []))),
-                 "contracts_review": db.scalar(select(func.count()).select_from(Contract).where(Contract.status.in_(("legal_review", "approval")))) or 0,
-                 "contracts_signing": cin["counts"]["signing"], "contracts_expiring": cin["counts"]["expiring"], "contracts_no_scan": cin["counts"]["no_scan"], "contracts_visas": cin["counts"]["visas"],
-                 "claims_open": sum(1 for cl in claims), "claims_signing": sum(1 for cl in claims if cl.status == "signing"),
-                 "claims_answer_overdue": sum(1 for cl in claims if cl.answer_due and cl.answer_due < today and cl.status in ("sent", "received"))}
 
     # ---------------- что сделать (D-097): одна лента вместо «Главное сейчас», задач, согласований и сроков; первая строка — главное
     from ..models import FeedEntry

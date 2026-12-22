@@ -131,7 +131,9 @@ def apply_transition(db: Session, deal: Deal, tr: TransitionResult, user_id: str
     # закрываем открытые задачи того же блока
     for spec in tr.tasks:
         assignee = _assignee(db, deal, spec)
-        db.add(Task(deal_id=deal.id, role=spec.role.value, assignee_id=assignee, title=spec.title, block=spec.block, due=spec.due))
+        # Заголовок — короткая подпись, полная причина перехода уже сохранена в журнале.
+        title = spec.title if len(spec.title) <= 255 else spec.title[:254] + "…"
+        db.add(Task(deal_id=deal.id, role=spec.role.value, assignee_id=assignee, title=title, block=spec.block, due=spec.due))
         # уведомление о задаче отправляется автоматически при её создании (_task_notifications)
     for n in tr.notifications:
         if not any(n.roles and t.role in n.roles for t in tr.tasks):

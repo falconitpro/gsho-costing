@@ -58,6 +58,17 @@ jobs:
           set -o pipefail
           mkdir -p artifacts
           cd backend && python -m pytest -q -x --junitxml=../artifacts/backend-junit.xml 2>&1 | tee /tmp/pytest.txt
+      - name: репетиция восстановления синтетической базы PostgreSQL 16
+        env:
+          BH_DISPOSABLE_DB: "1"
+        run: |
+          set -o pipefail
+          cd backend
+          python3 ../scripts/e2e/recovery_rehearsal.py | tee ../artifacts/recovery.json
+      - name: отчёт восстановления
+        if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: recovery-report, path: artifacts/recovery.json, if-no-files-found: warn, retention-days: 30 }
       - name: отчёт backend (JUnit) — сохраняется при любом исходе (D-158)
         if: always()
         uses: actions/upload-artifact@v4
@@ -155,6 +166,17 @@ jobs:
         run: WIDTHS=1152 USERS=evgeniy@dobrov.pro,office@example.com MAX_TABS=8 python3 scripts/e2e/laptop_sweep.py artifacts/acceptance/laptop http://localhost:5173 "$(command -v google-chrome || command -v chromium)"
       - name: сквозной сценарий сервиса — договор, наряд, смета, резерв, закрытие, «Финансы» (D-278)
         run: E2E_DATABASE_URL="$DATABASE_URL" python3 scripts/e2e/service_scenario.py artifacts/acceptance/service http://localhost:5173 http://localhost:8000 "$(command -v google-chrome || command -v chromium)"
+      - name: автономная смена инженера — офлайн, перезапуск, фото, конфликт, подтверждение
+        env:
+          BH_DISPOSABLE_DB: "1"
+          MAIL_PROVIDER: console
+          BASE_URL: http://localhost:5173
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/acceptance
+          export BH_TEST_ORDER="$(cd backend && python3 ../scripts/e2e/prepare_workspace.py | tail -1)"
+          test -n "$BH_TEST_ORDER"
+          BROWSER_EXECUTABLE="$(command -v google-chrome || command -v chromium)" python3 scripts/e2e/field_shift.py | tee artifacts/acceptance/field-shift.log
       - name: журнал backend при ошибке
         if: failure()
         run: tail -100 /tmp/backend.log
