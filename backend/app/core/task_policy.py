@@ -31,9 +31,6 @@ def visible_open_tasks(db, user, *, until=None, personal=False, with_positions=F
         yield task, deal
 
 
-TASK_EVENTS = frozenset({"task", "task_new", "task_reminder", "task_overdue", "task_overdue_team"})
-
-
 def notice_actor(db, user):
     """Фоновые рассылки учитывают текущие назначения, замещения и доступ к сделке."""
     from .auth import CurrentUser
@@ -45,19 +42,23 @@ def notice_actor(db, user):
                        deal_grants=deal_grants(db, user))
 
 
-def may_send_task(db, user, deal):
+def may_send_deal_notice(db, user, deal):
     from ..api.common import can_see_deal
     return bool(user and user.is_active and deal and can_see_deal(notice_actor(db, user), deal))
 
 
 def visible_notices(db, user, query):
     """Применять до LIMIT, подсчёта непрочитанных и выдачи текста уведомления."""
-    from sqlalchemy import select
+    from sqlalchemy import func, select
     from sqlalchemy.orm import selectinload
     from ..api.common import can_see_deal
-    from ..models import Deal, NotificationLog as N
-    linked = N.deal_id.is_not(None) & N.event.in_(TASK_EVENTS)
-    ids = query.where(linked).with_only_columns(N.deal_id).order_by(None)
+    from ..models import Deal, NotificationLog as N, WorkTask
+    # Старые уведомления задачника не содержали deal_id, но хранят ссылку на задачу.
+    # Учитываем её и для ранее созданных уведомлений, без изменения истории.
+    task_deal = select(WorkTask.deal_id).where(WorkTask.id == func.substr(N.link, 10), N.link.startswith("/tasks?t=")).correlate(N).scalar_subquery()
+    effective_deal = func.coalesce(N.deal_id, task_deal)
+    linked = effective_deal.is_not(None)
+    ids = query.where(linked).with_only_columns(effective_deal).order_by(None)
     deals = db.scalars(select(Deal).where(Deal.id.in_(ids)).options(selectinload(Deal.positions)))
     allowed = [d.id for d in deals if can_see_deal(user, d)]
-    return query.where(~linked | N.deal_id.in_(allowed))
+    return query.where(~linked | effective_deal.in_(allowed))

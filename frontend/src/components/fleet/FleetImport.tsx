@@ -3,7 +3,7 @@ import { api } from "../../api";
 
 /** D-261: загрузка поставленного парка из Excel — шаблон, проверка без записи, затем загрузка исправных строк. */
 type Row = { row: number; ok: boolean; errors: string[]; warnings: string[]; client?: string; machine?: string; serial?: string; catalog?: boolean };
-type Report = { apply: boolean; total: number; ok: number; errors: number; created: number; with_warnings: number; rows: Row[] };
+type Report = { apply: boolean; file_hash: string; total: number; ok: number; errors: number; created: number; with_warnings: number; rows: Row[] };
 
 export default function FleetImport({ onClose, onDone }: { onClose: () => void; onDone: (created: number) => void }) {
   const [file, setFile] = useState<File | null>(null);
@@ -16,7 +16,7 @@ export default function FleetImport({ onClose, onDone }: { onClose: () => void; 
     if (!file) return;
     setBusy(true); setErr("");
     try {
-      const r = await api.upload<Report>("/api/fleet/import", file, { apply: String(apply) });
+      const r = await api.upload<Report>("/api/fleet/import", file, { apply: String(apply), expected_hash: apply ? rep?.file_hash || "" : "" });
       setRep(r);
       if (apply) onDone(r.created);
     } catch (e) { setErr(String((e as Error).message || e)); }
@@ -29,7 +29,7 @@ export default function FleetImport({ onClose, onDone }: { onClose: () => void; 
       <ol className="fi-steps">
         <li>Скачайте <button className="btn ghost fi-tpl" onClick={() => api.download("/api/fleet/import/template", "Парк_шаблон.xlsx").catch((e) => setErr((e as Error).message))}>шаблон</button> и заполните: одна строка — одна машина.</li>
         <li>Нажмите «Проверить» — CRM покажет ошибки по строкам и ничего не запишет.</li>
-        <li>Исправьте файл или загрузите только исправные строки. Новых клиентов загрузка не заводит, машины с заводским номером, который уже есть в парке, пропускает.</li>
+        <li>Исправьте файл или загрузите только исправные строки. Новых клиентов загрузка не заводит, машины с заводским номером, который уже есть в парке, пропускает. Повтор того же исходного файла не создаёт новые паспорта, даже если номера нет.</li>
       </ol>
       <div className="row">
         <input ref={ref} type="file" accept=".xlsx,.xlsm" aria-label="Файл Excel" onChange={(e) => { setFile(e.target.files?.[0] || null); setRep(null); }} />

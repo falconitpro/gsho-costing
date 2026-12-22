@@ -7,7 +7,9 @@ from sqlalchemy import text
 from tests.test_api_flow import client, _ok, H, MGR, SVC, FD  # noqa: F401
 from tests.test_client_sites import _clients, _site
 
-GD, ENG, LOGI = "evgeniy@dobrov.pro", "engineer@example.com", "logist@example.com"
+from scripts.seed import TEST_LOGIN as GD
+
+ENG, LOGI = "engineer@example.com", "logist@example.com"
 
 
 def _me(c, who):
@@ -112,7 +114,7 @@ def test_request_order_flow_close_with_signature(client):  # noqa: F811
     assert all(i["done"] and i["done_by_name"] for i in wo["checklist"])
     r = _ok(_ev(client, wo, "close"))
     assert r["event"]["result"] == "rejected" and "подпись" in r["event"]["reason"]
-    wo = _ok(_ev(client, r["order"], "close", payload={"signed_by_name": "Главный механик Петров"}))["order"]
+    wo = _ok(_ev(client, r["order"], "close", payload={"signed_by_name": "Тестовый механик"}))["order"]
     assert wo["status"] == "closed" and wo["signed_by_name"] and wo["closed_at"]
     assert _ok(client.get("/api/service/requests", headers=H(SVC), params={"q": req["number"]}))["items"][0]["status"] == "done"
     assert _ev(client, wo, "reopen").json()["event"]["result"] == "rejected"           # закрытый наряд не меняется
@@ -133,10 +135,10 @@ def test_offline_close_becomes_ready_and_idempotent(client):  # noqa: F811
     wo = _ok(_ev(client, wo, "start"))["order"]
     wo = _ok(_ev(client, wo, "checklist", payload={"item_id": wo["checklist"][0]["id"], "done": True}))["order"]
     eid = str(uuid.uuid4())
-    r1 = _ok(_ev(client, wo, "close", id=eid, offline=True, device_id="phone-1", payload={"signed_by_name": "Иванов"}))
+    r1 = _ok(_ev(client, wo, "close", id=eid, offline=True, device_id="phone-1", payload={"signed_by_name": "Тестовый подписант"}))
     assert r1["order"]["status"] == "ready_to_close" and "Без связи" in r1["event"]["reason"]
-    assert r1["order"]["signed_by_name"] == "Иванов"
-    r2 = _ok(_ev(client, wo, "close", id=eid, offline=True, device_id="phone-1", payload={"signed_by_name": "Иванов"}))
+    assert r1["order"]["signed_by_name"] == "Тестовый подписант"
+    r2 = _ok(_ev(client, wo, "close", id=eid, offline=True, device_id="phone-1", payload={"signed_by_name": "Тестовый подписант"}))
     assert r2["event"]["id"] == eid and r2["order"]["version"] == r1["order"]["version"]   # повтор не применён второй раз
     assert _ev(client, r2["order"], "close", who=SVC, id=eid).status_code == 422          # чужой id
     wo = _ok(_ev(client, r2["order"], "close"))["order"]                                  # на связи — закрыт
@@ -316,7 +318,10 @@ def test_i2_photo_upload_geo_limits_and_rights(client):  # noqa: F811
     up = lambda o, data=img, who=ENG, name="f.jpg", **form: client.post(  # noqa: E731
         f"/api/service/orders/{o['id']}/photos", headers=H(who), files={"file": (name, data, "image/jpeg")},
         data={"base_version": str(o["version"]), **{k: str(v) for k, v in form.items()}})
-    r = _ok(up(wo, event_id=eid, caption="течь", checklist_item_id=wo["checklist"][0]["id"]))
+    assert up(wo, expected_sha256="0"*64).status_code == 422
+    import hashlib
+    r = _ok(up(wo, event_id=eid, caption="течь", checklist_item_id=wo["checklist"][0]["id"],
+               expected_sha256=hashlib.sha256(img).hexdigest()))
     ph = r["order"]["photos"][0]
     assert r["event"]["kind"] == "photo" and ph["geo_source"] == "exif" and round(ph["latitude"], 2) == 55.35 and ph["map_url"]
     assert ph["retain_until"][:4] == str(int(ph["uploaded_at"][:4]) + 10) and ph["size_bytes"] == len(img)

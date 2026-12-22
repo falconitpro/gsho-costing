@@ -15,13 +15,14 @@ def _reset(client):
 
 
 def test_mask_roundtrip():
+    # Искусственные реквизиты: не соответствуют реальным номерам, адресам или документам.
     from app.services import ai_gateway as gw
-    src = ("Иванов Иван Иванович, тел. +7 (912) 345-67-89, ivan@mail.ru, паспорт 45 12 345678, СНИЛС 123-456-789 01, "
-           "ИНН 771234567890; Петров П.П. и А.Б. Сидоров. ИНН организации 7701234567, договор 45-П на 1 250 000 руб.")
+    src = ("Тестов Тест Тестович, тел. +7 (000) 000-00-00, fixture@example.invalid, паспорт 00 00 000001, СНИЛС 000-000-000 00, "
+           "ИНН 771200000190; Макетов М.М. и П.П. Пробников. ИНН организации 1111111111, договор TEST-1 на 100 руб.")
     m, t = gw.mask(src)
-    for v in ("Иванов", "345-67-89", "ivan@mail.ru", "345678", "123-456-789", "771234567890", "Петров", "Сидоров"):
+    for v in ("Тестов", "000-00-00", "fixture@example.invalid", "000001", "000-000-000", "771200000190", "Макетов", "Пробников"):
         assert v not in m
-    assert "7701234567" in m and "1 250 000" in m and "45-П" in m     # реквизиты организации, суммы и номера — остаются
+    assert "1111111111" in m and "100" in m and "TEST-1" in m     # реквизиты организации, суммы и номера — остаются
     assert gw.unmask(m, t) == src
 
 
@@ -54,12 +55,14 @@ def test_routes_prices_and_provider(client, monkeypatch):  # noqa: F811
             gw.llm_for(db, None, "assistant")
         monkeypatch.setenv("LLM_OPENAI_API_KEY", "x")
         monkeypatch.setenv("LLM_OPENAI_BASE_URL", "https://api.example.com/v1")
-        out = gw.llm_for(db, None, "assistant").complete("s", "Иванов Иван Иванович просит счёт")
-        assert "Иванов" not in seen["text"] and seen["base"] == "https://api.example.com/v1" and seen["model"] == "gpt-x"
-        assert out.text == "Ответ для Иванов Иван Иванович"               # обратная подстановка
+        # При включённом бюджете тестовая модель тоже требует явного тарифа.
+        _ok(client.put("/api/ai/settings", headers=H(GD), json={"prices": {"gpt-x": {"in": 1, "out": 2}}}))
+        out = gw.llm_for(db, None, "assistant").complete("s", "Тестов Тест Тестович просит счёт")
+        assert "Тестов" not in seen["text"] and seen["base"] == "https://api.example.com/v1" and seen["model"] == "gpt-x"
+        assert out.text == "Ответ для Тестов Тест Тестович"               # обратная подстановка
         # российский провайдер — без маскирования (по умолчанию), модель — gpt://каталог/…
-        gw.llm_for(db, None, "office_translate").complete("s", "Иванов Иван Иванович")
-        assert "Иванов" in seen["text"] and seen["model"] == "gpt://b1gtest/qwen3.6-35b-a3b/latest"
+        gw.llm_for(db, None, "office_translate").complete("s", "Тестов Тест Тестович")
+        assert "Тестов" in seen["text"] and seen["model"] == "gpt://b1gtest/qwen3.6-35b-a3b/latest"
         row = db.query(AiUsage).order_by(AiUsage.at.desc()).first()
         assert row.model == "qwen3.6-35b-a3b" and row.cost_rub == pytest.approx(0.5)     # 1000 × 0,20 + 1000 × 0,30
         db.query(AiUsage).delete()
@@ -99,7 +102,7 @@ def test_office_scan_ocr(client, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setenv("OFFICE_AI", "on")
     monkeypatch.setenv("LLM_YANDEX_API_KEY", "k")
     monkeypatch.setenv("YANDEX_FOLDER_ID", "b1gtest")
-    letter = "Требуем заменить ковш по договору № 45-П и возместить 1 250 000 руб. Ответ просим дать до 05.12.2026."
+    letter = "Требуем заменить ковш по договору № TEST-1 и возместить 100 руб. Ответ просим дать до 05.12.2026."
     seen = []
 
     def fake_chat(self, messages, temperature=0.1, max_tokens=4000):
@@ -109,7 +112,7 @@ def test_office_scan_ocr(client, monkeypatch, tmp_path):  # noqa: F811
             return llm_mod.LLMResult(letter, "yandex", self.model, {})
         seen.append(("analyze", self.model, 0))
         return llm_mod.LLMResult('{"summary": "Требуют заменить ковш", "letter_type": "claim", "due_on": "2026-12-05", "due_quote": "до 05.12.2026",'
-                                 ' "requirements": [], "amounts": ["1 250 000 руб."], "dates": [], "refs": [], "suggested_role": "lawyer", "needs_reply": true}',
+                                 ' "requirements": [], "amounts": ["100 руб."], "dates": [], "refs": [], "suggested_role": "lawyer", "needs_reply": true}',
                                  "yandex", self.model, {})
     monkeypatch.setattr(llm_mod.OpenAIChat, "chat", fake_chat)
     monkeypatch.setattr(office_ai, "file_text", lambda doc, files_dir, limit=30000: "")

@@ -1,6 +1,7 @@
+import ActionQueue from "./ActionQueue";
 import { useWorkspaceView } from "../WorkspaceView";
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, workplaceUrl } from "../../api";
 import type { Me } from "../../types";
 import SecurityModal from "../SecurityModal";
@@ -66,7 +67,14 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
   const view = useWorkspaceView();
   const [d, setD] = useState<Data | null>(null);
   const [err, setErr] = useState("");
-  const [tab, setTab] = useState<"overview" | "ops" | "analytics">("overview");
+  const [params, setParams] = useSearchParams();
+  const rawTab = params.get("cockpit");
+  const tab = rawTab === "ops" || rawTab === "analytics" ? rawTab : "overview";
+  const setTab = (next: "overview" | "ops" | "analytics") => setParams(old => {
+    const p = new URLSearchParams(old);
+    if (next === "overview") p.delete("cockpit"); else p.set("cockpit",next);
+    return p;
+  });
   const [funnel, setFunnel] = useState<{ code: string; title: string; count: number }[] | null>(null);
   const [prio, setPrio] = useState<"" | Prio>("");
   const [drill, setDrill] = useState<Kpi | null>(null);
@@ -413,6 +421,7 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
           </section>
           <div className="bh-rail">
             {decisionsCard}
+            <ActionQueue meId={me.id} heading="Мои решения и действия" />
             <section className="card bh-brief">
               <div className="bh-title"><h2>Сводка дня</h2><span className="muted">{hhmm(x.meta.generated_at)} МСК</span></div>
               <button onClick={() => { setPrio("critical"); setTab("ops"); }}>Критические проблемы <strong>{counts.critical}</strong></button>

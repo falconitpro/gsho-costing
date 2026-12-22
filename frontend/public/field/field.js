@@ -139,6 +139,7 @@ async function push(entry) {
     form.set("file", new Blob([raw], {type:file.type}), file.name);
     form.set("event_id", event.id);
     form.set("expected_user_id", state.user);
+    form.set("expected_sha256", file.hash);
     form.set("taken_at", event.occurred_at);
     for (const field of ["base_version","offline","device_id"]) form.set(field,event[field]);
     return (await request("service/orders/" + id + "/photos", {method:"POST",body:form})).event;

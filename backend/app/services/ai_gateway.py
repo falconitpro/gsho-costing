@@ -261,6 +261,8 @@ def reserve(db: Session, user_id: Optional[str], task: str, model: str, inputs: 
         cost = round((inputs * tariff["in"] + outputs * tariff["out"]) / 1000, 4) if tariff else 0
         budget = float(cfg.get("month_budget_rub") or 0)
         pending = float(journal.scalar(select(func.sum(AiReservation.amount))) or 0)
+        if budget > 0 and tariff is None:
+            raise AiBlocked("Для модели не задан тариф — укажите стоимость в Настройки → ИИ перед вызовом")
         if budget > 0 and spent_month(journal) + pending + cost > budget:
             raise AiBlocked("Бюджет ИИ с учётом текущих запросов недостаточен")
         row = AiReservation(user_id=user_id, amount=cost, expires=datetime.now(timezone.utc) + timedelta(hours=1))

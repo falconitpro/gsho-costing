@@ -63,8 +63,8 @@ def _detail(db: Session, user, t: WorkTask) -> dict:
 @router.get("/meta")
 def meta(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     people = [{"id": u.id, "name": u.display_name} for u in db.scalars(select(User).where(User.is_active.is_(True)).order_by(User.display_name)).all()]
-    projects = [p for (p,) in db.execute(select(WorkTask.project).where(WorkTask.project != "").group_by(WorkTask.project).order_by(func.count().desc())).all()
-                if p][:100]
+    from collections import Counter
+    projects = [p for p, _ in Counter(t.project for t in svc.visible_rows(db, user, svc.visible_query(user.id)) if t.project).most_common(100)]
     from ..core.roles import Role
     return {"people": people, "projects": projects, "statuses": svc.STATUSES, "priorities": svc.PRIORITIES, "me": user.id,
             "can_assign": user.has(Role.GD)}   # D-302: «Сделать поручением» — поручения создаёт ЗГД
@@ -74,7 +74,7 @@ def meta(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_
 def count_mine(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Счётчик в меню: открытые задачи мне и свои (без поставленных другим и наблюдаемых).
     D-306: today — как вкладка «Сегодня» (срок сегодня, не просрочено; новые без срока за сутки, D-304)."""
-    rows = db.scalars(svc.visible_query(user.id).where(WorkTask.status.in_(svc.OPEN))).all()
+    rows = svc.visible_rows(db, user, svc.visible_query(user.id).where(WorkTask.status.in_(svc.OPEN)))
     today = msk_today()
     fresh_from = datetime.now(timezone.utc) - timedelta(hours=24)
     mine = [t for t in rows if user.id in (t.assignee_ids or []) or (t.author_id == user.id and not t.assignee_ids)]
@@ -103,12 +103,12 @@ def create_task(body: TaskIn, db: Session = Depends(get_db), user: CurrentUser =
 
 @router.get("/{tid}")
 def get_task(tid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    return _detail(db, user, svc.get_visible(db, user.id, tid))
+    return _detail(db, user, svc.get_visible(db, user, tid))
 
 
 @router.patch("/{tid}")
 def patch_task(tid: str, body: dict, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    t = svc.get_visible(db, user.id, tid)
+    t = svc.get_visible(db, user, tid)
     data = dict(body)
     if "due_on" in data:
         try:
@@ -139,7 +139,7 @@ def to_assignment(tid: str, body: ToAssignmentIn, db: Session = Depends(get_db),
     обсуждение остаётся в задаче (ссылка из поручения). Задача закрывается с отметкой «переведена в поручение …»."""
     from ..models import AssignmentFile
     from ..services import assignments as asg
-    t = svc.get_visible(db, user.id, tid)
+    t = svc.get_visible(db, user, tid)
     if t.assignment_id:
         raise HTTPException(409, "Задача уже переведена в поручение")
     if t.status not in svc.OPEN:
@@ -160,7 +160,7 @@ def to_assignment(tid: str, body: ToAssignmentIn, db: Session = Depends(get_db),
 
 @router.delete("/{tid}")
 def delete_task(tid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    t = svc.get_visible(db, user.id, tid)
+    t = svc.get_visible(db, user, tid)
     if t.author_id != user.id:
         raise HTTPException(403, "Удалить задачу может только тот, кто её поставил")
     audit(db, user.id, t.deal_id, "work_task", t.id, "delete", {"seq": t.seq, "title": t.title}, None)
@@ -171,7 +171,7 @@ def delete_task(tid: str, db: Session = Depends(get_db), user: CurrentUser = Dep
 
 @router.post("/{tid}/comments")
 def add_comment(tid: str, body: CommentIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    t = svc.get_visible(db, user.id, tid)
+    t = svc.get_visible(db, user, tid)
     if not body.body.strip():
         raise HTTPException(422, "Пустой комментарий")
     svc.comment(db, t, user.id, body.body[:20000])
@@ -181,7 +181,7 @@ def add_comment(tid: str, body: CommentIn, db: Session = Depends(get_db), user: 
 
 @router.delete("/{tid}/comments/{cid}")
 def delete_comment(tid: str, cid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    t = svc.get_visible(db, user.id, tid)
+    t = svc.get_visible(db, user, tid)
     c = db.get(WorkTaskComment, cid)
     if c is None or c.task_id != t.id:
         raise HTTPException(404, "Комментарий не найден")
@@ -197,7 +197,7 @@ def upload_files(tid: str, files: list[UploadFile] = File(...), db: Session = De
     from .. import adapters
     from ..core.files import check_size, safe_filename
     from ..core.upload_gate import current_uploads
-    t = svc.get_visible(db, user.id, tid)
+    t = svc.get_visible(db, user, tid)
     have = db.scalar(select(func.count(WorkTaskFile.id)).where(WorkTaskFile.task_id == t.id, WorkTaskFile.removed_at.is_(None))) or 0
     if not files:
         raise HTTPException(422, "Нет файлов")
@@ -232,7 +232,7 @@ def download_file(tid: str, fid: str, db: Session = Depends(get_db), user: Curre
     from ..core.config import get_settings
     from ..core.download_audit import note
     from ..core.files import file_response
-    t = svc.get_visible(db, user.id, tid)
+    t = svc.get_visible(db, user, tid)
     f = db.get(WorkTaskFile, fid)
     if f is None or f.task_id != t.id or f.removed_at is not None:
         raise HTTPException(404, "Файл не найден")
@@ -254,7 +254,7 @@ def download_file(tid: str, fid: str, db: Session = Depends(get_db), user: Curre
 
 @router.delete("/{tid}/files/{fid}")
 def delete_file(tid: str, fid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    t = svc.get_visible(db, user.id, tid)
+    t = svc.get_visible(db, user, tid)
     f = db.get(WorkTaskFile, fid)
     if f is None or f.task_id != t.id or f.removed_at is not None:
         raise HTTPException(404, "Файл не найден")
@@ -268,7 +268,8 @@ def delete_file(tid: str, fid: str, db: Session = Depends(get_db), user: Current
 def _send(db: Session, uid: str, event: str, t: WorkTask, text: str) -> None:
     """Окно в CRM и письмо (решение владельца 10.12.2026); WeChat — позже."""
     from ..services.deal_service import notify
-    notify(db, None, uid, event, None, text[:500], f"/tasks?t={t.id}", popup=True, email=True)
+    from ..models import Deal
+    notify(db, db.get(Deal, t.deal_id) if t.deal_id else None, uid, event, None, text[:500], f"/tasks?t={t.id}", popup=True, email=True)
 
 
 def _due(t: WorkTask) -> str:

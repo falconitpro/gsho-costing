@@ -49,3 +49,17 @@ def test_cache_follows_permissions(monkeypatch):
     assert not read()["cached"]
     u.perms["finance_analytics"] = 0
     assert not read()["cached"]
+
+
+def test_scoped_cache_invalidation_during_build(monkeypatch):
+    from app.api import workplace as wp
+    from app.core.auth import CurrentUser
+    from app.core.roles import Role
+    u = CurrentUser("test-scope", "", "", {Role.MANAGER}, {})
+    monkeypatch.setattr(wp, "CACHE_TTL", 60)
+    monkeypatch.setattr(wp, "_cache", {})
+    def build():
+        wp.drop_cache(u.id)
+        return {"old": True}
+    wp._cached("workplace", u, False, build)
+    assert wp._cached("workplace", u, False, lambda: {"old": False})["old"] is False

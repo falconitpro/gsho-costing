@@ -4075,3 +4075,12 @@ class AiReservation(Base):
     user_id: Mapped[Optional[str]] = mapped_column(String(36))
     amount: Mapped[float] = mapped_column(_Numeric(12, 4, asdecimal=False))
     expires: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FleetImportReceipt(Base):
+    """Факт применения строки исходного файла: повтор того же файла не создаёт паспорт."""
+    __tablename__ = "fleet_import_receipts"
+    file_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    row_no: Mapped[int] = mapped_column(Integer, primary_key=True)
+    machine_id: Mapped[str] = mapped_column(ForeignKey("client_machines.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

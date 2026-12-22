@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import hashlib
 import shutil
 import tempfile
 from datetime import date
@@ -32,7 +33,7 @@ EXT = (".xlsx", ".xlsm", ".csv", ".txt", ".xls")
 
 @router.post("/zup")
 async def import_zup(file: UploadFile = File(...), employer_id: str = Form(...), on: Optional[date] = Form(None),
-                     dry_run: bool = Form(True), user: CurrentUser = Depends(_editor), db: Session = Depends(get_db)):
+                     dry_run: bool = Form(True), expected_hash: str = Form(""), user: CurrentUser = Depends(_editor), db: Session = Depends(get_db)):
     le = _employer(db, user, employer_id)
     name = safe_filename(file.filename, "zup").replace("/", "-")[:200] or "zup.xlsx"
     if os.path.splitext(name)[1].lower() not in EXT:
@@ -41,12 +42,17 @@ async def import_zup(file: UploadFile = File(...), employer_id: str = Form(...),
     try:
         path = os.path.join(d, name)
         size = 0
+        checksum = hashlib.sha256()
         with open(path, "wb") as fh:
             while chunk := await file.read(1 << 20):
                 size += len(chunk)
                 if size > MAX_BYTES:
                     raise HTTPException(413, "Файл больше 20 МБ — выгрузите отчёт частями (по подразделениям)")
                 fh.write(chunk)
+                checksum.update(chunk)
+        digest = checksum.hexdigest()
+        if not dry_run and expected_hash and digest != expected_hash:
+            raise HTTPException(409, "Файл изменился после проверки — проверьте его снова")
         try:
             rows = zi.read_rows(path, name)
             recs, errs, cols = zi.parse(rows)
@@ -61,9 +67,14 @@ async def import_zup(file: UploadFile = File(...), employer_id: str = Form(...),
     can_personal = user.can("hr_personal", EDIT)
     can_pay = user.can("hr_payroll", EDIT)
     eff = on or today()
+    if not dry_run:
+        from sqlalchemy import func, select
+        # Один импорт на работодателя; повторный файл перепроверяет актуальное состояние.
+        db.execute(select(func.pg_advisory_xact_lock(143, func.hashtext(le.id))))
     res = zi.apply(db, user.id, le.id, recs, eff, dry_run, can_personal, can_pay)
     orgs = sorted({r["org"] for r in recs if r["org"]})
     res.update({
+        "file_hash": digest,
         "parse_errors": errs,
         "columns": sorted(zi.FIELD_TITLES.get(k, zi.COLUMN_TITLES.get(k, k)) for k in cols),
         "orgs": orgs,
@@ -75,6 +86,6 @@ async def import_zup(file: UploadFile = File(...), employer_id: str = Form(...),
         db.rollback()
     else:
         audit(db, user.id, None, "hr_import", le.id, "zup_import",
-              after={"counts": res["counts"], "created": res["created"], "file_rows": len(recs) + len(errs)}, comment=name)
+              after={"counts": res["counts"], "created": res["created"], "file_rows": len(recs) + len(errs), "file_hash": digest}, comment=name)
         db.commit()
     return res

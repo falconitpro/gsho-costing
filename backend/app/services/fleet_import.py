@@ -21,7 +21,7 @@ MAX_BYTES = 5 * 1024 * 1024
 
 # ключ, заголовок шаблона, обязательно, пример
 COLUMNS: list[tuple[str, str, bool, Any]] = [
-    ("client", "Клиент (ИНН или название)", True, "7701234567"),
+    ("client", "Клиент (ИНН или название)", True, "Пример: тестовый клиент"),
     ("manufacturer", "Производитель", True, "SANY"),
     ("model", "Модель", True, "SY750H"),
     ("machine_type", "Тип машины", False, "Экскаватор"),
@@ -292,16 +292,25 @@ def run(db: Session, user_id: str, data: bytes, apply: bool) -> dict:
     from pydantic import ValidationError
 
     from ..api.parts_fleet import MachineIn, _apply
-    from ..models import ClientMachine
+    from ..models import ClientMachine, FleetImportReceipt
+    import hashlib
     from . import fleet_parties as fp
     from .deal_service import audit
     rows = read_rows(data)
+    digest = hashlib.sha256(data).hexdigest()
+    if apply:
+        # Между двумя импортами не должно быть окна между проверкой и записью.
+        db.execute(select(func.pg_advisory_xact_lock(142, 1)))
+    prior = {r.row_no: r.machine_id for r in db.scalars(select(FleetImportReceipt).where(
+        FleetImportReceipt.file_hash == digest))}
     lk = _Lookup(db)
     seen: set[str] = set()
     report, created = [], []
     for rec in rows:
         item = {"row": rec["_row"], "ok": False, "errors": [], "warnings": []}
         try:
+            if rec["_row"] in prior:
+                raise ValueError("Строка уже есть в парке (исходный файл ранее загружен)")
             body, warns, info = _row_body(lk, rec, seen)
             item.update(info)
             item["warnings"] = warns
@@ -314,6 +323,7 @@ def run(db: Session, user_id: str, data: bytes, apply: bool) -> dict:
                 db.flush()
                 if apply:
                     fp.ensure_primary(db, m)
+                    db.add(FleetImportReceipt(file_hash=digest, row_no=rec["_row"], machine_id=m.id))
                     audit(db, user_id, None, "client_machine", m.id, "create", None, {"client": m.client_id, "serial": m.serial, "source": "import"})
                     sp.commit()
                     created.append(m.id)
@@ -336,5 +346,5 @@ def run(db: Session, user_id: str, data: bytes, apply: bool) -> dict:
     else:
         db.rollback()
     ok = sum(1 for x in report if x["ok"])
-    return {"apply": apply, "total": len(report), "ok": ok, "errors": len(report) - ok, "created": len(created),
+    return {"apply": apply, "file_hash": digest, "total": len(report), "ok": ok, "errors": len(report) - ok, "created": len(created),
             "with_warnings": sum(1 for x in report if x["ok"] and x["warnings"]), "rows": report}

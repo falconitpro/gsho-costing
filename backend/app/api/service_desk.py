@@ -616,7 +616,7 @@ def _exif_geo(path: str) -> tuple[Optional[float], Optional[float], Optional[dat
 def photo_upload(order_id: str, file: UploadFile = File(...), base_version: int = Form(...), event_id: str = Form(""),
                  caption: str = Form(""), latitude: Optional[float] = Form(None), longitude: Optional[float] = Form(None),
                  accuracy_m: Optional[float] = Form(None), taken_at: Optional[datetime] = Form(None),
-                 expected_user_id: str = Form(""), checklist_item_id: str = Form(""), work_id: str = Form(""), device_id: str = Form("web"), offline: bool = Form(False),
+                 expected_user_id: str = Form(""), expected_sha256: str = Form(""), checklist_item_id: str = Form(""), work_id: str = Form(""), device_id: str = Form("web"), offline: bool = Form(False),
                  user: CurrentUser = Depends(_orders_reader), db: Session = Depends(get_db)):
     """Фото к наряду: до 10 МБ, хранится 10 лет, с координатами устройства или из EXIF. Событие photo — как у прочих действий."""
     if expected_user_id and expected_user_id != user.id:
@@ -633,11 +633,14 @@ def photo_upload(order_id: str, file: UploadFile = File(...), base_version: int 
     if ext not in PHOTO_TYPES:
         raise HTTPException(415, "Фото — JPG, PNG, WEBP или HEIC")
     data = read_limited(file, PHOTO_LIMIT)
+    digest = hashlib.sha256(data).hexdigest()
+    if expected_sha256 and digest != expected_sha256.lower():
+        raise HTTPException(422, "Контрольная сумма фото не совпала — повторите загрузку")
     if prev is not None:
         if prev.work_order_id != wo.id or prev.actor_id != user.id or prev.kind != "photo":
             raise HTTPException(409, "Идентификатор уже использован")
         original = db.scalar(select(WorkOrderPhoto).where(WorkOrderPhoto.event_id == eid))
-        if (not original or original.sha256 != hashlib.sha256(data).hexdigest()
+        if (not original or original.sha256 != digest
                 or original.caption != caption[:2000] or original.checklist_item_id != (checklist_item_id or None)
                 or original.work_id != (work_id or None) or base_version != prev.base_version
                 or prev.device_id != device_id or prev.offline != offline):
@@ -670,7 +673,7 @@ def photo_upload(order_id: str, file: UploadFile = File(...), base_version: int 
     except ValueError:                          # 29 февраля
         keep = today.replace(year=today.year + PHOTO_YEARS, day=28)
     ph = WorkOrderPhoto(id=pid, work_order_id=wo.id, event_id=eid, storage_path=stored.path, filename=name, content_type=PHOTO_TYPES[ext],
-                        size_bytes=len(data), sha256=hashlib.sha256(data).hexdigest(), caption=caption[:2000],
+                        size_bytes=len(data), sha256=digest, caption=caption[:2000],
                         checklist_item_id=checklist_item_id or None, work_id=work_id or None, taken_at=taken_at,
                         latitude=latitude, longitude=longitude, accuracy_m=accuracy_m, geo_source=geo, uploaded_by=user.id, retain_until=keep)
     db.add(ph)

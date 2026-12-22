@@ -127,3 +127,16 @@ def test_parallel_admission(client, monkeypatch):
         db.query(AiReservation).filter_by(user_id=uid).delete()
         db.commit()
     assert ids.count(None) == 1
+
+
+
+def test_unknown_tariff_does_not_bypass_budget(client):
+    from app.db import SessionLocal
+    from app.services import ai_gateway as gw
+    _reset(client)
+    with SessionLocal() as db:
+        fake = _Fake()
+        fake.model = "not-a-priced-model"
+        with pytest.raises(gw.AiBlocked, match="тариф"):
+            gw.metered(fake, db, None, "assistant").complete("s", "u")
+        assert fake.calls == 0
