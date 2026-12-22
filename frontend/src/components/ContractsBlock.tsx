@@ -1,5 +1,6 @@
 import { useAllColumns } from "./Levels";
 import ContractRecognize from "./ContractRecognize";
+import ContractRiskReview from "./ContractRiskReview";
 import { useEffect, useMemo, useState, type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 import LinkedLetters from "./LinkedLetters";
@@ -38,7 +39,7 @@ type Full = Row & {
   payment_terms: PayLine[]; performance_terms: PerfTerm[]; penalties: Penalty[]; liability_cap_pct: number | null; security: Record<string, string>; warranty: Record<string, string>;
   law: { law?: string; court?: string; claim_days?: number; pre_trial?: boolean }; edo: { operator?: string; doc_id?: string }; original: { received_on?: string; location?: string };
   files: CFile[]; history: { at: string; by_name: string; action: string; comment: string }[]; notes: string; schedule: Sched[]; check: { ok: boolean; errors: string[]; warnings: string[] };
-  children: Row[]; can_edit: boolean; can_edit_number: boolean; created_by_name: string; finance_url?: string | null;
+  children: Row[]; can_risk_review?: boolean; can_edit: boolean; can_edit_number: boolean; created_by_name: string; finance_url?: string | null;
   client_order: boolean; approval: { round?: number; submitted_at?: string; submitted_by_name?: string; steps?: Step[] }; route_preview: string[];
   sign_checklist: { code: string; title: string; ok: boolean; optional?: boolean }[]; amends: { field: string; title: string }[];
   my_steps: string[]; can_register: boolean; can_sign: boolean; can_correct?: boolean; can_delete?: boolean; obligations: Obligations | null;
@@ -169,7 +170,7 @@ function CreateDialog({ cat, reg, dealId, onClose, onCreated }: { cat: Catalog; 
 }
 
 // ------------------------------------------------------------------ карточка
-type Tab = "main" | "pay" | "perf" | "exec" | "files" | "history";
+type Tab = "main" | "pay" | "perf" | "exec" | "files" | "risk" | "history";
 function ContractCard({ id, cat, onClose, onOpen }: { id: string; cat: Catalog; onClose: () => void; onOpen: (id: string) => void }) {
   const [c, setC] = useState<Full | null>(null);
   const [draft, setDraft] = useState<Partial<Full>>({});
@@ -195,10 +196,10 @@ function ContractCard({ id, cat, onClose, onOpen }: { id: string; cat: Catalog; 
   const act = (path: string, body: object = {}) => api.post<Full>(`/api/legal/contracts/${id}/${path}`, body).then((x) => { setC(x); setDraft({}); setReason(""); setErr([]); setInfo(`Статус: ${x.status_title}`); }).catch(fail);
   const inRoute = ["legal_review", "approval", "approved", "signing"].includes(c.status);
   const pull = () => api.post<Full>(`/api/legal/contracts/${id}/pull-terms`).then((x) => { setC(x); setDraft({}); setInfo("Цена и условия оплаты перенесены из расчёта сделки"); }).catch(fail);
-  const tabs: [Tab, string][] = [["main", "Основное"], ["pay", "Оплата"], ["perf", "Сроки и неустойки"], ...(c.obligations ? [["exec", "Исполнение"] as [Tab, string]] : []), ["files", c.package ? `Документы (${c.files.length} + пакет)` : `Документы (${c.files.length})`], ["history", "История"]];
+  const tabs: [Tab, string][] = [["main", "Основное"], ["pay", "Оплата"], ["perf", "Сроки и неустойки"], ...(c.obligations ? [["exec", "Исполнение"] as [Tab, string]] : []), ["files", c.package ? `Документы (${c.files.length} + пакет)` : `Документы (${c.files.length})`], ...(c.can_risk_review ? [["risk", "Анализ рисков"] as [Tab, string]] : []), ["history", "История"]];
   return (
     <Modal title={`${c.doc_type_title} ${c.number}${c.cp_name ? " — " + c.cp_name : ""}`} onClose={async () => { if (!dirty || (await askConfirm("Закрыть без сохранения?"))) onClose(); }} wide>
-      <div className="poa-steps" style={{ gridTemplateColumns: `repeat(${tabs.length}, 1fr)` }}>
+      <div className="poa-steps cr-tabs">
         {tabs.map(([k, t], i) => <button key={k} className={`poa-step ${tab === k ? "cur" : ""}`} onClick={() => setTab(k)}><span className="n">{i + 1}</span><span>{t}</span></button>)}
       </div>
       <div className="poa-body view">
@@ -242,6 +243,11 @@ function ContractCard({ id, cat, onClose, onOpen }: { id: string; cat: Catalog; 
         </div>}
         <RouteStrip c={c} />
 
+        {tab === "main" && c.can_risk_review && <div className="cr-entry">
+          <div><b>Глубокий анализ рисков договора</b><div className="muted">Юридические, финансовые, коммерческие, технические и другие риски по версии документа.</div></div>
+          <button className="btn" onClick={() => setTab("risk")}>Анализ рисков</button>
+        </div>}
+        {tab === "risk" && c.can_risk_review && <ContractRiskReview key={id} id={id} onFiles={() => setTab("files")} />}
         {tab === "main" && !ro && !c.locked && <ContractRecognize id={id} files={c.files} onApply={(p, n) => { set(p as Partial<Full>); setInfo(`Перенесено полей: ${n}. Проверьте вкладки «Основное», «Оплата», «Сроки и неустойки» и нажмите «Сохранить»`); }} />}
         {tab === "main" && (
           <div className="poa-cols">
