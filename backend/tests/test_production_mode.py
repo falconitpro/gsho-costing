@@ -157,9 +157,11 @@ def box(tmp_path):
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     log = tmp_path / "calls.log"
+    head = tmp_path / "head"
+    head.write_text("aaa111\n")
     _stub(bin_, "git", f'''echo "git $*" >> {log}
 case "$*" in
-  "rev-parse HEAD") echo aaa111 ;;
+  "rev-parse HEAD") cat {head} ;;
   "rev-parse origin/main") echo "${{STUB_MAIN:-${{STUB_NEW:-bbb222}}}}" ;;
   "rev-parse -q --verify origin/verified") [ -n "${{STUB_NO_VERIFIED:-}}" ] && exit 1; echo "${{STUB_NEW:-bbb222}}" ;;
   "rev-parse origin/verified") echo "${{STUB_NEW:-bbb222}}" ;;
@@ -174,16 +176,21 @@ exit 0
 ''')
     _stub(bin_, "docker", f'cat >/dev/null 2>&1 < /dev/stdin || true; echo "docker $*" >> {log}\n'
                           'case "$*" in *api/health*) exit "${STUB_HEALTH_RC:-0}";; esac; exit 0\n')
-    _stub(bin_, "timeout", 'shift; exec "$@"\n')
+    _stub(bin_, "timeout", 'if [ "$1" = "-k" ]; then shift 2; fi; shift; exec "$@"\n')
     _stub(bin_, "backup", f'echo "backup $*" >> {log}; exit "${{STUB_BACKUP_RC:-0}}"\n')
-    (tmp_path / "deploy").mkdir()
-    (tmp_path / "deploy/deploy-remote.sh").write_text(f'echo "deploy-remote DEPLOY_REF=$DEPLOY_REF BACKUP_REQUIRED=$BACKUP_REQUIRED" >> {log}\n')
+    (tmp_path / "deploy/production").mkdir(parents=True)
+    shutil.copyfile(UPDATE, tmp_path / "deploy/production/update.sh")
+    (tmp_path / "deploy/deploy-remote.sh").write_text(f'echo "deploy-remote DEPLOY_REF=$DEPLOY_REF BACKUP_REQUIRED=$BACKUP_REQUIRED" >> {log}\nprintf "%s\\n" "$DEPLOY_REF" > {head}\n')
     env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "GSHO_DIR": str(tmp_path), "GSHO_BACKUP_BIN": str(bin_ / "backup"),
-           "GSHO_BACKUP_RETRY_SLEEP": "0", "GSHO_UNVERIFIED_LOG": str(tmp_path / "unverified.log")}
+           "GSHO_BACKUP_RETRY_SLEEP": "0", "GSHO_UNVERIFIED_LOG": str(tmp_path / "unverified.log"),
+           "GSHO_UPDATE_STATE_DIR": str(tmp_path / "state"), "GSHO_UPDATE_LOCK_FILE": str(tmp_path / "update.lock"),
+           "GSHO_UPDATE_LOG": str(tmp_path / "update.log") }
     return tmp_path, env, log
 
 
 def _update(env, *args, stdin="", **extra):
+    # Each call in these legacy scenarios starts from the same synthetic release.
+    (Path(env["GSHO_DIR"]) / "head").write_text("aaa111\n")
     return subprocess.run(["bash", str(UPDATE), *args], env={**env, **extra}, input=stdin, capture_output=True, text=True, timeout=60)
 
 
@@ -269,10 +276,9 @@ def test_update_asks_and_cancels(box):
 def test_update_after_deploy_runs_new_version(box):
     """D-333: если обновление принесло новый update.sh, шаги после установки выполняет он (--after-deploy), а не старая копия."""
     tmp, env, log = box
-    (tmp / "deploy/production").mkdir(parents=True)
     new = tmp / "new-update.sh"
     new.write_text(f'echo "new-update $*" >> {log}\n')
-    (tmp / "deploy/deploy-remote.sh").write_text(f'echo "deploy-remote" >> {log}; cp {new} {tmp}/deploy/production/update.sh\n')
+    (tmp / "deploy/deploy-remote.sh").write_text(f'echo "deploy-remote" >> {log}; printf "%s\\n" "$DEPLOY_REF" > {tmp}/head; mv {new} {tmp}/deploy/production/update.sh\n')
     p = _update(env, "--yes")
     assert p.returncode == 0, p.stderr
     c = _calls(log)
