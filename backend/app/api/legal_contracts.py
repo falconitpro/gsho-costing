@@ -492,7 +492,7 @@ def list_risk_reviews(cid: str, db: Session = Depends(get_db), user: CurrentUser
     c = _risk_contract(db, cid, user)
     rows = db.scalars(select(ContractRiskReview).where(ContractRiskReview.contract_id == cid)
                       .order_by(ContractRiskReview.created_at.desc(), ContractRiskReview.id.desc()).limit(30)).all()
-    provider_info = {"provider": "", "model": "", "ocr_provider": "", "ocr_model": "", "available": False}
+    provider_info = {"provider": "", "model": "", "ocr_provider": "", "ocr_model": "", "available": False, "availability_reason": ""}
     try:
         llm = risk.provider(db, user.id)
         provider_info.update(provider=llm.name, model=llm.model, available=True)
@@ -502,8 +502,8 @@ def list_risk_reviews(cid: str, db: Session = Depends(get_db), user: CurrentUser
             provider_info.update(ocr_provider=ocr.name, ocr_model=ocr.model)
         except (LLMNotConfigured, LLMProviderError):
             pass
-    except (LLMNotConfigured, LLMProviderError):
-        pass
+    except (LLMNotConfigured, LLMProviderError) as exc:
+        provider_info["availability_reason"] = risk.review_error_message(exc)
     return {"files": [{k: f.get(k) for k in ("id", "name", "kind", "version", "uploaded_at")}
                       for f in c.files or [] if risk.supported(f)], "reviews": [_risk_out(r, user_id=user.id) for r in rows],
             "roles": risk.ROLES, "limits": risk.limits_for(db), "modes": risk.MODES, **provider_info}
@@ -551,8 +551,8 @@ def start_risk_review(cid: str, body: RiskRunIn, background: BackgroundTasks, db
         raise HTTPException(422, str(ex))
     except OSError:
         raise HTTPException(422, "Файл договора или приложения недоступен")
-    except (LLMNotConfigured, LLMProviderError):
-        raise HTTPException(409, "ИИ недоступен. Проверьте настройки и лимиты")
+    except (LLMNotConfigured, LLMProviderError) as exc:
+        raise HTTPException(409, risk.review_error_message(exc))
     if (llm.name, llm.model) != (body.provider, body.model):
         raise HTTPException(409, "Настройки ИИ изменились. Обновите вкладку и подтвердите заново")
     # OCR использует только отдельно подтверждённый настроенный маршрут.
@@ -613,8 +613,8 @@ def resume_risk_review(cid: str, rid: str, body: RiskResumeIn, background: Backg
                 raise ValueError("Документ изменился")
     except (ValueError, OSError):
         raise HTTPException(409, "Исходники или маршрут изменились. Запустите новую проверку")
-    except (LLMNotConfigured, LLMProviderError):
-        raise HTTPException(409, "ИИ недоступен. Проверьте настройки и лимиты")
+    except (LLMNotConfigured, LLMProviderError) as exc:
+        raise HTTPException(409, risk.review_error_message(exc))
     token = str(uuid.uuid4())
     row.source = {**source, "run_token": token}
     row.status = "running"
@@ -1058,4 +1058,3 @@ def delete_file(cid: str, fid: str, db: Session = Depends(get_db), user: Current
 @router.post("/legal/contracts/{cid}/check")
 def check_contract(cid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     return svc.check(_get(db, cid, user))
-

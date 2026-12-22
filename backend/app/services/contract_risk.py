@@ -5,10 +5,11 @@ import hashlib
 from copy import deepcopy
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 
-from ..adapters.llm import LLMNotConfigured, LLMProviderError
+from ..adapters.llm import LLMBadAnswer, LLMNotConfigured, LLMProviderError
 from . import ai_gateway as gw, settings_service as settings
 from .contract_recognize import file_text
 
@@ -53,7 +54,8 @@ SYSTEM = """Ты группа внутренних специалистов ко
 как вопрос для проверки, а не утверждение об отсутствии. critical — угроза существенного ущерба/неисполнимости;
 high — существенный риск, medium — управляемый риск, low — уточнение. Не объявляй договор безопасным.
 В proposal не включай внутренние расчёты, оценки, переговорную стратегию или персональные данные.
-Если в фрагменте нет риска, верни пустой findings. Не обрывай JSON."""
+Если в фрагменте нет риска, верни пустой findings. Перечисли все восемь кодов из roles, даже если рисков нет.
+Цитата — точный непрерывный фрагмент исходного текста от 15 до 500 символов; при необходимости включи соседние слова.\nВсегда заполняй summary и все поля каждого риска. Не обрывай JSON."""
 
 
 def supported(f: dict) -> bool:
@@ -249,24 +251,33 @@ def clean(value: Any, limit=1200) -> str:
     return value.strip()[:limit] if isinstance(value, str) else ""
 
 
-def validate(raw: Any, text: str, section: int) -> tuple[list[dict], str, bool]:
+def validate(raw: Any, text: str, section: int, problems: set[str] | None = None) -> tuple[list[dict], str, bool]:
+    problems = problems if problems is not None else set()
     if not isinstance(raw, dict) or not isinstance(raw.get("findings"), list) or not isinstance(raw.get("roles"), list):
+        problems.add("неверная структура JSON")
         return [], "", False
     roles = {r for r in raw["roles"] if isinstance(r, str)}
     ok = set(ROLES) == roles and len(raw["findings"]) <= 40
+    if set(ROLES) != roles:
+        problems.add("не проверены все восемь ролей")
+    if len(raw["findings"]) > 40:
+        problems.add("превышено число выводов в ответе")
     out = []
     for item in raw["findings"][:40]:
         if not isinstance(item, dict):
+            problems.add("неверная структура вывода")
             ok = False
             continue
         role, severity = clean(item.get("role")), clean(item.get("severity"))
         quote = clean(item.get("quote"), 500)
         title, impact, proposal, action = (clean(item.get(k)) for k in ("title", "impact", "proposal", "action"))
         if role not in ROLES or severity not in SEVERITIES or not all((title, impact, proposal, action)):
+            problems.add("не заполнены обязательные поля риска")
             ok = False
             continue
         verified = len(norm(quote)) >= 15 and norm(quote) in norm(text)
         if quote and not verified:
+            problems.add("цитата не подтверждена исходным текстом")
             ok = False
         out.append({"role": role, "severity": severity, "clause": clean(item.get("clause"), 180), "quote": quote,
                     "title": title, "impact": impact, "proposal": proposal, "action": action,
@@ -279,20 +290,65 @@ def fingerprint(f: dict) -> str:
     return hashlib.sha256(f"{f['role']}|{norm(f['quote'] or f['title'])}".encode()).hexdigest()[:20]
 
 
+def review_error_message(error: Exception) -> str:
+    """Только фиксированные сообщения: исключение провайдера может содержать текст договора или секреты."""
+    if isinstance(error, gw.AiBlocked):
+        return {
+            "daily_limit": "Исчерпан суточный лимит обращений к ИИ. Дождитесь освобождения лимита или согласуйте его изменение.",
+            "budget": "Недостаточно бюджета ИИ. Проверьте раздел «Расходы и лимиты» и возобновите после восстановления бюджета.",
+            "tariff": "Для модели не задан тариф. Проверьте цены в «Настройки → ИИ».",
+            "stopped": "ИИ остановлен в настройках. Продолжение возможно после разрешённого включения.",
+        }.get(error.reason, "ИИ недоступен: проверьте маршрут и разрешение юридического блока.")
+    if isinstance(error, LLMNotConfigured):
+        return "ИИ не настроен или отключён. Проверьте маршрут юридического блока."
+    if isinstance(error, LLMProviderError):
+        if error.billing:
+            return "Провайдер ИИ сообщил о недостаточном балансе. Проверьте его кабинет."
+        code = error.status_code
+        if code == 429:
+            return "Провайдер ограничил частоту или квоту запросов (HTTP 429). Продолжите позже."
+        if code in (401, 403, 404):
+            return f"Провайдер отклонил доступ к модели (HTTP {code}). Проверьте подключение и маршрут."
+        if code is not None:
+            return f"Ошибка провайдера ИИ (HTTP {code}). Продолжите после устранения причины."
+        if error.transient:
+            return "Истекло время ожидания или нет связи с провайдером ИИ. Продолжите позже."
+        return "Провайдер ИИ вернул ошибку. Проверьте его доступность и журнал обращений."
+    return "Модель вернула неполный или некорректный ответ. Требуется повтор."
+
+
+def synthesis_calls(count: int, mode: str) -> int:
+    """Число базовых запросов дерева сводки без повторов и дополнительного дробления."""
+    if mode == "quick":
+        return 0
+    calls = int(mode == "deep" and count > 0)
+    while count > 1:
+        calls += count // 4 + int(count % 4 > 1)
+        count = (count + 3) // 4
+    return calls
+
+
 def analyze(text: str, llm, context: dict, warnings: list[str], coverage: dict, progress=lambda _: None,
             *, documents: list[dict] | None = None, mode="full", checkpoint: dict | None = None,
             save_checkpoint=lambda _: None) -> dict:
-    """Успешные фрагменты сохраняются после каждого ответа. Сводка строится деревом, а не огромным запросом."""
+    """Возобновляемые фрагменты, подфрагменты и сводки; сбой отдельного ответа не останавливает весь документ."""
     documents = documents if documents is not None else [{"text": text, "name": "", "id": ""}]
     parts = [(d["id"], d["name"], part) for d in documents for part in chunks(d["text"])]
-    # При возобновлении OCR может дать другой текст. Тогда старые ответы нельзя использовать.
+    # Формат подписи сохранён для контрольных точек прежней версии.
     signature = hashlib.sha256(json.dumps([mode, parts], ensure_ascii=False).encode()).hexdigest()
+    context_hash = hashlib.sha256(json.dumps(context, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     saved = checkpoint or {}
-    completed = dict(saved.get("completed", {})) if saved.get("signature") == signature else {}
+    if saved.get("signature") != signature or saved.get("context_hash", context_hash) != context_hash:
+        saved = {}
+    completed = dict(saved.get("completed", {}))
+    subparts = dict(saved.get("subparts", {}))
+    splits = set(saved.get("splits", []))
+    failed = dict(saved.get("failed", {}))
+    synthesis_cache = dict(saved.get("synthesis", {}))
     coverage.update(chunks=len(parts), checked_chunks=len(completed), synthesis_complete=False,
-                    stage="analysis")
+                    stage="analysis", blocked_reason=None, blocked_fragment=None,
+                    planned_calls=len(parts) + synthesis_calls(len(parts), mode))
     findings, summaries = {}, []
-    invalid = False
 
     def add_rows(rows, name=""):
         for f in rows:
@@ -304,49 +360,107 @@ def analyze(text: str, llm, context: dict, warnings: list[str], coverage: dict, 
             if key not in findings or SEVERITIES.index(f["severity"]) < SEVERITIES.index(findings[key]["severity"]):
                 findings[key] = f
 
-    def persist():
+    def snapshot():
+        return {"signature": signature, "context_hash": context_hash, "completed": completed,
+                "subparts": subparts, "splits": sorted(splits), "failed": failed, "synthesis": synthesis_cache}
+
+    def update_counts():
         coverage["checked_chunks"] = len(completed)
+        coverage["failed_chunks"] = len(failed)
+        coverage["pending_chunks"] = max(0, len(parts) - len(completed) - len(failed))
+
+    def persist():
+        update_counts()
+        save_checkpoint(snapshot())
         progress(coverage.copy())
-        save_checkpoint({"signature": signature, "completed": completed})
+
+    def request(payload, correction=""):
+        # Один повтор на временные сбои, включая rate limit, но не на исчерпанный бюджет,
+        # ошибки доступа, неподключённый маршрут или произвольные 4xx. Шлюз проверяет квоту на каждом вызове.
+        for attempt in range(2):
+            progress(coverage.copy())  # heartbeat даже при долгом дроблении и сводке
+            try:
+                return llm.complete_json(SYSTEM + correction, json.dumps(payload, ensure_ascii=False), max_tokens=5000)
+            except LLMProviderError as exc:
+                if not exc.transient or exc.billing or attempt:
+                    raise
+                time.sleep(3 if exc.status_code == 429 else 1)
+
+    instruction = "Выяви основные существенные риски." if mode == "quick" else "Проверь все условия, включая неочевидные риски."
+
+    def check_fragment(fragment, i, name, key, depth=0):
+        if key in subparts:
+            result = subparts[key]
+            return result["rows"], result["summary"], set()
+        problems = set()
+        if key not in splits:
+            try:
+                raw = request({"company_context": context, "roles": ROLES, "section": i, "sections": len(parts),
+                               "file": name, "instruction": instruction, "text": fragment},
+                              "\nОсобенно строго проверь формат полей, коды ролей и дословность цитат." if depth else "")
+                rows, summary, ok = validate(raw, fragment, i, problems)
+                if isinstance(raw, dict) and isinstance(raw.get("findings"), list) and len(raw["findings"]) >= 40:
+                    problems.add("ответ достиг предела числа выводов")
+                if not summary:
+                    problems.add("отсутствует сводка фрагмента")
+                if ok and not problems:
+                    subparts[key] = {"rows": rows, "summary": summary}
+                    persist()
+                    return rows, summary, set()
+            except (LLMBadAnswer, ValueError):
+                problems.add("модель не вернула корректный JSON")
+            except LLMProviderError as exc:
+                if exc.status_code != 413:
+                    raise
+                problems.add("провайдер отклонил размер фрагмента (HTTP 413)")
+            # Не ослабляем проверку цитат: повторяем меньшими отрезками, сохраняя границы и перекрытие.
+            if depth >= 2 or len(fragment) <= 1000:
+                return [], "", problems
+            splits.add(key)
+            persist()
+        # Детерминированное дробление: кэш дочерних ответов совместим с повторным запуском.
+        mid = len(fragment) // 2
+        boundary = max(fragment.rfind("\n", mid - 200, mid + 200), fragment.rfind(" ", mid - 200, mid + 200))
+        if boundary > 0:
+            mid = boundary + 1
+        left, ls, lp = check_fragment(fragment[:mid + OVERLAP], i, name, key + "L", depth + 1)
+        right, rs, rp = check_fragment(fragment[max(0, mid - OVERLAP):], i, name, key + "R", depth + 1)
+        return left + right, (ls + "\n" + rs).strip(), lp | rp
 
     persist()
-    for i, (file_id, name, part) in enumerate(parts, 1):
+    for i, (_, name, part) in enumerate(parts, 1):
+        key = str(i)
+        if key in completed:
+            continue
+        coverage["current_fragment"] = i
         try:
-            if str(i) in completed:
-                result = completed[str(i)]
-                rows, summary = result["rows"], result["summary"]
-            else:
-                instruction = "Выяви основные существенные риски." if mode == "quick" else "Проверь все условия, включая неочевидные риски."
-                def check_fragment(fragment, depth=0):
-                    raw = llm.complete_json(SYSTEM, json.dumps({"company_context": context, "roles": ROLES, "section": i,
-                                          "sections": len(parts), "file": name, "instruction": instruction, "text": fragment},
-                                          ensure_ascii=False), max_tokens=5000)
-                    rows, summary, ok = validate(raw, fragment, i)
-                    saturated = isinstance(raw, dict) and isinstance(raw.get("findings"), list) and len(raw["findings"]) >= 40
-                    # При насыщенном/некорректном ответе дробим ещё раз, а не теряем замечания.
-                    if (not ok or saturated) and depth < 2 and len(fragment) > 1000:
-                        mid = len(fragment) // 2
-                        left, ls, lo = check_fragment(fragment[:mid + OVERLAP], depth + 1)
-                        right, rs, ro = check_fragment(fragment[max(0, mid - OVERLAP):], depth + 1)
-                        return left + right, (ls + "\n" + rs).strip(), lo and ro
-                    return rows, summary, ok and not saturated
-                rows, summary, ok = check_fragment(part)
-                if not ok:
-                    invalid = True
-                    warnings.append(f"Фрагмент {i}: неполный или неподтверждённый ответ модели; требуется повтор")
-                    continue
-                summary = clean(summary, 1600)
-                completed[str(i)] = {"rows": rows, "summary": summary}
+            rows, summary, problems = check_fragment(part, i, name, key + ":")
+            if problems:
+                failed[key] = "; ".join(sorted(problems))
                 persist()
-            summaries.append(f"{name} · фрагмент {i}: {summary}" if name else f"Фрагмент {i}: {summary}")
-            add_rows(rows, name)
-        except (LLMNotConfigured, LLMProviderError, ValueError):
-            warnings.append(f"Проверка остановлена на фрагменте {i}: ИИ недоступен или ответ некорректен")
+                continue
+            completed[key] = {"rows": rows, "summary": clean(summary, 1600)}
+            failed.pop(key, None)
+            # Успешный корневой фрагмент заменяет кэш его подфрагментов.
+            subparts = {k: v for k, v in subparts.items() if not k.startswith(key + ":")}
+            splits = {k for k in splits if not k.startswith(key + ":")}
+            persist()
+        except (LLMNotConfigured, LLMProviderError) as exc:
+            coverage["blocked_reason"] = review_error_message(exc)
+            coverage["blocked_fragment"] = i
+            persist()
+            warnings.append(f"Проверка приостановлена на фрагменте {i}: {coverage['blocked_reason']}")
             break
-    # Если новый сбой возник раньше сохранённых ответов, они всё равно входят в заключение.
+    # В том числе ранее сохранённые фрагменты, стоящие после места остановки.
     for i, (_, name, _) in enumerate(parts, 1):
-        if str(i) in completed:
-            add_rows(completed[str(i)]["rows"], name)
+        key = str(i)
+        if key in completed:
+            result = completed[key]
+            add_rows(result["rows"], name)
+            summaries.append(f"{name} · фрагмент {i}: {result['summary']}" if name else f"Фрагмент {i}: {result['summary']}")
+        elif key in failed:
+            warnings.append(f"Фрагмент {i}: {failed[key]}; требуется повтор")
+    coverage["current_fragment"] = None
 
     synthesis_ok = bool(parts) and len(parts) == len(completed)
     if synthesis_ok and mode != "quick" and (len(parts) > 1 or mode == "deep"):
@@ -354,55 +468,53 @@ def analyze(text: str, llm, context: dict, warnings: list[str], coverage: dict, 
         progress(coverage.copy())
         nodes = summaries[:]
         full_text = "\n".join(d["text"] for d in documents)
-        synthesis_ok = True
+
+        def summarize(group, instruction, node_id):
+            cache_key = hashlib.sha256(json.dumps([node_id, instruction, group], ensure_ascii=False).encode()).hexdigest()
+            if cache_key not in synthesis_cache:
+                raw = request({"company_context": context, "roles": ROLES, "instruction": instruction, "section_summaries": group})
+                rows, summary, ok = validate(raw, full_text, 0)
+                if not ok or not summary or len(raw["findings"]) >= 40:
+                    raise LLMBadAnswer("Сводка не подтверждена")
+                synthesis_cache[cache_key] = {"rows": rows, "summary": summary}
+                persist()
+            result = synthesis_cache[cache_key]
+            add_rows(result["rows"])
+            return result["summary"]
+
         try:
+            layer = 0
             while len(nodes) > 1:
                 reduced = []
                 for i in range(0, len(nodes), 4):
                     group = nodes[i:i + 4]
                     if len(group) == 1:
                         reduced.extend(group)
-                        continue
-                    raw = llm.complete_json(SYSTEM, json.dumps({"company_context": context, "roles": ROLES,
-                        "instruction": "Сопоставь выводы, сохрани конкретные ссылки на документы и пункты. "
-                                       "Выяви противоречия и зависимые условия; резюме не является дословным текстом.",
-                        "section_summaries": group}, ensure_ascii=False), max_tokens=5000)
-                    rows, summary, ok = validate(raw, full_text, 0)
-                    if not ok or not summary:
-                        synthesis_ok = False
-                        warnings.append("Сводная межраздельная проверка неполна")
-                    add_rows(rows if ok else [])
-                    reduced.append(summary or "Сводка группы недоступна")
-                    progress(coverage.copy())
+                    else:
+                        reduced.append(summarize(group, "Сопоставь выводы, сохрани конкретные ссылки на документы и пункты. "
+                                                "Выяви противоречия и зависимые условия; резюме не является дословным текстом.", f"{layer}:{i}"))
                 nodes = reduced
-            if nodes:
-                summaries.append("Сводное заключение: " + nodes[0])
-            if mode == "deep" and nodes:
-                raw = llm.complete_json(SYSTEM, json.dumps({"company_context": context, "roles": ROLES,
-                    "instruction": "Повторно проверь сводку на сочетания оплаты, приёмки, ответственности, гарантий и прекращения. "
-                                   "Отдельно обозначь вопросы, требующие сверки удалённых пунктов оригинала.",
-                    "section_summaries": nodes}, ensure_ascii=False), max_tokens=5000)
-                rows, summary, ok = validate(raw, full_text, 0)
-                synthesis_ok = synthesis_ok and ok and bool(summary)
-                add_rows(rows if ok else [])
-                if summary:
-                    summaries.append("Дополнительная перекрёстная проверка: " + summary)
-            if not synthesis_ok:
-                warnings.append("Не все сводные ответы подтверждены")
-        except (LLMNotConfigured, LLMProviderError, ValueError):
+                layer += 1
+            summaries.append("Сводное заключение: " + nodes[0])
+            if mode == "deep":
+                summaries.append("Дополнительная перекрёстная проверка: " + summarize(nodes,
+                    "Повторно проверь сводку на сочетания оплаты, приёмки, ответственности, гарантий и прекращения. "
+                    "Отдельно обозначь вопросы, требующие сверки удалённых пунктов оригинала.", "deep"))
+            warnings.append("Межраздельные связи проверены по резюме; выводы необходимо сверить с оригиналами")
+        except (LLMNotConfigured, LLMProviderError, ValueError) as exc:
             synthesis_ok = False
-            warnings.append("Сводная межраздельная проверка не завершена; можно продолжить")
-        warnings.append("Межраздельные связи проверены по резюме; выводы необходимо сверить с оригиналами")
+            coverage["blocked_reason"] = review_error_message(exc)
+            warnings.append(f"Сводная межраздельная проверка не завершена: {coverage['blocked_reason']}")
     if mode == "quick":
         warnings.append("Быстрая проверка: только основные риски, без сводной межраздельной проверки")
     coverage["synthesis_complete"] = synthesis_ok and mode != "quick"
-    coverage["checked_chunks"] = len(completed)
     coverage["stage"] = "finished"
-    complete = bool(parts) and len(completed) == len(parts) and not invalid and synthesis_ok and coverage.get("extraction_complete", True)
+    update_counts()
+    complete = bool(parts) and len(completed) == len(parts) and not failed and synthesis_ok and coverage.get("extraction_complete", True)
     return {"findings": sorted(findings.values(), key=lambda f: SEVERITIES.index(f["severity"])),
              "coverage": coverage, "warnings": list(dict.fromkeys(warnings)), "summaries": [s for s in summaries if s],
              "provider": llm.name, "model": llm.model, "mode": mode,
-             "checkpoint": {"signature": signature, "completed": completed} if not complete else {},
+             "checkpoint": snapshot() if not complete else {},
              "status": "complete" if complete else "partial" if completed or findings else "failed"}
 
 
@@ -548,7 +660,7 @@ def run(review_id: str, directory: str, run_token: str | None = None) -> None:
             current.result = {**result, **({"ocr_checkpoint": ocr_cache} if result["status"] != "complete" and ocr_cache else {})}
             current.status = result["status"]
             db.commit()
-        except Exception:
+        except Exception as exc:
             # Ответы провайдера и текст исходника могут содержать конфиденциальные данные.
             db.rollback()
             try:
@@ -556,8 +668,12 @@ def run(review_id: str, directory: str, run_token: str | None = None) -> None:
             except ReviewSuperseded:
                 return
             current.status = "failed"
-            current.result = {**(current.result or {}), "status": "failed",
-                              "warnings": ["Не удалось прочитать файл или завершить анализ. Проверьте файлы, настройки и лимиты ИИ; продолжите проверку."]}
+            message = (review_error_message(exc) if isinstance(exc, (LLMNotConfigured, LLMProviderError))
+                       else "Не удалось прочитать файл или завершить анализ. Проверьте файлы и продолжите проверку.")
+            old = current.result or {}
+            current.result = {**old, "status": "failed",
+                              "coverage": {**old.get("coverage", {}), "blocked_reason": message},
+                              "warnings": [message]}
             db.commit()
 
 

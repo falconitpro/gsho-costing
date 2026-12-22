@@ -6,11 +6,11 @@ import "./ContractRiskReview.css";
 type Limits = { max_file_mb: number; max_pages: number; max_chars: number; max_ocr_pages: number };
 type Source = { documents?: Source[]; limits?: Limits; mode?: string; id: string; name: string; kind: string; version: number; uploaded_at: string; sha256?: string; provider?: string; model?: string };
 type FileCoverage = { id: string; name: string; pages?: number; read_pages?: number; processed_pages?: number; ocr_pages?: number; ocr_success?: number; selected_chars?: number; extraction_complete?: boolean; source_chars_known?: boolean };
-type Coverage = { stage?: string; documents?: number; read_documents?: number; files?: FileCoverage[]; checked_chunks?: number; chunks?: number; source_chars?: number; source_chars_known?: boolean; selected_chars?: number; pages?: number; read_pages?: number; processed_pages?: number; ocr_pages?: number; ocr_success?: number; extraction_complete?: boolean; synthesis_complete?: boolean };
+type Coverage = { stage?: string; failed_chunks?: number; pending_chunks?: number; planned_calls?: number; blocked_reason?: string | null; blocked_fragment?: number | null; current_fragment?: number | null; documents?: number; read_documents?: number; files?: FileCoverage[]; checked_chunks?: number; chunks?: number; source_chars?: number; source_chars_known?: boolean; selected_chars?: number; pages?: number; read_pages?: number; processed_pages?: number; ocr_pages?: number; ocr_success?: number; extraction_complete?: boolean; synthesis_complete?: boolean };
 type Finding = { file_name?: string; key: string; role: string; severity: string; clause: string; quote: string; title: string; impact: string; proposal: string; action: string; verified: boolean; section: number };
 type Result = { findings?: Finding[]; summaries?: string[]; warnings?: string[]; provider?: string; model?: string };
 type Review = { can_resume?: boolean; id: string; source: Source; status: string; created_at: string; count: number; coverage: Coverage; result?: Result };
-type Data = { limits: Limits; modes: Record<string, string>; files: Source[]; reviews: Review[]; roles: Record<string, string>; provider: string; model: string; ocr_provider: string; ocr_model: string; available: boolean };
+type Data = { limits: Limits; modes: Record<string, string>; files: Source[]; reviews: Review[]; roles: Record<string, string>; provider: string; model: string; ocr_provider: string; ocr_model: string; available: boolean; availability_reason?: string };
 type Comparison = { new: Finding[]; repeated: Finding[]; not_repeated: Finding[]; comparable: boolean };
 const levels: Record<string, string> = { critical: "Критический", high: "Высокий", medium: "Средний", low: "Низкий" };
 const states: Record<string, string> = { running: "Обработка", complete: "Проверка завершена", partial: "Неполная проверка", failed: "Не выполнено", interrupted: "Прервано" };
@@ -103,7 +103,7 @@ export default function ContractRiskReview({ id, onFiles }: { id: string; onFile
           <option value="full">Комплексная — все фрагменты и сводная проверка</option>
           <option value="deep">Углублённая — дополнительная перекрёстная проверка</option>
         </select></label>
-        {!data.available ? <div className="alert warn">ИИ недоступен. Проверьте маршрут «Оценка рисков договора» в настройках ИИ, разрешение юридического блока и лимиты.</div> :
+        {!data.available ? <div className="alert warn">{data.availability_reason || "ИИ недоступен. Проверьте маршрут «Оценка рисков договора», разрешение юридического блока и лимиты."}</div> :
           <>
             <div className="muted">Модель анализа: {data.provider} / {data.model}. OCR: {data.ocr_provider ? `${data.ocr_provider} / ${data.ocr_model}` : "не настроено; сканы могут быть недоступны"}. </div>
             <div className="cr-limit-grid" aria-label="Лимиты для каждого документа">
@@ -125,6 +125,8 @@ export default function ContractRiskReview({ id, onFiles }: { id: string; onFile
         {((r.source.documents || [r.source]).some((s) => !data.files.some((f) => f.id === s.id)) || (latest && latest.id !== r.source.id)) && <div className="alert warn">Заключение относится к другой или удалённой версии файла. Не переносите выводы автоматически на новый проект.</div>}
         {r.status === "running" && <div role="status" className="alert info">{r.coverage.stage === "extraction" ? "Извлечение текста и OCR" : r.coverage.stage === "synthesis" ? "Сводная межраздельная проверка" : "Анализ фрагментов"}. Можно закрыть карточку и вернуться позже.</div>}
         {r.status === "interrupted" && <div className="alert warn">Обработка прервана. Подтверждённые фрагменты сохранены, если они уже были обработаны.</div>}
+        {r.coverage.blocked_reason && r.status !== "running" && <div className="alert warn" role="status"><b>Причина приостановки{r.coverage.blocked_fragment ? ` · фрагмент ${r.coverage.blocked_fragment}` : ""}</b><div>{r.coverage.blocked_reason}</div><div>Подтверждённые результаты сохранены; после устранения причины продолжите эту же проверку.</div></div>}
+        {r.status === "partial" && !r.coverage.blocked_reason && <div className="alert warn">Заключение неполное. Проверьте ограничения извлечения и неподтверждённые фрагменты; не используйте его как итоговое согласование.</div>}
         {r.can_resume && <button className="btn ghost" disabled={active || busy || !data.available} onClick={() => void resume(r)}>Продолжить проверку</button>}
         {r.coverage.source_chars != null && <div className="cr-coverage">
           <div className="cr-heading"><b>Полнота обработки</b><span className="badge">{r.coverage.extraction_complete === false ? "Извлечение неполное" : r.coverage.extraction_complete ? "Текст извлечён" : "Прежний формат отчёта"}</span></div>
@@ -135,7 +137,9 @@ export default function ContractRiskReview({ id, onFiles }: { id: string; onFile
             <div><small>OCR: распознано / обработано</small><b>{r.coverage.ocr_success ?? "—"} / {r.coverage.ocr_pages ?? 0}</b></div>
           </div>
           {!!r.coverage.chunks && <progress aria-label="Подтверждённые фрагменты" max={r.coverage.chunks} value={r.coverage.checked_chunks ?? 0}/>}
-          <small className="muted">Символов передано для анализа: {r.coverage.selected_chars?.toLocaleString("ru-RU")} из {r.coverage.source_chars?.toLocaleString("ru-RU")}{r.coverage.source_chars_known === false ? " извлечённых (общий объём неизвестен)" : ""}. {r.coverage.synthesis_complete ? "Сводная проверка завершена." : ""}</small>
+          {r.coverage.failed_chunks != null && <small className="muted">Требуют повтора: {r.coverage.failed_chunks} · ожидают обработки: {r.coverage.pending_chunks ?? "—"}{r.status === "running" && r.coverage.current_fragment ? ` · текущий фрагмент: ${r.coverage.current_fragment}` : ""}</small>}
+          {r.coverage.planned_calls != null && <small className="muted">Базовый объём проверки: {r.coverage.planned_calls.toLocaleString("ru-RU")} обращений к ИИ без учёта повторов, дробления и OCR. Расход зависит от модели и фактических ответов; квоты шлюза действуют.</small>}
+          <small className="muted">Символов подготовлено для анализа: {r.coverage.selected_chars?.toLocaleString("ru-RU")} из {r.coverage.source_chars?.toLocaleString("ru-RU")}{r.coverage.source_chars_known === false ? " извлечённых (общий объём неизвестен)" : ""}. {r.coverage.synthesis_complete ? "Сводная проверка завершена." : ""}</small>
           {!!r.coverage.files?.length && <details><summary>Полнота по документам</summary><ul>{r.coverage.files.map((f) => <li key={f.id}>{f.name}: {f.pages ? `страниц с текстом ${f.read_pages ?? 0}/${f.pages}; ` : ""}{f.selected_chars ?? 0} символов; {f.extraction_complete ? "извлечение завершено" : "извлечение неполное"}</li>)}</ul></details>}
         </div>}
         {!!r.result?.warnings?.length && <div className="alert warn"><b>Ограничения проверки</b><ul>{r.result.warnings.map((w) => <li key={w}>{w}</li>)}</ul></div>}

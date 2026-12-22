@@ -137,6 +137,156 @@ def test_resume_same_hash_and_multiple_documents():
     assert 1 in calls  # изменившийся текст нельзя смешивать с предыдущими ответами
 
 
+
+def test_invalid_answer_does_not_stop_later_fragments_and_resumes():
+    from app.adapters.llm import LLMBadAnswer
+    docs = [{"id": str(i), "name": f"Документ {i}", "text": QUOTE} for i in range(1, 5)]
+    calls = []
+
+    class LocalFailure(Model):
+        def complete_json(self, system, prompt, max_tokens):
+            section = json.loads(prompt).get("section")
+            calls.append(section)
+            if section == 2:
+                raise LLMBadAnswer("private contract text")
+            return super().complete_json(system, prompt, max_tokens)
+
+    partial = risk.analyze("", LocalFailure(), {}, [], {}, documents=docs)
+    assert calls == [1, 2, 3, 4]
+    assert partial["status"] == "partial"
+    assert partial["coverage"]["checked_chunks"] == 3
+    assert partial["coverage"]["failed_chunks"] == 1
+    assert partial["coverage"]["pending_chunks"] == 0
+    assert "private contract text" not in json.dumps(partial)
+    calls.clear()
+
+    class Resume(Model):
+        def complete_json(self, system, prompt, max_tokens):
+            calls.append(json.loads(prompt).get("section"))
+            return super().complete_json(system, prompt, max_tokens)
+
+    result = risk.analyze("", Resume(), {}, [], {}, documents=docs, checkpoint=partial["checkpoint"])
+    assert calls == [2, None]
+    assert result["status"] == "complete" and result["coverage"]["failed_chunks"] == 0
+    assert result["coverage"]["synthesis_complete"]
+
+
+def test_transient_retry_and_global_quota_pause(monkeypatch):
+    from app.adapters.llm import LLMProviderError
+    from app.services.ai_gateway import AiBlocked
+    monkeypatch.setattr(risk.time, "sleep", lambda _: None)
+    docs = [{"id": str(i), "name": f"Документ {i}", "text": QUOTE} for i in range(1, 5)]
+    calls = []
+
+    class Unavailable(Model):
+        def complete_json(self, system, prompt, max_tokens):
+            section = json.loads(prompt)["section"]
+            calls.append(section)
+            if section == 1 and calls.count(1) == 1:
+                raise LLMProviderError("raw provider secret", status_code=503, transient=True)
+            if section == 2:
+                raise AiBlocked("private quota error", reason="daily_limit")
+            return super().complete_json(system, prompt, max_tokens)
+
+    result = risk.analyze("", Unavailable(), {}, [], {}, documents=docs)
+    assert calls == [1, 1, 2]  # no retries or spending after the gateway blocks
+    assert result["status"] == "partial"
+    assert result["coverage"]["checked_chunks"] == 1 and result["coverage"]["pending_chunks"] == 3
+    assert result["coverage"]["blocked_fragment"] == 2
+    assert "суточный лимит" in result["coverage"]["blocked_reason"]
+    assert "private quota error" not in json.dumps(result, ensure_ascii=False)
+    assert "raw provider secret" not in json.dumps(result, ensure_ascii=False)
+
+
+def test_save_valid_subfragment_and_resume_without_repeating_it():
+    from app.services.ai_gateway import AiBlocked
+    # One root fragment, first attempt bad JSON schema, left half valid, right half blocked.
+    text = "Левая часть условия. " * 90 + "Правая часть условия. " * 90
+    calls = []
+
+    class SplitThenPause(Model):
+        def complete_json(self, system, prompt, max_tokens):
+            fragment = json.loads(prompt)["text"]
+            calls.append(fragment)
+            if len(calls) == 1:
+                return {"roles": ["legal"], "findings": []}
+            if len(calls) == 3:
+                raise AiBlocked("budget", reason="budget")
+            return super().complete_json(system, prompt, max_tokens)
+
+    partial = risk.analyze(text, SplitThenPause(), {}, [], {})
+    assert len(calls) == 3 and partial["status"] == "failed"
+    assert len(partial["checkpoint"]["subparts"]) == 1
+    pending = calls[-1]
+    calls.clear()
+
+    class Resume(Model):
+        def complete_json(self, system, prompt, max_tokens):
+            calls.append(json.loads(prompt)["text"])
+            return super().complete_json(system, prompt, max_tokens)
+
+    complete = risk.analyze(text, Resume(), {}, [], {}, checkpoint=partial["checkpoint"])
+    assert calls == [pending]
+    assert complete["status"] == "complete" and complete["coverage"]["checked_chunks"] == 1
+
+
+def test_synthesis_checkpoint_survives_pause():
+    from app.services.ai_gateway import AiBlocked
+    docs = [{"id": str(i), "name": f"Документ {i}", "text": QUOTE} for i in range(6)]
+    calls = []
+
+    class Summarize(Model):
+        def complete_json(self, system, prompt, max_tokens):
+            payload = json.loads(prompt)
+            if "section_summaries" in payload:
+                calls.append(payload["section_summaries"])
+                if len(calls) == 2:
+                    raise AiBlocked("budget", reason="budget")
+            return super().complete_json(system, prompt, max_tokens)
+
+    partial = risk.analyze("", Summarize(), {}, [], {}, documents=docs)
+    assert partial["coverage"]["checked_chunks"] == 6 and not partial["coverage"]["synthesis_complete"]
+    assert partial["coverage"]["planned_calls"] == 9
+    first = calls[0]
+    calls.clear()
+
+    class Resume(Model):
+        def complete_json(self, system, prompt, max_tokens):
+            payload = json.loads(prompt)
+            assert "section_summaries" in payload  # all root fragments are already saved
+            calls.append(payload["section_summaries"])
+            return super().complete_json(system, prompt, max_tokens)
+
+    result = risk.analyze("", Resume(), {}, [], {}, documents=docs, checkpoint=partial["checkpoint"])
+    assert result["status"] == "complete" and len(calls) == 2 and first not in calls
+
+
+def test_large_review_92_fragments_keeps_old_checkpoint_and_allows_resume():
+    import hashlib
+    docs = [{"id": str(i), "name": f"Документ {i}", "text": QUOTE} for i in range(1, 93)]
+    parts = [(d["id"], d["name"], d["text"]) for d in docs]
+    signature = hashlib.sha256(json.dumps(["full", parts], ensure_ascii=False).encode()).hexdigest()
+    checkpoint = {"signature": signature, "completed": {}}
+    for i in range(1, 48):
+        if i not in (5, 6, 13, 15, 17, 20, 24, 25, 26, 32, 37, 38, 40, 46, 47):
+            rows, summary, ok = risk.validate(Model().complete_json("", json.dumps({"roles": risk.ROLES, "text": QUOTE}), 5000), QUOTE, i)
+            assert ok
+            checkpoint["completed"][str(i)] = {"rows": rows, "summary": summary}
+    assert len(checkpoint["completed"]) == 32
+    calls = []
+
+    class Resume(Model):
+        def complete_json(self, system, prompt, max_tokens):
+            calls.append(json.loads(prompt).get("section"))
+            return super().complete_json(system, prompt, max_tokens)
+
+    result = risk.analyze("", Resume(), {}, [], {}, documents=docs, checkpoint=checkpoint)
+    assert result["status"] == "complete" and result["coverage"]["checked_chunks"] == 92
+    assert len([i for i in calls if i is not None]) == 60
+    assert not set(checkpoint["completed"]) & {str(i) for i in calls if i is not None}
+    assert len(calls) == result["coverage"]["planned_calls"] - 32
+
+
 def test_xlsx_attachment_extraction(tmp_path):
     from openpyxl import Workbook
     path = tmp_path / "spec.xlsx"
