@@ -44,6 +44,7 @@ if [ -f deploy/deploy-remote.sh ] && [ "$(sum_of deploy/deploy-remote.sh)" != "$
 fi
 fi
 EXPECTED_SHA="$(git rev-parse --short HEAD)"
+export VITE_RELEASE="$EXPECTED_SHA"  # версия статического frontend для диагностик загрузки чанков
 if [ -d backend ]; then printf '%s\n' "$EXPECTED_SHA" > backend/VERSION; fi   # D-309: версия в /api/health
 # антивирус (deploy/clamav): если владелец его уже запустил — пересобираем вместе с остальными; сам деплой его не включает
 SERVICES=(backend worker frontend caddy); PROFILE=()   # worker — фоновые задания (D-143)

@@ -721,11 +721,12 @@ def _errors_viewer(user: CurrentUser = Depends(get_current_user)) -> CurrentUser
 def app_errors_list(status: str = "open", db: Session = Depends(get_db), user: CurrentUser = Depends(_errors_viewer)):
     """Ошибки системы: открытые (по умолчанию) или исправленные, свежие сверху."""
     from ..models import AppError
+    from ..services.app_errors import safe_stored_message
     q = select(AppError).order_by(AppError.last_seen.desc()).limit(300)
     q = q.where(AppError.resolved_at.is_(None)) if status == "open" else q.where(AppError.resolved_at.is_not(None))
     names = {u.id: u.display_name for u in db.scalars(select(User)).all()}
     rows = db.scalars(q).all()
-    return {"rows": [{"id": e.id, "source": e.source, "kind": e.kind, "message": e.message, "where": e.where, "trace": e.trace, "count": e.count,
+    return {"rows": [{"id": e.id, "source": e.source, "kind": e.kind, "message": safe_stored_message(e.kind, e.message), "where": e.where, "trace": e.trace, "count": e.count,
                       "users": [names.get(u, "—") for u in (e.users or [])], "request_id": e.last_request_id, "release": e.release,
                       "first_seen": e.first_seen.isoformat() if e.first_seen else None, "last_seen": e.last_seen.isoformat() if e.last_seen else None,
                       "resolved_at": e.resolved_at.isoformat() if e.resolved_at else None, "resolved_by": names.get(e.resolved_by or "", "")} for e in rows],

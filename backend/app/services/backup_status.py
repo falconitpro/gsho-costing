@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.orm import Session
 
 from ..models import BackupRun, IntegrationLog, NotificationLog, User
@@ -30,7 +30,8 @@ log = logging.getLogger(__name__)
 
 MAX_FILE_BYTES = 16 * 1024          # last-run.json — несколько сотен байт; больше — значит, не наш файл
 MAX_RUN_FILES = 200                 # сколько файлов истории читать за один проход
-STALE_AFTER = timedelta(hours=26)   # 03 §12: последний успешный daily моложе 26 часов
+STALE_AFTER = timedelta(hours=26)   # полная копия/проверка — не старше 26 ч
+FREQUENT_STALE_AFTER = timedelta(minutes=50)  # D-084, порог внешнего DR-монитора; не обещание RPO
 SCHEDULE_TZ = ZoneInfo("Europe/Moscow")
 SCHEDULE_AT = (19, 0)               # gsho-backup.timer: OnCalendar=*-*-* 19:00:00, Timezone=Europe/Moscow
 
@@ -193,7 +194,11 @@ def read_host(path: Optional[str] = None) -> HostStatus:
     runs: list[dict] = []
     rdir = os.path.join(root, "runs")
     if os.path.isdir(rdir):
-        names = sorted((n for n in os.listdir(rdir) if n.endswith(".json")), reverse=True)[:MAX_RUN_FILES]
+        try:
+            names = sorted((n for n in os.listdir(rdir) if n.endswith(".json")), reverse=True)[:MAX_RUN_FILES]
+        except OSError:
+            errors.append("runs: каталог не читается")
+            names = []
         for n in names:
             r = _read(os.path.join(rdir, n))
             if r:
@@ -246,6 +251,10 @@ def run_dto(r: Any) -> dict:
     code = g("error_code") or ""
     return {
         "run_key": g("run_key"), "reason": g("reason"), "status": g("status"),
+        # D-084: исторические частые копии имеют reason=daily, но обе операции обслуживания пропущены.
+        "kind": ("frequent" if g("check_status") == g("retention_status") == "skipped"
+                 else "daily" if g("check_status") in ("ok", "failed") or g("error_code") == "check_failed"
+                 else "scheduled") if g("reason") == "daily" else g("reason"),
         "started_at": _iso(g("started_at")), "finished_at": _iso(g("finished_at")),
         "snapshot_id": (g("snapshot_id") or "")[:8] or None,
         "git_commit": (g("git_commit") or "")[:7] or None, "schema_revision": g("schema_revision"),
@@ -258,39 +267,65 @@ def run_dto(r: Any) -> dict:
 
 def compute(db: Session, host: HostStatus, now: Optional[datetime] = None) -> dict:
     now = now or datetime.now(timezone.utc)
-    last_success = db.scalar(select(BackupRun).where(BackupRun.status == "success").order_by(BackupRun.finished_at.desc().nullslast()).limit(1))
-    hl = host.last
-    if hl and hl["status"] == "success" and (last_success is None or (hl["finished_at"] and (last_success.finished_at is None or hl["finished_at"] > last_success.finished_at))):
-        last_success_dto = run_dto(hl)
-        last_success_at = hl["finished_at"]
-    else:
-        last_success_dto = run_dto(last_success) if last_success else None
-        last_success_at = last_success.finished_at if last_success else None
-    last_run = run_dto(hl) if hl else None
-    if last_run is None:
-        lr = db.scalar(select(BackupRun).order_by(BackupRun.started_at.desc().nullslast()).limit(1))
-        last_run = run_dto(lr) if lr else None
+    host_runs = host.runs + ([host.last] if host.last else [])
+
+    def latest(condition, match, field="finished_at"):
+        column = getattr(BackupRun, field)
+        row = db.scalar(select(BackupRun).where(condition).order_by(column.desc().nullslast()).limit(1))
+        rows = [run_dto(r) for r in host_runs if match(r)]
+        if row is not None:
+            rows.append(run_dto(row))
+        return max(rows, key=lambda x: (_dt(x[field], field) or datetime.min.replace(tzinfo=timezone.utc), x["status"] != "running"), default=None)
+
+    last_success = latest(BackupRun.status == "success", lambda r: r["status"] == "success")
+    last_run = latest(BackupRun.run_key.is_not(None), lambda _: True, "started_at")
     configured = host.configured or last_run is not None
-    stale = bool(configured and (last_success_at is None or now - last_success_at > STALE_AFTER))
+    # Не утверждаем, что systemd-таймер включён: режим DR устанавливаем по наблюдавшимся снимкам.
+    frequent = latest(and_(BackupRun.reason == "daily", BackupRun.status == "success",
+                           BackupRun.check_status == "skipped", BackupRun.retention_status == "skipped"),
+                      lambda r: r["reason"] == "daily" and r["status"] == "success" and
+                      r["check_status"] == r["retention_status"] == "skipped") is not None
+    last_check = latest(or_(BackupRun.check_status.in_(["ok", "failed"]), BackupRun.error_code == "check_failed"),
+                        lambda r: r["check_status"] in ("ok", "failed") or r["error_code"] == "check_failed")
+    last_retention = latest(BackupRun.retention_status.in_(["ok", "failed"]),
+                            lambda r: r["retention_status"] in ("ok", "failed"))
+    threshold = FREQUENT_STALE_AFTER if frequent else STALE_AFTER
+    last_success_at = _dt((last_success or {}).get("finished_at"), "finished_at")
+    stale = bool(configured and (last_success_at is None or now - last_success_at > threshold))
+    check_at = _dt((last_check or {}).get("checked_at") or (last_check or {}).get("finished_at"), "checked_at")
+    check_failed = bool(last_check and (last_check["check_status"] == "failed" or last_check["error_code"] == "check_failed"))
+    check_state = "failed" if check_failed else "unknown" if check_at is None else "stale" if now - check_at > STALE_AFTER else "ok"
+    warnings = []
+    if configured:
+        if host.last is None or host.errors:
+            warnings.append("host_status")
+        if check_state != "ok":
+            warnings.append("check_" + check_state)
+        if last_retention and last_retention["retention_status"] == "failed":
+            warnings.append("retention_failed")
     if not configured:
         state = "not_configured"
     elif last_run and last_run["status"] == "failed":
         state = "failed"
     elif stale:
         state = "stale"
+    elif warnings:
+        state = "warning"
     elif last_run and last_run["status"] == "running":
         state = "running"
-    elif last_run and (last_run["retention_status"] == "failed" or last_run["check_status"] == "failed"):
-        state = "warning"
     else:
         state = "ok"
     return {
-        "state": state, "configured": configured, "stale": stale, "stale_after_hours": int(STALE_AFTER.total_seconds() // 3600),
+        "state": state, "configured": configured, "stale": stale,
+        "stale_after_hours": int(STALE_AFTER.total_seconds() // 3600),  # совместимость со старым UI
+        "stale_after_minutes": int(threshold.total_seconds() // 60),
         "host_status_available": host.last is not None, "status_errors": [sanitize(e, 200) for e in host.errors][:10],
-        "last_run": last_run, "last_success": last_success_dto,
-        "next_run_at": _iso(next_run(now)), "schedule": "ежедневно в 19:00 по Москве, включая выходные",
-        "retention": "90 ежедневных и 12 ежемесячных снимков",
-        "timeweb_cutover_allowed": False,   # 03 §7: только после restore gate и явного подтверждения владельца — не вычисляется по статусу
+        "last_run": last_run, "last_success": last_success,
+        "frequent_observed": frequent, "last_check": last_check, "check_state": check_state,
+        "last_retention": last_retention, "warnings": warnings,
+        "next_run_at": _iso(next_run(now)), "schedule": "полная копия ежедневно в 19:00 МСК (включая выходные)",
+        "retention": "все снимки за 2 суток, затем 90 ежедневных и 12 ежемесячных",
+        "timeweb_cutover_allowed": False,   # только после restore gate и явного подтверждения владельца
         "manual_command": "sudo systemctl start gsho-backup.service",
         "runbook": "docs/operations/13_Эксплуатационные_инструкции.md",
     }
@@ -319,20 +354,33 @@ def alert(db: Session, status: dict) -> list[str]:
         code = lr.get("error_code") or "unknown"
         if _notify_once(db, "failed_alert", lr["run_key"], f"Резервная копия не создана: {ERROR_TEXTS.get(code, ERROR_TEXTS['unknown'])}"):
             sent.append("failed")
-    elif lr.get("retention_status") == "failed" and lr.get("run_key"):
-        if _notify_once(db, "retention_alert", lr["run_key"], "Резервная копия создана, но очистка старых снимков не прошла — проверьте сервер"):
+    retention = status.get("last_retention") or {}
+    if retention.get("retention_status") == "failed" and retention.get("run_key"):
+        if _notify_once(db, "retention_alert", retention["run_key"], "Резервная копия создана, но очистка старых снимков не прошла — проверьте сервер"):
             sent.append("retention")
+    # Частая копия не закрывает предупреждение о последней ошибке restic check или просроченной проверке.
+    check = status.get("last_check") or {}
+    check_state = status.get("check_state")
+    if status.get("configured") and check_state in ("failed", "stale", "unknown") and status["state"] not in ("failed", "stale"):
+        messages = {"failed": "Проверка целостности резервных копий не прошла", "stale": "Проверка целостности резервных копий старше 26 ч", "unknown": "Нет подтверждённой проверки целостности резервных копий"}
+        if _notify_once(db, "check_alert", f"{check_state}:{check.get('run_key') or 'never'}", messages[check_state] + " — проверьте сервер"):
+            sent.append("check")
     if status["stale"]:
         ls = status.get("last_success") or {}
         key = ls.get("run_key") or "never"
-        hours = status["stale_after_hours"]
-        if _notify_once(db, "stale_alert", key, f"Нет успешной резервной копии дольше {hours} ч — проверьте сервер"):
+        minutes = status["stale_after_minutes"]
+        period = f"{minutes // 60} ч" if minutes % 60 == 0 else f"{minutes} мин"
+        if _notify_once(db, "stale_alert", key, f"Нет успешной резервной копии дольше {period} — проверьте сервер"):
             sent.append("stale")
     return sent
 
 
 def refresh(db: Session, now: Optional[datetime] = None, path: Optional[str] = None) -> dict:
     """Один проход: прочитать хост, перенести историю, посчитать состояние, при необходимости уведомить."""
+    # GET панели и фоновый worker могли одновременно создавать один run_key и уведомлять дважды.
+    # Транзакционная блокировка только для короткого импорта статуса; освобождается при commit/rollback.
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(76124552)"))
     host = read_host(path)
     ingest(db, host)
     st = compute(db, host, now)

@@ -27,16 +27,28 @@ else
   echo "  нет файла статуса — копирование ещё не запускалось"
 fi
 
-echo "== Таймер"
-systemctl list-timers gsho-backup.timer --no-pager 2>/dev/null | sed -n '1,2p' || echo "  systemd недоступен"
+echo "== Таймеры (фактическое состояние systemd)"
+for timer in gsho-backup.timer gsho-backup-frequent.timer gsho-backup-mirror.timer; do
+  active=$(systemctl is-active "$timer" 2>/dev/null || true)
+  enabled=$(systemctl is-enabled "$timer" 2>/dev/null || true)
+  printf '  %s: %s / %s\n' "$timer" "${active:-unknown}" "${enabled:-unknown}"
+done
+systemctl list-timers --all gsho-backup.timer gsho-backup-frequent.timer gsho-backup-mirror.timer --no-pager 2>/dev/null || echo "  systemd недоступен"
 
 echo "== Последние снимки"
+rc=0
 if [ -n "${RESTIC_REPOSITORY:-}" ]; then
-  restic snapshots --compact --latest 5 --tag gsho 2>&1 | grep -v -i -E 'password|secret|key' || echo "  restic: ошибка доступа к репозиторию"
+  # stderr restic может содержать URL репозитория и сведения о доступе; не выводим его в отчёт.
+  if ! restic snapshots --compact --latest 5 --tag gsho 2>/dev/null; then
+    echo "  restic: ошибка доступа к репозиторию"
+    rc=1
+  fi
   if [ "${1:-}" = "--check" ]; then
     echo "== restic check"
-    if restic check > /dev/null 2>&1; then echo "  ok"; else echo "  FAILED"; fi
+    if restic check > /dev/null 2>&1; then echo "  ok"; else echo "  FAILED"; rc=1; fi
   fi
 else
   echo "  RESTIC_REPOSITORY не задан (нет $ENV_FILE)"
+  rc=1
 fi
+exit "$rc"

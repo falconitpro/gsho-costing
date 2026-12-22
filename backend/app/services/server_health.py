@@ -91,8 +91,8 @@ def report(db: Session) -> dict:
         bs = compute(db, read_host())
         out["backup"] = {"state": bs.get("state"), "last_ok": (bs.get("last_success") or {}).get("finished_at")}
         backup_warnings = {
-            "failed": "ошибка", "stale": "нет успешной копии больше 26 ч",
-            "warning": "есть замечания по проверке или хранению",
+            "failed": "ошибка", "stale": "нет свежей успешной копии",
+            "warning": "есть замечания по проверке, хранению или статусу хоста",
             "not_configured": "не настроена",
         }
         state = bs.get("state")

@@ -6,6 +6,7 @@ services:
       context: ./frontend
       args:              # registry.npmjs.org (Cloudflare) из РФ-облаков часто недоступен
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com/}
+        VITE_RELEASE: ${VITE_RELEASE:-}
     ports: !reset []     # наружу смотрит только Caddy
     expose: ["80"]
     # D-213: без этого после перезагрузки сервера или Docker интерфейс не поднимался сам (28.11: API 200, страница 502),
