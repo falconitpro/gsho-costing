@@ -194,6 +194,22 @@ export default function DealCard({ me: meIn }: { me: Me }) {
     try { await api.post(`/api/deals/${deal!.id}/send-to-calc`, body); setErr(""); load(); }
     catch (e) { const d = (e as ApiError).detail as { errors?: string[] }; setErr(d?.errors ? d.errors.join(" ") : (e as Error).message); }
   }
+  async function purgeDeal() {
+    if (!deal?.can_purge) return;
+    try {
+      const path = `/api/deals/${deal.id}/purge`;
+      const p = await api.post<{number:string; token:string; counts:Record<string,number>; blockers:string[]; files:number; financial_impact:Record<string,{in:string;out:string}>}>(path + "-preview", {});
+      if (p.blockers.length) { setErr("Удаление заблокировано. Проверьте связи — " + p.blockers.join(", ")); return; }
+      const n = Object.values(p.counts).reduce((a,b) => a+b, 0);
+      const impact = Object.entries(p.financial_impact || {}).map(([c,v]) => `${c}: поступления ${v.in}, расходы ${v.out}`).join("; ");
+      const number = await askPrompt(`Безвозвратно удалить ${p.number}? Записей в базе — ${n}, из них прогнозов — ${p.counts.finance_obligations || 0}, задач — ${p.counts.tasks || 0}. Активные прогнозы: ${impact || "нет"}. Журнал и резервные копии сохранятся. Файлов в хранилище для фоновой очистки — ${p.files}. Введите номер сделки.`);
+      if (number === null) return;
+      if (number.trim() !== p.number) { setErr("Номер не совпадает. Сделка сохранена."); return; }
+      const r = await api.post<{deleted:boolean; files_pending:number; purge_id:string}>(path, {number:p.number, token:p.token});
+      toast(r.files_pending ? `Сделка удалена из базы. Файлов в очереди очистки: ${r.files_pending}. Операция: ${r.purge_id}` : "Сделка удалена из базы");
+      nav("/deals", {replace:true});
+    } catch (e) { setErr((e as Error).message); }
+  }
   async function removeOrArchive() {
     const draft = deal!.status === "draft";
     const reason = (await askPrompt(draft ? `Удалить черновик ${deal!.number}? Сделка пропадёт из списков и задач. Укажите причину:` : `Перенести сделку ${deal!.number} в архив? Её можно будет открыть и вернуть из архива. Укажите причину:`));
@@ -284,9 +300,10 @@ export default function DealCard({ me: meIn }: { me: Me }) {
           {/* D-250: вторичные действия и ссылки — одним меню «Ещё», чтобы шапка не занимала два-три ряда */}
           <div className="row dc-links" style={{ gap: 8, alignItems: "center" }}>
             <ActionMenu label="Ещё" onPick={(u) => nav(u)} items={[
+              ...(deal.can_purge ? [{ title: "Удалить сделку навсегда…", url: "#purge", onClick: purgeDeal }] : []),
               ...((isOwner || has("cd")) ? [{ title: "Дублировать заявку", url: "#duplicate", onClick: duplicate }] : []),
               ...(has("cd", "gd") && !deal.archived_at && (has("gd") || !["contract", "execution", "closed"].includes(deal.status))
-                ? [{ title: deal.status === "draft" ? "Удалить сделку…" : "В архив…", url: "#archive", onClick: removeOrArchive }] : []),
+                ? [{ title: deal.status === "draft" ? "Убрать черновик…" : "В архив…", url: "#archive", onClick: removeOrArchive }] : []),
               ...(deal.client_id ? [{ title: `Клиент ${deal.client_name}`, url: `/legal?tab=counterparties&type=clients&client=${deal.client_id}`, sep: isOwner || has("cd", "gd") }] : []),
               ...(can(me, "finance_section") ? [{ title: "Финансы по сделке", url: `/finance?tab=calendar&deal_id=${deal.id}` }] : []),
               ...(can(me, "legal_docs") ? [POST_WIN_STATUSES.includes(deal.status) ? { title: "Договоры и юридические документы", url: `/deals/${deal.id}?tab=legal` } : { title: "Документы клиента и юридические", url: `/deals/${deal.id}?tab=documents` }] : []),

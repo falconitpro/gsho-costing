@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import date, timedelta
+from decimal import Decimal
 from typing import Any, Optional
 
 from sqlalchemy import select
@@ -244,6 +245,10 @@ def sync_calculation(db: Session, deal, user_id: Optional[str] = None) -> SyncSt
     from .obligations import _active_alloc_total
     st = SyncStats()
     db.flush()   # сессия без autoflush: выборки ниже должны видеть изменения договора/сделки этой транзакции
+    # Удаление и пересчёт одной сделки сериализуются. Не восстанавливаем прогноз по уже удалённому объекту.
+    from ...models import Deal
+    if db.scalar(select(Deal.id).where(Deal.id == deal.id).with_for_update()) is None:
+        return st
     ver = db.get(DealVersion, deal.approved_version_id) if deal.approved_version_id else None
     won = _deal_won(deal)
     specs: list[LineSpec] = []
@@ -261,7 +266,7 @@ def sync_calculation(db: Session, deal, user_id: Optional[str] = None) -> SyncSt
         def spec(key: str, no: int, on, amount, currency: str, direction: str, cp_kind: str, cp_id, cp_name: str, title: str, event: str,
                  basis: dict, side_contracts: list, line_target=None) -> LineSpec:
             amt = dec(amount)
-            fields = {"deal_id": deal.id, "contract_id": None, "legal_entity_id": None, "counterparty_kind": cp_kind, "counterparty_id": cp_id,
+            fields = {"deal_id": deal.id, "contract_id": None, "legal_entity_id": deal.seller_entity_id if direction == "in" and cp_kind == "client" else None, "counterparty_kind": cp_kind, "counterparty_id": cp_id,
                       "counterparty_name_snapshot": (cp_name or "")[:255], "direction": direction, "nature": "forecast", "title": title[:255], "event_code": event,
                       "source_line_no": no, "legal_due_on": None, "legal_due_text": f"прогноз по утверждённому расчёту (версия {ver.version_no}); юридический срок — после подписания договора",
                       "event_on": None, "event_is_fact": False, "forecast_on": _date(on), "superseded_by_id": None}
@@ -281,11 +286,20 @@ def sync_calculation(db: Session, deal, user_id: Optional[str] = None) -> SyncSt
                             amount=amt, currency=currency, fields=fields, basis={"version_no": ver.version_no, "variant_id": vid, "scenario": "base", **basis},
                             active=active, reason=reason, status=status)
 
+        # Calculation payment_dates contain NET receipts; contract schedules are
+        # cash amounts. Use immutable VAT input and native currency when present.
+        vat_raw = (ver.calc_input or {}).get("client_vat_pct", (base.get("vat") or {}).get("pct"))
+        vat_pct = Decimal(str(vat_raw)) if vat_raw is not None else Decimal(0)
         for row in base.get("payment_dates") or []:
             no = int(row.get("no") or 0)
-            specs.append(spec(f"client:{vid}:{row.get('line_uid') or no}", no, row.get("on"), row.get("amount_rub"), "RUB", "in", "client", deal.client_id,
+            native = row.get("amount_ccy") is not None and row.get("currency")
+            currency = str(row["currency"]).upper() if native else "RUB"
+            net = dec(row.get("amount_ccy") if native else row.get("amount_rub"))
+            gross = dec(net * (Decimal(1) + vat_pct / 100)) if net is not None else None
+            specs.append(spec(f"client:{vid}:{row.get('line_uid') or no}", no, row.get("on"), gross, currency, "in", "client", deal.client_id,
                               client.name if client else "", f"{deal.number}: прогноз оплаты клиента — строка {no}", str(row.get("event") or ""),
-                              {"line": {k: row.get(k) for k in ("no", "event", "on", "amount_rub", "via")}}, client_contracts))
+                              {"line": {k: row.get(k) for k in ("no", "event", "on", "amount_rub", "amount_ccy", "currency", "via")},
+                               "amount_net": s(net), "amount_gross": s(gross), "vat_pct": str(vat_pct) if vat_raw is not None else None}, client_contracts))
         for pc in base.get("positions") or []:
             pos = db.get(Position, pc.get("position_id"))
             fac = db.get(Factory, pos.factory_id) if pos and pos.factory_id else None

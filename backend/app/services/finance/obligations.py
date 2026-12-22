@@ -136,7 +136,7 @@ def project_lines(db: Session, source_type: str, source_id: str, specs: list[Lin
             st.conflicts += 1
             continue
         changed = (money_changed or rev != o.source_revision or o.is_active != active or o.sync_status != sync_status
-                   or any(getattr(o, k) != v for k, v in fields.items()))
+                   or o.basis_snapshot != sp.basis or any(getattr(o, k) != v for k, v in fields.items()))
         if not changed:
             st.unchanged += 1 if sync_status == "ok" else 0
             st.conflicts += 0 if sync_status == "ok" else 1
@@ -188,7 +188,9 @@ def sync_contract(db: Session, c: Contract, user_id: Optional[str] = None, today
                                      else "сумма строки не определена (доля без цены договора)")
         elif c.status == "terminated":
             active, reason = False, "договор расторгнут"
-        basis = {"contract_number": c.number, "contract_status": c.status, "line": {k: line.get(k) for k in ("no", "line_uid", "share_pct", "amount", "event", "offset_days", "offset_kind", "via", "event_on", "day_of_month")},
+        basis = {"contract_number": c.number, "contract_status": c.status, "vat_mode": c.vat_mode,
+                 "vat_rate": str(c.vat_rate) if c.vat_rate is not None else None,
+                 "amount_price_basis": s(legal.line_price_basis(c, line)), "line": {k: line.get(k) for k in ("no", "line_uid", "share_pct", "amount", "event", "offset_days", "offset_kind", "via", "event_on", "day_of_month")},
                  "event_source": row.get("event_source", ""), "terms_text": row["text"]}
         specs.append(LineSpec(key=key, revision=_revision(line, c, amount), amount=amount, currency=c.currency, fields=fields, basis=basis, active=active, reason=reason))
     st = project_lines(db, "contract", c.id, specs, user_id, c.deal_id, "строка удалена из графика договора")
@@ -283,24 +285,29 @@ def status_of(o: FinanceObligation, paid: dict[str, Decimal], as_of: date) -> di
     if o.sync_status != "ok":
         flags.append(o.sync_status)
     days_overdue = (as_of - o.legal_due_on).days if (remaining > 0 and o.legal_due_on and o.legal_due_on < as_of) else 0
+    forecast_overdue = (as_of - o.forecast_on).days if remaining > 0 and not o.legal_due_on and o.forecast_on and o.forecast_on < as_of else 0
     if not o.is_active:
         st = "superseded" if o.superseded_by_id else "excluded"
     elif o.amount > 0 and remaining == 0:
         st = "paid"
     elif days_overdue > 0:
         st = "overdue"
+    elif forecast_overdue:
+        st = "forecast_overdue"
     elif confirmed > 0:
         st = "partially_paid"
+    elif effective_on(o) == as_of:
+        st = "due_today"
     elif not o.legal_due_on and not o.forecast_on:
         st = "no_date"
     elif (effective_on(o) or as_of) <= as_of + timedelta(days=7):
         st = "due_soon"
     else:
         st = "planned"
-    return {"confirmed_paid": confirmed, "provisional_paid": provisional, "remaining": remaining, "status": st, "days_overdue": days_overdue, "flags": flags}
+    return {"confirmed_paid": confirmed, "provisional_paid": provisional, "remaining": remaining, "status": st, "days_overdue": days_overdue, "forecast_overdue_days": forecast_overdue if o.is_active else 0, "flags": flags}
 
 
-STATUS_TITLES = {"paid": "оплачено", "partially_paid": "частично оплачено", "overdue": "просрочено", "no_date": "нет даты", "due_soon": "скоро срок",
+STATUS_TITLES = {"paid": "оплачено", "partially_paid": "частично оплачено", "overdue": "просрочено", "no_date": "нет даты", "due_soon": "скоро срок", "forecast_overdue": "прогноз просрочен", "due_today": "срок сегодня",
                  "planned": "ожидается", "superseded": "замещено", "excluded": "исключено из итогов"}
 
 
@@ -348,7 +355,7 @@ def dto(o: FinanceObligation, st: dict, deals: dict[str, Deal], contracts: dict[
         "legal_due_on": o.legal_due_on.isoformat() if o.legal_due_on else None, "legal_due_text": o.legal_due_text,
         "forecast_on": o.forecast_on.isoformat() if o.forecast_on else None,
         "event": {"code": o.event_code, "on": o.event_on.isoformat() if o.event_on else None, "is_fact": o.event_is_fact},
-        "status": st["status"], "status_title": STATUS_TITLES.get(st["status"], st["status"]), "days_overdue": st["days_overdue"],
+        "status": st["status"], "status_title": STATUS_TITLES.get(st["status"], st["status"]), "days_overdue": st["days_overdue"], "forecast_overdue_days": st["forecast_overdue_days"],
         "is_active": o.is_active, "excluded_reason": o.excluded_reason, "sync_status": o.sync_status, "flags": st["flags"],
     }
 

@@ -31,7 +31,7 @@ type Obligation = {
   deal: Ref; contract: (Ref & { status?: string }) | null; legal_entity_id: string | null; counterparty: { kind: string; id: string | null; name: string };
   amount: string; currency: string; confirmed_paid: string; provisional_paid: string; remaining: string;
   legal_due_on: string | null; legal_due_text: string; forecast_on: string | null; event: { code: string; on: string | null; is_fact: boolean };
-  status: string; status_title: string; days_overdue: number; is_active: boolean; excluded_reason: string; sync_status: string; flags: string[];
+  status: string; status_title: string; days_overdue: number; forecast_overdue_days?: number; is_active: boolean; excluded_reason: string; sync_status: string; flags: string[];
 };
 type Alloc = { id: string; transaction_id: string; obligation_id: string; amount_tx: string; amount_obligation: string; fx_rate: string | null; fx_on: string | null; fx_source: string;
   status: "provisional" | "confirmed" | "reversed"; allocated_on: string; reverse_reason: string; note: string;
@@ -51,7 +51,7 @@ type List<T> = { total: number; items: T[]; totals?: Record<string, Record<strin
 const FIN_ICONS: Record<string, IcoName> = { calendar: "clock", debt: "money", liquidity: "finance", intragroup: "clients", economy: "summary", exposure: "doc", reconciliation: "approve" };
 const TABS = [["overview", "Обзор"], ["calendar", "Платёжный календарь"], ["debt", "Дебиторка и кредиторка"], ["liquidity", "Ликвидность и валюта"], ["intragroup", "Внутригрупповые расчёты"], ["economy", "Экономика сделок"], ["exposure", "Обеспечение и неустойки"], ["reconciliation", "Сверка и уточнения"]] as const;
 type Tab = (typeof TABS)[number][0];
-const STATUS_BADGE: Record<string, string> = { paid: "ok", partially_paid: "info", overdue: "bad", due_soon: "warn", no_date: "", planned: "", superseded: "", excluded: "" };
+const STATUS_BADGE: Record<string, string> = { paid: "ok", partially_paid: "info", overdue: "bad", due_soon: "warn", forecast_overdue: "bad", due_today: "warn", no_date: "", planned: "", superseded: "", excluded: "" };
 const TX_STATUS: Record<Tx["status"], [string, string]> = { draft: ["черновик", ""], needs_reconciliation: ["требует сверки", "warn"], posted: ["проведена", "ok"], reversed: ["сторнирована", "bad"] };
 const ALLOC_STATUS: Record<Alloc["status"], [string, string]> = { provisional: ["временное", "warn"], confirmed: ["подтверждено", "ok"], reversed: ["сторнировано", ""] };
 const dir = (d: "in" | "out") => (d === "in" ? <span className="badge ok">нам платят</span> : <span className="badge bad">мы платим</span>);
@@ -64,9 +64,9 @@ const srcLabel = (o: Pick<Obligation, "source">) => {
   return !n ? o.source.type_title : n.toLowerCase().startsWith(o.source.type_title.toLowerCase()) ? n : `${o.source.type_title} ${n}`;
 };
 
-function StatusBadge({ o }: { o: Pick<Obligation, "status" | "status_title" | "days_overdue" | "flags"> }) {
+function StatusBadge({ o }: { o: Pick<Obligation, "status" | "status_title" | "days_overdue" | "forecast_overdue_days" | "flags"> }) {
   return <>
-    <span className={`badge ${STATUS_BADGE[o.status] ?? ""}`}>{o.status_title}{o.days_overdue > 0 ? ` · ${o.days_overdue} дн.` : ""}</span>
+    <span className={`badge ${STATUS_BADGE[o.status] ?? ""}`}>{o.status_title}{(o.days_overdue || o.forecast_overdue_days || 0) > 0 ? ` · ${o.days_overdue || o.forecast_overdue_days} дн.` : ""}</span>
     {o.flags.includes("needs_reconciliation") && <span className="badge warn" style={{ marginLeft: 4 }}>требует сверки</span>}
     {o.flags.includes("conflict") && <span className="badge bad" style={{ marginLeft: 4 }} title="Источник изменился после разнесения">конфликт с источником</span>}
   </>;

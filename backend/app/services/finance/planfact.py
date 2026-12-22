@@ -53,8 +53,10 @@ def tx_date(t: FinanceTransaction) -> date:
     return (b if b.tzinfo else b.replace(tzinfo=MSK)).astimezone(MSK).date()
 
 
-def _visible(db: Session, vis, currency: Optional[str], direction: Optional[str]) -> list[FinanceObligation]:
-    stmt = select(FinanceObligation).where(FinanceObligation.is_active.is_(True))
+def _visible(db: Session, vis, currency: Optional[str], direction: Optional[str], *, active_only=True) -> list[FinanceObligation]:
+    stmt = select(FinanceObligation)
+    if active_only:
+        stmt = stmt.where(FinanceObligation.is_active.is_(True))
     if currency:
         stmt = stmt.where(FinanceObligation.currency == currency)
     if direction:
@@ -66,7 +68,9 @@ def _facts(db: Session, ids: list[str]):
     if not ids:
         return []
     return db.execute(select(FinanceAllocation, FinanceTransaction).join(FinanceTransaction, FinanceTransaction.id == FinanceAllocation.transaction_id)
-                      .where(FinanceAllocation.obligation_id.in_(ids), FinanceAllocation.status.in_(FACT_STATUSES))).all()
+                      .where(FinanceAllocation.obligation_id.in_(ids), FinanceAllocation.status.in_(FACT_STATUSES),
+                             FinanceTransaction.withdrawn_at.is_(None), FinanceTransaction.status.in_(("posted", "draft", "needs_reconciliation")),
+                             (FinanceAllocation.status != "confirmed") | (FinanceTransaction.status == "posted"))).all()
 
 
 def build(db: Session, vis, as_of: date, back: int = 5, forward: int = 2, currency: Optional[str] = None, direction: Optional[str] = None) -> dict:
@@ -78,7 +82,7 @@ def build(db: Session, vis, as_of: date, back: int = 5, forward: int = 2, curren
                         "state": "past" if b < as_of else ("current" if a <= as_of else "future")})
     keys = {p["key"] for p in periods}
     obls = _visible(db, vis, currency, direction)
-    by_id = {o.id: o for o in obls}
+    by_id = {o.id: o for o in _visible(db, vis, currency, direction, active_only=False)}
     z = lambda: {"plan": ZERO, "forecast": ZERO, "fact": ZERO, "fact_provisional": ZERO, "plan_count": 0, "fact_count": 0}  # noqa: E731
     agg: dict[tuple[str, str, str], dict] = defaultdict(z)
     for o in obls:
@@ -95,6 +99,8 @@ def build(db: Session, vis, as_of: date, back: int = 5, forward: int = 2, curren
     prev_to = date(py, pm, min(as_of.day, calendar.monthrange(py, pm)[1]))
     cmp: dict[tuple[str, str], dict] = defaultdict(lambda: {"current": ZERO, "previous": ZERO})
     for al, t in _facts(db, list(by_id)):
+        if not vis.transaction(t):
+            continue
         o = by_id[al.obligation_id]
         d = tx_date(t)
         if _key(d) in keys and d <= as_of:
@@ -124,7 +130,7 @@ def build(db: Session, vis, as_of: date, back: int = 5, forward: int = 2, curren
             "compare_window": {"from": cur_from.isoformat(), "to": as_of.isoformat(), "prev_from": prev_from.isoformat(), "prev_to": prev_to.isoformat()},
             "definitions": {
                 "plan": "Сумма обязательств со сроком в месяце (срок по договору, а если его нет — ожидаемая дата); прогнозы по расчёту — отдельно.",
-                "fact": "Оплаты, разнесённые на эти обязательства, по дате операции; временные разнесения — отдельно. Неразнесённые поступления не входят.",
+                "fact": "Оплаты по видимым обязательствам, включая замещённые строки, по дате операции; временные разнесения — отдельно. Неразнесённые поступления не входят.",
                 "deviation": "Факт (с временными) минус план.",
                 "compare": "Факт с 1-го числа по дату расчёта против того же числа дней прошлого месяца."}}
 
@@ -142,8 +148,10 @@ def items(db: Session, vis, as_of: date, period: str, currency: str, direction: 
                 out.append({"obligation_id": o.id, "date": on.isoformat(), "title": o.title, "counterparty": o.counterparty_name_snapshot,
                             "amount": s(o.amount), "currency": o.currency, "forecast": o.nature == "forecast", "deal_id": o.deal_id})
     else:
-        by_id = {o.id: o for o in obls}
+        by_id = {o.id: o for o in _visible(db, vis, currency, direction, active_only=False)}
         for al, t in _facts(db, list(by_id)):
+            if not vis.transaction(t):
+                continue
             d = tx_date(t)
             if a <= d <= min(b, as_of):
                 o = by_id[al.obligation_id]

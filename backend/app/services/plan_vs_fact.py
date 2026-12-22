@@ -28,7 +28,10 @@ BATCH_CODES = ("shipment", "border", "declaration", "delivery")
 def _d(v) -> Optional[date]:
     if not v:
         return None
-    return v if isinstance(v, date) else date.fromisoformat(str(v)[:10])
+    try:
+        return v.date() if isinstance(v, datetime) else v if isinstance(v, date) else date.fromisoformat(str(v)[:10])
+    except (ValueError, TypeError):
+        return None
 
 
 def _f(v) -> Optional[float]:
@@ -110,12 +113,10 @@ def _money(db: Session, deal: Deal, b: DealPlanBaseline) -> dict:
         pid = p["position_id"]
         plan_items = {k: Decimal(str(v or 0)) for k, v in (p.get("items_rub") or {}).items()}
         fa = fact.get(pid, {})
-        fc = Decimal(0)
-        for code in set(plan_items) | set(fa):
-            f_ = fa.get(code)
-            pl = plan_items.get(code, Decimal(0))
-            fc += pl if f_ is None else f_ + max(pl - f_, Decimal(0))
+        # No fact = immutable plan, even if a historic item breakdown is
+        # incomplete/rounded. Add only known overruns to the frozen total.
         plan_cost = Decimal(str(p.get("cost_rub") or 0))
+        fc = plan_cost + sum((max(v - plan_items.get(code, Decimal(0)), Decimal(0)) for code, v in fa.items()), Decimal(0))
         price = Decimal(str(p.get("price_rub") or 0))
         plan_profit = Decimal(str(p.get("profit_rub") or 0))
         fc_profit = plan_profit - (fc - plan_cost)
@@ -133,13 +134,18 @@ def _money(db: Session, deal: Deal, b: DealPlanBaseline) -> dict:
     t = data.get("totals") or {}
     rev_plan = Decimal(str(t.get("revenue_rub") or 0))
     plan_profit = Decimal(str(t.get("profit_rub") or 0))
-    fc_profit = plan_profit - d_cost
+    from ..models.finance import FinanceObligation
+    from .finance.economy import _revenue_forecast
+    obs = list(db.scalars(select(FinanceObligation).where(FinanceObligation.deal_id == deal.id)))
+    current_revenue, revenue_gaps = _revenue_forecast(db, obs, msk_today())
+    fc_revenue = current_revenue if current_revenue is not None else rev_plan
+    fc_profit = plan_profit + (fc_revenue - rev_plan) - d_cost
     m_plan = t.get("margin_pct")
-    m_fc = None if not rev_plan else round(float(fc_profit / rev_plan * 100), 2)
+    m_fc = None if not fc_revenue else round(float(fc_profit / fc_revenue * 100), 2)
     fact_m = None
-    if meta["revenue_events"] and fact_rev_tot:
+    if meta["revenue_events"] and fact_rev_tot and meta["codes"]:
         fact_m = round(float((fact_rev_tot - fact_cost_tot) / fact_rev_tot * 100), 2)
-    totals = {"revenue_rub": _f(rev_plan), "plan_cost_rub": t.get("cost_rub"), "forecast_cost_rub": _f(Decimal(str(t.get("cost_rub") or 0)) + d_cost),
+    totals = {"revenue_rub": _f(rev_plan), "forecast_revenue_rub": _f(fc_revenue), "forecast_revenue_source": "obligations" if current_revenue is not None else "baseline", "forecast_revenue_gaps": revenue_gaps, "plan_cost_rub": t.get("cost_rub"), "forecast_cost_rub": _f(Decimal(str(t.get("cost_rub") or 0)) + d_cost),
               "plan_profit_rub": t.get("profit_rub"), "forecast_profit_rub": _f(fc_profit), "plan_margin_pct": m_plan, "forecast_margin_pct": m_fc,
               "margin_dev_pp": None if m_plan is None or m_fc is None else round(m_fc - m_plan, 2),
               "fact_revenue_rub": _f(fact_rev_tot) if meta["revenue_events"] else None, "fact_cost_rub": _f(fact_cost_tot) if meta["codes"] else None,
@@ -147,25 +153,45 @@ def _money(db: Session, deal: Deal, b: DealPlanBaseline) -> dict:
     return {"positions": rows, "totals": totals}
 
 
-def _dates(db: Session, deal: Deal, b: DealPlanBaseline, thr: int) -> list[dict]:
+def _dates(db: Session, deal: Deal, b: DealPlanBaseline, thr: int, as_of: Optional[date] = None) -> list[dict]:
+    as_of = as_of or msk_today()
     data = b.data or {}
     cur = {s.id: s for s in db.scalars(select(ExecutionStage).where(ExecutionStage.deal_id == deal.id)).all()}
-    by_key = {(s.code, s.position_id, s.batch_id): s for s in cur.values()}
+    by_key = defaultdict(list)
+    for s in cur.values():
+        by_key[(s.code, s.position_id, s.batch_id)].append(s)
     out = []
     for row in (data.get("stages") or []) + (data.get("payments") or []):
         if row.get("kind") == "date" and row.get("code") not in KEY_DATES:
             continue
-        s = cur.get(row["stage_id"]) or by_key.get((row["code"], row.get("position_id"), row.get("batch_id")))
+        matches = by_key[(row["code"], row.get("position_id"), row.get("batch_id"))]
+        st = cur.get(row["stage_id"]) or (matches[0] if len(matches) == 1 else None)
         plan = _d(row.get("on"))
-        fc = (s.refined_on or s.planned_on) if s else None
-        act = s.actual_on if s else None
-        ref = act or fc
+        fc = (st.refined_on or st.planned_on) if st else None
+        act = st.actual_on if st else None
+        # Do not let a stale plan/forecast pretend the outstanding stage was
+        # completed on time. Today's date is the lower bound on future completion.
+        ref = act or (max(fc, as_of) if fc else as_of if plan and plan < as_of else None)
         dev = (ref - plan).days if (ref and plan) else None
-        out.append({"key": f"date:{row['stage_id']}", "stage_id": s.id if s else row["stage_id"], "code": row["code"], "title": row["title"],
+        if plan is None:
+            state = "no_plan"
+        elif st is None:
+            state = "missing_stage"
+        elif act:
+            state = "completed_late" if dev > 0 else "completed_on_time"
+        elif plan < as_of:
+            state = "overdue"
+        elif fc and fc > plan:
+            state = "forecast_late"
+        else:
+            state = "pending"
+        out.append({"key": f"date:{row['stage_id']}", "stage_id": st.id if st else row["stage_id"], "code": row["code"], "title": row["title"],
                     "kind": row.get("kind", "date"), "position_id": row.get("position_id"), "batch_id": row.get("batch_id"),
-                    "plan_on": plan, "forecast_on": fc, "actual_on": act, "deviation_days": dev,
-                    "plan_amount": row.get("amount"), "actual_amount": _f(s.actual_amount) if s else None, "currency": row.get("currency", ""),
-                    "roles": list((s.responsible_roles if s else row.get("responsible_roles")) or []),
+                    "plan_on": plan, "forecast_on": fc, "actual_on": act, "reference_on": ref, "deviation_days": dev,
+                    "date_status": state, "overdue_days": (as_of - plan).days if plan and not act and plan < as_of else 0,
+                    "forecast_stale": bool(fc and not act and fc < as_of),
+                    "plan_amount": row.get("amount"), "actual_amount": _f(st.actual_amount) if st else None, "currency": row.get("currency", ""),
+                    "roles": list((st.responsible_roles if st else row.get("responsible_roles")) or []),
                     "breach": dev is not None and dev > thr})
     return out
 
@@ -225,7 +251,7 @@ def check(db: Session, deal: Deal) -> int:
         found.append({"key": key, "kind": "date", "title": f"{name}: {first['title']}" + (" и далее" if len(late) > 1 else ""),
                       "position_id": first["position_id"] if len({x["position_id"] for x in late}) == 1 else None, "batch_id": batch_id,
                       "role": (first["roles"] or [default_role])[0], "plan": first["plan_on"].isoformat() if first["plan_on"] else "",
-                      "fact": (first["actual_on"] or first["forecast_on"]).isoformat(), "dev": max(x["deviation_days"] for x in late)})
+                      "fact": first["reference_on"].isoformat(), "dev": max(x["deviation_days"] for x in late)})
 
     for g in rep["groups"]:
         chain(f"date:group:{g['batch_id'] or 'deal'}", f"Сроки — {g['name']}", g["dates"], "logistician", g["batch_id"])
@@ -269,7 +295,7 @@ def check_all(db: Session) -> int:
     n = 0
     for did in ids:
         deal = db.get(Deal, did)
-        if deal is not None and deal.execution_started and not deal.plan_fact_closed and deal.deleted_at is None:
+        if deal is not None and deal.execution_started and not deal.plan_fact_closed and deal.deleted_at is None and deal.archived_at is None:
             n += check(db, deal)
     return n
 
@@ -299,15 +325,16 @@ def closing_summary(db: Session, deal: Deal) -> Optional[dict]:
     rep = report(db, deal)
     if rep is None:
         return None
-    dl = [x for g in rep["groups"] for x in g["dates"]]
-    final = next((x for x in dl if x["code"] == "delivery" and x["deviation_days"] is not None), None)
+    dl = list({x["key"]: x for g in rep["groups"] for x in g["dates"]}.values())
+    delivery = [x for x in dl if x["code"] == "delivery" and x["deviation_days"] is not None]
+    final = max(delivery, key=lambda x: x["deviation_days"]) if delivery else None
     delays = [x["deviation_days"] for x in dl if x["deviation_days"] is not None]
     notes = db.scalars(select(PlanDeviationNote).where(PlanDeviationNote.deal_id == deal.id).order_by(PlanDeviationNote.created_at)).all()
     lost = db.scalars(select(DealLostLine).where(DealLostLine.deal_id == deal.id)).all()
     return {"at": datetime.now(timezone.utc).isoformat(), "baseline_seq": rep["baseline"]["seq"], "money": (rep["money"] or {}).get("totals"),
             "positions": [{k: p[k] for k in ("name", "plan_margin_pct", "forecast_margin_pct", "margin_dev_pp")} for p in (rep["money"] or {}).get("positions") or []],
             "dates": {"delivery_dev_days": final["deviation_days"] if final else None, "max_delay_days": max(delays) if delays else None,
-                      "late_stages": sum(1 for x in dl if x["breach"])},
+                      "late_stages": sum(1 for x in dl if x["deviation_days"] is not None and x["deviation_days"] > 0)},
             "deviations": [{"title": n.title, "kind": n.kind, "deviation": _f(n.deviation_now if n.deviation_now is not None else n.deviation),
                             "reason": n.reason, "status": n.status} for n in notes],
             "outcome": {"partial": bool(deal.outcome_partial), "lost_lines": [{"name": x.name, "qty": x.qty, "reason": x.reason or x.reason_code} for x in lost]},
