@@ -5,6 +5,7 @@ import App from "./App";
 import PublicQuotePage from "./pages/PublicQuotePage";
 import "./styles.css";
 import "./login.css";
+import "./workspace.css";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { installErrorReporter } from "./errorReporter";
 

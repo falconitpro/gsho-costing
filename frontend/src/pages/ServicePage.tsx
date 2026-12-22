@@ -136,11 +136,11 @@ function OrdersTab({ me, engOnly }: { me: Me; engOnly: boolean }) {
       </div>
       {oid && <aside className="pc-panel" aria-label="Карточка наряда">
         <button type="button" className="btn ghost pc-close" onClick={() => setOid(null)} aria-label="Закрыть карточку">✕</button>
-        <OrderCard id={oid} engs={engs} onChanged={load} engOnly={engOnly} /></aside>}
+        <OrderCard userId={me.id} id={oid} engs={engs} onChanged={load} engOnly={engOnly} /></aside>}
     </div>);
 }
 
-function OrderCard({ id, engs: engsAll, onChanged, engOnly }: { id: string; engs: Eng[]; onChanged: () => void; engOnly: boolean }) {
+function OrderCard({ id, engs: engsAll, onChanged, engOnly, userId }: { userId: string; id: string; engs: Eng[]; onChanged: () => void; engOnly: boolean }) {
   const [engs, setEngs] = useState<Eng[]>(engsAll);
   const [override, setOverride] = useState<{ eng: string; reason: string } | null>(null);
   const [workTypes, setWorkTypes] = useState<{ id: string; name: string; norm_hours: number | null }[]>([]);
@@ -214,6 +214,7 @@ function OrderCard({ id, engs: engsAll, onChanged, engOnly }: { id: string; engs
   return (
     <div className="card sv-card">
       <h2>{o.number} <span className={`badge ${STATUS_TONE[o.status] || ""}`}>{o.status_title}</span></h2>
+      {o.engineer_id === userId && act.has("checklist") && <a className="btn secondary" href={"/field/index.html#" + o.id}>Подготовить наряд для работы без сети</a>}
       <div className="muted">{[o.client_name, o.work_type_name].filter(Boolean).join(" · ")}</div>
       {msg && <div className={`alert ${msg.tone === "ok" ? "info" : msg.tone}`} role="status">{msg.text}</div>}
       {o.request?.machine_down && <div className="alert warn">Машина стоит{o.request.sla_code ? ` · срок реакции ${o.request.sla_code}` : ""} · обращение {o.request.number} от {dt(o.request.received_at)}</div>}

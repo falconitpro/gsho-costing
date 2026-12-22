@@ -1,3 +1,4 @@
+import KpReconciliation from "./KpReconciliation";
 import { useKpPeople } from "./useKpPeople";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
@@ -22,7 +23,20 @@ export default function KpActions({ dealId, status, canAct, canMark = canAct, on
   const [file,setFile]=useState<{no:number;hash:string}|null>(null);
   const [devWarn, setDevWarn] = useState<string[]>([]);   // D-317: отклонения от ТЗ без решения — предупреждение, не блокировка
   const ready = ["approved", "kp_sent", "contract", "execution"].includes(status);
-  useEffect(() => { if (ready) api.get<{ mail_configured: boolean }>(`/api/deals/${dealId}/kp/recipients`).then((r) => setMailOn(r.mail_configured)).catch(() => undefined); }, [dealId, ready]);
+  const [pending, setPending] = useState<{id: string; allowed: boolean} | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    let active = true;
+    if (ready) api.get<{ mail_configured: boolean; requires_reconciliation: boolean; can_reconcile: boolean }>(`/api/deals/${dealId}/kp/recipients`).then(r => {
+      if (!active) return;
+      setMailOn(r.mail_configured);
+      setPending(r.requires_reconciliation ? {id: dealId, allowed: r.can_reconcile} : null);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [dealId, ready, refresh]);
+  if (pending?.id === dealId) return <KpReconciliation key={dealId} id={dealId} allowed={pending.allowed} reload={() => {
+    setRefresh(n => n + 1); setOpen(false); setMsg(""); onDone();
+  }} />;
   const reissue = canAct && <KpReissue people={people} valid={valid} key={dealId} dealId={dealId} onDone={() => { setOpen(false); setMsg(""); onDone(); }} />;
   if (!ready) return status === "closed" && canAct ? <>{fields}{reissue}</> : null;
 
@@ -44,7 +58,7 @@ export default function KpActions({ dealId, status, canAct, canMark = canAct, on
       const r = await api.post<{ sent_to: string[]; provider: string }>(`/api/deals/${dealId}/kp/send`, { to: picked.p.to, cc: picked.p.cc, subject, body, format, dispatch_key: key, sent_file_hash: file?.hash ?? "" });
       setMsg(`КП отправлено: ${r.sent_to.join(", ")}`);
       setOpen(false); onDone();
-    } catch (e) { const d = (e as ApiError).detail as { message?: string } | string; setMsg(typeof d === "string" ? d : d?.message || (e as Error).message); }
+    } catch (e) { setRefresh(n => n + 1); const d = (e as ApiError).detail as { message?: string } | string; setMsg(typeof d === "string" ? d : d?.message || (e as Error).message); }
     finally { setBusy(false); }
   }
 
@@ -53,7 +67,7 @@ export default function KpActions({ dealId, status, canAct, canMark = canAct, on
     try {
       await api.post(`/api/deals/${dealId}/kp-sent`, { recipients: picked.p.to, cc: picked.p.cc, sent_via: "outlook", dispatch_key: key, sent_file_hash:file?.hash });
       setMsg(`Отмечено: КП отправлено (${[...picked.p.to, ...picked.p.cc].join(", ")})`); setOpen(false); onDone();
-    } catch (e) { const d = (e as ApiError).detail as { message?: string } | string; setMsg(typeof d === "string" ? d : d?.message || (e as Error).message); }
+    } catch (e) { setRefresh(n => n + 1); const d = (e as ApiError).detail as { message?: string } | string; setMsg(typeof d === "string" ? d : d?.message || (e as Error).message); }
     finally { setBusy(false); }
   }
 

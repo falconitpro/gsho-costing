@@ -1,3 +1,4 @@
+import KpReconciliation from "./KpReconciliation";
 import { useKpPeople } from "./useKpPeople";
 import { useEffect, useMemo, useRef, useState } from "react";
 import KpRecipients, { newDispatchKey, type Candidate, type Picked } from "./KpRecipients";
@@ -311,7 +312,8 @@ function PriceChart({ steps, first }: { steps: Step[]; first: number }) {
 /** История: первая цена КП и шаги — цена, изменение, маржа, условия, КП (Word / PDF), отправка, ответ клиента. */
 function History({ d, dealId, reload, fx }: { d: Data; dealId: string; reload: () => void; fx: Fx }) {
   const [send, setSend] = useState<string | null>(null);
-  const [rcp, setRcp] = useState<{ candidates: Candidate[]; client_id: string | null; mail_configured: boolean; body: string } | null>(null);
+  const [sending, setSending] = useState(false);
+  const [rcp, setRcp] = useState<{ requires_reconciliation: boolean; can_reconcile: boolean; candidates: Candidate[]; client_id: string | null; mail_configured: boolean; body: string } | null>(null);
   const [picked, setPicked] = useState<{ p: Picked; ok: boolean }>({ p: { to: [], cc: [] }, ok: false });   // D-188: без заранее отмеченных
   const [key, setKey] = useState("");
   const [text, setText] = useState("");
@@ -323,12 +325,23 @@ function History({ d, dealId, reload, fx }: { d: Data; dealId: string; reload: (
     .then(() => { setRv(null); reload(); }).catch((x) => setE(x.message));
   const closeReview = (id: string) => api.post(`/api/deals/${dealId}/negotiation/steps/${id}/review/close`, { client_answer: ans[id] ?? "" }).then(reload).catch((x) => setE(x.message));
   const open = (id: string) => {
-    setSend(id); setE("");
+    setRcp(null); setSend(id); setE("");
     setPicked({ p: { to: [], cc: [] }, ok: false }); setKey(newDispatchKey());
-    api.get<typeof rcp>(`/api/deals/${dealId}/kp/recipients`).then((r) => { setRcp(r); setText(r?.body || ""); }).catch(() => setRcp(null));
+    api.get<typeof rcp>(`/api/deals/${dealId}/kp/recipients`).then((r) => { setRcp(r); setText(r?.body || ""); }).catch(x => { setE(x.message); setSend(null); });
   };
-  const doSend = (id: string, manual: boolean) => api.post(`/api/deals/${dealId}/negotiation/steps/${id}/send`, { to: picked.p.to, cc: picked.p.cc, body: text, manual, dispatch_key: key })
-    .then(() => { setSend(null); reload(); }).catch((x) => setE(x.message));
+  const doSend = (id: string, manual: boolean) => {
+    if (sending || rcp?.requires_reconciliation) return;
+    setSending(true);
+    api.post(`/api/deals/${dealId}/negotiation/steps/${id}/send`, { to: picked.p.to, cc: picked.p.cc, body: text, manual, dispatch_key: key })
+      .then(() => { setSend(null); reload(); })
+      .catch(async x => {
+        setE(x.message);
+        try {
+          const info = await api.get<typeof rcp>(`/api/deals/${dealId}/kp/recipients`);
+          if (info?.requires_reconciliation) setRcp(info);
+        } catch { setSend(null); }
+      }).finally(() => setSending(false));
+  };
   const saveAns = (id: string) => api.put(`/api/deals/${dealId}/negotiation/steps/${id}/answer`, { client_answer: ans[id] ?? "" }).then(reload).catch((x) => setE(x.message));
   const first = d.analytics.first_rub;
   const pay = (l: PaymentLine[]) => l.map((x) => `${x.share_pct ?? "—"} % — ${EVENT_TITLES[x.event] || x.event}${x.offset_days ? ` +${x.offset_days} дн.` : ""}`).join("; ");
@@ -350,7 +363,7 @@ function History({ d, dealId, reload, fx }: { d: Data; dealId: string; reload: (
               <span className="muted">маржа {pct(s.margin_pct)}</span>
               <span className="ng-files"><a href={`/api/deals/${dealId}/kp/revisions/${s.kp_revision_id}/file?format=docx`}>Word</a> · <a href={`/api/deals/${dealId}/kp/revisions/${s.kp_revision_id}/file?format=pdf`}>PDF</a></span>
               {s.sent_at ? <span className="badge ok" title={s.sent_to.join(", ")}>отправлено {fmtDate(s.sent_at)}</span>
-                : d.can_edit && <button className="btn ghost" onClick={() => open(s.id)}>✉ отправить клиенту</button>}
+                : d.can_edit && s.no === d.steps[d.steps.length - 1]?.no && <button className="btn ghost" onClick={() => open(s.id)}>✉ отправить клиенту</button>}
               {s.review?.status === "client_review" && <span className="badge ng-review" title={s.review.note || ""}>на рассмотрении клиента · напомнить {fmtDate(s.review.remind_on)}{s.review.assignee_name ? ` (${s.review.assignee_name})` : ""}</span>}
               {d.can_edit && s.review?.status !== "client_review" && s.no === d.steps[d.steps.length - 1]?.no && <button className="btn ghost" onClick={() => setRv({ id: s.id, remind_on: plus(3), assignee: "manager", note: "" })}>⏳ на рассмотрении клиента</button>}</div>
             {rv?.id === s.id && <div className="ng-send">
@@ -366,13 +379,16 @@ function History({ d, dealId, reload, fx }: { d: Data; dealId: string; reload: (
               {(i.units || 1) > 1 && i.mode !== "pct" ? ` за 1 шт. (× ${i.units})` : ""}{s.show_discount ? " · в КП строкой «Скидка»" : ""}</div>)}
             {Object.entries(s.terms).map(([vid, t]) => <div key={vid} className="muted ng-tl-line">{t.client_payments && <>оплата: {pay(t.client_payments)}</>}{t.delivery_term && <> · срок: {t.delivery_term}</>}</div>)}
             {s.comment && <div className="ng-tl-line">{s.comment}</div>}
-            {send === s.id && <div className="ng-send">
+            {send === s.id && !rcp && <p role="status">Загружаем адресатов…</p>}
+            {send === s.id && rcp?.requires_reconciliation && <KpReconciliation id={dealId} allowed={rcp.can_reconcile}
+              reload={() => { setSend(null); setE(""); reload(); }} />}
+            {send === s.id && rcp && !rcp.requires_reconciliation && <div className="ng-send">
               {rcp && <KpRecipients dealId={dealId} candidates={rcp.candidates} clientId={rcp.client_id} onChange={(p, ok) => setPicked({ p, ok })} />}
               <textarea rows={3} value={text} onChange={(x) => setText(x.target.value)} />
               <div className="row" style={{ gap: 8 }}>
-                <button className="btn" disabled={!rcp?.mail_configured || !picked.ok} title={rcp?.mail_configured ? "" : "почта не подключена"} onClick={() => doSend(s.id, false)}>Отправить из системы (PDF)</button>
-                <button className="btn ghost" disabled={!picked.ok} onClick={() => doSend(s.id, true)}>Отправил своей почтой — отметить</button>
-                <button className="btn ghost" onClick={() => setSend(null)}>Отмена</button></div>
+                <button className="btn" disabled={sending || !rcp.mail_configured || !picked.ok} title={rcp?.mail_configured ? "" : "почта не подключена"} onClick={() => doSend(s.id, false)}>Отправить из системы (PDF)</button>
+                <button className="btn ghost" disabled={sending || !picked.ok} onClick={() => doSend(s.id, true)}>Отправил своей почтой — отметить</button>
+                <button className="btn ghost" disabled={sending} onClick={() => setSend(null)}>Отмена</button></div>
               {!rcp?.mail_configured && <span className="muted" style={{ fontSize: 12 }}>Почта не подключена: скачайте PDF или Word выше, отправьте и отметьте отправку.</span>}</div>}
             <div className="ng-answer"><input placeholder="ответ клиента: принял / просит ещё / ушёл к конкуренту…" value={ans[s.id] ?? s.client_answer} disabled={!d.can_edit}
               onChange={(x) => setAns({ ...ans, [s.id]: x.target.value })} />

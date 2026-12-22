@@ -1,3 +1,6 @@
+import { useWorkspaceView } from "../components/WorkspaceView";
+import { navItems } from "../components/RoleNav";
+import { Icon } from "../components/SideNav";
 import DownloadRequests from "../components/DownloadRequests";
 import ExecWorkplace from "../components/workplace/ExecWorkplace";
 import RecentActivity from "../components/workplace/RecentActivity";
@@ -109,7 +112,8 @@ export default function WorkplacePage({ me }: { me: Me }) {
 }
 
 function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
-  void me;
+  const view = useWorkspaceView();
+  const [profile, setProfile] = useState("");
   const nav = useNavigate();
   const loc = useLocation();
   const [w] = useQueryParam("w");                       // уровень: null — входы, "all" — все блоки, иначе — направление
@@ -286,7 +290,7 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
 
   const kpiRow = visibleAll.includes("kpis") && (
     <section className="wp-kpis">{d.kpis.map((k) => (
-      <button key={k.title} type="button" className={`wp-kpi ${k.url ? "link" : ""}`} title={k.url ? "открыть" : undefined}
+      <button key={k.title} type="button" className={`wp-kpi ${view.enabled ? k.tone : ""} ${k.url ? "link" : ""}`} title={k.url ? "открыть" : undefined}
         onClick={() => { if (!k.url) return; if (k.url.startsWith("#")) {
           const b = k.url.slice(1);
           const el = rootRef.current?.querySelector<HTMLElement>(`[data-block="${b}"]`);
@@ -297,9 +301,9 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
   const quickRest = visibleAll.includes("quick") ? d.quick.slice(1) : [];
   const head = (
     <header className="wp-top">
-      <div><h1>{d.user.greeting}, {d.user.first_name || d.user.name}</h1><div className="muted" style={{ fontSize: 13 }}>{d.date.text} · {d.user.role_title} · {d.today.events.length} событий сегодня{d.tasks_overdue ? ` · ${d.tasks_overdue} задач просрочено` : ""}</div></div>
+      <div><h1>{view.enabled ? d.user.role_title : `${d.user.greeting}, ${d.user.first_name || d.user.name}`}</h1><div className="muted" style={{ fontSize: 13 }}>{d.date.text} · {view.enabled ? d.user.name : d.user.role_title} · {d.today.events.length} событий сегодня{d.tasks_overdue ? ` · ${d.tasks_overdue} задач просрочено` : ""}</div></div>
       <div className="row" style={{ gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
-        {onPult && <div className="wp-exec-switch" role="group" aria-label="Вид рабочего места"><button className="cur" aria-pressed="true">Обычный вид</button><button onClick={onPult}>Пульт</button></div>}
+        {onPult && <div className="wp-exec-switch" role="group" aria-label="Вид рабочего места"><button className="cur" aria-pressed="true">{view.enabled ? "Мои блоки" : "Обычный вид"}</button><button onClick={onPult}>Пульт</button></div>}
         <button className="btn ghost" onClick={() => nav("/support?new=1&from=/")} title="Обращение в поддержку внутри CRM">Сообщить о проблеме</button>
         {level === "entries" && <ActionMenu label="Быстрые действия" items={quickRest} onPick={(u) => nav(u)} />}
         {d.quick[0] && <button className="btn add" onClick={() => nav(d.quick[0].url)}>{d.quick[0].title}</button>}
@@ -444,6 +448,30 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
   // вход без видимых данных (блоки направления скрыты в настройках) — с пояснением, что внутри
   const HINTS: Record<string, string> = { deals: "реестр сделок и заявок на запчасти, карточки, расчёты и исполнение", tasks: "задачи и поручения по сделкам, сроки" };
   mainEntries.forEach((e) => { if (!e.stats?.length && !e.top) e.hint = HINTS[e.key]; });
+  const { items, primary: allPrimary } = navItems(me);
+  const selected = me.roles.find(r => r.code === profile);
+  const primary = selected ? navItems({ ...me, roles: [selected] }).primary : allPrimary;
+  const links = [...primary].flatMap(key => items.filter(i => i.key === key && key !== "work"));
+  const homeBlock = ["todo", "tasks", "today", "deadlines"].find(on);
+  const roleFocus = view.enabled && (
+    <div className="bh-columns">
+      <div className="bh-rail">
+        {on("focus") && d.focus && block("focus")}
+        {homeBlock && block(homeBlock)}
+        <RecentActivity limit={5} />
+      </div>
+      <section className="card bh-depts">
+        <h2>Мои разделы</h2>
+        {me.roles.length > 1 && <label className="f">Быстрые переходы для роли
+          <select value={selected?.code || ""} onChange={e => setProfile(e.target.value)}>
+            <option value="">Все мои роли</option>
+            {me.roles.map(r => <option key={r.code} value={r.code}>{r.title}</option>)}
+          </select>
+        </label>}
+        {links.map(i => <Link key={i.key} to={i.to}><Icon k={i.key} /><span>{i.label}</span><b aria-hidden="true">→</b></Link>)}
+        {view.openAssistant && <button type="button" className="btn bh-assistant" onClick={view.openAssistant}>Открыть ИИ-помощника</button>}
+      </section>
+    </div>);
   const narrow = typeof window !== "undefined" && window.matchMedia?.("(max-width: 760px)").matches;   // телефон: «Задачи» (что сделать) — первыми
   return (
     <div className="wp" ref={rootRef}>
@@ -453,14 +481,15 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
       {me.roles.some((r) => r.code === "gd") && <DownloadRequests />}
       <NewsStrip me={me} />
       {kpiRow}
-      {on("focus") && d.focus && (
+      {roleFocus}
+      {!view.enabled && on("focus") && d.focus && (
         <div className="lv-alert" style={{ borderLeftColor: TONE_DOT[d.focus.tone] || "var(--accent)" }}>
           <div style={{ minWidth: 0 }}><div className="wp-h" style={{ color: "var(--accent)" }}>Главное сейчас</div><div className="t">{d.focus.title}</div><div className="muted" style={{ fontSize: 13 }}>{d.focus.text}</div></div>
           <button className="btn" onClick={() => nav(d.focus!.url)}>{d.focus.action}</button>
         </div>)}
       {mainEntries.length > 0 && <EntryGrid className="main" entries={narrow ? [...mainEntries].sort((a) => (a.key === "tasks" ? -1 : 0)) : mainEntries} />}
       {entries.length > 0 && <EntryGrid entries={entries} />}
-      <RecentActivity limit={6} />
+      {!view.enabled && <RecentActivity limit={6} />}
       <div className="lv-views"><Link to="/?w=all">Все блоки рабочего места в полном виде</Link><Link to="/settings?s=workplace">Настроить блоки</Link></div>
     </div>
   );

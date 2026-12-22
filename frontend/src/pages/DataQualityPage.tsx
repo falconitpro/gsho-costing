@@ -7,7 +7,7 @@ import { ErrorState, Loading } from "../components/States";
 /** D-249: «Качество данных» — что не заполнено в справочниках и учёте, кто отвечает и где это исправить.
  *  Экран только считает и ведёт на существующие страницы; каждый видит проверки своего участка (ЗГД и администратор — все). */
 type Check = { key: string; title: string; hint: string; owner: string; url: string; severity: "bad" | "warn"; count: number | null; sample: string[]; more: number; error: boolean };
-type Data = { generated_at: string; issues: number; bad: number; checked: number; areas: { key: string; title: string; checks: Check[] }[] };
+type Data = { generated_at: string; issues: number; bad: number; checked: number; errors: number; areas: { key: string; title: string; checks: Check[] }[] };
 
 export default function DataQualityPage() {
   const [d, setD] = useState<Data | null>(null);
@@ -16,15 +16,16 @@ export default function DataQualityPage() {
   const load = () => { setErr(""); api.get<Data>("/api/data-quality").then(setD).catch((e) => setErr((e as Error).message)); };
   useEffect(() => { load(); }, []);
   if (!d) return err ? <ErrorState hint={err} onRetry={load} /> : <Loading text="Проверяем справочники…" />;
-  const ok = d.checked - d.issues;
+  const errors = d.errors ?? 0;
+  const ok = d.checked - d.issues - errors;
   return (
     <>
       <Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "Качество данных" }]} />
       <div className="page-head"><h1>Качество данных</h1>
         <button type="button" className="btn ghost" onClick={load}>Проверить заново</button></div>
-      <div className={"dq-sum" + (d.bad ? " bad" : d.issues ? " warn" : " ok")} role="status">
-        {d.issues === 0 ? <b>Всё заполнено: {d.checked} проверок без замечаний.</b>
-          : <><b>Требуют внимания: {d.issues} из {d.checked}</b>{d.bad > 0 && <> · мешают работе: {d.bad}</>} · в порядке: {ok}</>}
+      <div className={"dq-sum" + (d.bad || errors ? " bad" : d.issues ? " warn" : " ok")} role="status">
+        {d.issues === 0 && !errors ? <b>Всё заполнено: {d.checked} проверок без замечаний.</b>
+          : <><b>Требуют внимания: {d.issues} из {d.checked}</b>{d.bad > 0 && <> · мешают работе: {d.bad}</>} · в порядке: {ok}{errors > 0 && <> · не выполнено проверок: {errors}</>}</>}
         <span className="muted"> Пробелы в справочниках искажают сводки и останавливают процессы — закройте сначала красные.</span>
       </div>
       <label className="dq-all"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> показать и пройденные проверки</label>

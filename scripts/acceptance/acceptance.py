@@ -37,6 +37,8 @@ OUT = Path(sys.argv[1] if len(sys.argv) > 1 else os.environ.get("ACCEPT_OUT", "a
 RUN_ID = os.environ.get("RUN_ID") or dt.datetime.now().strftime("%m%d-%H%M%S")
 RETRY = os.environ.get("ACCEPT_RETRY", "1") == "1"
 UI = os.environ.get("ACCEPT_UI", "new")      # D-234: прежнего вида нет — только «Новый вид»
+WORKSPACE = os.getenv("BH_WORKSPACE") == "1"
+QUEUE = ".bh-overview .bh-queue" if WORKSPACE else ".wp-exec-queue"
 TAG = f"[приёмка {RUN_ID}]"
 
 MGR, CD, FD, LOG, LAW, ADM, SVC = ("manager@example.com", "cd@example.com", "fd@example.com", "logist@example.com", "lawyer@example.com",
@@ -117,6 +119,12 @@ class Ctx:
             p.on("pageerror", lambda e, u=user: self.console.append(f"{u}: {e}"))
             p.goto(BASE + "/")
             p.evaluate(f"localStorage.setItem('gsho.gdView','pult'); localStorage.setItem('gsho.uiReset','2');localStorage.setItem('gsho.popups','collapsed');localStorage.setItem('gsho.newUi','{'1' if UI == 'new' else '0'}')")
+            if WORKSPACE:
+                switch = p.locator(".bh-switch")
+                switch.wait_for(timeout=30000)
+                assert switch.get_attribute("aria-checked") == "false"
+                switch.click()
+                p.wait_for_selector('.bh-switch[aria-checked="true"]')
             self.pages[key] = p
         return self.pages[key]
 
@@ -147,7 +155,7 @@ def kp_rcpt(did):
 
 def pult(page):
     page.goto(BASE + "/")
-    page.wait_for_selector(".wp-exec-queue", timeout=45000)
+    page.wait_for_selector(QUEUE, timeout=45000)
     return page
 
 
@@ -266,6 +274,11 @@ def a01(_):
         if k["value"] is None:
             assert k["data_quality"] == "unavailable" and k["quality_note"], f"{k['key']}: нет данных без причины"
     p = pult(X.page(GD))
+    if WORKSPACE:
+        assert p.locator(".bh-overview .wpx-kpi").count() == 4
+        assert p.locator(".bh-overview .wp-exec-kpi-foot").count() == 4
+        p.click(".wp-exec-tabs button:has-text('Аналитика')")
+        p.wait_for_selector(".wpx-dirs")
     assert p.locator(":is(.wp-exec-kpi, .wpx-kpi)").count() == 7
     assert p.locator(".wp-exec-switch").is_visible() and p.locator("text=Создать поручение").first.is_visible()
     assert p.locator(".wp-exec-kpi-foot").count() == 7
@@ -277,6 +290,10 @@ def a01(_):
 def a02(_):
     p = pult(X.page(GD))
     blocks = ["Требует моего вмешательства", "Поручения", "Направления", "Денежный поток", "Согласования", "Юридический блок", "Ближайшие сроки"]
+    if WORKSPACE:
+        blocks[0] = "Что требует внимания"
+        assert p.locator(".bh-overview .bh-brief").is_visible()
+        assert p.locator(".bh-overview .bh-depts").count() == 2
     if UI == "new":   # D-222: в новом виде «Обзор» — решения и очередь, остальное — на вкладке «Аналитика»
         for t in blocks[:2]:
             assert p.locator(f"h2:has-text('{t}')").count() >= 1, f"нет блока «{t}»"
@@ -304,7 +321,10 @@ def a03(_):
         if k["reference"]:
             assert re.search(r"по курсу ЦБ на \d\d\.\d\d", k["reference"]["text"]) and all(x["on"] for x in k["reference"]["rates"])
     p = pult(X.page(GD))
-    p.click(":is(.wp-exec-kpi, .wpx-kpi) >> nth=4")
+    if WORKSPACE:
+        p.click(".wp-exec-tabs button:has-text('Аналитика')")
+        p.wait_for_selector(".wpx-dirs")
+    p.get_by_role("button", name=k["title"] + ": открыть расшифровку", exact=True).click()
     p.wait_for_selector(".wp-exec-method")
     assert "Как считается" in p.locator(".wp-exec-method").inner_text()
     X.shot(p, "A03")
@@ -323,7 +343,10 @@ def a04(_):
     rows = e["drill"]["active"]["rows"]
     assert len(rows) == k["value"] and any(r["url"] == "/deals/" + X.golden["draft"] and r["value"] is None for r in rows), "черновик без цены не в списке или с суммой"
     p = pult(X.page(GD))
-    p.click(":is(.wp-exec-kpi, .wpx-kpi) >> nth=0")
+    if WORKSPACE:
+        p.click(".wp-exec-tabs button:has-text('Аналитика')")
+        p.wait_for_selector(".wpx-dirs")
+    p.get_by_role("button", name=k["title"] + ": открыть расшифровку", exact=True).click()
     p.wait_for_selector(".wp-exec-drill")
     X.shot(p, "A04")
     p.keyboard.press("Escape")
@@ -341,7 +364,10 @@ def a05(_):
     risk = kpi(e, "risk")
     assert any(X.golden["number"] in r["title"] for r in e["drill"]["risk"]["rows"]) and len(e["drill"]["risk"]["rows"]) == risk["value"]
     p = pult(X.page(GD))
-    p.click(":is(.wp-exec-kpi, .wpx-kpi) >> nth=5")
+    if WORKSPACE:
+        p.click(".wp-exec-tabs button:has-text('Аналитика')")
+        p.wait_for_selector(".wpx-dirs")
+    p.get_by_role("button", name=k["title"] + ": открыть расшифровку", exact=True).click()
     p.wait_for_selector(".wp-exec-drill")
     X.shot(p, "A05")
     p.keyboard.press("Escape")
@@ -716,7 +742,7 @@ def _width(cid, w, h):
     btn = p.locator("button:has-text('Создать поручение')").first
     box = btn.bounding_box()
     assert box and box["x"] >= 0 and box["x"] + box["width"] <= w, "кнопка «Создать поручение» за краем экрана"
-    assert p.locator(":is(.wp-exec-kpi, .wpx-kpi)").first.is_visible() and p.locator(".wp-exec-queue").is_visible()
+    assert p.locator(":is(.wp-exec-kpi, .wpx-kpi)").first.is_visible() and p.locator(QUEUE).is_visible()
     X.shot(p, cid, full=w <= 768)
 
 
@@ -886,7 +912,7 @@ def report(rows: list[dict], seconds: float) -> None:
     except Exception:  # noqa: BLE001
         node = ""
     manifest = {"sha": _git_sha(), "run_id": RUN_ID, "ui": UI, "started": dt.datetime.now().isoformat(timespec="seconds"), "seconds": round(seconds, 1),
-                "base_url": BASE, "api_url": API, "python": platform.python_version(), "node": node, "playwright": pw_ver,
+                "workspace_v2": WORKSPACE, "base_url": BASE, "api_url": API, "python": platform.python_version(), "node": node, "playwright": pw_ver,
                 "schema_migrations_in_code": mig[-1] if mig else "", "browser": BROWSER or "chromium (playwright)"}
     (OUT / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
     (OUT / "results.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1))
@@ -918,7 +944,7 @@ def report(rows: list[dict], seconds: float) -> None:
 <style>body{{font:14px system-ui,sans-serif;margin:24px;color:#1f2328}}table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #d0d7de;padding:6px 8px;vertical-align:top;text-align:left}}
 .e{{color:#59636e;font-size:12px}}pre{{white-space:pre-wrap;font-size:12px;background:#fff8f8;padding:6px;margin:4px 0}}</style>
 <h1>Автоматическая приёмка «Пульт ЗГД и поручения»</h1>
-<p>Коммит <b>{html.escape(manifest['sha'])}</b> · вид интерфейса: <b>{'новый' if UI == 'new' else 'прежний'}</b> · прогон {html.escape(RUN_ID)} · {html.escape(manifest['started'])} · {manifest['seconds']} с ·
+<p>Коммит <b>{html.escape(manifest['sha'])}</b> · вид интерфейса: <b>{'Новый вид' if WORKSPACE else 'базовый'}</b> · прогон {html.escape(RUN_ID)} · {html.escape(manifest['started'])} · {manifest['seconds']} с ·
 миграции в коде до <b>{html.escape(manifest['schema_migrations_in_code'])}</b> · Python {manifest['python']} · Node {html.escape(node)} · Playwright {html.escape(pw_ver)}</p>
 <p>{' · '.join(f'<b style="color:{color[s]}">{s}: {cnt[s]}</b>' for s in color)} · всего {len(rows)}.
 Приёмка пройдена только если всё — PASS (BLOCKED и FLAKY не засчитываются).</p>
