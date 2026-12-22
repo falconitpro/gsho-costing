@@ -86,11 +86,12 @@ export const api = {
     return request<T>("POST", url, undefined, fd);
   },
   /** Скачать файл (экспорт XLSX): те же заголовки, что у запросов API; ошибка сервера — ApiError с его текстом. */
-  download: async (url: string, fallbackName = "export.xlsx") => {
+  download: async (url: string, fallbackName = "export.xlsx", body?: unknown) => {
     const headers: Record<string, string> = {};
     const dev = getDevUser();
     if (dev) headers["X-Dev-User"] = dev;
-    const res = await fetch(url, { headers, credentials: "include" });
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const res = await fetch(url, { headers, credentials: "include", ...(body !== undefined ? { method: "POST", body: JSON.stringify(body) } : {}) });
     if (!res.ok) { const d = await res.json().catch(() => null); throw new ApiError(res.status, d?.detail ?? d); }
     const cd = res.headers.get("Content-Disposition") || "";
     const m = /filename\*=UTF-8''([^;]+)/.exec(cd);

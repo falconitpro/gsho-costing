@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -18,7 +19,7 @@ from ..core.config import get_settings
 from ..core.files import file_response
 from ..core.roles import Role
 from ..db import get_db
-from ..models import Client, Contract, Deal, Factory, LegalEntity
+from ..models import Client, Contract, ContractRiskReview, Deal, Factory, LegalEntity
 from ..services import legal_contracts as svc
 from ..services.deal_service import audit
 from .common import can_see_deal
@@ -47,6 +48,11 @@ def _can_edit(user: CurrentUser, c: Contract) -> bool:
     return user.has(*EDIT_ROLES) or c.curator_id == user.id or c.created_by == user.id
 
 
+def _can_risk(user: CurrentUser, c: Contract) -> bool:
+    # Не расширяем видимость реестра: внутренние заключения доступны только ответственным и руководителям.
+    return user.has(*EDIT_ROLES) or c.curator_id == user.id or c.created_by == user.id
+
+
 def _plain(v):
     return v.isoformat() if isinstance(v, date) else v
 
@@ -54,7 +60,7 @@ def _plain(v):
 def _out(db: Session, user: CurrentUser, c: Contract) -> dict:
     """Карточка + что может сделать текущий пользователь (визы, регистрация подписанного, подпись)."""
     mine = c.curator_id == user.id or c.created_by == user.id
-    return {**svc.payload(db, c), "can_edit": _can_edit(user, c), "can_edit_number": user.has(Role.GD, Role.CD),
+    return {**svc.payload(db, c), "can_edit": _can_edit(user, c), "can_risk_review": _can_risk(user, c), "can_edit_number": user.has(Role.GD, Role.CD),
             "my_steps": [x["title"] for x in svc.user_steps(c, user.roles)], "can_register": _can_edit(user, c) and c.status in ("draft", "legal_review", "approval"),
             "register_needs_confirm": not user.has(*CONFIRM_ROLES),
             "can_sign": user.has(Role.LAWYER, Role.GD, Role.CD, Role.FD) or mine, "can_correct": c.status in svc.LOCKED and user.has(Role.GD),
@@ -446,6 +452,149 @@ def recognize_contract(cid: str, body: RecognizeIn, db: Session = Depends(get_db
     svc.hist(c, user.id, "ai_recognize", f"распознан файл {res['file']['name']}: предложений {len(res['proposals'])}")
     db.commit()
     return res
+
+
+# ------------------------------------------------------------------ отдельный внутренний анализ рисков
+from ..services import contract_risk as risk  # noqa: E402
+from ..adapters.llm import LLMNotConfigured, LLMProviderError  # noqa: E402
+
+
+def _risk_contract(db, cid, user):
+    c = _get(db, cid, user)
+    if not _can_risk(user, c):
+        raise HTTPException(403, "Внутренний анализ доступен куратору, автору, юристу, ФД, КД и ЗГД")
+    return c
+
+
+def _risk_row(db, cid, rid):
+    row = db.get(ContractRiskReview, rid)
+    if not row or row.contract_id != cid:
+        raise HTTPException(404, "Заключение не найдено")
+    return row
+
+
+def _risk_out(row, details=False):
+    # После перезапуска сервера прерванная проверка не выдаётся за законченную.
+    status = row.status
+    if status == "running" and row.updated_at < datetime.now(timezone.utc) - timedelta(minutes=45):
+        status = "interrupted"
+    result = row.result or {}
+    return {"id": row.id, "source": row.source, "status": status, "created_at": row.created_at.isoformat(),
+            "coverage": result.get("coverage", {}), "count": len(result.get("findings", [])),
+            **({"result": result} if details else {})}
+
+
+@router.get("/legal/contracts/{cid}/risk-reviews")
+def list_risk_reviews(cid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    c = _risk_contract(db, cid, user)
+    rows = db.scalars(select(ContractRiskReview).where(ContractRiskReview.contract_id == cid)
+                      .order_by(ContractRiskReview.created_at.desc(), ContractRiskReview.id.desc()).limit(30)).all()
+    provider_info = {"provider": "", "model": "", "ocr_provider": "", "ocr_model": "", "available": False}
+    try:
+        llm = risk.provider(db, user.id)
+        provider_info.update(provider=llm.name, model=llm.model, available=True)
+        from ..services import ai_gateway as gw
+        try:
+            ocr = gw.llm_for(db, user.id, "legal_ocr")
+            provider_info.update(ocr_provider=ocr.name, ocr_model=ocr.model)
+        except (LLMNotConfigured, LLMProviderError):
+            pass
+    except (LLMNotConfigured, LLMProviderError):
+        pass
+    return {"files": [{k: f.get(k) for k in ("id", "name", "kind", "version", "uploaded_at")}
+                      for f in c.files or [] if risk.supported(f)], "reviews": [_risk_out(r) for r in rows],
+            "roles": risk.ROLES, **provider_info}
+
+
+class RiskRunIn(BaseModel):
+    file_id: str
+    consent: bool = False
+    provider: str
+    model: str
+    ocr_provider: str = ""
+    ocr_model: str = ""
+
+
+@router.post("/legal/contracts/{cid}/risk-reviews", status_code=202)
+def start_risk_review(cid: str, body: RiskRunIn, background: BackgroundTasks, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    c = _risk_contract(db, cid, user)
+    if not body.consent:
+        raise HTTPException(422, "Подтвердите передачу текста настроенным сервисам ИИ")
+    c = db.scalar(select(Contract).where(Contract.id == cid).with_for_update().execution_options(populate_existing=True))
+    if not c or not _can_see(db, user, c) or not _can_risk(user, c):
+        raise HTTPException(403, "Нет доступа к договору")
+    for previous in db.scalars(select(ContractRiskReview).where(ContractRiskReview.contract_id == cid,
+                                                                 ContractRiskReview.status == "running")).all():
+        if _risk_out(previous)["status"] == "running":
+            raise HTTPException(409, "Анализ уже выполняется")
+        previous.status = "interrupted"
+    directory = _files_dir(cid)
+    try:
+        f, path = risk.source_file(c.files or [], body.file_id, directory)
+        sha = risk.digest(path)
+        llm = risk.provider(db, user.id)
+    except (ValueError, OSError):
+        raise HTTPException(422, "Выберите доступный файл договора размером до 30 МБ")
+    except (LLMNotConfigured, LLMProviderError):
+        raise HTTPException(409, "ИИ недоступен. Проверьте настройки и лимиты")
+    if (llm.name, llm.model) != (body.provider, body.model):
+        raise HTTPException(409, "Настройки ИИ изменились. Обновите вкладку и подтвердите заново")
+    # OCR использует только отдельно подтверждённый настроенный маршрут.
+    row = ContractRiskReview(contract_id=cid, created_by=user.id, status="running", result={},
+                             source={**{k: f.get(k) for k in ("id", "name", "kind", "version", "uploaded_at")},
+                                     "sha256": sha, "provider": llm.name, "model": llm.model,
+                                     "ocr_provider": body.ocr_provider, "ocr_model": body.ocr_model})
+    db.add(row)
+    db.commit()
+    background.add_task(risk.run, row.id, directory)
+    return _risk_out(row)
+
+
+@router.get("/legal/contracts/{cid}/risk-reviews/{rid}")
+def get_risk_review(cid: str, rid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    _risk_contract(db, cid, user)
+    return _risk_out(_risk_row(db, cid, rid), True)
+
+
+@router.get("/legal/contracts/{cid}/risk-reviews/{rid}/compare")
+def compare_risk_review(cid: str, rid: str, previous: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    _risk_contract(db, cid, user)
+    a, b = _risk_row(db, cid, previous), _risk_row(db, cid, rid)
+    if a.id == b.id or a.status not in ("complete", "partial") or b.status not in ("complete", "partial"):
+        raise HTTPException(422, "Выберите два завершённых заключения")
+    return risk.comparison(a.result, b.result)
+
+
+@router.get("/legal/contracts/{cid}/risk-reviews/{rid}/report")
+def risk_report(cid: str, rid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    _risk_contract(db, cid, user)
+    row = _risk_row(db, cid, rid)
+    if row.status not in ("complete", "partial"):
+        raise HTTPException(422, "Заключение не готово")
+    return Response(risk.internal_report(row.source, row.result, row.status),
+                    media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": "attachment; filename=internal-risk-report.docx", "Cache-Control": "no-store"})
+
+
+class RiskProtocolIn(BaseModel):
+    edits: dict[str, str]
+    confirmed: bool = False
+
+
+@router.post("/legal/contracts/{cid}/risk-reviews/{rid}/protocol")
+def risk_protocol(cid: str, rid: str, body: RiskProtocolIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    _risk_contract(db, cid, user)
+    row = _risk_row(db, cid, rid)
+    if not body.confirmed or row.status not in ("complete", "partial") or not 1 <= len(body.edits) <= 100 or any(
+        not t.strip() or len(t) > 4000 for t in body.edits.values()
+    ):
+        raise HTTPException(422, "Проверьте редакции и подтвердите подготовку проекта")
+    try:
+        data = risk.protocol(row.result, body.edits)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": "attachment; filename=protocol-draft.docx", "Cache-Control": "no-store"})
 
 
 class StatusIn(BaseModel):

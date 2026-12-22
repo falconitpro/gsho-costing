@@ -2030,6 +2030,17 @@ class Contract(TimestampMixin, Base):
     service_terms: Mapped[dict] = mapped_column(JSONType, default=dict, server_default="{}")
 
 
+class ContractRiskReview(TimestampMixin, Base):
+    """Внутреннее заключение по неизменяемому снимку файла договора."""
+    __tablename__ = "contract_risk_reviews"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    contract_id: Mapped[str] = mapped_column(ForeignKey("contracts.id", ondelete="CASCADE"), index=True)
+    source: Mapped[dict] = mapped_column(JSONType)
+    status: Mapped[str] = mapped_column(String(16))
+    result: Mapped[dict] = mapped_column(JSONType, default=dict)
+    created_by: Mapped[str] = mapped_column(String(36))
+
+
 class ContractClaim(TimestampMixin, Base):
     """Претензия по договору: исходящая (требуем с контрагента долг, исполнение, неустойку) или входящая (требования к нам).
     Лестница: напоминание за 3 дня до срока → уведомление в 1-й день просрочки → черновик претензии на 5-й день; подписывает КД или ЗГД."""
