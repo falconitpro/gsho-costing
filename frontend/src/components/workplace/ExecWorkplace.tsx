@@ -278,7 +278,7 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
             {parts.map(([v, c, t], i) => { const w = 100 * v / segTotal; const el = <rect key={t} className={c} x={x0} y="0" width={Math.max(w - (i < parts.length - 1 ? 0.8 : 0), 0.5)} height="6" rx="1.2" />; x0 += w; return el; })}
           </svg>); })()}
         <div className="wpx-asg-nums">{[segs[1], segs[0], segs[2], segs[3]].map(([v, c, t]) => <Link key={t} to={`/assignments?scope=all&status=${({ "просрочено": "overdue", "в работе": "inwork", "срок сегодня": "today", "на проверке": "review" } as Record<string, string>)[t]}`} className={v ? c : ""}><b>{v}</b><small>{t}</small></Link>)}</div>
-        <ul className="wp-exec-mini">{a.items.slice(0, 3).map((i) => (
+        <ul className="wp-exec-mini" aria-label="Последние поручения" tabIndex={a.items.length ? 0 : undefined}>{a.items.slice(0, 3).map((i) => (
           <li key={i.id}><Link to={`/assignments?open=${i.id}`}>{i.title}</Link><span className={i.overdue ? "bad" : "muted"}>{i.number} · {i.executor || i.assignee} · до {ddmm(i.due_on)}</span></li>))}</ul>
       </div>);
     const decs = (x.decisions || []).filter((g) => g.count > 0);
@@ -287,7 +287,7 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
       <div className="card wpx-mydec">
         <div className="wp-exec-h"><h2>Мои решения {decTotal > 0 && <span className="wp-exec-count">{decTotal}</span>}</h2></div>
         <div className="bh-decisions-body" role={view.enabled ? "region" : undefined} aria-label={view.enabled ? "Ожидающие решения" : undefined} tabIndex={view.enabled ? 0 : undefined}>
-        {!decs.length ? <p className="muted">Вашего решения ничего не ждёт.</p> :
+        {!decs.length ? <p className={view.enabled ? "bh-empty" : "muted"}>{view.enabled && <Ico name="approve" size={22} />}Вашего решения ничего не ждёт.</p> :
           <ul className="wpx-mydec-list">{decs.map((g) => (
             <li key={g.key}><Link to={g.url}><b>{g.count}</b><span>{g.title}</span></Link>
               {g.items[0] && <Link className="muted wpx-mydec-first" to={g.items[0].url}>{g.items[0].title}{g.items[0].sub ? ` · ${g.items[0].sub}` : ""}</Link>}</li>))}</ul>}
@@ -401,14 +401,14 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
     const overview = (
       <div className="bh-overview">
         {kpiTiles}
-        <div className="bh-exec-grid">
-          <div className="bh-exec-stack" aria-label="Контроль компании">
-            <section className="card bh-queue">
-              <div className="bh-title"><h2>Что требует внимания</h2>
-                <button type="button" onClick={() => { setPrio(""); setTab("ops"); }}>Все проблемы · {x.escalations.length} →</button>
-              </div>
-              <div className="bh-panel-scroll" role="region" aria-label="Список проблем" tabIndex={0}>
-              {groups.length === 0 && <p className="muted">Нет открытых проблем.</p>}
+        {/* Одна сетка, парные ряды. Наполнение одной карточки не сдвигает только её колонку. */}
+        <section className="bh-exec-grid" aria-label="Управленческий обзор">
+          <section className="card bh-queue">
+            <div className="bh-title"><h2>Что требует внимания</h2>
+              <button type="button" onClick={() => { setPrio(""); setTab("ops"); }}>Все проблемы · {x.escalations.length} →</button>
+            </div>
+            <div className="bh-panel-scroll" role="region" aria-label="Список проблем" tabIndex={0}>
+              {groups.length === 0 && <p className="bh-empty"><Ico name="approve" size={22} />Нет открытых проблем.</p>}
               {groups.slice(0, 5).map(({ g, items }) => {
                 const e = items[0];
                 return <div key={g} className="bh-line">
@@ -422,36 +422,40 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
                     : <Link className="bh-act" to={e.url}>Открыть</Link>}
                 </div>;
               })}
-              </div>
-            </section>
-            <section className="card bh-brief">
-              <div className="bh-title"><h2>Сводка дня</h2><span className="muted">{hhmm(x.meta.generated_at)} МСК</span></div>
-              <button onClick={() => { setPrio("critical"); setTab("ops"); }}>Критические проблемы <strong>{counts.critical}</strong></button>
-              <Link to="/assignments?scope=all&status=overdue">Просроченные поручения <strong>{a.overdue}</strong></Link>
-              <Link to="/assignments?scope=all&status=today">Поручения на сегодня <strong>{a.today}</strong></Link>
-              {view.openAssistant && <button className="btn bh-assistant" type="button" onClick={view.openAssistant}>Открыть ИИ-помощника</button>}
-            </section>
-            <section className="card bh-depts"><div className="bh-title"><h2>Контроль подразделений</h2>
+            </div>
+          </section>
+          <ActionQueue key={me.id} meId={me.id} heading="Мои действия" />
+          {decisionsCard}
+          {asgCard}
+          <section className="card bh-brief">
+            <div className="bh-title"><h2>Сводка дня</h2><span className="muted">{hhmm(x.meta.generated_at)} МСК</span></div>
+            <div className="bh-brief-body">
+              <button onClick={() => { setPrio("critical"); setTab("ops"); }}><span>Критические проблемы</span><strong className={counts.critical ? "bad" : ""}>{counts.critical}</strong></button>
+              <Link to="/assignments?scope=all&status=overdue"><span>Просроченные поручения</span><strong className={a.overdue ? "bad" : ""}>{a.overdue}</strong></Link>
+              <Link to="/assignments?scope=all&status=today"><span>Поручения на сегодня</span><strong className={a.today ? "warn" : ""}>{a.today}</strong></Link>
+            </div>
+            {view.openAssistant && <div className="bh-panel-footer"><button className="btn ghost" type="button" onClick={view.openAssistant}>Открыть ИИ-помощника</button></div>}
+          </section>
+          <section className="card bh-deadlines">
+            <div className="bh-title"><h2>Ближайшие сроки</h2><span className="muted">14 дней</span></div>
+            <div className="bh-deadline-list bh-panel-scroll" role="region" aria-label="Список ближайших сроков" tabIndex={0}>
+              {x.deadlines.slice(0, 5).map((e) => <Link key={e.url + e.on + e.title} to={e.url}>
+                <span><strong>{e.title}</strong>{(e.type || e.who) && <small>{[e.type, e.who].filter(Boolean).join(" · ")}</small>}</span>
+                <b className={e.urgency === "overdue" ? "bad" : e.urgency === "today" ? "warn" : ""}>{e.urgency === "today" ? "Сегодня" : e.urgency === "overdue" ? `Просрочено · ${ddmm(e.on)}` : ddmm(e.on)}</b>
+              </Link>)}
+              {!x.deadlines.length && <p className="bh-empty"><Ico name="clock" size={22} />На ближайшие две недели сроков нет.</p>}
+            </div>
+            <div className="bh-panel-footer"><button type="button" className="btn ghost" onClick={() => setTab("analytics")}>Перейти к аналитике →</button></div>
+          </section>
+          <section className="card bh-dept-panel">
+            <div className="bh-title"><h2>Контроль подразделений</h2>
               {x.can_assign && <button onClick={() => setDirs(true)}>Руководители</button>}
             </div>
-            {x.directions.map(r => <Link key={r.key} to={r.card_url}>
-              <span>{r.title}</span><b className={r.tone || "ok"}>{r.tone === "ok" || !r.tone ? "В норме" : r.objects?.length ? "Отклонений " + r.objects.length : "Проверить"}</b>
-            </Link>)}
-            {!x.directions.length && <p className="muted">Направления не настроены.</p>}</section>
-          </div>
-          <div className="bh-exec-stack" aria-label="Действия, поручения и сроки">
-            <ActionQueue key={me.id} meId={me.id} heading="Мои решения и действия" />
-            {decisionsCard}
-            {asgCard}
-            <section className="card bh-depts">
-              <div className="bh-title"><h2>Ближайшие сроки</h2><span className="muted">14 дней</span></div>
-              {x.deadlines.slice(0, 5).map((e, i) => <Link key={i} to={e.url}><span>{e.title}</span>
-                <b className={e.urgency === "overdue" ? "bad" : ""}>{ddmm(e.on)}</b></Link>)}
-              {!x.deadlines.length && <p className="muted">На ближайшие две недели сроков нет.</p>}
-              <button type="button" className="bh-act" onClick={() => setTab("analytics")}>Перейти к аналитике →</button>
-            </section>
-          </div>
-        </div>
+            {x.directions.length ? <div className="bh-dept-grid">{x.directions.map(r => <Link key={r.key} to={r.card_url} className={`bh-dept-tile ${r.tone || "ok"}`} title={[...r.results, ...r.deviations].join(" · ")}>
+              <strong>{r.title}</strong><span><i aria-hidden="true" />{r.tone === "ok" || !r.tone ? "В норме" : r.objects?.length ? "Отклонений " + r.objects.length : "Проверить"}</span>
+            </Link>)}</div> : <p className="muted">Направления не настроены.</p>}
+          </section>
+        </section>
         {tailsRow}
       </div>);
 
@@ -475,8 +479,8 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
       <div className={view.enabled ? "wp-exec wpx bh-exec-overview" : "wp-exec wpx"}>
         {header}{!view.enabled && tailsRow}{tabs}
         {view.enabled ? overview : <>{band}{kpiTiles}{dirStrip}
-        <section className="wpx-grid2 main">{queue}<div className="wpx-col">{decisionsCard}{asgCard}
-          <button type="button" className="card wpx-to-an" onClick={() => setTab("analytics")}><Ico name="summary" size={22} /><span><b>Воронка, конверсия, деньги, сервис</b><small>вкладка «Аналитика»</small></span><span aria-hidden="true">→</span></button></div></section>
+        <section className="wpx-grid2 wpx-classic-overview" aria-label="Управленческий обзор">{queue}{decisionsCard}{asgCard}
+          <button type="button" className="card wpx-to-an" onClick={() => setTab("analytics")}><Ico name="summary" size={22} /><span><b>Воронка, конверсия, деньги, сервис</b><small>вкладка «Аналитика»</small></span><span aria-hidden="true">→</span></button></section>
         </>}
         <RecentActivity live />
         {modals}

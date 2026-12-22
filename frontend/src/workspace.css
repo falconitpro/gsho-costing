@@ -172,40 +172,101 @@
   .bh-action-filter button { min-height:44px; }
 }
 
-/* Пульт: две независимые смысловые колонки. Короткие/пустые карточки
-   занимают только высоту содержимого; длинные списки ограничены, а не обрезаны. */
+/* Пульт: единая сетка с общими горизонталями, не два независимых столбца.
+   Длинные списки ограничены прокручиваемой областью; пустые состояния компактны. */
 .bh-view .bh-exec-overview, .bh-exec-overview .bh-overview { gap:12px; }
 .bh-view .bh-exec-overview .wpx-kpis { gap:10px; }
 .bh-view .bh-exec-overview .wpx-kpi { padding:12px; gap:4px; }
+.bh-exec-overview .bh-overview { container-type:inline-size; }
 .bh-exec-grid {
   display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
-  gap:12px; min-width:0; align-items:start;
+  gap:12px; min-width:0; align-items:stretch;
 }
-.bh-exec-stack { display:flex; flex-direction:column; gap:12px; min-width:0; }
-.bh-view .bh-exec-overview .bh-exec-stack > .card { padding:12px 14px; }
-.bh-exec-grid :is(.bh-title,.wp-exec-h) { margin-bottom:8px; }
-.bh-exec-grid :is(.bh-panel-scroll,.bh-action-body,.bh-decisions-body) {
+.bh-view .bh-exec-overview .bh-exec-grid > .card {
+  display:flex; flex-direction:column; min-width:0; padding:14px 16px; overflow-wrap:anywhere;
+}
+.bh-exec-grid :is(.bh-title,.wp-exec-h) {
+  align-items:center; min-height:24px; margin:0 0 10px; padding-bottom:9px; border-bottom:1px solid var(--line);
+}
+.bh-exec-grid :is(.bh-title,.wp-exec-h) h2 { min-width:0; flex:1 1 auto; }
+.bh-exec-grid :is(.bh-title,.wp-exec-h) :is(button,a) {
+  color:var(--info); font-size:13px; font-weight:600; text-decoration:none; text-align:start;
+}
+.bh-exec-grid :is(.bh-title,.wp-exec-h) :is(button,a):hover { text-decoration:underline; }
+.bh-exec-grid :is(.bh-title,.wp-exec-h) > :last-child:not(h2) { flex-shrink:0; }
+.bh-exec-grid :is(.bh-panel-scroll,.bh-action-body,.bh-decisions-body,.wpx-asg .wp-exec-mini) {
   min-width:0; overflow-y:auto; overflow-x:hidden; scrollbar-width:thin;
   padding-inline-end:4px;
 }
-.bh-exec-grid .bh-panel-scroll { max-height:288px; }
-.bh-exec-grid .bh-action-body { max-height:300px; }
-.bh-exec-grid .bh-decisions-body { max-height:180px; }
-.bh-exec-grid :is(.bh-panel-scroll,.bh-action-body,.bh-decisions-body):focus-visible {
+.bh-exec-grid :is(.bh-panel-scroll,.bh-action-body) { max-height:252px; }
+.bh-exec-grid .bh-decisions-body { max-height:196px; }
+.bh-exec-grid .wpx-asg .wp-exec-mini { max-height:156px; }
+.bh-exec-grid :is(.bh-panel-scroll,.bh-action-body,.bh-decisions-body,.wpx-asg .wp-exec-mini):focus-visible {
   outline:2px solid var(--info); outline-offset:-2px; border-radius:4px;
 }
-.bh-exec-grid :is(.bh-panel-scroll,.bh-decisions-body,.bh-depts) > p { margin:4px 0; }
+.bh-exec-grid .bh-empty {
+  display:flex; align-items:center; gap:10px; color:var(--muted); min-height:44px; margin:0; padding:6px 0;
+}
+.bh-exec-grid .bh-empty svg { color:var(--ok); flex:none; }
+.bh-exec-grid .bh-deadlines .bh-empty svg { color:var(--info); }
 .bh-exec-grid .bh-action-body > .st-empty { padding:8px 0 2px; }
+.bh-exec-grid :is(.bh-panel-scroll,.bh-decisions-body):has(> .bh-empty),
+.bh-exec-grid .bh-action-body:has(> .st-empty) { margin-block:auto; }
 .bh-exec-grid .bh-panel-scroll .bh-line { padding-block:8px; min-height:0; }
+.bh-exec-grid .bh-panel-scroll .bh-line:first-child { border-top:0; padding-top:0; }
 .bh-exec-grid .bh-panel-scroll .bh-line:last-child { padding-bottom:0; }
 .bh-exec-grid .bh-action-list li { padding-block:8px; }
 .bh-exec-grid .bh-action-list li > span { overflow-wrap:anywhere; max-width:110px; }
 .bh-exec-grid .wpx-mydec-first { white-space:normal; overflow-wrap:anywhere; }
-.bh-exec-grid .bh-brief .bh-assistant {
-  margin-top:8px; background:var(--info); border-color:var(--info); color:white;
+.bh-exec-grid .wpx-mydec-list li { padding:6px 0; border-top:1px solid var(--line); }
+.bh-exec-grid .wpx-mydec-list li:first-child { border-top:0; padding-top:0; }
+.bh-exec-grid .wpx-asg-total { margin-bottom:8px; }
+.bh-exec-grid .wpx-asg-nums { gap:8px; margin:0 0 6px; }
+.bh-exec-grid .wpx-asg-nums a {
+  border:1px solid var(--line); border-radius:8px; padding:8px; background:var(--bg); min-width:0;
 }
-.bh-exec-grid .bh-brief :is(a,button:not(.btn)), .bh-exec-grid .bh-depts a { min-height:36px; padding-block:6px; }
-.bh-exec-grid .bh-depts { overflow-wrap:anywhere; }
+.bh-exec-grid .wpx-asg-nums a:hover { border-color:var(--info); }
+.bh-exec-grid .wpx-asg-nums a small { line-height:1.3; overflow-wrap:anywhere; }
+.bh-exec-grid .bh-brief-body :is(a,button) { min-height:36px; padding-block:6px; }
+.bh-exec-grid .bh-brief-body > :first-child { border-top:0; }
+.bh-exec-grid .bh-brief-body strong { font-variant-numeric:tabular-nums; }
+.bh-exec-grid .bh-brief-body strong.bad { color:var(--bad); }
+.bh-exec-grid .bh-brief-body strong.warn { color:var(--warn); }
+.bh-exec-grid .bh-panel-footer { margin-top:auto; padding-top:12px; display:flex; align-items:center; }
+.bh-exec-grid .bh-panel-footer .btn { max-width:100%; white-space:normal; }
+.bh-deadline-list > a {
+  display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 0;
+  text-decoration:none; color:var(--ink); border-top:1px solid var(--line); min-width:0;
+}
+.bh-deadline-list > a:first-child { border-top:0; padding-top:0; }
+.bh-deadline-list > a:hover strong { color:var(--info); text-decoration:underline; }
+.bh-deadline-list > a > span { display:grid; gap:2px; min-width:0; flex:1; }
+.bh-deadline-list > a strong { font-weight:600; font-size:14px; }
+.bh-deadline-list > a small { color:var(--muted); font-size:12px; }
+.bh-deadline-list > a > b { font-size:12px; flex-shrink:0; max-width:42%; text-align:right; }
+.bh-deadline-list > a > b.bad { color:var(--bad); }
+.bh-deadline-list > a > b.warn { color:var(--warn); }
+.bh-exec-grid > .bh-dept-panel { grid-column:1/-1; }
+.bh-dept-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+.bh-dept-tile {
+  display:flex; flex-direction:column; justify-content:center; gap:5px; min-width:0; min-height:64px;
+  padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--bg);
+  color:var(--ink); text-decoration:none;
+}
+.bh-dept-tile:hover { border-color:var(--info); }
+.bh-dept-tile > strong { font-size:14px; line-height:1.3; }
+.bh-dept-tile > span { display:flex; gap:6px; align-items:center; font-size:12px; color:var(--muted); }
+.bh-dept-tile > span i { width:7px; height:7px; background:currentColor; border-radius:50%; flex:none; }
+.bh-dept-tile.ok > span { color:var(--ok); }
+.bh-dept-tile.bad > span { color:var(--bad); }
+.bh-dept-tile.warn > span { color:var(--warn); }
+/* Обычный вид: парный первый ряд и полноширинные нижние панели вместо пустой вытянутой колонки. */
+.wpx-classic-overview { align-items:stretch; }
+.wpx-classic-overview > .card { min-width:0; }
+.wpx-classic-overview > :is(.wpx-asg,.wpx-to-an) { grid-column:1/-1; }
+.wpx-classic-overview :is(.wpx-rows,.bh-decisions-body) { max-height:260px; overflow-y:auto; overflow-x:hidden; scrollbar-width:thin; }
+.wpx-classic-overview .wpx-row-main { overflow-wrap:anywhere; }
+.wpx-classic-overview .wpx-mydec-first { white-space:normal; overflow-wrap:anywhere; }
 @media (min-width:1101px) {
   .bh-view .bh-exec-overview .wp-exec-head {
     display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 12px;
@@ -216,12 +277,18 @@
   .bh-exec-overview .wp-exec-head-act { grid-column:2; grid-row:1; justify-self:end; }
 }
 @media (max-width:900px) {
+  .bh-exec-grid,.wpx-classic-overview { grid-template-columns:minmax(0,1fr); }
+  .bh-dept-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@container (max-width:760px) {
   .bh-exec-grid { grid-template-columns:minmax(0,1fr); }
+  .bh-dept-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
 @media (max-width:760px) {
-  .bh-exec-grid,.bh-exec-stack { gap:10px; }
-  .bh-view .bh-exec-overview .bh-exec-stack > .card { padding:12px; }
+  .bh-exec-grid { gap:10px; }
+  .bh-view .bh-exec-overview .bh-exec-grid > .card { padding:12px; }
   .bh-exec-grid .bh-action-list li > span { max-width:none; }
-  .bh-exec-grid .bh-brief :is(a,button:not(.btn)), .bh-exec-grid .bh-depts a { min-height:44px; }
-  .bh-exec-grid .bh-brief .bh-assistant { min-height:44px; }
+  .bh-exec-grid .bh-brief-body :is(a,button), .bh-deadline-list > a, .bh-exec-grid .bh-panel-footer .btn { min-height:44px; }
+  .bh-exec-grid .bh-title { margin-bottom:8px; }
+  .bh-dept-tile { padding:10px; }
 }
