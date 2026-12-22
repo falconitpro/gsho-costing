@@ -7,8 +7,9 @@ from datetime import date
 from typing import Optional
 
 from docx import Document
+from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.shared import Cm, RGBColor
+from docx.shared import Cm, Pt, RGBColor
 from docx.text.paragraph import Paragraph
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -190,10 +191,19 @@ def _put_facsimile(table, image_path: str) -> None:
     if width > FAX_MAX_W:
         width, height = FAX_MAX_W, int(FAX_MAX_W * h / w)
     _set_col_widths(table, FAX_COLS)
-    cell = table.rows[0].cells[1]
-    p = cell.paragraphs[0]
+    cells = table.rows[0].cells
+    # The firm letterhead uses bottom-aligned cells for a handwritten signature.
+    # An inline image increases the row height, so center all three cells only
+    # for facsimile letters and remove asymmetric paragraph spacing.
+    for cell in cells:
+        cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+        for paragraph in cell.paragraphs:
+            paragraph.paragraph_format.space_before = Pt(0)
+            paragraph.paragraph_format.space_after = Pt(0)
+    p = cells[1].paragraphs[0]
     _set_para(p, "")
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.line_spacing = 1
     run = p.runs[0] if p.runs else p.add_run()
     run.add_picture(image_path, width=width, height=height)
 
