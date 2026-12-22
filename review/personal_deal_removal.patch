@@ -1,0 +1,581 @@
+diff --git a/backend/.env.example b/backend/.env.example
+index ade9a34517b37431eaa6002c692f310d95cca7bb..57e2e0b244a4afefbaf6030b9ac2b03058732ae4 100644
+--- a/backend/.env.example
++++ b/backend/.env.example
+@@ -80,0 +81,4 @@ ASSISTANT_MINUTE_LIMIT=10
++
++# Персональное безвозвратное удаление сделок: ID одной учётной записи ЗГД из users.id.
++# Пустое значение запрещает операцию всем. Только после проверки резервной копии и стенда.
++DEAL_PURGE_USER_ID=
+diff --git a/backend/app/api/deal_trash.py b/backend/app/api/deal_trash.py
+index 4ba35496b04b4558c18f7ce58eb12f170ff6cdcd..fbb1fc2fd9bae14e86e1458ac52e6aeb7d28b40f 100644
+--- a/backend/app/api/deal_trash.py
++++ b/backend/app/api/deal_trash.py
+@@ -89,0 +90,22 @@ def unarchive_deal(deal_id: str, db: Session = Depends(get_db), user: CurrentUse
++
++
++class PurgeIn(BaseModel):
++    number: str
++    token: str
++
++
++@router.post("/api/deals/{deal_id}/purge-preview")
++def preview(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
++    from ..services.deal_purge import inspect_deal
++    return inspect_deal(db, user, deal_id)
++
++
++@router.post("/api/deals/{deal_id}/purge")
++def purge(deal_id: str, body: PurgeIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
++    from sqlalchemy.exc import IntegrityError
++    from ..services.deal_purge import inspect_deal
++    try:
++        return inspect_deal(db, user, deal_id, body)
++    except IntegrityError as exc:
++        db.rollback()
++        raise HTTPException(409, "Существуют зависимые записи. Удаление отменено.") from exc
+diff --git a/backend/app/api/deals.py b/backend/app/api/deals.py
+index a3e113ffa776497f25d1706c5c29f2b574cea642..2785d2f3fd3cff119a861eaafb8f3b42ad8ec052 100644
+--- a/backend/app/api/deals.py
++++ b/backend/app/api/deals.py
+@@ -279 +279,2 @@ def get_deal(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
+-    return deal_payload(deal, user, extra)
++    from ..services.deal_purge import allowed
++    return {**deal_payload(deal, user, extra), "can_purge": allowed(user)}
+diff --git a/backend/app/jobs.py b/backend/app/jobs.py
+index 0b639d477f415124313be3df943757f6b0f0667a..95c0660740b7c0cc34b920641fb2864b20b24e39 100644
+--- a/backend/app/jobs.py
++++ b/backend/app/jobs.py
+@@ -167,0 +168 @@ def _jobs(first: bool) -> list[tuple[str, Callable[[], None]]]:
++    from .services.deal_purge import cleanup_files as cleanup_deal_files
+@@ -168,0 +170 @@ def _jobs(first: bool) -> list[tuple[str, Callable[[], None]]]:
++        ("deal purge file cleanup", _commit_if(cleanup_deal_files)),
+diff --git a/backend/app/models/__init__.py b/backend/app/models/__init__.py
+index 56a9390b5dacc0eb033ff9ce41e824d7b21f9c3a..d1cc3934900faa6151306d2ee61e404c93815b72 100644
+--- a/backend/app/models/__init__.py
++++ b/backend/app/models/__init__.py
+@@ -4097,0 +4098,8 @@ class FleetImportReceipt(Base):
++
++
++class DealPurgeFile(Base):
++    """Очередь очистки локального хранилища: создаётся в одной транзакции с удалением сделки."""
++    __tablename__ = "deal_purge_files"
++    storage_path: Mapped[str] = mapped_column(String(1024), primary_key=True)
++    purge_id: Mapped[str] = mapped_column(String(36), index=True)
++    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+diff --git a/backend/app/services/deal_purge.py b/backend/app/services/deal_purge.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..95cc2e5436aa64db0be1bc7661c8033a645bdef2
+--- /dev/null
++++ b/backend/app/services/deal_purge.py
+@@ -0,0 +1,211 @@
++"""Owner-only removal of a single deal. Never cascade into shared business records."""
++import hashlib
++import json
++import os
++from pathlib import Path
++from uuid import uuid4
++
++from fastapi import HTTPException
++from sqlalchemy import and_, or_, select, true
++
++from ..core.auth import require_step_up
++from ..core.roles import Role
++from ..core.config import get_settings
++from ..models import Base, Deal, DealPurgeFile
++from ..models.finance import FinanceObligation
++from .deal_service import audit, lock_deal_numbers
++
++OWNED = """
++kp_dispatches deal_participants factory_price_history client_price_history logistics_history
++position_images local_options execution_stages factory_offers technical_releases
++kp_revisions quote_links offer_prices file_download_requests negotiation_steps
++deal_plan_baselines plan_deviation_notes deal_lost_lines legal_remarks client_requests
++tasks approvals deal_feed notifications legal_zip_sets legal_packages competitor_offers
++attachments deal_versions positions rfq_imports batches variants
++""".split()
++BLOCK = {
++    "contracts": "договоры", "contract_claims": "претензии", "client_machines": "парк",
++    "warranty_claims": "гарантия", "work_tasks": "рабочие задачи", "mail_messages": "почта",
++    "kp_send_pending": "отправка КП", "finance_recognition_events": "признание доходов или расходов",
++    "finance_questions": "вопросы финансам", "plan_fact_entries": "финансовый факт",
++    "acceptance_units": "приёмка",
++}
++
++
++def allowed(user):
++    owner = os.getenv("DEAL_PURGE_USER_ID", "").strip()
++    return bool(owner and user.id == owner and Role.GD in user.roles and user.auth_method != "dev")
++
++
++def inspect_deal(db, user, did, confirmation=None):
++    if not allowed(user):
++        raise HTTPException(403, "Нет персонального разрешения")
++    if confirmation:
++        require_step_up(user)
++        lock_deal_numbers(db)
++    deal = db.scalar(select(Deal).where(Deal.id == did).with_for_update())
++    if not deal or deal.deleted_at:
++        raise HTTPException(404, "Сделка не найдена")
++    tables = Base.metadata.tables
++    blockers = []
++    counts = {}
++    digest = hashlib.sha256()
++    queries = []
++    files = set()
++    paths_by_table = {}
++
++    def check(label, name, condition):
++        if db.scalar(select(1).select_from(tables[name]).where(condition).limit(1)):
++            blockers.append(label)
++
++    def include(name, condition):
++        table = tables[name]
++        rows = db.execute(select(table).where(condition).order_by(*table.primary_key.columns).with_for_update()).mappings().all()
++        if rows:
++            counts[name] = len(rows)
++            paths_by_table[name] = condition
++            for row in rows:
++                digest.update(json.dumps([name, dict(row)], default=str, sort_keys=True).encode())
++                for key in ("storage_path", "excel_path", "excel_manager_path", "kp_path", "pdf_path", "file_path"):
++                    if row.get(key):
++                        files.add(row[key])
++            queries.append((table, condition))
++
++    if deal.contract_signed_at or deal.factory_contract_signed_at:
++        blockers.append("подписанный договор")
++    for name, label in BLOCK.items():
++        check(label, name, tables[name].c.deal_id == did)
++    for name in ("contracts", "office_docs"):
++        if any(did in (ids or []) for ids in db.scalars(select(tables[name].c.deal_ids))):
++            blockers.append("связанный документ")
++    check("дочерние сделки", "deals", Deal.parent_deal_id == did)
++    offers = tables["factory_offers"].c
++    check("связанный выбор завода", "factory_offers", or_(
++        and_(offers.selected_deal_id == did, offers.deal_id != did),
++        and_(offers.deal_id == did, offers.selected_deal_id != did)))
++    check("поручения", "assignments", tables["assignments"].c.source_url.contains("/deals/" + did))
++    pos = select(tables["positions"].c.id).where(tables["positions"].c.deal_id == did)
++    docs = tables["model_documents"].c
++    check("документы модели", "model_documents", or_(docs.source_deal_id == did, docs.position_id.in_(pos)))
++    check("договор опции", "local_options", and_(tables["local_options"].c.deal_id == did,
++                                                tables["local_options"].c.contract_id.is_not(None)))
++    ob = FinanceObligation
++    versions = tables["deal_versions"].c
++    match = or_(ob.deal_id == did, and_(ob.source_type == "calculation",
++                ob.source_id.in_(select(versions.id).where(versions.deal_id == did))))
++    check("обязательства вне прогноза", "finance_obligations", and_(match, or_(
++        ob.source_type != "calculation", ob.nature != "forecast", ob.contract_id.is_not(None),
++        ob.deal_id.is_distinct_from(did), ob.legal_due_on.is_not(None))))
++    obligations = select(ob.id).where(match)
++    for name in ("finance_allocations", "finance_recognition_events"):
++        check("финансовые операции", name, tables[name].c.obligation_id.in_(obligations))
++    check("чужое финансовое обязательство ссылается на прогноз", "finance_obligations",
++          and_(ob.superseded_by_id.in_(obligations), ~match))
++    att = tables["attachments"].c
++    ids = select(att.id).where(att.deal_id == did)
++    for name in ("finance_transactions", "finance_recognition_events", "finance_balance_snapshots"):
++        check("финансовый документ ссылается на файл сделки", name, tables[name].c.attachment_id.in_(ids))
++    include("finance_obligations", match)
++    for child, parent, key in [("kp_dispatch_recipients", "kp_dispatches", "dispatch_id"),
++                               ("client_request_items", "client_requests", "request_id")]:
++        p = tables[parent].c
++        include(child, tables[child].c[key].in_(select(p.id).where(p.deal_id == did)))
++    for name in ("technical_factory_forms", "technical_pilot", "technical_revisions", "position_tech_params"):
++        include(name, tables[name].c.position_id.in_(pos))
++    for name in OWNED:
++        include(name, tables[name].c.deal_id == did)
++    # Каталожное исполнение, цены и применимость: сохраняем справочник, который уже используется.
++    ex = tables["equipment_executions"]
++    derived = select(ex.c.id).where(ex.c.source_deal_id == did)
++    for name in ("positions", "factory_price_history", "client_price_history", "part_applicability"):
++        table = tables[name]
++        outside = table.c.deal_id.is_distinct_from(did) if "deal_id" in table.c else True
++        check("исполнение модели используется вне сделки", name, and_(table.c.execution_id.in_(derived), outside))
++    include("equipment_executions", ex.c.source_deal_id == did)
++    check("другая сделка ссылается на вложение", "position_images",
++          and_(tables["position_images"].c.attachment_id.in_(ids), tables["position_images"].c.deal_id != did))
++    include("deals", Deal.id == did)
++    # Обрабатываем только локальные файлы. Ссылка вне выделенной папки сделки или общая ссылка блокирует удаление.
++    try:
++        files = local_files(deal, files)
++    except ValueError as exc:
++        blockers.append(str(exc))
++    if files:
++        for table in tables.values():
++            if table.name in ("deal_purge_files", "attachment_scans", "audit_log", "security_events", "change_events"):
++                continue
++            keys = [k for k in ("storage_path", "excel_path", "excel_manager_path", "kp_path", "pdf_path", "file_path") if k in table.c]
++            if not keys:
++                continue
++            cond = or_(*(table.c[k].in_(files) for k in keys))
++            if table.name in paths_by_table:
++                cond = and_(cond, paths_by_table[table.name].is_not(true()))
++            check("файл используется другой записью", table.name, cond)
++    for path in sorted(files):
++        digest.update(path.encode())
++    result = dict(number=deal.number, token=digest.hexdigest(), counts=counts, files=len(files), blockers=blockers)
++    if not confirmation:
++        return result
++    if blockers or confirmation.number != deal.number or confirmation.token != result["token"]:
++        raise HTTPException(409, "Данные изменились или есть блокирующие связи. Повторите проверку.")
++    for table, condition in queries:
++        deleted = db.execute(table.delete().where(condition))
++        if deleted.rowcount != counts[table.name]:
++            raise HTTPException(409, "Состав сделки изменился")
++    purge_id = str(uuid4())
++    for path in sorted(files):
++        db.add(DealPurgeFile(storage_path=path, purge_id=purge_id))
++    audit(db, user.id, did, "deal", did, "purge", {"number": deal.number, "counts": counts},
++          {"purge_id": purge_id, "files_queued": len(files)})
++    db.commit()
++    return {"deleted": True, "files_pending": len(files)}
++
++
++def safe_storage_path(path: str) -> Path:
++    settings = get_settings()
++    if settings.storage_provider != "local":
++        raise ValueError("Для этого хранилища очистка файлов не настроена")
++    root = Path(settings.storage_local_root).resolve()
++    rel = Path(path)
++    if rel.is_absolute() or ".." in rel.parts or not rel.parts:
++        raise ValueError("Небезопасный путь файла")
++    target = root / rel
++    if not target.resolve().is_relative_to(root) or any((root / Path(*rel.parts[:i])).is_symlink() for i in range(1, len(rel.parts)+1)):
++        raise ValueError("Небезопасный путь файла")
++    return target
++
++
++def local_files(deal, files):
++    if not deal.storage_folder and not files:
++        return set()
++    folder = Path(deal.storage_folder or "")
++    if not deal.storage_folder or not folder.name.startswith(deal.number + "–"):
++        raise ValueError("Не удалось подтвердить выделенную папку сделки")
++    directory = safe_storage_path(str(folder))
++    result = set()
++    for path in files:
++        p = Path(path)
++        if not p.is_relative_to(folder):
++            raise ValueError("Есть файлы вне выделенной папки сделки")
++        safe_storage_path(path)
++        result.add(str(p))
++    if directory.exists():
++        if not directory.is_dir():
++            raise ValueError("Папка сделки недоступна")
++        for p in directory.rglob("*"):
++            rel = str(folder / p.relative_to(directory))
++            safe_storage_path(rel)
++            if p.is_file():
++                result.add(rel)
++    return result
++
++
++def cleanup_files(db):
++    """Идемпотентное удаление после коммита: при сбое запись остаётся в очереди."""
++    for row in db.scalars(select(DealPurgeFile).limit(100).with_for_update(skip_locked=True)).all():
++        try:
++            path = safe_storage_path(row.storage_path)
++            path.unlink(missing_ok=True)
++        except (OSError, ValueError):
++            continue
++        db.delete(row)
+diff --git a/backend/app/services/deal_service.py b/backend/app/services/deal_service.py
+index da9372547b4a449e4b0afc3be1204e2f8056cdfe..9d5fce95e2108011c6a6899e9c2d53eae3669a82 100644
+--- a/backend/app/services/deal_service.py
++++ b/backend/app/services/deal_service.py
+@@ -39,0 +40,2 @@ def next_number(db: Session, year: int) -> str:
++    removed = select(AuditLog.before).where(AuditLog.entity == "deal", AuditLog.action == "purge")
++    nums.extend(int(m.group(1)) for row in db.scalars(removed) if (m := pat.match((row or {}).get("number", ""))))
+diff --git a/backend/app/services/finance/sources.py b/backend/app/services/finance/sources.py
+index 9350fc5d94705e29fd45aebb5662efb6cdc2584b..4c005fd71158bbe9e6e5cf71c4c7d6aefa20db7a 100644
+--- a/backend/app/services/finance/sources.py
++++ b/backend/app/services/finance/sources.py
+@@ -246,0 +247,4 @@ def sync_calculation(db: Session, deal, user_id: Optional[str] = None) -> SyncSt
++    # Удаление и пересчёт одной сделки сериализуются. Не восстанавливаем прогноз по уже удалённому объекту.
++    from ...models import Deal
++    if db.scalar(select(Deal.id).where(Deal.id == deal.id).with_for_update()) is None:
++        return st
+diff --git a/backend/migrations/144_deal_purge_files.sql b/backend/migrations/144_deal_purge_files.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..835a21ba4a52f73a7d610f9e4eab87174080453a
+--- /dev/null
++++ b/backend/migrations/144_deal_purge_files.sql
+@@ -0,0 +1,6 @@
++CREATE TABLE IF NOT EXISTS deal_purge_files (
++    storage_path varchar(1024) PRIMARY KEY,
++    purge_id varchar(36) NOT NULL,
++    created_at timestamptz NOT NULL DEFAULT now()
++);
++CREATE INDEX IF NOT EXISTS ix_deal_purge_files_purge_id ON deal_purge_files(purge_id);
+diff --git a/backend/tests/test_personal_purge.py b/backend/tests/test_personal_purge.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e9f4d0d6f7321e6a0d9b9b946ae46ca839f4d5a5
+--- /dev/null
++++ b/backend/tests/test_personal_purge.py
+@@ -0,0 +1,178 @@
++from datetime import date, datetime, timezone
++from types import SimpleNamespace
++
++import pytest
++from fastapi import HTTPException
++from sqlalchemy import create_engine, select, event
++from sqlalchemy.orm import Session
++
++from app.core.auth import CurrentUser
++from app.core.roles import Role
++from app.core.workflow import DealStatus
++from app.models import Base, Deal, User, Client, DealVersion, DealPurgeFile
++from app.models.finance import FinanceObligation, FinanceTransaction
++from app.services.deal_purge import BLOCK, OWNED, allowed, inspect_deal, cleanup_files
++from app.services.deal_service import next_number
++
++
++def actor(uid="owner", role=Role.GD):
++    return CurrentUser(uid, "test@example.org", "Test", {role}, {}, step_up_fresh=True)
++
++
++@pytest.mark.parametrize("role", list(Role))
++def test_no_role_inherits_purge(role, monkeypatch):
++    monkeypatch.setenv("DEAL_PURGE_USER_ID", "owner")
++    other = actor("other", role)
++    other.acting_for.add("owner")
++    with pytest.raises(HTTPException) as exc:
++        inspect_deal(None, other, "id")
++    assert exc.value.status_code == 403
++    assert allowed(actor(role=role)) == (role == Role.GD)
++    monkeypatch.delenv("DEAL_PURGE_USER_ID")
++    assert not allowed(actor())
++
++
++def test_all_direct_dependencies_classified():
++    direct = {t.name for t in Base.metadata.tables.values() if "deal_id" in t.c}
++    assert direct == set(OWNED) | set(BLOCK) | {"audit_log", "security_events", "change_events", "finance_obligations"}
++
++
++@pytest.fixture
++def db(monkeypatch, tmp_path):
++    monkeypatch.setenv("DEAL_PURGE_USER_ID", "owner")
++    monkeypatch.setenv("STORAGE_PROVIDER", "local")
++    monkeypatch.setenv("STORAGE_LOCAL_ROOT", str(tmp_path))
++    monkeypatch.setattr("app.services.deal_purge.get_settings", lambda: SimpleNamespace(
++        storage_provider="local", storage_local_root=str(tmp_path)))
++    engine = create_engine("sqlite://")
++    @event.listens_for(engine, "connect")
++    def fk(conn, record):
++        conn.execute("PRAGMA foreign_keys=ON")
++    with engine.begin() as conn:
++        for t in Base.metadata.sorted_tables:
++            if t.name != "change_events":
++                t.create(conn)
++        conn.exec_driver_sql("CREATE TABLE change_events(seq INTEGER PRIMARY KEY, actor_id TEXT, entity TEXT, entity_id TEXT, action TEXT, deal_id TEXT, at TEXT, xid INTEGER)")
++    with Session(engine, expire_on_commit=False) as session:
++        session.add(User(id="manager", external_id="mgr", email="manager@example.org", display_name="Test"))
++        session.add(Client(id="client", inn="123", name="Test"))
++        session.commit()
++        for i in ("1", "2"):
++            session.add(Deal(id=i, number="D-2030-000"+i, client_id="client", manager_id="manager",
++                             requested_at=date.today(), status=DealStatus.CONTRACT))
++            session.add(FinanceObligation(id=i, source_type="calculation", source_id=i, source_line_key=i,
++                                          deal_id=i, direction="in", nature="forecast", amount=10, currency="RUB"))
++        session.commit()
++        yield session
++
++
++@pytest.mark.parametrize("status", list(DealStatus))
++def test_purge_each_stage(db, status):
++    db.get(Deal, "2").status = status
++    db.commit()
++    user = actor()
++    preview = SimpleNamespace(**inspect_deal(db, user, "2"))
++    assert not preview.blockers
++    inspect_deal(db, user, "2", preview)
++    db.expire_all()
++    assert list(db.scalars(select(Deal.id))) == ["1"]
++    assert list(db.scalars(select(FinanceObligation.id))) == ["1"]
++    assert next_number(db, 2030) == "D-2030-0003"
++
++
++def test_recheck(db):
++    user = actor()
++    preview = SimpleNamespace(**inspect_deal(db, user, "2"))
++    user.step_up_fresh = False
++    with pytest.raises(HTTPException) as exc:
++        inspect_deal(db, user, "2", preview)
++    assert exc.value.status_code == 403
++    user.step_up_fresh = True
++    db.get(FinanceObligation, "2").amount = 999
++    db.commit()
++    with pytest.raises(HTTPException) as exc:
++        inspect_deal(db, user, "2", preview)
++    assert exc.value.status_code == 409
++    db.get(FinanceObligation, "2").nature = "contractual"
++    db.commit()
++    assert inspect_deal(db, user, "2")["blockers"]
++    assert db.get(Deal, "2")
++
++
++def test_allocated_forecast_blocks_purge(db):
++    from app.models.finance import FinanceAllocation
++    db.add(FinanceTransaction(id="tx", idempotency_key="test-tx", direction="in", amount=10,
++                              currency="RUB", booked_at=datetime.now(timezone.utc)))
++    db.flush()
++    db.add(FinanceAllocation(transaction_id="tx", obligation_id="2", amount_tx=10, amount_obligation=10,
++                             allocated_on=date.today(), idempotency_key="test"))
++    db.commit()
++    user = actor()
++    preview = SimpleNamespace(**inspect_deal(db, user, "2"))
++    assert "финансовые операции" in preview.blockers
++    with pytest.raises(HTTPException) as exc:
++        inspect_deal(db, user, "2", preview)
++    assert exc.value.status_code == 409
++    assert db.get(FinanceObligation, "2")
++
++
++def test_file_cleanup_and_catalog_preserved(db, tmp_path):
++    from app.models import Attachment
++    deal = db.get(Deal, "2")
++    deal.storage_folder = "Test/2030/D-2030-0002–Test"
++    folder = tmp_path / deal.storage_folder
++    folder.mkdir(parents=True)
++    file = folder / "test.txt"
++    file.write_text("test")
++    db.add(Attachment(deal_id=deal.id, folder="01_rfq", file_name="test.txt",
++                      storage_path=str(file.relative_to(tmp_path)), sha256="test"))
++    db.commit()
++    user = actor()
++    preview = SimpleNamespace(**inspect_deal(db, user, "2"))
++    assert not preview.blockers
++    assert preview.files == 1
++    assert inspect_deal(db, user, "2", preview)["files_pending"] == 1
++    assert file.exists()
++    cleanup_files(db)
++    db.commit()
++    assert not file.exists()
++    assert not db.scalars(select(DealPurgeFile)).all()
++    assert db.get(Client, "client")
++
++
++def test_file_shared_blocks_purge(db, tmp_path):
++    from app.models import Attachment
++    deal = db.get(Deal, "2")
++    deal.storage_folder = "Test/2030/D-2030-0002–Test"
++    path = deal.storage_folder + "/test.txt"
++    for did in ("1", "2"):
++        db.add(Attachment(deal_id=did, folder="01_rfq", file_name="test.txt", storage_path=path, sha256="test"))
++    db.commit()
++    assert "файл используется другой записью" in inspect_deal(db, actor(), "2")["blockers"]
++
++
++def test_dev_cannot_purge(monkeypatch):
++    monkeypatch.setenv("DEAL_PURGE_USER_ID", "owner")
++    user = actor()
++    user.auth_method = "dev"
++    assert not allowed(user)
++
++
++def test_forecast_does_not_reappear(db):
++    from app.services.finance.sources import sync_calculation
++    deal = db.get(Deal, "2")
++    user = actor()
++    preview = SimpleNamespace(**inspect_deal(db, user, "2"))
++    inspect_deal(db, user, "2", preview)
++    sync_calculation(db, deal)
++    db.commit()
++    assert db.get(FinanceObligation, "2") is None
++
++
++def test_token_binds_to_deal(db):
++    user = actor()
++    preview = SimpleNamespace(**inspect_deal(db, user, "1"))
++    with pytest.raises(HTTPException) as exc:
++        inspect_deal(db, user, "2", preview)
++    assert exc.value.status_code == 409
++    assert len(list(db.scalars(select(Deal.id)))) == 2
+diff --git a/backend/tests/test_purge_postgres.py b/backend/tests/test_purge_postgres.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..5a6f29299344e5dad580475370e20ad659afb8cb
+--- /dev/null
++++ b/backend/tests/test_purge_postgres.py
+@@ -0,0 +1,44 @@
++"""Integration with the existing isolated CI database and seeded users."""
++from datetime import datetime, timezone
++
++from sqlalchemy import select
++
++from tests.test_api_flow import GD, H, MGR, _ok, client  # noqa: F401
++from app.core.workflow import DealStatus
++from app.db import SessionLocal
++from app.models import Deal, DealVersion, User
++from app.models.finance import FinanceObligation
++from app.core.auth import CurrentUser, get_current_user
++from app.core.roles import Role
++from app.main import app
++
++
++def test_archived_contract_projection(client, monkeypatch):  # noqa: F811
++    cl = _ok(client.get("/api/refs/clients", headers=H(MGR)))[0]
++    did = _ok(client.post("/api/deals", headers=H(MGR), json={"client_id": cl["id"], "site": "CI"}), 201)["id"]
++    url = "/api/deals/" + did
++    with SessionLocal() as db:
++        uid = db.scalar(select(User.id).where(User.email == GD))
++        monkeypatch.setenv("DEAL_PURGE_USER_ID", uid)
++        deal = db.get(Deal, did)
++        deal.status = DealStatus.CONTRACT
++        deal.archived_at = datetime.now(timezone.utc)
++        version = DealVersion(deal_id=did, version_no=1, reason="approval", calc_input={}, calc_result={})
++        db.add(version)
++        db.flush()
++        db.add(FinanceObligation(source_type="calculation", source_id=version.id, source_line_key="test",
++                                 deal_id=did, direction="in", nature="forecast", amount=10, currency="RUB"))
++        db.commit()
++    assert client.post(url+"/purge-preview", headers=H(MGR)).status_code == 403
++    assert client.post(url+"/purge-preview", headers=H(GD)).status_code == 403
++    app.dependency_overrides[get_current_user] = lambda: CurrentUser(uid, GD, "CI", {Role.GD}, {},
++                                                                     step_up_fresh=True, auth_method="password")
++    try:
++        preview = _ok(client.post(url+"/purge-preview"))
++        assert not preview["blockers"], preview
++        _ok(client.post(url+"/purge", json={"number": preview["number"], "token": preview["token"]}))
++    finally:
++        app.dependency_overrides.pop(get_current_user, None)
++    with SessionLocal() as db:
++        assert db.get(Deal, did) is None
++        assert db.scalar(select(FinanceObligation.id).where(FinanceObligation.deal_id == did)) is None
+diff --git a/frontend/src/pages/DealCard.tsx b/frontend/src/pages/DealCard.tsx
+index 40009cc5580cb719e9577ce75c50decad6f88d94..f77dd08d74e1f92fa22e6f1011bc2faf5f2d6dc8 100644
+--- a/frontend/src/pages/DealCard.tsx
++++ b/frontend/src/pages/DealCard.tsx
+@@ -196,0 +197,15 @@ export default function DealCard({ me: meIn }: { me: Me }) {
++  async function purgeDeal() {
++    if (!deal?.can_purge) return;
++    try {
++      const path = `/api/deals/${deal.id}/purge`;
++      const p = await api.post<{number:string; token:string; counts:Record<string,number>; blockers:string[]; files:number}>(path + "-preview", {});
++      if (p.blockers.length) { setErr("Удаление заблокировано. Проверьте связи — " + p.blockers.join(", ")); return; }
++      const n = Object.values(p.counts).reduce((a,b) => a+b, 0);
++      const number = await askPrompt(`Безвозвратно удалить ${p.number}? Записей в базе — ${n}, из них прогнозов — ${p.counts.finance_obligations || 0}, задач — ${p.counts.tasks || 0}. Журнал и резервные копии сохранятся. Файлов в хранилище для фоновой очистки — ${p.files}. Введите номер сделки.`);
++      if (number === null) return;
++      if (number.trim() !== p.number) { setErr("Номер не совпадает. Сделка сохранена."); return; }
++      const r = await api.post<{deleted:boolean; files_pending:number}>(path, {number:p.number, token:p.token});
++      toast(r.files_pending ? `Сделка удалена из базы. Файлов в очереди очистки: ${r.files_pending}` : "Сделка удалена из базы");
++      nav("/deals", {replace:true});
++    } catch (e) { setErr((e as Error).message); }
++  }
+@@ -286,0 +302 @@ export default function DealCard({ me: meIn }: { me: Me }) {
++              ...(deal.can_purge ? [{ title: "Удалить сделку навсегда…", url: "#purge", onClick: purgeDeal }] : []),
+@@ -289 +305 @@ export default function DealCard({ me: meIn }: { me: Me }) {
+-                ? [{ title: deal.status === "draft" ? "Удалить сделку…" : "В архив…", url: "#archive", onClick: removeOrArchive }] : []),
++                ? [{ title: deal.status === "draft" ? "Убрать черновик…" : "В архив…", url: "#archive", onClick: removeOrArchive }] : []),
+diff --git a/frontend/src/types.ts b/frontend/src/types.ts
+index 89bf8b3f6691933765c572f53538bb2ff849cf7f..258987e93572eb75455b34598c4cabb0d9e3eb80 100644
+--- a/frontend/src/types.ts
++++ b/frontend/src/types.ts
+@@ -102,0 +103 @@ export interface Deal {
++  can_purge?: boolean;
+diff --git a/scripts/ci/migrations.lock b/scripts/ci/migrations.lock
+index c896332e6d5638708e0f1102fc2fc7d76de93058..a4d58aae7e3e087fd30571761549e2830c029df7 100644
+--- a/scripts/ci/migrations.lock
++++ b/scripts/ci/migrations.lock
+@@ -145,0 +146 @@ ff0d0e86fc8fdb566f69abb84b0a6128108d21b1301f798949b0d0f45e162a13  143_contract_r
++e793b04e950d2055534eaf47da8963913a66755965de33995913125b0d327c40  144_deal_purge_files.sql
