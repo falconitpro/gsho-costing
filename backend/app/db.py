@@ -42,6 +42,8 @@ def init_db() -> None:
     Base.metadata.create_all(engine)
     add_missing_columns()
     from .services.change_events import ensure_audit_guard, ensure_guard, ensure_hr_events_guard, ensure_hr_ops_guard, ensure_work_order_guard
+    from .services.change_events import ensure_ack_guard
+    ensure_ack_guard(engine)
     ensure_audit_guard(engine)   # журнал действий — только вставка, как на рабочем сервере (migrations/001)
     ensure_guard(engine)   # реестр событий — только добавление (D-181)
     ensure_work_order_guard(engine)   # события нарядов — только добавление (D-191)

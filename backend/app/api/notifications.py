@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from ..core.task_policy import visible_notices
 from ..core.auth import CurrentUser, get_current_user
 from ..db import get_db
 from ..models import Deal, NotificationLog
@@ -38,7 +39,8 @@ EVENT_ROUTES = {"backup": "/settings?s=backup", "security": "/settings?s=securit
 
 def _base(db: Session, user: CurrentUser):
     since = datetime.now(timezone.utc) - timedelta(days=30)
-    return select(NotificationLog).where(NotificationLog.user_id == user.id, NotificationLog.channel == "app", NotificationLog.at >= since)
+    q = select(NotificationLog).where(NotificationLog.user_id == user.id, NotificationLog.channel == "app", NotificationLog.at >= since)
+    return visible_notices(db, user, q)
 
 
 @router.get("/unread-count")
@@ -102,6 +104,7 @@ def popups(db: Session = Depends(get_db), user: CurrentUser = Depends(get_curren
         NotificationLog.read_at.is_(None), NotificationLog.popup_closed_at.is_(None),
         (NotificationLog.at >= now - timedelta(days=POPUP_DAYS)) | NotificationLog.popup_snooze_until.is_not(None),   # отложенное — и старше недели
         (NotificationLog.popup_snooze_until.is_(None)) | (NotificationLog.popup_snooze_until <= now))
+    q = visible_notices(db, user, q)
     total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
     rows = db.scalars(q.order_by(NotificationLog.at.desc()).limit(5)).all()   # свежие — сверху; остальные ждут в колокольчике
     deals = {d.id: d.number for d in db.scalars(select(Deal).where(Deal.id.in_({r.deal_id for r in rows if r.deal_id}))).all()} if rows else {}

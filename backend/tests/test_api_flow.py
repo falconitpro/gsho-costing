@@ -943,14 +943,8 @@ def test_admin_screens_and_overdue(client, tmp_path):
 
 def test_outcome_lost_and_reopen(client):
     """Проигранную сделку КД возвращает в работу; менеджер не может."""
-    from app.db import SessionLocal
-    from app.models import Deal
-    from app.core.workflow import DealStatus
-    with SessionLocal() as db:
-        d = db.query(Deal).filter(Deal.status == DealStatus.APPROVED).first()
-        if d is None:
-            pytest.skip("нет утверждённой сделки")
-        did = d.id
+    from tests.test_negotiation import _approved
+    did, _, _ = _approved(client)
     assert _ok(client.post(f"/api/deals/{did}/outcome", headers=H(GD), json={"outcome": "lost", "reason": "цена выше конкурентов"}))["status"] == "lost"
     assert client.post(f"/api/deals/{did}/reopen", headers=H(MGR), json={"reason": "x"}).status_code == 403
     assert client.post(f"/api/deals/{did}/reopen", headers=H(CD), json={"reason": ""}).status_code == 422

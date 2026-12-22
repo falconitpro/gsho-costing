@@ -168,6 +168,13 @@ def acked_by(doc: OfficeDoc, user_id: str) -> Optional[dict]:
 
 
 def can_see(user: CurrentUser, doc: OfficeDoc) -> bool:
+    if doc.pay_restricted and not user.can("hr_payroll"):
+        from sqlalchemy.orm import object_session
+        from .hr_orders_access import order_employee
+        if doc.status not in ("signed", "in_force", "closed") or not acked_by(doc, user.id):
+            return False
+        db = object_session(doc)
+        return bool(db and order_employee(db, doc.id) == user.id)
     if acked_by(doc, user.id) is not None and doc.status in ("signed", "in_force", "closed"):   # D-140: кого ознакомить — видит документ
         return True
     if doc.pay_restricted:   # D-209: оплата труда, премии и другие денежные кадровые документы — только с доступом к оплате труда
@@ -295,7 +302,7 @@ def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[di
                            if parent and can_see(user, parent) else None)
         out["contract"], out["claim"] = links_view(db, doc)
         au = {u.id: u.display_name for u in db.scalars(select(User).where(User.id.in_([a["user_id"] for a in doc.acks or []]))).all()} if doc.acks else {}
-        out["acks"] = sorted([{"user_id": a["user_id"], "name": au.get(a["user_id"], ""), "at": a.get("at"), "acked_at": a.get("acked_at")} for a in doc.acks or []],
+        out["acks"] = sorted([{"user_id": a["user_id"], "name": au.get(a["user_id"], ""), "at": a.get("at"), "acked_at": a.get("acked_at"), "document_hash": a.get("document_hash"), "version": a.get("version")} for a in doc.acks or []],
                              key=lambda a: (a["acked_at"] is not None, a["name"]))
     return out
 

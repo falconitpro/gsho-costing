@@ -229,7 +229,7 @@ class DecisionIn(BaseModel):
 
 def _to_park(db: Session, u: AcceptanceUnit, pos: Position, user: CurrentUser) -> None:
     """Принятая машина с заводским номером — в парк клиента (эксплуатация, сервис)."""
-    deal = db.get(Deal, u.deal_id)
+    deal = db.get(Deal, u.deal_id, with_for_update=True)
     m = db.get(ClientMachine, u.machine_id) if u.machine_id else db.scalars(select(ClientMachine).where(
         ClientMachine.deal_id == deal.id, ClientMachine.position_id == pos.id, ClientMachine.unit_no == u.unit_no)).first()
     if m is None:

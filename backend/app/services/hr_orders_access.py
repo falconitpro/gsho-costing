@@ -22,3 +22,19 @@ def pay_viewers_ok(db: Session, ids: Iterable[str], allow: Optional[set[str]] = 
     if bad:
         raise HTTPException(422, f"Приказ содержит оплату труда — {what} могут только ЗГД, ФД и бухгалтер по зарплате "
                                  f"(доступ к оплате труда «Персонала»). Нельзя: {', '.join(bad)}")
+
+
+def order_employee(db: Session, doc_id: str) -> Optional[str]:
+    """Исключение D-209 проверяем по кадровому событию, а не по произвольному списку адресатов."""
+    from ..models import HrEmployee, HrEmployeeEvent, HrEventOrder
+    rows = db.execute(select(HrEmployee.user_id).select_from(HrEventOrder)
+                      .join(HrEmployeeEvent, HrEmployeeEvent.id == HrEventOrder.event_id)
+                      .join(HrEmployee, HrEmployee.id == HrEmployeeEvent.employee_id)
+                      .where(HrEventOrder.office_doc_id == doc_id)).all()
+    return rows[0][0] if len(rows) == 1 else None
+
+
+def check_pay_acks(db: Session, doc, ids: Iterable[str]) -> None:
+    if doc.pay_restricted:
+        employee = order_employee(db, doc.id)
+        pay_viewers_ok(db, ids, allow={employee} if employee else set(), what="знакомиться с чужим приказом с оплатой труда")

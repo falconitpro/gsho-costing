@@ -87,7 +87,7 @@ def test_position_documents_stay_with_position(client):
         for em in db.scalars(select(EquipmentModel).where(EquipmentModel.model == db.get(Position, pid1).model)).all():
             assert up["id"] not in [d["id"] for d in _ok(client.get(f"/api/catalog/models/{em.id}/documents", headers=H(GD)))]   # не в каталоге
         ins = ClientMachine(client_id=client_id, deal_id=d1, position_id=pid1, serial="K-150")
-        out = ClientMachine(client_id=client_id, deal_id=d1, position_id=pid1, serial="K-250")
+        out = ClientMachine(client_id=client_id, deal_id=d1, position_id=pid1, unit_no=2, serial="K-250")
         other = ClientMachine(client_id=client_id, deal_id=d2, position_id=pid2, serial="K-150")   # тот же номер, другая сделка
         db.add_all([ins, out, other])
         db.commit()

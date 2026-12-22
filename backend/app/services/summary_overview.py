@@ -85,8 +85,15 @@ def _status_dates(db: Session, deal_ids: list[str], statuses: set[str]) -> dict[
     for did, after, at in rows:
         st = (after or {}).get("status")
         if st in statuses and st not in out[did] and at is not None:
-            out[did][st] = at.date()
+            out[did][st] = msk_date(at)
     return out
+
+
+def won_on(deal: Deal, dates: dict) -> Optional[date]:
+    if deal.status not in POST_WIN_STATUSES:
+        return None
+    history = dates.get(deal.id, {})
+    return history.get("won") or history.get("contract") or deal.contract_signed_at
 
 
 def _cmp(cur: Optional[float], prev: Optional[float]) -> dict:
@@ -114,12 +121,6 @@ def build(db: Session, user: CurrentUser, *, kind: str, anchor: date, direction:
     deals = [d for d in db.scalars(select(Deal).where(Deal.archived_at.is_(None), Deal.deleted_at.is_(None))).all() if can_see(user, d)] if eq else []
     sd = _status_dates(db, [d.id for d in deals], {"won", "lost", "cancelled", "contract"})
 
-    def won_on(d: Deal) -> Optional[date]:
-        if d.status not in POST_WIN_STATUSES:
-            return None
-        x = sd.get(d.id, {})
-        return x.get("won") or x.get("contract") or d.contract_signed_at
-
     def lost_on(d: Deal) -> Optional[date]:
         if d.status not in (DealStatus.LOST, DealStatus.CANCELLED):
             return None
@@ -133,7 +134,7 @@ def build(db: Session, user: CurrentUser, *, kind: str, anchor: date, direction:
 
     def metrics(s: date, e: date) -> dict:
         created = [d for d in deals if d.created_at and in_(msk_date(d.created_at), s, e)]
-        won = [d for d in deals if in_(won_on(d), s, e)]
+        won = [d for d in deals if in_(won_on(d, sd), s, e)]
         lost = [d for d in deals if in_(lost_on(d), s, e)]
         p_created = [p for p in parts if p["created_at"] and in_(p["created_at"].date(), s, e)]
         p_won = [p for p in parts if p["block"] == "won" and in_(parts_deals.as_of(p), s, e)]
@@ -143,7 +144,7 @@ def build(db: Session, user: CurrentUser, *, kind: str, anchor: date, direction:
         won_sum = (sum(have) + sum(p["price_rub"] or 0 for p in p_won)) if fin else None
         decided = len(won) + len(p_won) + len(lost) + len(p_lost)
         return {"created": len(created) + len(p_created), "won": len(won) + len(p_won), "lost": len(lost) + len(p_lost),
-                "won_sum": round(won_sum, 2) if won_sum is not None else None, "won_priced": len(have) + len(p_won), "won_total": len(won) + len(p_won),
+                "won_sum": round(won_sum, 2) if won_sum is not None else None, "won_priced": len(have) + sum(p["price_rub"] is not None for p in p_won), "won_total": len(won) + len(p_won),
                 "win_rate": round((len(won) + len(p_won)) / decided * 100, 1) if decided else None, "decided": decided,
                 "_won": won, "_p_won": p_won}
 

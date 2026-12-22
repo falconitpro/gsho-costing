@@ -45,9 +45,11 @@ def _quality(db: Session, user: User) -> Optional[dict]:
 
 def build(db: Session, user: User) -> Optional[tuple[str, str]]:
     since = datetime.now(timezone.utc) - timedelta(days=30)
-    rows = db.scalars(select(NotificationLog).where(NotificationLog.user_id == user.id, NotificationLog.channel == "app",
+    from ..core.task_policy import notice_actor, visible_notices
+    q = select(NotificationLog).where(NotificationLog.user_id == user.id, NotificationLog.channel == "app",
                                                     NotificationLog.read_at.is_(None), NotificationLog.at >= since,
-                                                    NotificationLog.event.not_in(INFO_EVENTS)).order_by(NotificationLog.at.desc())).all()
+                                                    NotificationLog.event.not_in(INFO_EVENTS))
+    rows = db.scalars(visible_notices(db, notice_actor(db, user), q).order_by(NotificationLog.at.desc())).all()
     quality = _quality(db, user)
     if not rows and not (quality and quality["issues"]):
         return None
@@ -77,7 +79,7 @@ def build(db: Session, user: User) -> Optional[tuple[str, str]]:
         q_url = f"{base}{quality['url']}" if base else ""
         head = f"Качество данных: замечаний {quality['issues']}" + (f", мешают работе — {quality['bad']}" if quality["bad"] else "")
         parts.append("<h3>" + (f'<a href="{q_url}">{escape(head)}</a>' if q_url else escape(head)) + "</h3><ul>"
-                     + "".join(f'<li>{"<b>" if i["severity"] == "bad" else ""}{escape(i["title"])}: {i["count"]}{"</b>" if i["severity"] == "bad" else ""}'
+                     + "".join(f'<li>{"<b>" if i["severity"] == "bad" else ""}{escape(i["title"])}: {i["count"] if i["count"] is not None else "?"}{"</b>" if i["severity"] == "bad" else ""}'
                                f' <span style="color:#5f6670">· исправляет: {escape(i["owner"])}</span></li>' for i in quality["items"]) + "</ul>")
     if base:
         parts.append(f'<p><a href="{base}/">Открыть CRM</a> · отключить сводку: колокольчик → «Сводка на почту».</p>')

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -776,11 +777,13 @@ def _assign_planned_acks(db: Session, doc: OfficeDoc, by: str) -> None:
     have = {a["user_id"] for a in doc.acks or []}
     now = datetime.now(timezone.utc).isoformat()
     active = {u.id for u in db.scalars(select(User).where(User.id.in_(doc.planned_acks), User.is_active.is_(True)))}
+    from ..services.hr_orders_access import check_pay_acks
+    check_pay_acks(db, doc, active - have)
     new = [{"user_id": i, "by": by, "at": now, "acked_at": None, "reminded": []} for i in doc.planned_acks if i in active and i not in have]
     doc.acks = [*(doc.acks or []), *new]
     deal = db.get(Deal, doc.deal_ids[0]) if doc.deal_ids else None
     for a in new:
-        notify(db, deal, a["user_id"], "office_ack", None, f"Канцелярия: ознакомьтесь — {doc.number} «{doc.subject}»")
+        notify(db, deal, a["user_id"], "office_ack", None, "Вам назначено ознакомление с кадровым документом" if doc.pay_restricted else f"Канцелярия: ознакомьтесь — {doc.number} «{doc.subject}»")
     if new:
         svc.hist(doc, by, "acks_assigned", f"+{len(new)} (выбраны при формировании)")
 
@@ -1035,7 +1038,7 @@ def sign(did: str, body: SignIn, db: Session = Depends(get_db), user: CurrentUse
 async def upload(did: str, file: UploadFile = File(...), kind: str = Form("attachment"), db: Session = Depends(get_db),
                  user: CurrentUser = Depends(get_current_user)):
     """Скан, исходное письмо, приложение (антивирус — общий вход загрузок)."""
-    doc = _get(db, did, user)
+    doc = _get(db, did, user, lock=True)
     if not (svc.is_editor(user, doc) or user.id == doc.created_by or user.id == doc.executor_id):
         raise HTTPException(403)
     if kind not in ("original", "scan", "attachment", "draft"):
@@ -1935,7 +1938,7 @@ class AckAssignIn(BaseModel):
 @router.post("/docs/{did}/acks")
 def assign_acks(did: str, body: AckAssignIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Назначить ознакомление: сотрудники, роли или все. Сотрудник получает задачу «Ознакомиться» и видит документ."""
-    doc = _get(db, did, user)
+    doc = _get(db, did, user, lock=True)
     if doc.kind not in ACKABLE:
         raise HTTPException(409, "Ознакомление — для приказов, распоряжений и внутренних документов")
     if not svc.is_editor(user, doc):
@@ -1949,11 +1952,13 @@ def assign_acks(did: str, body: AckAssignIn, db: Session = Depends(get_db), user
         raise HTTPException(422, "Выберите сотрудников, роли или «все сотрудники»")
     have = {a["user_id"] for a in doc.acks or []}
     now = datetime.now(timezone.utc).isoformat()
+    from ..services.hr_orders_access import check_pay_acks
+    check_pay_acks(db, doc, ids - have)
     new = [{"user_id": i, "by": user.id, "at": now, "acked_at": None, "reminded": []} for i in sorted(ids - have)]
     doc.acks = [*(doc.acks or []), *new]
     deal = db.get(Deal, doc.deal_ids[0]) if doc.deal_ids else None
     for a in new:
-        notify(db, deal, a["user_id"], "office_ack", None, f"Канцелярия: ознакомьтесь — {doc.number} «{doc.subject}»")
+        notify(db, deal, a["user_id"], "office_ack", None, "Вам назначено ознакомление с кадровым документом" if doc.pay_restricted else f"Канцелярия: ознакомьтесь — {doc.number} «{doc.subject}»")
     svc.hist(doc, user.id, "acks_assigned", f"+{len(new)}")
     db.commit()
     return svc.serialize(db, doc, user, full=True)
@@ -1961,7 +1966,7 @@ def assign_acks(did: str, body: AckAssignIn, db: Session = Depends(get_db), user
 
 @router.delete("/docs/{did}/acks/{uid}")
 def remove_ack(did: str, uid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    doc = _get(db, did, user)
+    doc = _get(db, did, user, lock=True)
     if not svc.is_editor(user, doc):
         raise HTTPException(403)
     a = svc.acked_by(doc, uid)
@@ -1978,12 +1983,22 @@ def remove_ack(did: str, uid: str, db: Session = Depends(get_db), user: CurrentU
 @router.post("/docs/{did}/ack")
 def acknowledge(did: str, request: Request, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """«Ознакомлен»: отметка с датой и временем; снять её нельзя."""
-    doc = db.get(OfficeDoc, did)
+    from ..models import OfficeAckProof
+    doc = _get(db, did, user, lock=True)
+    if doc.status not in ("signed", "in_force"):
+        raise HTTPException(409, "Документ уже не действует. Проверьте текущую версию.")
     a = svc.acked_by(doc, user.id) if doc is not None else None
     if doc is None or a is None:
         raise HTTPException(404, "Ознакомление вам не назначено")
     if not a.get("acked_at"):
-        doc.acks = [{**x, "acked_at": datetime.now(timezone.utc).isoformat(), "ip": request.client.host if request.client else ""}
+        now = datetime.now(timezone.utc)
+        hashes = {f["id"]: f["sha256"] for f in doc.files or [] if f.get("id") and f.get("sha256")}
+        snapshot = [doc.id, doc.version, doc.number, doc.subject, doc.body, doc.summary, hashes]
+        digest = hashlib.sha256(json.dumps(snapshot, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        db.add(OfficeAckProof(doc_id=doc.id, user_id=user.id, version=doc.version, document_hash=digest,
+                              files=hashes, assigned_at=datetime.fromisoformat(a["at"]), confirmed_at=now))
+        doc.acks = [{**x, "acked_at": now.isoformat(), "ip": request.client.host if request.client else "",
+                     "document_hash": digest, "version": doc.version}
                     if x["user_id"] == user.id else x for x in doc.acks or []]
         svc.hist(doc, user.id, "acked", user.display_name)
         db.commit()

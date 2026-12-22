@@ -35,7 +35,16 @@ def test_catalog_hub():
     with TestClient(app) as c:
         t = uuid.uuid4().hex[:6]
         tree = _ok(c.get("/api/catalog/tree", headers=H(MGR)))
-        model = tree[0]["types"][0]["models"][0]
+        # На чистом стенде seed создаёт заводы, но не модели. Не зависим от test_api_flow.
+        if not any(group["models"] for factory in tree for group in factory["types"]):
+            from app.db import SessionLocal
+            from app.models import EquipmentModel, Factory
+            with SessionLocal() as db:
+                db.add(EquipmentModel(factory_id=db.query(Factory).first().id, machine_type="Погрузчик подземный",
+                                      model=f"BH-{t}", trademark="BH"))
+                db.commit()
+            tree = _ok(c.get("/api/catalog/tree", headers=H(MGR)))
+        model = next(m for factory in tree for group in factory["types"] for m in group["models"])
         # запчасть, применимая к модели ГШО, с кросс-номером
         art = f"HUB-{t}"
         p = _ok(c.post("/api/parts/catalog", headers=H(MGR), json={"article": art, "name_ru": "Фильтр масляный каталог", "manufacturer": "Donaldson", "part_group": "Фильтры",

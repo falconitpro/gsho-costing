@@ -458,6 +458,7 @@ def close(deal_id: str, body: CloseIn, db: Session = Depends(get_db), user: Curr
     deal = get_deal_or_404(db, deal_id, user)
     if not user.can("execution_close", 2):
         raise HTTPException(403, "Сделку закрывает коммерческий директор")
+    db.refresh(deal, with_for_update=True)
     # незавершённые этапы (кроме необязательной онлайн-приёмки) — закрыть можно только с причиной; список — в журнал
     open_st = [s for s in db.scalars(select(ExecutionStage).where(ExecutionStage.deal_id == deal.id, ExecutionStage.actual_on.is_(None))).all()
                if s.code not in ("closing", "factory_preacceptance")]
@@ -478,10 +479,17 @@ def close(deal_id: str, body: CloseIn, db: Session = Depends(get_db), user: Curr
     if not deal.plan_fact_closed:   # D-147: поздние счета (логистика, таможня, ПНР) приходят после закрытия — ФД вносит их и закрывает план/факт
         db.add(Task(deal_id=deal.id, role="fd", title="Сделка закрыта — внести последние расходы и закрыть план/факт", block="plan_fact",
                     due=msk_today() + timedelta(days=30)))
-    try:   # машины сделки — в парк клиента (запчасти, раздел 9)
-        from .parts_fleet import sync_from_deals
-        sync_from_deals(db, deal.id, user.id)
-    except Exception:   # pragma: no cover — закрытие сделки не зависит от парка
-        pass
+    # Сначала фиксируем изменения в текущей транзакции (autoflush отключён).
+    # Если парк не обновился, вся операция откатывается и её можно повторить.
+    from .parts_fleet import sync_from_deals
+    db.flush()
+    try:
+        created = sync_from_deals(db, deal.id, user.id)
+        audit(db, user.id, deal.id, "deal", deal.id, "fleet_sync", after={"created": created})
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).exception("fleet_sync failed deal=%s", deal_id)
+        db.rollback()
+        raise HTTPException(503, "Закрытие отменено. Не удалось обновить парк техники. Повторите после проверки паспортов.") from exc
     db.commit()
     return {"status": deal.status.value}

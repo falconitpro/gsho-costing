@@ -1182,7 +1182,9 @@ def reissue_kp(deal_id: str, body: ReissueIn, db: Session = Depends(get_db), use
 @router.post("/kp/build")
 def kp_build(deal_id: str, body: Optional[KpForm] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """«Сформировать КП»: пересобрать файл по утверждённой версии (после правки подачи КП, изображений, реквизитов)."""
-    deal = get_deal_or_404(db, deal_id, user)
+    from ..services import kp_dispatch as kd
+    deal = kd.lock_send(db, deal_id, user)
+    kd.check_pending(db, deal_id, "")
     _kp_access(deal, user)
     from ..services.mirror_offers import require_chain_visa
     require_chain_visa(db, deal)
@@ -1221,7 +1223,10 @@ def kp_recipients(deal_id: str, db: Session = Depends(get_db), user: CurrentUser
     latest=_last_revision(db,deal,ver) if ver else None
     target=latest or ver
     receipt={"no":latest.no if latest else 0,"hash":target.client_offer["sha256"]} if target and target.client_offer else None
-    return {"candidate_file":receipt,"candidates": cand, "recipients": [{"name": c["name"], "position": c["position"], "email": e, "phone": c["phone"]} for c in cand for e in c["emails"]],
+    from ..models import KpSendPending
+    pending = db.get(KpSendPending, deal.id)
+    return {"requires_reconciliation": bool(pending), "can_reconcile": user.has(Role.CD, Role.GD),
+            "candidate_file":receipt,"candidates": cand, "recipients": [{"name": c["name"], "position": c["position"], "email": e, "phone": c["phone"]} for c in cand for e in c["emails"]],
             "mail_configured": _mail_provider() != "console", "subject": f"Коммерческое предложение {deal.number}", "client_id": deal.client_id,
             "body": "Добрый день!\n\nНаправляем коммерческое предложение во вложении. Будем рады ответить на вопросы.\n\nС уважением,",
             "dispatches": kd.history(db, deal.id)}
@@ -1255,17 +1260,24 @@ class KpSendIn(BaseModel):
 def kp_send(deal_id: str, body: KpSendIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """«Отправить клиенту»: письмо из системы с КП во вложении выбранным получателям и отметка «КП отправлено»."""
     import html
-    from ..adapters.mail import MailNotAllowed, OutgoingMail
+    from ..adapters.mail import OutgoingMail
     from ..services.letterhead import branded
     from ..services import kp_dispatch as kd
     from .deals import mark_kp_sent
-    deal = get_deal_or_404(db, deal_id, user)
+    deal = kd.lock_send(db, deal_id, user)
     _kp_access(deal, user)
-    prev = kd.existing(db, body.dispatch_key)
-    if prev is not None and prev.deal_id == deal.id:   # повтор того же нажатия — без второго письма
+    key = body.dispatch_key.strip()
+    if not key or len(key) > 64:
+        raise HTTPException(409, "Откройте отправку заново для получения ключа отправки")
+    request_hash = kd.fingerprint(body)
+    prev = kd.existing(db, key)
+    if prev is not None:
+        if prev.deal_id != deal.id or prev.sent_by != user.id or prev.method != "system" or prev.request_hash != request_hash:
+            raise HTTPException(409, "Ключ использован другой отправкой")
         from ..models import KpDispatchRecipient
         sent = [r.email for r in db.scalars(select(KpDispatchRecipient).where(KpDispatchRecipient.dispatch_id == prev.id).order_by(KpDispatchRecipient.position)).all()]
         return {"status": deal.status.value, "sent_to": sent, "message_id": prev.message_id, "provider": _mail_provider(), "repeated": True}
+    kd.check_pending(db, deal.id, key)
     from ..services.mirror_offers import require_chain_visa
     require_chain_visa(db, deal)
     ver = _approved_version(db, deal)
@@ -1282,7 +1294,7 @@ def kp_send(deal_id: str, body: KpSendIn, db: Session = Depends(get_db), user: C
     from docx import Document
     target = last or ver
     digest = (target.client_offer or {}).get("sha256")
-    if not target.kp_path or not digest or (body.sent_file_hash is not None and body.sent_file_hash != digest):
+    if not target.kp_path or not digest or body.sent_file_hash != digest:
         raise HTTPException(409, "КП отсутствует или изменилось. Проверьте актуальный файл и откройте отправку заново.")
     docx = adapters.storage().download(target.kp_path, os.path.join(tempfile.mkdtemp(), os.path.basename(target.kp_path)))
     if sha256(Path(docx).read_bytes()).hexdigest() != digest:
@@ -1295,20 +1307,67 @@ def kp_send(deal_id: str, body: KpSendIn, db: Session = Depends(get_db), user: C
         files.append(_to_pdf(docx))
     subject = body.subject or f"Коммерческое предложение {deal.number}"
     html_body = "".join(f"<p>{html.escape(par).replace(chr(10), '<br>')}</p>" for par in (body.body or "").split("\n\n"))
-    try:
-        msg_id = adapters.mail().send(OutgoingMail(to=to, cc=cc, subject=subject, body_html=branded(db, html_body, deal.seller_entity_id), attachments=files, sender=user.email or "", box="sales", actor=user.id,
-                                                      deal_id=deal.id, ref="kp"))
-    except MailNotAllowed as e:
-        raise HTTPException(403, f"Письмо не отправлено: {e}")
-    except Exception as e:
-        audit(db, user.id, deal.id, "kp", ver.id, "kp_send_failed", comment=str(e)[:500])
-        db.commit()
-        raise HTTPException(502, f"Письмо не отправлено: {e}")
+    mail = OutgoingMail(to=to, cc=cc, subject=subject, body_html=branded(db, html_body, deal.seller_entity_id),
+                        attachments=files, sender=user.email or "", box="sales", actor=user.id, deal_id=deal.id, ref="kp")
+    msg_id = kd.send_once(db, deal, user, ver, last, key, request_hash, digest, items, mail)
     mark_kp_sent(db, deal, user, to + cc, "система", subject=subject, body_text=f"{body.body}\n\nВложение: {', '.join(os.path.basename(f) for f in files)}")
-    kd.record(db, deal, items, "system", user.id, subject=subject, message_id=msg_id, version_id=ver.id, revision_no=last.no if last else 0, key=body.dispatch_key)
+    kd.record(db, deal, items, "system", user.id, subject=subject, message_id=msg_id, version_id=ver.id, revision_no=last.no if last else 0, key=key, request_hash=request_hash)
     audit(db, user.id, deal.id, "kp", ver.id, "kp_sent_from_system", after={"to": to, "cc": cc, "format": body.format, "message_id": msg_id})
     db.commit()
     return {"status": deal.status.value, "sent_to": to + cc, "message_id": msg_id, "provider": _mail_provider()}
+
+
+class ReconcileSendIn(BaseModel):
+    dispatch_key: str
+    delivered: bool
+    reason: str = Field(min_length=5, max_length=500)
+    message_id: str = Field(default="", max_length=255)
+
+
+@router.get("/kp/pending")
+def pending_send(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(CD)):
+    from ..models import KpSendPending
+    get_deal_or_404(db, deal_id, user)
+    p = db.get(KpSendPending, deal_id)
+    return {"pending": serialize(p) if p else None}
+
+
+@router.post("/kp/reconcile")
+def reconcile_send(deal_id: str, body: ReconcileSendIn, db: Session = Depends(get_db), user: CurrentUser = Depends(CD)):
+    """Ручная сверка неопределённого результата. Никогда не отправляет письмо."""
+    from ..models import KpSendPending
+    from ..services import kp_dispatch as kd
+    from .deals import mark_kp_sent
+    deal = kd.lock_send(db, deal_id, user)
+    p = db.get(KpSendPending, deal_id, with_for_update=True)
+    if not p or p.dispatch_key != body.dispatch_key:
+        raise HTTPException(409, "Ожидающая отправка изменилась или уже сверена")
+    if len(body.reason.strip()) < 5:
+        raise HTTPException(422, "Опишите основание сверки")
+    if body.delivered:
+        if not body.message_id.strip():
+            raise HTTPException(422, "Укажите идентификатор письма из почтовой системы")
+        ver = _approved_version(db, deal)
+        last = _last_revision(db, deal, ver)
+        if (p.version_id != ver.id or p.revision_no != (last.no if last else 0)
+                or ((last or ver).client_offer or {}).get("sha256") != p.file_hash):
+            raise HTTPException(409, "Версия КП изменилась. Требуется разбор истории сделки.")
+        if p.step_id:
+            from ..models import NegotiationStep
+            from .negotiation import confirm_step
+            step = db.get(NegotiationStep, p.step_id)
+            if not step or step.deal_id != deal.id or not last or step.kp_revision_id != last.id or step.sent_at:
+                raise HTTPException(409, "Шаг торгов изменился. Проверьте историю отправки.")
+            confirm_step(db, deal, user, step, last, p.recipients, "сверка")
+        else:
+            mark_kp_sent(db, deal, user, [i["email"] for i in p.recipients], "сверка", subject=p.subject)
+        kd.record(db, deal, p.recipients, "system", p.actor_id, subject=p.subject, message_id=body.message_id.strip(),
+                  version_id=p.version_id, revision_no=p.revision_no, key=p.dispatch_key, request_hash=p.request_hash)
+    audit(db, user.id, deal.id, "kp", p.version_id, "kp_send_reconciled",
+          after={"sent": body.delivered, "key": p.dispatch_key, "hash": p.file_hash, "actor": p.actor_id}, comment=body.reason)
+    db.delete(p)
+    db.commit()
+    return {"status": deal.status.value}
 
 
 def _mail_provider() -> str:
@@ -1530,6 +1589,8 @@ def _current_model_economics(db, deal, changes, totals):
 
 
 def _save_revision(deal, ver, changes, description, db, user, economics=None, people=None):
+    from ..services import kp_dispatch as kd
+    kd.check_pending(db, deal.id, "")
     from ..models import KpRevision
     totals = revision_totals(deal, ver, changes)
     prev = _last_revision(db, deal, ver)

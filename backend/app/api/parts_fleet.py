@@ -23,7 +23,7 @@ from ..services.parts_requests import match_lines, next_number, norm_article
 from .common import serialize
 from ..services.applicability import serial_in_range
 from .parts_requests import _payload as request_payload, _recalc
-from ..core.clock import msk_date, today as msk_today
+from ..core.clock import today as msk_today
 
 router = APIRouter(prefix="/api/parts/fleet", tags=["parts-fleet"])
 # D-186 (K-3): права парка — группа «Клиенты: парк и владение» (client_fleet); стартовые уровни совпадают с прежним списком ролей.
@@ -444,19 +444,17 @@ def sync_from_deals(db: Session, deal_id: Optional[str] = None, user_id: Optiona
         stmt = stmt.where(Deal.id == deal_id)
     n = 0
     created: list[ClientMachine] = []
-    for deal in db.scalars(stmt).all():
+    for deal in db.scalars(stmt.order_by(Deal.id).with_for_update()).all():
         for pos in db.scalars(select(Position).where(Position.deal_id == deal.id)).all():
             existing = {m.unit_no: m for m in db.scalars(select(ClientMachine).where(ClientMachine.deal_id == deal.id, ClientMachine.position_id == pos.id)).all()}
-            for m in existing.values():      # машина из приёмки на заводе — дата ввода по закрытию сделки
-                if not m.commissioned_on and deal.execution_closed_at:
-                    m.commissioned_on = msk_date(deal.execution_closed_at) if hasattr(deal.execution_closed_at, "date") else deal.execution_closed_at
+            # Ввод подтверждается отдельно. Закрытие сделки не задаёт дату ввода.
             have = set(existing)
-            f = db.get(Factory, pos.factory_id)
+            f = db.get(Factory, pos.factory_id) if pos.factory_id else None
             for unit in range(1, int(pos.qty or 1) + 1):
                 if unit in have:
                     continue
                 nm = ClientMachine(client_id=deal.client_id, deal_id=deal.id, position_id=pos.id, unit_no=unit, origin="berghaus", data_source="deal", equipment_model_id=pos.equipment_model_id,
-                                   manufacturer=(f.short_name or f.name) if f else "", model=pos.model, commissioned_on=deal.execution_closed_at,
+                                   manufacturer=(f.short_name or f.name) if f else "", model=pos.model,
                                    created_by=user_id, comment="из сделки ГШО — укажите серийный номер")
                 db.add(nm)
                 created.append(nm)

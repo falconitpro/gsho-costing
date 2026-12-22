@@ -76,3 +76,24 @@ def test_acknowledgment(client):
         db.commit()
         assert n >= 1 and office_watch._ack_reminders(db, day) == 0
     _ok(client.delete(f"/api/office/docs/{od['id']}/acks/{me_log['id']}", headers=H(CLERK)))
+    # Повторный вызов не дублирует доказательство. Два новых адресата подтверждают одновременно.
+    from concurrent.futures import ThreadPoolExecutor
+    from app.models import OfficeAckProof
+    root = f"/api/office/docs/{od['id']}"
+    _ok(client.post(root + "/acks", headers=H(CLERK), json={"roles": ["logistician", "cd"]}))
+    def confirm(who):
+        return _ok(client.post(root + "/ack", headers=H(who)))["my_ack"]
+    with ThreadPoolExecutor(2) as pool:
+        assert all(x["acked_at"] for x in pool.map(confirm, [LOG, CD]))
+    assert confirm(MGR) == v["my_ack"]
+    with SessionLocal() as db:
+        proofs = db.query(OfficeAckProof).filter_by(doc_id=od["id"]).all()
+        assert len(proofs) == 3 and len({p.document_hash for p in proofs}) == 1
+        assert sum(bool(a.get("acked_at")) for a in db.get(OfficeDoc, od["id"]).acks) == 3
+    import pytest
+    from sqlalchemy.exc import DBAPIError
+    with SessionLocal() as db:
+        with pytest.raises(DBAPIError, match="append-only"):
+            db.query(OfficeAckProof).filter_by(doc_id=od["id"]).delete()
+        db.rollback()
+        assert db.query(OfficeAckProof).filter_by(doc_id=od["id"]).count() == 3

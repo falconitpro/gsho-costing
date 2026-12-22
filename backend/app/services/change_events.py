@@ -152,6 +152,30 @@ def ensure_hr_ops_guard(engine) -> None:
             conn.exec_driver_sql(HR_OPS_GUARD_SQL)
 
 
+def ensure_ack_guard(engine) -> None:
+    """На тестовом стенде применяем ту же защиту, что в миграции 140."""
+    if engine.dialect.name != "postgresql":
+        return
+    with engine.begin() as conn:
+        conn.exec_driver_sql("SELECT pg_advisory_xact_lock(140140)")
+        done = conn.exec_driver_sql("SELECT count(*) FROM pg_trigger WHERE tgrelid = 'office_ack_proofs'::regclass "
+                                    "AND tgname IN ('office_ack_readonly', 'office_ack_no_truncate')").scalar()
+        if done != 2:
+            conn.exec_driver_sql("""
+CREATE OR REPLACE FUNCTION office_ack_readonly() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'Office acknowledgement proofs are append-only';
+END;
+$$;
+DROP TRIGGER IF EXISTS office_ack_readonly ON office_ack_proofs;
+CREATE TRIGGER office_ack_readonly BEFORE DELETE OR UPDATE ON office_ack_proofs
+    FOR EACH ROW EXECUTE FUNCTION office_ack_readonly();
+DROP TRIGGER IF EXISTS office_ack_no_truncate ON office_ack_proofs;
+CREATE TRIGGER office_ack_no_truncate BEFORE TRUNCATE ON office_ack_proofs
+    FOR EACH STATEMENT EXECUTE FUNCTION office_ack_readonly();
+""")
+
+
 def record(db: Session, entity: str, entity_id: str, action: str, actor_id: Optional[str] = None,
            deal_id: Optional[str] = None) -> None:
     """Добавить событие в текущую транзакцию: откат транзакции откатывает и событие."""
