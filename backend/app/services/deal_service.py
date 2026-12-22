@@ -37,6 +37,8 @@ def next_number(db: Session, year: int) -> str:
     prefix = f"D-{year}-"
     pat = re.compile(rf"^D-{year}-(\d+)$")
     nums = [int(m.group(1)) for (num,) in db.execute(select(Deal.number).where(Deal.number.like(f"{prefix}%"))).all() if (m := pat.match(num or ""))]
+    removed = select(AuditLog.before).where(AuditLog.entity == "deal", AuditLog.action == "purge")
+    nums.extend(int(m.group(1)) for row in db.scalars(removed) if (m := pat.match((row or {}).get("number", ""))))
     return f"{prefix}{(max(nums) if nums else 0) + 1:04d}"
 
 

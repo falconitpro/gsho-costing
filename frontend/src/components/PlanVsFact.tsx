@@ -4,11 +4,11 @@ import type { Deal } from "../types";
 
 type DRow = { key: string; stage_id: string; code: string; title: string; kind: string; position_id: string | null; batch_id: string | null;
   plan_on: string | null; forecast_on: string | null; actual_on: string | null; deviation_days: number | null;
-  plan_amount: number | null; actual_amount: number | null; currency: string; breach: boolean };
+  plan_amount: number | null; actual_amount: number | null; currency: string; breach: boolean; date_status?: string; overdue_days?: number; forecast_stale?: boolean };
 type Group = { batch_id: string | null; name: string; position_ids: string[]; dates: DRow[] };
 type PRow = { position_id: string; name: string; qty: number | null; batch_id: string | null; price_rub: number | null; plan_cost_rub: number | null;
   fact_cost_rub: number | null; forecast_cost_rub: number | null; plan_margin_pct: number | null; forecast_margin_pct: number | null; margin_dev_pp: number | null };
-type Totals = { revenue_rub: number | null; plan_cost_rub: number | null; forecast_cost_rub: number | null; plan_profit_rub: number | null; forecast_profit_rub: number | null;
+type Totals = { revenue_rub: number | null; forecast_revenue_rub?: number | null; forecast_revenue_source?: string; forecast_revenue_gaps?: string[]; plan_cost_rub: number | null; forecast_cost_rub: number | null; plan_profit_rub: number | null; forecast_profit_rub: number | null;
   plan_margin_pct: number | null; forecast_margin_pct: number | null; margin_dev_pp: number | null; fact_revenue_rub: number | null; fact_cost_rub: number | null; fact_margin_pct: number | null };
 type Report = { baseline: { seq: number; created_at: string | null }; thresholds: { date_days: number; margin_pp: number }; groups: Group[]; payments: DRow[];
   money: { positions: PRow[]; totals: Totals } | null; position_names: Record<string, string> };
@@ -23,6 +23,11 @@ const pct = (v: number | null | undefined) => (v == null ? "—" : `${v.toFixed(
 const pp = (v: number | null | undefined) => (v == null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(2).replace(".", ",")} п.п.`);
 const days = (v: number | null | undefined) => (v == null ? "—" : v === 0 ? "в срок" : `${v > 0 ? "+" : ""}${v} дн.`);
 const devCls = (bad: boolean, v: number | null | undefined) => "badge " + (bad ? "bad" : v ? "warn" : "ok");
+function DateDeviation({ x }: { x: DRow }) {
+  const late = x.date_status === "overdue" || x.date_status === "completed_late" || x.date_status === "missing_stage";
+  const title = x.date_status === "missing_stage" ? "этап не найден" : x.date_status === "no_plan" ? "нет плана" : x.date_status === "overdue" ? `просрочено ${x.overdue_days} дн.` : x.date_status === "pending" ? "ожидается" : days(x.deviation_days);
+  return <span className={devCls(x.breach || late, x.deviation_days)} title={x.forecast_stale ? "Прогнозная дата уже прошла, факт не зарегистрирован" : undefined}>{title}</span>;
+}
 const unit = (n: Note) => (n.kind === "date" ? "дн." : "п.п.");
 
 /** D-322 (этап 6в): план/факт по позициям и группам поставки относительно снимка плана на подписании; причины отклонений; итог. */
@@ -48,7 +53,7 @@ export default function PlanVsFact({ deal }: { deal: Deal }) {
     <div className="card">
       <h2 className="bl-h">План/факт по плану на подписании</h2>
       {thr && <div className="muted bl-note">Сравнение со снимком №{rep!.baseline.seq} от {fmtDate(rep!.baseline.created_at)}. Срок позже плана больше чем на {thr.date_days} дн. или маржа
-        отличается больше чем на {String(thr.margin_pp).replace(".", ",")} п.п. — ответственный получает задачу указать причину. Прогноз — уточнённые даты и затраты: факт плюс остаток плана.</div>}
+        отличается больше чем на {String(thr.margin_pp).replace(".", ",")} п.п. — ответственный получает задачу указать причину. Прогноз учитывает уточнённые даты, затраты и текущую выручку без НДС. Маржа по позициям рассчитывается от цены снимка.</div>}
       {msg && <div className="alert info">{msg}</div>}
 
       {cs && (
@@ -56,7 +61,7 @@ export default function PlanVsFact({ deal }: { deal: Deal }) {
           <h3 className="bl-h3">Итог сделки</h3>
           <div className="bl-kpi">
             <div><span className="l">Маржа по плану</span><b>{pct(cs.money?.plan_margin_pct)}</b></div>
-            <div><span className="l">Маржа факт</span><b>{pct(cs.money?.fact_margin_pct ?? cs.money?.forecast_margin_pct)}</b></div>
+            <div><span className="l">Маржа факт</span><b>{pct(cs.money?.fact_margin_pct)}</b></div>
             <div><span className="l">Отклонение маржи</span><b>{pp(cs.money?.margin_dev_pp)}</b></div>
             <div><span className="l">Поставка к плану</span><b>{days(cs.dates.delivery_dev_days)}</b></div>
             <div><span className="l">Этапов с опозданием</span><b>{cs.dates.late_stages}</b></div>
@@ -69,6 +74,7 @@ export default function PlanVsFact({ deal }: { deal: Deal }) {
         <div className="bl-kpi">
           <div><span className="l">Маржа по плану</span><b>{pct(T.plan_margin_pct)}</b></div>
           <div><span className="l">Маржа прогноз</span><b>{pct(T.forecast_margin_pct)}</b> <span className={devCls(thr != null && T.margin_dev_pp != null && Math.abs(T.margin_dev_pp) > thr.margin_pp, T.margin_dev_pp)}>{pp(T.margin_dev_pp)}</span></div>
+          <div><span className="l">Выручка без НДС: план → прогноз, ₽</span><b>{fmtRub(T.revenue_rub)} → {fmtRub(T.forecast_revenue_rub)}</b>{T.forecast_revenue_source === "baseline" && <span className="muted">по снимку</span>}</div>
           <div><span className="l">Себестоимость план → прогноз, ₽</span><b>{fmtRub(T.plan_cost_rub)} → {fmtRub(T.forecast_cost_rub)}</b></div>
           <div><span className="l">Факт: выручка / расход, ₽</span><b>{T.fact_revenue_rub == null ? "—" : fmtRub(T.fact_revenue_rub)} / {T.fact_cost_rub == null ? "—" : fmtRub(T.fact_cost_rub)}</b></div>
         </div>)}
@@ -92,7 +98,7 @@ export default function PlanVsFact({ deal }: { deal: Deal }) {
               <thead><tr><th>Этап</th><th className="num">План</th><th className="num">Прогноз</th><th className="num">Факт</th><th className="num">Отклонение</th></tr></thead>
               <tbody>{g.dates.map((x) => (
                 <tr key={x.key}><td>{x.title}</td><td className="num">{x.plan_on ? fmtDate(x.plan_on) : "—"}</td><td className="num">{x.actual_on ? "" : x.forecast_on ? fmtDate(x.forecast_on) : "—"}</td>
-                  <td className="num">{x.actual_on ? <b>{fmtDate(x.actual_on)}</b> : ""}</td><td className="num"><span className={devCls(x.breach, x.deviation_days)}>{days(x.deviation_days)}</span></td></tr>))}</tbody>
+                  <td className="num">{x.actual_on ? <b>{fmtDate(x.actual_on)}</b> : ""}</td><td className="num"><DateDeviation x={x} /></td></tr>))}</tbody>
             </table>
           </div>
         </div>))}
@@ -106,7 +112,7 @@ export default function PlanVsFact({ deal }: { deal: Deal }) {
               <tbody>{rep.payments.map((x) => (
                 <tr key={x.key}><td>{x.title}</td><td className="num">{x.plan_on ? fmtDate(x.plan_on) : "—"}</td><td className="num">{x.plan_amount != null ? `${fmtRub(x.plan_amount)} ${x.currency}` : "—"}</td>
                   <td className="num">{x.actual_on ? fmtDate(x.actual_on) : x.forecast_on ? <span className="muted">ожид. {fmtDate(x.forecast_on)}</span> : "—"}</td>
-                  <td className="num">{x.actual_amount != null ? `${fmtRub(x.actual_amount)} ${x.currency}` : "—"}</td><td className="num"><span className={devCls(x.breach, x.deviation_days)}>{days(x.deviation_days)}</span></td></tr>))}</tbody>
+                  <td className="num">{x.actual_amount != null ? `${fmtRub(x.actual_amount)} ${x.currency}` : "—"}</td><td className="num"><DateDeviation x={x} /></td></tr>))}</tbody>
             </table>
           </div>
         </div>)}

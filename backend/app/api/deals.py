@@ -276,7 +276,8 @@ def get_deal(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
     deal = get_deal_or_404(db, deal_id, user)
     dd = _deal_dict(deal)
     extra: dict[str, Any] = {"checks": manager_checks(dd), "check_items": manager_check_items(dd), "now": _now_block(db, deal, user), "seller": _seller_block(db, deal, user)}
-    return deal_payload(deal, user, extra)
+    from ..services.deal_purge import allowed
+    return {**deal_payload(deal, user, extra), "can_purge": allowed(user)}
 
 
 # Продавец клиенту (компания группы): по умолчанию — основная компания; вручную меняют ФД, ЗГД, КД до подписания договора с клиентом

@@ -16,6 +16,7 @@ from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -43,7 +44,7 @@ def _bucket(d: date, group_by: str) -> date:
     return d - timedelta(days=d.weekday()) if group_by == "week" else d
 
 
-def _paid_in_balance(db: Session, ids: list[str]) -> dict[str, Decimal]:
+def _paid_in_balance(db: Session, ids: list[str], at: Optional[datetime] = None) -> dict[str, Decimal]:
     """Сумма активных разнесений по ПРОВЕДЁННЫМ операциям: эти деньги уже в остатке счёта и прогнозом не повторяются."""
     out: dict[str, Decimal] = defaultdict(lambda: ZERO)
     if not ids:
@@ -51,8 +52,10 @@ def _paid_in_balance(db: Session, ids: list[str]) -> dict[str, Decimal]:
     q = (select(FinanceAllocation.obligation_id, func.sum(FinanceAllocation.amount_obligation))
          .join(FinanceTransaction, FinanceTransaction.id == FinanceAllocation.transaction_id)
          .where(FinanceAllocation.obligation_id.in_(ids), FinanceAllocation.status.in_(("provisional", "confirmed")),
-                FinanceTransaction.status.in_(("posted", "reversed")))
+                FinanceTransaction.status == "posted", FinanceTransaction.withdrawn_at.is_(None))
          .group_by(FinanceAllocation.obligation_id))
+    if at is not None:
+        q = q.where(FinanceTransaction.booked_at <= at)
     for oid, v in db.execute(q).all():
         out[oid] = dec(v) or ZERO
     return out
@@ -63,7 +66,7 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 90, group_by: str =
           exclude_intragroup: bool = False) -> dict:
     horizon = as_of + timedelta(days=horizon_days)
     now = datetime.now(timezone.utc)
-    at = min(now, datetime.combine(as_of, time.max, tzinfo=timezone.utc))
+    at = min(now, datetime.combine(as_of, time.max, tzinfo=ZoneInfo("Europe/Moscow")))
     # --- входящий остаток по валютам
     accounts = [a for a in db.scalars(select(FinanceAccount).where(FinanceAccount.status == "active")).all() if vis.account(a)]   # D-246
     if legal_entity_id:
@@ -86,10 +89,17 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 90, group_by: str =
     stmt = select(FinanceObligation).where(FinanceObligation.is_active.is_(True))
     if legal_entity_id:
         stmt = stmt.where(FinanceObligation.legal_entity_id == legal_entity_id)
+    if account_id:
+        # Obligations do not have account allocation. Show only matching entity
+        # and currency as a scenario, not the entire group's obligations.
+        if accounts:
+            stmt = stmt.where(FinanceObligation.legal_entity_id == accounts[0].legal_entity_id, FinanceObligation.currency == accounts[0].currency)
+        else:
+            stmt = stmt.where(False)
     obs = [o for o in db.scalars(stmt).all() if vis.obligation(o)]
     intra = _intragroup_filter(db, obs, exclude_intragroup and not legal_entity_id and not account_id)
     obs = intra["kept"]
-    paid = _paid_in_balance(db, [o.id for o in obs])
+    paid = _paid_in_balance(db, [o.id for o in obs], at)
     flows: dict[str, dict[date, dict]] = defaultdict(lambda: defaultdict(lambda: {"in": ZERO, "out": ZERO, "items": []}))
     undated: dict[str, dict] = defaultdict(lambda: {"in": ZERO, "out": ZERO, "count": 0})
     beyond: dict[str, dict] = defaultdict(lambda: {"in": ZERO, "out": ZERO, "count": 0})
@@ -120,8 +130,11 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 90, group_by: str =
     txs = db.scalars(select(FinanceTransaction).where(FinanceTransaction.withdrawn_at.is_(None), FinanceTransaction.origin_type != "reversal",
                                                       FinanceTransaction.status.in_(("needs_reconciliation", "draft", "posted")))).all()
     from .transactions import allocated
-    if vis.entities is not None:
-        txs = [t for t in txs if vis.transaction(t)]
+    txs = [t for t in txs if vis.transaction(t)]
+    if legal_entity_id or account_id:
+        allowed_accounts = {a.id for a in accounts}
+        txs = [t for t in txs if t.account_id in allowed_accounts]
+    txs = [t for t in txs if (t.booked_at if t.booked_at.tzinfo else t.booked_at.replace(tzinfo=timezone.utc)) <= at]
     used = allocated(db, [t.id for t in txs])
     from .fx import leg_ids
     legs = leg_ids(db, [t.id for t in txs])
@@ -136,7 +149,7 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 90, group_by: str =
             u[t.direction] += t.amount - used[t.id]
             u["count"] += 1
     # --- кривые
-    currencies = sorted((set(opening) | set(flows) | set(undated)) - {"XXX"})
+    currencies = sorted((set(opening) | set(flows) | set(undated) | set(beyond) | set(pending) | set(unalloc)) - {"XXX"})
     if currency:
         currencies = [c for c in currencies if c == currency.upper()]
     out_cur = []
@@ -207,6 +220,7 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 90, group_by: str =
            "note": "RUB-эквивалент — по курсу на дату отчёта; для будущих дат это оценка, не прогноз курса."}
     return {"as_of": as_of.isoformat(), "horizon_days": horizon_days, "group_by": group_by, "currencies": out_cur, "rub": rub,
             "intragroup_excluded": intra["excluded"],
+            "account_scope_note": "Обязательства компании в валюте счёта; распределение по конкретному счёту не задано" if account_id else None,
             "formula": "остаток на конец периода = подтверждённый входящий остаток + прогнозные поступления − прогнозные списания; "
                        "просроченное и ожидаемое сегодня — в первой точке; без даты, «требует сверки» и неразнесённое — вне кривой"}
 
@@ -239,7 +253,8 @@ def explain_point(db: Session, vis, as_of: date, currency: str, on: date, group_
     key = _bucket(on, group_by)
     stmt = select(FinanceObligation).where(FinanceObligation.is_active.is_(True), FinanceObligation.currency == currency.upper())
     obs = _intragroup_filter(db, [o for o in db.scalars(stmt).all() if vis.obligation(o)], exclude_intragroup)["kept"]
-    paid = _paid_in_balance(db, [o.id for o in obs])
+    at = min(datetime.now(timezone.utc), datetime.combine(as_of, time.max, tzinfo=ZoneInfo("Europe/Moscow")))
+    paid = _paid_in_balance(db, [o.id for o in obs], at)
     items = []
     for o in obs:
         rem = o.amount - paid[o.id]

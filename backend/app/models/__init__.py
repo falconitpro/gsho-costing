@@ -4095,3 +4095,15 @@ class FleetImportReceipt(Base):
     row_no: Mapped[int] = mapped_column(Integer, primary_key=True)
     machine_id: Mapped[str] = mapped_column(ForeignKey("client_machines.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class DealPurgeFile(Base):
+    """Durable cleanup queue; provider and root identity are fixed at purge time."""
+    __tablename__ = "deal_purge_files"
+    kind: Mapped[str] = mapped_column(String(16), primary_key=True, default="local")
+    storage_path: Mapped[str] = mapped_column(String(1024), primary_key=True)
+    purge_id: Mapped[str] = mapped_column(String(36), index=True)
+    root_key: Mapped[str] = mapped_column(String(64))
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    last_error: Mapped[str] = mapped_column(String(255), default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -95,11 +95,13 @@ def planfact(as_of: Optional[date] = None, currency: Optional[str] = None, direc
 
 
 @router.get("/planfact/items")
-def planfact_items(period: str = Query(..., pattern=r"^\d{4}-\d{2}$"), currency: str = Query(..., min_length=3, max_length=3),
+def planfact_items(period: str = Query(..., pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$"), currency: str = Query(..., min_length=3, max_length=3),
                    direction: str = Query(..., pattern="^(in|out)$"), kind: str = Query(..., pattern="^(plan|fact)$"), as_of: Optional[date] = None,
                    db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Расшифровка ячейки план/факт: обязательства (план) или разнесённые оплаты (факт) за месяц."""
     access.require_read(user)
+    if not 1 <= int(period[:4]) <= 9999:
+        raise HTTPException(422, "Некорректный год")
     return pf.items(db, access.Visibility(db, user), as_of or msk_today(), period, currency.upper(), direction, kind)
 
 

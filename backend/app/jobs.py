@@ -165,7 +165,9 @@ def _jobs(first: bool) -> list[tuple[str, Callable[[], None]]]:
     from .services.plan_vs_fact import check_all as plan_fact_watch
     from .services.mail_cert import check as mail_cert_watch
     from .services.mail_inbound import purge as mail_inbound_purge
+    from .services.deal_purge import cleanup_files as cleanup_deal_files
     jobs: list[tuple[str, Callable[[], None]]] = [
+        ("deal purge file cleanup", _commit_if(cleanup_deal_files)),
         ("fx rates", _fx),                                           # курсы ЦБ
         ("parts SLA check", _commit_if(check_parts_sla)),            # запчасти: нормативные сроки
         ("parts TO reminders", _commit_if(check_reminders)),         # запчасти: ТО машин клиентов

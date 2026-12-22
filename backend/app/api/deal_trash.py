@@ -87,3 +87,47 @@ def unarchive_deal(deal_id: str, db: Session = Depends(get_db), user: CurrentUse
     audit(db, user.id, deal.id, "deal", deal.id, "unarchive", before, {})
     db.commit()
     return {"archived": False, "id": deal.id, "number": deal.number}
+
+
+class PurgeIn(BaseModel):
+    number: str
+    token: str
+
+
+@router.post("/api/deals/{deal_id}/purge-preview")
+def preview(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..services.deal_purge import inspect_deal
+    return inspect_deal(db, user, deal_id)
+
+
+@router.post("/api/deals/{deal_id}/purge")
+def purge(deal_id: str, body: PurgeIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from sqlalchemy.exc import IntegrityError, OperationalError
+    from ..services.deal_purge import inspect_deal
+    try:
+        return inspect_deal(db, user, deal_id, body)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "Существуют зависимые записи. Удаление отменено.") from exc
+
+    except OperationalError as exc:
+        db.rollback()
+        if getattr(exc.orig, "sqlstate", None) in ("55P03", "40P01", "40001"):
+            raise HTTPException(409, "Сделка или связанные записи сейчас изменяются. Повторите проверку позже.") from exc
+        raise
+
+
+@router.get("/api/deals/purge-status/{purge_id}")
+def purge_status(purge_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..models import AuditLog, DealPurgeFile
+    from ..services.deal_purge import allowed
+    if not allowed(user):
+        raise HTTPException(403, "Нет персонального разрешения")
+    # Audit is append-only; do not expose paths or other users' deletion metadata.
+    a = next((r for r in db.scalars(select(AuditLog).where(AuditLog.user_id == user.id, AuditLog.entity == "deal", AuditLog.action == "purge"))
+              if (r.after or {}).get("purge_id") == purge_id), None)
+    if a is None:
+        raise HTTPException(404, "Операция не найдена")
+    rows = db.scalars(select(DealPurgeFile).where(DealPurgeFile.purge_id == purge_id)).all()
+    return {"purge_id": purge_id, "number": (a.before or {}).get("number"), "files_total": (a.after or {}).get("files_queued", 0),
+            "files_pending": len(rows), "files_failed": sum(bool(r.last_error) for r in rows), "complete": not rows}

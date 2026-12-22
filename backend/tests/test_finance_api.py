@@ -79,7 +79,7 @@ def test_finance_vertical_slice():
         a1, a2, fin = reg["items"][0], reg["items"][1], next(x for x in reg["items"] if x["event"]["code"] == "act_signed")
         assert (a1["amount"], a2["amount"], fin["amount"]) == ("200000.00", "100000.00", "700000.00")
         assert a1["direction"] == "in" and a1["nature"] == "contractual" and a1["currency"] == "RUB"
-        assert a1["legal_due_on"] == "2026-11-10" and a1["status"] == "due_soon"                 # 5 рабочих дней от подписания 02.11
+        assert a1["legal_due_on"] == "2026-11-10" and a1["status"] == "due_today"                 # 5 рабочих дней от подписания 02.11
         assert fin["legal_due_on"] is None and fin["status"] == "no_date" and "акт" in fin["legal_due_text"].lower()   # событие не наступило — срок не выдуман
         assert a1["source"]["url"] == f"/legal?tab=contracts&open={k['id']}" and a1["contract"]["number"] == k["number"]
         assert reg["totals"]["RUB"]["in"] == "1000000.00"

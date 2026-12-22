@@ -98,6 +98,8 @@ def cash(db: Session, vis, deal_id: str, today: date) -> dict:
     fact_rows: list[dict] = []   # трассировка для «Объяснить цифру»
     for a, tx in allocs:
         o = by_id[a.obligation_id]
+        if not vis.transaction(tx):
+            continue
         if a.status != "confirmed" or tx.status != "posted":
             provisional.append({"obligation_id": o.id, "title": o.title, "amount": s(a.amount_obligation), "currency": o.currency})
             continue
@@ -173,20 +175,57 @@ def cash(db: Session, vis, deal_id: str, today: date) -> dict:
 
 
 def _revenue_forecast(db: Session, obs: list[FinanceObligation], today: date) -> tuple[Optional[Decimal], list[str]]:
+    """P&L revenue is net of VAT, not the cash calendar total. Unknown/conflicting
+    amounts must not silently produce a partial profit figure."""
+    from ...models import Contract
     total, miss, n = ZERO, [], 0
     for o in obs:
         if not o.is_active or o.direction != "in" or o.nature == "penalty":
             continue
+        # Only the main sales price, not reimbursements or warranty compensation.
+        if o.source_type not in ("contract", "calculation") or o.counterparty_kind != "client":
+            continue
+        if o.sync_status != "ok":
+            miss.append(f"{o.title}: конфликт источника")
+            continue
+        net = o.amount
+        if o.source_type == "contract":
+            contract = db.get(Contract, o.contract_id)
+            if contract is None:
+                miss.append(f"{o.title}: нет договора")
+                continue
+            # A common contract without a documented deal allocation cannot be
+            # counted in full in every deal's revenue.
+            if any(did != o.deal_id for did in (contract.deal_ids or [])):
+                miss.append(f"{o.title}: нет распределения общего договора")
+                continue
+            if contract.vat_mode == "included":
+                if contract.vat_rate is None or contract.vat_rate < 0:
+                    miss.append(f"{o.title}: неизвестна ставка НДС")
+                    continue
+                net = o.amount / (Decimal(1) + Decimal(str(contract.vat_rate)) / 100)
+            elif contract.vat_mode == "on_top":
+                basis = o.basis_snapshot or {}
+                if contract.vat_rate is None or contract.vat_rate < 0 or basis.get("vat_mode") != "on_top" or basis.get("amount_price_basis") is None:
+                    miss.append(f"{o.title}: требуется сверка базы цены и НДС")
+                    continue
+                net = Decimal(basis["amount_price_basis"])
+            elif contract.vat_mode != "none":
+                miss.append(f"{o.title}: неизвестный режим НДС")
+                continue
+        elif (o.basis_snapshot or {}).get("amount_net") is not None:
+            net = Decimal(o.basis_snapshot["amount_net"])
+        # Old calculation projections were net (see costing.payment_dates).
         if o.currency == "RUB":
-            total += o.amount
+            total += net
         else:
             r = _rub_rate(db, o.currency, today)
             if r is None:
                 miss.append(f"{o.title}: нет курса {o.currency}")
                 continue
-            total += dec(o.amount * r)
+            total += net * r
         n += 1
-    return (total if n else None), miss
+    return (dec(total) if n and not miss else None), miss
 
 
 def build(db: Session, vis, deal, today: Optional[date] = None) -> dict:
@@ -248,7 +287,7 @@ def build(db: Session, vis, deal, today: Optional[date] = None) -> dict:
     if fact["legacy_not_migrated"]:
         gaps.append({"code": "legacy_planfact", "text": f"Старых фактов по статьям без события признания: {fact['legacy_not_migrated']} — учтены в факте один раз; в события их переносит пересборка раздела (POST /api/finance/sync)"})
     if rev_miss:
-        gaps.append({"code": "forecast_rate", "text": "Прогноз выручки неполный: " + "; ".join(rev_miss[:5])})
+        gaps.append({"code": "forecast_rate", "text": "Не удалось подтвердить прогноз выручки без НДС; показан утверждённый план: " + "; ".join(rev_miss[:5])})
     if cv["forecast_missing"]:
         gaps.append({"code": "forecast_no_date", "text": f"В прогноз кассового разрыва не вошли обязательства без даты или курса: {len(cv['forecast_missing'])}", "rows": cv["forecast_missing"]})
 

@@ -100,6 +100,7 @@ export interface PaymentLine { no: number; share_pct?: number; amount?: number; 
 export interface Batch { id: string; name: string; route: string; transport_units: number; transit_days: number; customs_days: number; rf_delivery_days?: number; border_planned?: string | null; border_actual?: string | null; allocation: string; items: Record<string, unknown> }
 
 export interface Deal {
+  can_purge?: boolean;
   id: string; number: string; client_id: string; client_name?: string; contact: string; site: string; region: string; requested_at: string; created_at?: string;
   kp_due: string | null; kp_due_time?: string; tender_platform?: string; tender_number?: string; seller?: import("./components/DealSeller").Seller; seller_entity_id?: string | null; priority: string; status: string; manager_id: string; my_access?: "view" | "full" | ""; i_manage?: boolean; my_perms?: Record<string, number>; base_currency: string; service_flag: boolean;
   target_hours: number | null; client_payments: PaymentLine[]; client_payment_wishes?: string; bank_guarantee?: Record<string, unknown>;

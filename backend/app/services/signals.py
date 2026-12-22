@@ -12,12 +12,23 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from ..models import Assignment, SignalLog
+from ..models import Assignment, Deal, SignalLog
+from urllib.parse import urlsplit
 
 
 def sync(db: Session, escalations: list[dict]) -> None:
     now = datetime.now(timezone.utc)
-    cur = {e["key"][:160]: e for e in escalations}
+    # Signals may have been collected before a concurrent purge. Lock/check the
+    # source deal before persisting a fresh history row.
+    candidates = {}
+    for e in escalations:
+        key = e["key"]
+        parts = urlsplit(e.get("url") or "").path.split("/")
+        did = key.split(":")[1] if key.startswith("deal:") else (parts[2] if len(parts) > 2 and parts[1] == "deals" and parts[2] != "parts" else None)
+        candidates[key] = did
+    ids = {x for x in candidates.values() if x}
+    live = set(db.scalars(select(Deal.id).where(Deal.id.in_(ids), Deal.deleted_at.is_(None)).with_for_update(read=True))) if ids else set()
+    cur = {e["key"][:160]: e for e in escalations if not candidates[e["key"]] or candidates[e["key"]] in live}
     rows = {r.key: r for r in db.scalars(select(SignalLog).where((SignalLog.resolved_at.is_(None)) | (SignalLog.key.in_(list(cur) or [""])))).all()}
     new = [k for k in cur if k not in rows]
     if new and db.get_bind().dialect.name == "postgresql":

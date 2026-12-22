@@ -556,8 +556,11 @@ def plan_fact(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = D
     won_variant = _won(deal)
     if won_variant is None:
         raise HTTPException(409, "Нет вариантов")
-    res = ver.calc_result["variants"][won_variant.id]
-    base, pess = res["base"], res["pessimistic"]
+    res = ((ver.calc_result or {}).get("variants") or {}).get(won_variant.id) or {}
+    base, pess = res.get("base"), res.get("pessimistic")
+    needed = {"items_rub", "cost_total_rub", "price_rub", "profit_rub", "margin_pct", "cash_gap", "delivery_days"}
+    if not all(isinstance(sc, dict) and needed <= sc.keys() and isinstance(sc.get("items_rub"), dict) for sc in (base, pess)):
+        raise HTTPException(409, "Утверждённая версия неполна: проверьте расчёт и вариант")
     rows = []
     # факт P&L — по событиям признания (D-134): расход по статьям (старые факты без события учитываются один раз), выручка — только признанная
     from ..services.finance import access as fin_access, economy as fin_economy
@@ -580,8 +583,8 @@ def plan_fact(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = D
         "cost_total": {"plan_base": base["cost_total_rub"], "plan_pess": pess["cost_total_rub"], "fact": cost_fact},
         "revenue": {"plan_base": base["price_rub"], "plan_pess": pess["price_rub"], "fact": revenue_fact},
         "margin_pct": {"plan_base": base["margin_pct"], "plan_pess": pess["margin_pct"],
-                       "fact": None if not (revenue_fact and cost_fact) else round((revenue_fact - cost_fact) / revenue_fact * 100, 2)},
-        "profit": {"plan_base": base["profit_rub"], "plan_pess": pess["profit_rub"], "fact": None if not (revenue_fact and cost_fact) else revenue_fact - cost_fact},
+                       "fact": None if revenue_fact in (None, 0) or cost_fact is None else round((revenue_fact - cost_fact) / revenue_fact * 100, 2)},
+        "profit": {"plan_base": base["profit_rub"], "plan_pess": pess["profit_rub"], "fact": None if revenue_fact is None or cost_fact is None else revenue_fact - cost_fact},
         "cash_gap": {"plan_base": base["cash_gap"], "plan_pess": pess["cash_gap"],
                      "fact": None if cf["gap"] is None else {"amount_rub": float(cf["gap"]["amount_rub"]), "starts_on": cf["gap"]["starts_on"], "days": cf["gap"]["days"]}},
         "delivery_days": {"plan_base": base["delivery_days"], "plan_pess": pess["delivery_days"],
@@ -605,17 +608,18 @@ def plan_fact(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = D
 
 
 def _weighted_fx(res: dict, scen: str) -> Optional[float]:
-    comps = [c for c in res.get("fx_components", []) if "завод" in c["payment_ref"]]
-    if not comps:
-        return None
-    return round(sum(c["rate_by_scenario"][scen] for c in comps) / len(comps), 4)
+    rates = [(c.get("rate_by_scenario") or {}).get(scen) for c in (res.get("fx_components") or [])
+             if isinstance(c, dict) and "завод" in str(c.get("payment_ref") or "")]
+    valid = [r for r in rates if isinstance(r, (int, float)) and r > 0]
+    return round(sum(valid) / len(valid), 4) if valid else None
 
 
 def _fact_fx(facts) -> Optional[float]:
     pts = [(f.amount, f.fx_rate) for f in facts if f.kind == "payment_out" and f.fx_rate and f.currency != "RUB"]
     if not pts:
         return None
-    return round(sum(a * r for a, r in pts) / sum(a for a, _ in pts), 4)
+    total = sum(a for a, _ in pts)
+    return round(sum(a * r for a, r in pts) / total, 4) if total else None
 
 
 @router.post("/deals/{deal_id}/plan-fact/close")

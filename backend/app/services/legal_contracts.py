@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Optional
 
 from sqlalchemy import func, select
@@ -172,12 +173,25 @@ def by_document(c: Contract, line: dict) -> bool:
     return (line.get("event") or "") in BY_DOCUMENT_EVENTS or bool(c.is_framework)
 
 
-def line_amount(c: Contract, line: dict) -> Optional[float]:
+def line_price_basis(c: Contract, line: dict) -> Optional[Decimal]:
+    """Сумма строки в той же базе цены, что и цена договора (до НДС при on_top)."""
     if line.get("amount") not in (None, ""):
-        return float(line["amount"])
+        return Decimal(str(line["amount"]))
     if line.get("share_pct") not in (None, "") and c.amount is not None:
-        return round(float(c.amount) * float(line["share_pct"]) / 100, 2)
+        return Decimal(str(c.amount)) * Decimal(str(line["share_pct"])) / 100
     return None
+
+
+def line_amount(c: Contract, line: dict) -> Optional[float]:
+    """Сумма к оплате; график и финансовая проекция используют одну базу."""
+    amount = line_price_basis(c, line)
+    if amount is None:
+        return None
+    if c.vat_mode == "on_top":
+        if c.vat_rate is None or c.vat_rate < 0:
+            return None
+        amount *= Decimal(1) + Decimal(str(c.vat_rate)) / 100
+    return float(amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 def schedule(db: Session, c: Contract, today: Optional[date] = None) -> list[dict]:
@@ -234,6 +248,8 @@ def check(c: Contract) -> dict:
         if main and c.amount is None and c.price_type == "fixed" and not c.is_framework:   # у рамочного сумма — лишь лимит
             errors.append("Не указана цена договора")
         lines = c.payment_terms or []
+        if c.vat_mode == "on_top" and (c.vat_rate is None or c.vat_rate < 0):
+            errors.append("Для цены с НДС сверху укажите ставку НДС")
         if main and not lines:   # решение владельца 17.12: оплаты не обязательны (рамочный, сервис с ежемесячными актами / УПД)
             warnings.append("График оплат не задан — договор не попадёт в платёжный календарь «Финансов»")
         for i, l in enumerate(lines, 1):
