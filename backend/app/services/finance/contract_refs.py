@@ -28,6 +28,10 @@ _QUAL = (r"(?:\s+(?:поставки|подряда|оказания\s+услу�
 _NUM = r"(?:\s*(?:№|N|No\.?|#)\s*|\s+)(?P<num>(?=[\w\-/.]*\d)[A-Za-zА-Яа-яЁё0-9][\w\-/.]*[A-Za-zА-Яа-яЁё0-9])"
 _ON = r"(?:\s*,?\s*от\s*(?P<on>" + _DATE + r")(?:\s*г\.?)?)?"
 RX_NUM = re.compile(_KW + _QUAL + _NUM + _ON, re.I)
+# Буквенный номер без цифр — только при явном знаке номера. Без него
+# обычные слова после «по договору» не должны превращаться в ссылку.
+_ALPHA_NUM = r"\s*(?:№|#)\s*(?P<num>[A-Za-zА-Яа-яЁё]+(?:[-/._][A-Za-zА-Яа-яЁё]+)*)(?![\w/-]|\.\w)"
+RX_ALPHA_NUM = re.compile(_KW + _QUAL + _ALPHA_NUM + _ON, re.I)
 RX_DATE_ONLY = re.compile(_KW + _QUAL + r"\s+от\s*(?P<on>" + _DATE + r")", re.I)
 SKIP = re.compile(r"\bКБК\b|ИФНС|\bУФК\b|страховые взносы|налог на|НДФЛ", re.I)
 _LOOK = str.maketrans("АВЕКМНОРСТХУ", "ABEKMHOPCTXY")
@@ -59,7 +63,9 @@ def parse(purpose: str) -> Optional[dict]:
     text = purpose or ""
     if not text.strip() or SKIP.search(text):
         return None
-    m = RX_NUM.search(text)
+    numeric, alphabetic = RX_NUM.search(text), RX_ALPHA_NUM.search(text)
+    # Берём самую раннюю явно найденную ссылку, в т.ч. буквенную.
+    m = min((m for m in (numeric, alphabetic) if m), key=lambda m: m.start(), default=None)
     if m:
         num = m.group("num").strip(".-/")
         on = _date(m.group("on") or "")
