@@ -24,7 +24,7 @@ from sqlalchemy import select  # noqa: E402
 from app.core.workflow import DealStatus  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import Deal, ExecutionStage, FinanceTransaction  # noqa: E402
+from app.models import Deal, ExecutionStage, FinanceTransaction, PlanFactEntry  # noqa: E402
 from scripts.seed import run as seed  # noqa: E402
 
 H = lambda email, key=None: {"X-Dev-User": email, **({"Idempotency-Key": key} if key else {})}   # noqa: E731
@@ -100,6 +100,9 @@ def test_legacy_payment_marks_go_to_reconciliation():
         # повтор той же отметки — без дубля; без права «Финансы» ссылки нет
         c.post(url, headers=H(FD), json={"actual_on": "2026-11-05", "actual_amount": 500000})
         assert len(_claims(f"stage:{stage_id}")) == 1
+        with SessionLocal() as db:
+            facts = db.scalars(select(PlanFactEntry).where(PlanFactEntry.deal_id == d["id"], PlanFactEntry.ref == f"stage:{stage_id}")).all()
+            assert len(facts) == 1 and float(facts[0].amount) == 500000
         stages = c.get(f"/api/deals/{d['id']}/execution/stages", headers=H(FD)).json()
         assert next(s for s in stages["stages"] if s["id"] == stage_id)["finance"]["status"] == "needs_reconciliation"
         assert stages["finance_url"] == f"/finance?tab=calendar&deal_id={d['id']}"
@@ -113,6 +116,8 @@ def test_legacy_payment_marks_go_to_reconciliation():
         c.post(url, headers=H(FD), json={"actual_on": None, "actual_amount": None})
         tx = c.get(f"/api/finance/transactions/{tx_id}", headers=H(FD)).json()
         assert tx["withdrawn"] is True and tx["unallocated"] == "0.00"
+        with SessionLocal() as db:
+            assert not db.scalars(select(PlanFactEntry).where(PlanFactEntry.deal_id == d["id"], PlanFactEntry.ref == f"stage:{stage_id}")).all()
         assert tx_id not in [t["id"] for t in c.get("/api/finance/transactions?status=needs_reconciliation", headers=H(FD)).json()["items"]]
         # снова отметили — та же запись, снова в сверке и снова однозначно разнесена
         c.post(url, headers=H(FD), json={"actual_on": "2026-11-05", "actual_amount": 500000})
@@ -133,6 +138,11 @@ def test_legacy_payment_marks_go_to_reconciliation():
         r = c.post(url, headers=H(FD), json={"actual_on": "2026-11-07", "actual_amount": 1})
         assert r.json()["finance"]["status"] == "confirmed_in_finance"
         assert c.get(f"/api/finance/transactions/{tx_id}", headers=H(FD)).json()["amount"] == "500000.00"
+        with SessionLocal() as db:
+            st = db.get(ExecutionStage, stage_id)
+            assert st.actual_amount == 500000 and str(st.actual_on) == "2026-11-05"
+            facts = db.scalars(select(PlanFactEntry).where(PlanFactEntry.deal_id == d["id"], PlanFactEntry.ref == f"stage:{stage_id}")).all()
+            assert len(facts) == 1 and float(facts[0].amount) == 500000
         assert c.post(f"/api/finance/transactions/{tx_id}/withdraw", headers=H(FD), json={"reason": "дубль"}).status_code == 409
 
         # --- отметка «оплачено» в договоре без сделки: явная строка → временное разнесение; снятие → отзыв

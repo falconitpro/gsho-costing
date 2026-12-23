@@ -444,8 +444,9 @@ def sync_from_deals(db: Session, deal_id: Optional[str] = None, user_id: Optiona
         stmt = stmt.where(Deal.id == deal_id)
     n = 0
     created: list[ClientMachine] = []
-    for deal in db.scalars(stmt.order_by(Deal.id).with_for_update()).all():
-        for pos in db.scalars(select(Position).where(Position.deal_id == deal.id)).all():
+    from ..services.execution_service import supply_positions
+    for deal in db.scalars(stmt.where(Deal.deleted_at.is_(None), Deal.archived_at.is_(None)).order_by(Deal.id).with_for_update()).all():
+        for pos in supply_positions(deal):
             existing = {m.unit_no: m for m in db.scalars(select(ClientMachine).where(ClientMachine.deal_id == deal.id, ClientMachine.position_id == pos.id)).all()}
             # Ввод подтверждается отдельно. Закрытие сделки не задаёт дату ввода.
             have = set(existing)

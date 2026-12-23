@@ -14,6 +14,7 @@ from ..calc.calendar import WorkCalendar
 from ..calc.types import DEFAULT_CLIENT_PAYMENTS, DEFAULT_FACTORY_PAYMENTS, EVENT_TITLES
 from ..models import Client, Contract, Deal, ExecutionStage, Factory, LegalEntity, LegalPackage, User
 from ..core.clock import today as msk_today
+from ..core.workflow import POST_WIN_STATUSES
 
 # ------------------------------------------------------------------ справочники
 KINDS: dict[str, dict[str, str]] = {
@@ -397,15 +398,18 @@ def _client_terms_net(deal: Deal) -> tuple[list[dict], Optional[float], str]:
 
 
 def deal_factory_terms(deal: Deal, factory_id: str) -> tuple[list[dict], Optional[float], str]:
-    poss = [p for p in deal.positions if p.factory_id == factory_id] if factory_id else list(deal.positions)
-    if factory_id and not poss:   # конечный поставщик через компанию группы — по его ответу (D-160)
+    from .execution_service import supply_positions
+    selected = supply_positions(deal) if (deal.won_variant_id or deal.status in POST_WIN_STATUSES) else list(deal.positions)
+    poss = [p for p in selected if p.factory_id == factory_id] if factory_id else selected
+    if factory_id and not poss and not any(p.factory_id == factory_id for p in deal.positions):   # конечный поставщик через компанию группы — по его ответу (D-160)
         from sqlalchemy.orm import object_session
         from .mirror_offers import mirror_positions
         sess = object_session(deal)
         poss = mirror_positions(sess, deal, factory_id) if sess is not None else []
     first = poss[0] if poss else None
     lines = list((first.factory_payments or first.factory_payments_offer) if first else []) or DEFAULT_FACTORY_PAYMENTS
-    amount = sum((float(p.unit_price or 0) + float(p.options_price or 0)) * int(p.qty or 1) for p in poss) if poss else None
+    currencies = {(p.currency or "CNY").upper() for p in poss}
+    amount = sum((float(p.unit_price or 0) + float(p.options_price or 0)) * int(p.qty or 1) for p in poss) if poss and len(currencies) == 1 else None
     cur = (first.currency if first else "CNY") or "CNY"
     return [_norm_line(l, i) for i, l in enumerate(lines)], (round(amount, 2) if amount else None), cur.upper()
 
@@ -468,7 +472,7 @@ def import_from_deals(db: Session, only: Optional[Deal] = None) -> int:
     """Договоры, уже подписанные в сделках (номер и дата контракта), — в реестр. Идемпотентно.
     only — одна сделка (сразу после отметки подписания на стадии «Заключение контракта»)."""
     n = 0
-    q = select(Contract).where(Contract.deal_id.is_not(None), Contract.doc_type == "contract")
+    q = select(Contract).where(Contract.deal_id.is_not(None), Contract.doc_type == "contract", Contract.kind.in_(("client_supply", "supplier")))
     if only is not None:
         q = q.where(Contract.deal_id == only.id)
     known = {(x.deal_id, x.direction) for x in db.scalars(q).all()}
@@ -486,7 +490,12 @@ def import_from_deals(db: Session, only: Optional[Deal] = None) -> int:
                             history=[{"at": datetime.now(timezone.utc).isoformat(), "by": None, "action": "imported", "comment": f"из реквизитов контракта сделки {deal.number}"}]))
             n += 1
         if (deal.factory_contract_number or deal.factory_contract_signed_at) and (deal.id, "expense") not in known:
-            fid = next((p.factory_id for p in deal.positions if p.factory_id), None)
+            from .execution_service import supply_positions
+            selected = supply_positions(deal)
+            factories = {p.factory_id for p in selected if p.factory_id}
+            if len(factories) > 1 or len({(p.currency or "CNY").upper() for p in selected}) > 1:
+                continue  # один общий реквизит нельзя превратить в договор произвольного завода или валюты
+            fid = next(iter(factories), None)
             lines, amount, cur = deal_factory_terms(deal, fid or "")
             pens, cap = default_penalties(db, "expense")
             db.add(Contract(doc_type="contract", kind="supplier", direction="expense", number=deal.factory_contract_number or f"{deal.number}-З", cp_number=deal.factory_contract_number or "",
@@ -506,7 +515,7 @@ def sync_deal_signing(db: Session, deal: Deal, user_id: Optional[str]) -> int:
     db.flush()
     for c in db.scalars(select(Contract).where(Contract.deal_id == deal.id, Contract.doc_type == "contract")).all():
         num, on = (deal.contract_number, deal.contract_signed_at) if c.direction == "income" else (deal.factory_contract_number, deal.factory_contract_signed_at)
-        if c.source == "deal_import" and c.status == "signing" and on:     # D-149: подписание сняли и отметили снова
+        if c.source == "deal_import" and c.status in ("draft", "signing") and on:     # D-149: подписание сняли и отметили снова
             c.status, c.number, c.signed_on = "active", num or c.number, on
             hist(c, user_id, "signed", f"подписание снова отмечено в сделке {deal.number}: № {c.number} от {on:%d.%m.%Y}")
         elif c.source == "deal_import" and c.status == "active" and on and ((num and num != c.number) or on != c.signed_on):   # D-149: реквизиты изменены в сделке
@@ -578,20 +587,45 @@ def repair_unprojected(db: Session) -> int:
     return n
 
 
-def apply_signed_to_deal(db: Session, c: Contract, overwrite: bool = False) -> None:
-    """Подписанный договор сделки → номер и дата контракта в сделке (как раньше вносили вручную); при исправлении ЗГД — перезаписать."""
-    if not c.deal_id or c.doc_type != "contract" or c.mirror_kind:   # договор компании группы с конечным поставщиком — не договор сделки с заводом
+def apply_signed_to_deal(db: Session, c: Contract, overwrite: bool = False, user_id: Optional[str] = None) -> None:
+    """Подписанный основной договор → реквизиты, подэтап и уже созданный этап сделки."""
+    if not c.deal_id or c.doc_type != "contract" or c.mirror_kind or not c.signed_on:
         return
-    deal = db.get(Deal, c.deal_id)
-    if not deal:
+    deal = db.get(Deal, c.deal_id, with_for_update=True)
+    if not deal or deal.archived_at or deal.deleted_at:
         return
     num = c.cp_number or c.number
-    if c.direction == "income":
+    if c.direction == "income" and c.kind == "client_supply":
         deal.contract_number = num if overwrite else (deal.contract_number or num)
         deal.contract_signed_at = c.signed_on if overwrite else (deal.contract_signed_at or c.signed_on)
-    elif c.direction == "expense":
+        step_code, stage_code, on = "client_signed", "contract_signed", deal.contract_signed_at
+    elif c.direction == "expense" and c.kind == "supplier":
+        from .execution_service import supply_positions
+        selected = supply_positions(deal)
+        factories = {p.factory_id for p in selected if p.factory_id}
+        if len(factories) > 1 or len({(p.currency or "CNY").upper() for p in selected}) > 1 or (factories and c.cp_id and c.cp_id not in factories):
+            return  # индивидуальное подписание не означает, что подписаны договоры всех заводов
         deal.factory_contract_number = num if overwrite else (deal.factory_contract_number or num)
         deal.factory_contract_signed_at = c.signed_on if overwrite else (deal.factory_contract_signed_at or c.signed_on)
+        step_code, stage_code, on = "factory_signed", "factory_contract", deal.factory_contract_signed_at
+    else:
+        return
+    if not on:
+        return
+    from ..models import Task
+    from .execution_service import push_history
+    steps = dict(deal.contract_steps or {})
+    old = steps.get(step_code) or {}
+    if not old.get("done") or old.get("on") != on.isoformat():
+        steps[step_code] = {**old, "done": True, "on": on.isoformat(), "by": user_id or old.get("by"),
+                            "comment": "Подписание в реестре договоров"}
+        deal.contract_steps = steps
+    for st in db.scalars(select(ExecutionStage).where(ExecutionStage.deal_id == deal.id, ExecutionStage.code == stage_code)).all():
+        if st.actual_on != on:
+            st.actual_on, st.done_by = on, user_id
+            push_history(st, "actual", on, "Подписание в реестре договоров", user_id)
+        for t in db.scalars(select(Task).where(Task.deal_id == deal.id, Task.block == f"stage:{st.id}", Task.done_at.is_(None))).all():
+            t.done_at = datetime.now(timezone.utc)
 
 
 def any_fields(d: dict[str, Any], keys: list[str]) -> dict:

@@ -443,7 +443,7 @@ def update_contract(cid: str, body: ContractIn, db: Session = Depends(get_db), u
         svc.notify_users(db, c, [c.curator_id or "", *[u.id for u in svc.role_users(db, "lawyer")]],
                          f"ЗГД исправил данные подписанного договора {c.number} ({svc.cp_display(db, c)}): {reason}")
         if "signed_on" in changes or "cp_number" in changes:
-            svc.apply_signed_to_deal(db, c, overwrite=True)
+            svc.apply_signed_to_deal(db, c, overwrite=True, user_id=user.id)
         _finance_sync(db, c, user.id)
         db.commit()
         return _out(db, user, c)
@@ -791,7 +791,7 @@ def set_status(cid: str, body: StatusIn, db: Session = Depends(get_db), user: Cu
 
 def _apply_signed(db: Session, c: Contract, user_id: str) -> str:
     """Подписанный договор: дата и номер — в сделку; доп. соглашение — изменения в основной договор."""
-    svc.apply_signed_to_deal(db, c)
+    svc.apply_signed_to_deal(db, c, user_id=user_id)
     changed = svc.apply_amendment(db, c, user_id)
     return " · изменения внесены в основной договор: " + ", ".join(changed) if changed else ""
 

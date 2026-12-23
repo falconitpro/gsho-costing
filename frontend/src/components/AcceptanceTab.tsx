@@ -20,7 +20,7 @@ type Unit = { id: string; position_id: string; unit_no: number; designation: str
   inspector: string; factory_rep: string; place: string; inspected_on: string | null; decision: string; decision_title: string; decided_at: string | null; decided_by_name: string;
   act: { number?: string; date?: string; signed_factory_on?: string; signed_ours_on?: string; file?: { name: string } }; comment: string; open_remarks: number;
   checked: number; to_check: number; machine_id: string | null };
-type Data = { units: Unit[]; machines_total: number; can_edit: boolean; decisions: Record<string, string>; results: Record<string, string>;
+type Data = { units: Unit[]; outside_supply?: {id:string; position_id:string; unit_no:number; decision:string}[]; machines_total: number; can_edit: boolean; decisions: Record<string, string>; results: Record<string, string>;
   file_kinds: Record<string, string>; modes: Record<string, string>; to_model_kinds: string[] };
 const MEDIA = ["photo", "video"];
 
@@ -45,15 +45,16 @@ export default function AcceptanceTab({ dealId }: { dealId: string }) {
   const load = () => api.get<Data>(base).then((d) => { setData(d); if (cur) setCur(d.units.find((u) => u.id === cur.id) || null); }).catch((e) => setMsg((e as Error).message));
   useEffect(() => { load(); }, [dealId]);
   if (!data) return <Loading card msg={msg} />;
-  const accepted = data.units.filter((u) => ["accepted", "accepted_remarks"].includes(u.decision)).length;
+  const accepted = data.units.filter((u) => u.is_final !== false && ["accepted", "accepted_remarks"].includes(u.decision)).length;
   return (
     <div className="card">
       <div className="row" style={{ justifyContent: "space-between" }}>
         <h2 style={{ margin: 0 }}>Приёмка машин (онлайн и на заводе)</h2>
         <span className="muted">принято {accepted} из {data.machines_total} машин</span>
       </div>
-      <p className="muted" style={{ marginTop: 4 }}>Приёмка — онлайн (по видео) или на заводе; приёмок может быть несколько: «Новая приёмка» сохраняет предыдущую в истории целиком, а пункты, не принятые ранее, выделяются. Фото при осмотре — с камеры телефона или из файла, в том числе к конкретному пункту чек-листа; паспорт, руководство, сертификаты и протоколы прикладываются здесь же и видны в карточке машины в парке. По каждой машине: заводской номер и номера агрегатов, чек-лист (по модели и сделке: технические характеристики, ЗИП, документы), испытания с фото и видео, замечания с ответственным и сроком, решение и акт. Принятая машина попадает в парк клиента для сервиса. Окончательный расчёт с заводом по позиции — только после приёмки всех её машин.</p>
+      <p className="muted" style={{ marginTop: 4 }}>Приёмка — онлайн (по видео) или на заводе; приёмок может быть несколько: «Новая приёмка» сохраняет предыдущую в истории целиком, а пункты, не принятые ранее, выделяются. Фото при осмотре — с камеры телефона или из файла, в том числе к конкретному пункту чек-листа; паспорт, руководство, сертификаты и протоколы прикладываются здесь же и видны в карточке машины в парке. По каждой машине: заводской номер и номера агрегатов, чек-лист (по модели и сделке: технические характеристики, ЗИП, документы), испытания с фото и видео, замечания с ответственным и сроком, решение и акт. Машина после окончательной приёмки попадает в парк клиента для сервиса. Окончательный расчёт с заводом по позиции — только после приёмки всех её машин.</p>
       {msg && <div className="alert info">{msg}</div>}
+      {!!data.outside_supply?.length && <div className="alert warn">Исторические карточки вне выигранной поставки: {data.outside_supply.length}. Они сохранены, но не учитываются в количестве машин. Нужна сверка.</div>}
       {data.units.length < data.machines_total && data.can_edit && (
         <button className="btn" onClick={() => api.post<Data & { created: number }>(`${base}/init`).then((d) => { setData(d); setMsg(`Созданы карточки приёмки: ${d.created}`); }).catch((e) => setMsg((e as Error).message))}>
           {data.units.length ? "Добавить карточки для новых машин" : "Начать приёмку — карточки на каждую машину"}</button>)}

@@ -52,6 +52,13 @@ def test_acceptance_flow():
         docs = _ok(c.get(f"/api/deals/{d['id']}/positions/{p['id']}/documents", headers=H(CD)))
         assert [x["id"] for x in docs["documents"]] == [doc["id"]] and doc["position_id"] == p["id"] and doc["model_id"] is None
         assert c.get(doc["url"], headers=H(LOG)).content == b"%PDF-1.4 test"
+        # Фактическая приёмка только после победы; перевод синтетической сделки на исполнение.
+        assert c.post(f"/api/deals/{d['id']}/acceptance/init", headers=H(MGR)).status_code == 409
+        from app.core.workflow import DealStatus
+        from app.models import Deal
+        with SessionLocal() as db:
+            db.get(Deal, d["id"]).status = DealStatus.EXECUTION
+            db.commit()
         # приёмка: карточки на каждую машину
         assert c.post(f"/api/deals/{d['id']}/acceptance/init", headers=H(LOG)).status_code == 403
         a = _ok(c.post(f"/api/deals/{d['id']}/acceptance/init", headers=H(MGR)))
