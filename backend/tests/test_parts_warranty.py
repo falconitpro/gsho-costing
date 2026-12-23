@@ -4,7 +4,7 @@ import tempfile
 
 from openpyxl import load_workbook
 
-from app.services.parts_warranty import allocate, build_claim_xlsx, status_after_compensation
+from app.services.parts_warranty import allocate, build_claim_xlsx, receipt_progress, status_after_compensation
 
 
 def test_status_after():
@@ -30,3 +30,9 @@ def test_claim_xlsx():
                      description="течь", lines=[{"article": "A-1", "name": "Насос", "qty": 1}])
     rows = list(load_workbook(path).active.iter_rows(values_only=True))
     assert "保修索赔" in rows[0][0] and any(r[1] == "A-1" for r in rows)
+
+def test_replacement_progress():
+    assert receipt_progress([(2, None)]) == {"received_qty": 0, "remaining_qty": 2}
+    assert receipt_progress([(2, 1)]) == {"received_qty": 1, "remaining_qty": 1}
+    assert receipt_progress([(1, 3), (2, 0.6)]) == {"received_qty": 1.6, "remaining_qty": 1.4}
+    assert receipt_progress([(0.3, 0.1), (2, 2)]) == {"received_qty": 2.1, "remaining_qty": 0.2}

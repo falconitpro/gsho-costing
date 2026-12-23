@@ -26,7 +26,7 @@ from ..services.parts_pricing import to_rub
 from ..services.warranty_deadlines import answer_bucket
 from ..services.parts_supplier import supplier_language
 from ..services.parts_warranty import (BATCH_LINE_STATUS, BATCH_STATUS, CLAIM_STATUS, COMP_KINDS, allocate, build_claim_xlsx,
-                                       status_after_compensation)
+                                       receipt_progress, status_after_compensation)
 from .common import serialize
 from .parts_po import PoCreateIn, StockLineIn, _set_eta, _sync, create as create_po
 from .parts_setup import latest_fx
@@ -59,7 +59,17 @@ def _number(db: Session, model, prefix: str) -> str:
 
 # ------------------------------------------------------------------ гарантийные претензии
 
-def _claim_payload(db: Session, c) -> dict:
+def _receipt_lines(db: Session, claims) -> dict:
+    ids = [c.id for c in claims if any(x.get("kind") == "part" and not x.get("received_on") for x in c.compensations or [])]
+    grouped = {}
+    if ids:
+        stmt = select(PoLine.warranty_claim_id, PoLine.po_id, PoLine.qty, PoLine.received_qty).where(PoLine.warranty_claim_id.in_(ids))
+        for cid, po_id, qty, received in db.execute(stmt):
+            grouped.setdefault((cid, po_id), []).append((qty, received))
+    return grouped
+
+
+def _claim_payload(db: Session, c, receipts=None) -> dict:
     d = serialize(c)
     bucket = answer_bucket(c.status, c.answer_due, msk_today())
     sup = db.get(Factory, c.supplier_id)
@@ -74,6 +84,15 @@ def _claim_payload(db: Session, c) -> dict:
              compensated_rub=round(sum(float(x.get("amount_rub") or 0) for x in c.compensations or [] if x.get("received_on")), 2),
              overdue=bucket == "overdue", answer_bucket=bucket)
     d["photos"] = [{"i": i, "name": p.get("name", "")} for i, p in enumerate(c.photos or [])]
+    if receipts is None:
+        receipts = _receipt_lines(db, [c])
+    d["compensations"] = [dict(x) for x in c.compensations or []]
+    for comp in d["compensations"]:
+        if comp.get("kind") != "part" or comp.get("received_on"):
+            continue
+        orders = set(comp.get("po_ids") or [])
+        if orders and all((c.id, po) in receipts for po in orders):
+            comp.update(receipt_progress(line for po in orders for line in receipts[c.id, po]))
     return d
 
 
@@ -146,7 +165,9 @@ def claims(open_only: bool = True, supplier_id: str = "", db: Session = Depends(
         stmt = stmt.where(WarrantyClaim.status.not_in(("closed",)))
     if supplier_id:
         stmt = stmt.where(WarrantyClaim.supplier_id == supplier_id)
-    return [_claim_payload(db, c) for c in db.scalars(stmt).all()]
+    rows = db.scalars(stmt).all()
+    receipts = _receipt_lines(db, rows)
+    return [_claim_payload(db, c, receipts) for c in rows]
 
 
 def _claim_or_404(db: Session, cid: str):
@@ -298,6 +319,10 @@ def comp_received(cid: str, comp_id: str, body: ReceivedIn, db: Session = Depend
     x = next((x for x in comps if x["id"] == comp_id), None)
     if x is None:
         raise HTTPException(404, "Компенсация не найдена")
+    if x["kind"] == "part":
+        raise HTTPException(409, "Гарантийная деталь подтверждается при приёмке на складе")
+    if x.get("received_on"):
+        return _claim_payload(db, c)
     x["received_on"] = (body.received_on or msk_today()).isoformat()
     c.compensations = comps
     c.status = status_after_compensation(c.status, comps)
