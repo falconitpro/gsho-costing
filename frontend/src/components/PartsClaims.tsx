@@ -6,7 +6,7 @@ import { askPrompt } from "./Dialogs";
 
 // Гарантийные претензии к заводу: деталь, наработка, фото → ответ завода → компенсация деталью, деньгами или скидкой (ТЗ запчастей, раздел 9).
 
-type Comp = { id: string; kind: string; qty?: number; amount?: number; currency?: string; amount_rub?: number; note: string; received_on: string | null; po_numbers?: string[] };
+type Comp = { id: string; kind: string; qty?: number; received_qty?: number; remaining_qty?: number; amount?: number; currency?: string; amount_rub?: number; note: string; received_on: string | null; po_numbers?: string[] };
 type Claim = { id: string; number: string; supplier_id: string; supplier_name: string; client_name: string; machine_title: string; deal_number: string; request_number: string;
   failure_on: string | null; machine_hours: number | null; description: string; status: string; status_title: string; answer_due: string | null; sent_at: string | null;
   answer_bucket?: string | null; answer: string; overdue: boolean; created_at: string; cost_rub: number; compensated_rub: number; close_reason: string;
@@ -120,7 +120,9 @@ export default function PartsClaims({ me }: { me: Me }) {
           {c.compensations.map((x) => (
             <div key={x.id} className="row"><span>{KIND[x.kind]}{x.kind === "part" ? ` — ${x.qty} шт., заказ ${(x.po_numbers || []).join(", ")}` : ` — ${x.amount} ${x.currency}`}{x.note && ` · ${x.note}`}</span>
               {x.received_on ? <span className="badge">получено {fmtDate(x.received_on)}</span>
-                : x.kind === "part" ? <span className="muted">отметится при приёмке заказа на складе</span>
+                : x.kind === "part" ? <span className="muted">{x.received_qty != null && x.remaining_qty != null
+                  ? `Склад принял ${x.received_qty.toLocaleString("ru-RU")} из ${x.qty} · осталось ${x.remaining_qty.toLocaleString("ru-RU")}`
+                  : "отметится при приёмке заказа на складе"}</span>
                 : edit && <button className="btn ghost" onClick={() => act(() => api.post<Claim>(`/api/parts/claims/${c.id}/compensations/${x.id}/received`, {}), "Компенсация получена")}>получено</button>}</div>))}
           {edit && ["accepted", "partial"].includes(c.status) && (
             <div className="row" style={{ marginTop: 6, flexWrap: "wrap" }}>

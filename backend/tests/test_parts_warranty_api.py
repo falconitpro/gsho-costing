@@ -68,6 +68,10 @@ def test_warranty_claim(client):
     # деталью — заказ заводу с гарантийной строкой по нулевой цене; деньгами — сумма к получению
     x = _ok(client.post(f"/api/parts/claims/{c['id']}/compensations", headers=H(MGR), json={"kind": "part"}))
     comp_part = x["compensations"][0]
+    assert comp_part["received_qty"] == 0 and comp_part["remaining_qty"] == 1
+    manual = f"/api/parts/claims/{c['id']}/compensations/{comp_part['id']}/received"
+    assert client.post(manual, headers=H(MGR), json={}).status_code == 409
+    assert _ok(client.get(f"/api/parts/claims/{c['id']}", headers=H(MGR)))["compensations"][0]["received_on"] is None
     po = _ok(client.get(f"/api/parts/po/{comp_part['po_ids'][0]}", headers=H(CD)))
     assert po["lines"][0]["price"] == 0 and po["lines"][0]["warranty_claim_id"] == c["id"] and po["total"] == 0
     x = _ok(client.post(f"/api/parts/claims/{c['id']}/compensations", headers=H(MGR), json={"kind": "money", "amount": 500, "currency": "RUB"}))
@@ -136,3 +140,28 @@ def test_batch_and_reports(client):
     assert any(x["request_number"] == r["number"] for x in _ok(client.get("/api/parts/reports/shipments", headers=H(CD)))["rows"])
     st = _ok(client.get("/api/parts/reports/stock?idle_days=0", headers=H(CD)))
     assert st["positions"] >= 0
+
+
+def test_warranty_replacement_partial_receipt(client):
+    _, wh, sup, part, _ = _setup(client, uuid.uuid4().hex[:5].upper())
+    claim = _ok(client.post("/api/parts/claims", headers=H(MGR), json={
+        "supplier_id": sup["id"], "lines": [{"article": part["article"], "qty": 2}],
+    }), 201)
+    url = f"/api/parts/claims/{claim['id']}"
+    _ok(client.post(url + "/sent", headers=H(MGR), json={}))
+    _ok(client.post(url + "/answer", headers=H(MGR), json={"status": "accepted"}))
+    comp = _ok(client.post(url + "/compensations", headers=H(MGR), json={"kind": "part"}))["compensations"][0]
+    po_url = f"/api/parts/po/{comp['po_ids'][0]}"
+    line = _ok(client.get(po_url, headers=H(CD)))["lines"][0]
+    _ok(client.post(po_url + "/mark-sent", headers=H(CD)))
+    receipt = {"po_id": comp["po_ids"][0], "warehouse_id": wh["id"], "lines": [{"po_line_id": line["id"], "qty": 1}]}
+    _ok(client.post("/api/parts/stock/receipts", headers=H(CD), json=receipt), 201)
+    detail = _ok(client.get(url, headers=H(MGR)))
+    rows = _ok(client.get("/api/parts/claims", headers=H(MGR), params={"supplier_id": sup["id"]}))
+    for record in (detail, rows[0]):
+        progress = record["compensations"][0]
+        assert progress["received_qty"] == progress["remaining_qty"] == 1
+        assert progress["received_on"] is None and record["status"] == "accepted"
+    _ok(client.post("/api/parts/stock/receipts", headers=H(CD), json=receipt), 201)
+    completed = _ok(client.get(url, headers=H(MGR)))
+    assert completed["status"] == "compensated" and completed["compensations"][0]["received_on"]

@@ -10,6 +10,16 @@ BATCH_STATUS = {"forming": "формируется у экспедитора", "
 BATCH_LINE_STATUS = {"forming": "consolidation", "transit": "transit", "customs": "customs"}
 
 
+def receipt_progress(lines: Iterable[tuple[float, float]]) -> dict:
+    """Излишек одной позиции не покрывает недостачу другой."""
+    received = remaining = 0.0
+    for qty, actual in lines:
+        credited = max(0.0, min(float(qty), float(actual or 0)))
+        received += credited
+        remaining += float(qty) - credited
+    return {"received_qty": round(received, 4), "remaining_qty": round(remaining, 4)}
+
+
 def status_after_compensation(status: str, compensations: Iterable[Mapping[str, Any]]) -> str:
     """Все назначенные компенсации получены → «компенсация получена»."""
     comps = list(compensations)
