@@ -130,4 +130,5 @@ def purge_status(purge_id: str, db: Session = Depends(get_db), user: CurrentUser
         raise HTTPException(404, "Операция не найдена")
     rows = db.scalars(select(DealPurgeFile).where(DealPurgeFile.purge_id == purge_id)).all()
     return {"purge_id": purge_id, "number": (a.before or {}).get("number"), "files_total": (a.after or {}).get("files_queued", 0),
+            "files_retained": (a.after or {}).get("files_retained", 0),
             "files_pending": len(rows), "files_failed": sum(bool(r.last_error) for r in rows), "complete": not rows}
