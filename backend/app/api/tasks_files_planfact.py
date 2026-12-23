@@ -489,6 +489,10 @@ def add_fact(deal_id: str, body: FactIn, db: Session = Depends(get_db), user: Cu
     from ..core.workflow import POST_WIN_STATUSES
     if deal.status not in POST_WIN_STATUSES:
         raise HTTPException(409, "Факт вносится после выигрыша (стадии контракта и исполнения)")
+    if deal.archived_at:
+        raise HTTPException(409, "Архивная сделка доступна только для просмотра")
+    if (body.ref or "").startswith("stage:"):
+        raise HTTPException(422, "Ссылку платежа на этап создаёт только модуль исполнения")
     if deal.plan_fact_closed and not user.has(Role.FD):
         raise HTTPException(403, "План/факт закрыт — редактирует только ФД")
     if body.currency != "RUB" and not body.fx_rate:
@@ -526,6 +530,8 @@ def delete_fact(deal_id: str, entry_id: str, db: Session = Depends(get_db), user
     e = db.get(PlanFactEntry, entry_id)
     if e is None or e.deal_id != deal.id:
         raise HTTPException(404)
+    if deal.archived_at or (e.ref or "").startswith("stage:"):
+        raise HTTPException(409, "Отметка этапа исправляется в модуле исполнения; архив доступен только для просмотра")
     if deal.plan_fact_closed:
         raise HTTPException(409, "План/факт закрыт")
     if e.entered_by != user.id and not user.has(Role.FD, Role.GD):

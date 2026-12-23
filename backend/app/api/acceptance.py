@@ -23,11 +23,13 @@ from .. import adapters
 from ..core.auth import CurrentUser, get_current_user
 from ..core.files import file_response
 from ..core.roles import Role
+from ..core.workflow import DealStatus
 from ..db import get_db
 from ..models import AcceptanceUnit, Client, ClientMachine, Deal, ExecutionStage, Factory, ModelDocument, Position, User
 from ..services import acceptance_service as acs
+from ..services.execution_service import supply_positions
 from ..services.deal_service import audit, notify
-from .common import get_deal_or_404, serialize
+from .common import get_deal_or_404, serialize, lock_active_deal
 from .model_docs import position_docs, position_model
 from ..core.clock import today as msk_today
 
@@ -74,7 +76,7 @@ def _unit_payload(db: Session, u: AcceptanceUnit, pos: Optional[Position] = None
 def _init_units(db: Session, deal: Deal) -> int:
     """Карточки приёмки на каждую машину каждой позиции (кол-во позиции); чек-лист — по модели и сделке."""
     n = 0
-    for pos in db.scalars(select(Position).where(Position.deal_id == deal.id)).all():
+    for pos in supply_positions(deal):
         have = {u.unit_no for u in db.scalars(select(AcceptanceUnit).where(AcceptanceUnit.position_id == pos.id)).all()}
         need = [k for k in range(1, int(pos.qty or 1) + 1) if k not in have]
         if not need:
@@ -97,10 +99,13 @@ def _init_units(db: Session, deal: Deal) -> int:
 def units(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     deal = get_deal_or_404(db, deal_id, user)
     rows = db.scalars(select(AcceptanceUnit).where(AcceptanceUnit.deal_id == deal.id).order_by(AcceptanceUnit.position_id, AcceptanceUnit.unit_no)).all()
-    positions = {p.id: p for p in db.scalars(select(Position).where(Position.deal_id == deal.id)).all()}
-    total = sum(int(p.qty or 1) for p in positions.values())
-    return {"units": [_unit_payload(db, u, positions.get(u.position_id)) for u in rows], "machines_total": total,
-            "can_edit": user.has(*EDIT_ROLES), "decisions": acs.DECISIONS, "results": acs.RESULTS, "file_kinds": acs.FILE_KINDS,
+    positions = {p.id: p for p in supply_positions(deal)}
+    total = sum(int(p.qty or 0) for p in positions.values())
+    included = [u for u in rows if u.position_id in positions and 1 <= u.unit_no <= int(positions[u.position_id].qty or 0)]
+    archived = [u for u in rows if u not in included]
+    return {"units": [_unit_payload(db, u, positions.get(u.position_id)) for u in included], "machines_total": total,
+            "outside_supply": [{"id": u.id, "position_id": u.position_id, "unit_no": u.unit_no, "decision": u.decision} for u in archived],
+            "can_edit": user.has(*EDIT_ROLES) and not deal.archived_at and deal.status in (DealStatus.CONTRACT, DealStatus.EXECUTION), "decisions": acs.DECISIONS, "results": acs.RESULTS, "file_kinds": acs.FILE_KINDS,
             "modes": acs.MODES, "to_model_kinds": []}
 
 
@@ -108,17 +113,28 @@ def units(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depen
 def init(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Создать карточки приёмки для машин сделки (уже созданные не меняются)."""
     _editor(user)
-    deal = get_deal_or_404(db, deal_id, user)
+    deal = lock_active_deal(db, deal_id, user)
+    if deal.status not in (DealStatus.CONTRACT, DealStatus.EXECUTION):
+        raise HTTPException(409, "Карточки приёмки создаются только после выигрыша сделки")
+    if deal.has_alternatives and not supply_positions(deal):
+        raise HTTPException(409, "Не зафиксирован состав выигранного предложения")
     n = _init_units(db, deal)
     db.commit()
     return {"created": n, **units(deal_id, db, user)}
 
 
-def _unit(db: Session, deal_id: str, uid: str, user: CurrentUser) -> AcceptanceUnit:
-    deal = get_deal_or_404(db, deal_id, user)
+def _unit(db: Session, deal_id: str, uid: str, user: CurrentUser, *, write: bool = False, evidence: bool = False) -> AcceptanceUnit:
+    deal = lock_active_deal(db, deal_id, user) if write else get_deal_or_404(db, deal_id, user)
     u = db.get(AcceptanceUnit, uid)
     if u is None or u.deal_id != deal.id:
         raise HTTPException(404, "Машина не найдена")
+    if write:
+        allowed = (DealStatus.CONTRACT, DealStatus.EXECUTION, DealStatus.CLOSED) if evidence else (DealStatus.CONTRACT, DealStatus.EXECUTION)
+        if deal.status not in allowed:
+            raise HTTPException(409, "Приёмка на этой стадии доступна только для просмотра")
+        p = next((p for p in supply_positions(deal) if p.id == u.position_id), None)
+        if not p or not 1 <= u.unit_no <= int(p.qty or 0):
+            raise HTTPException(409, "Машина не входит в выигранный состав поставки — историческая запись")
     return u
 
 
@@ -156,8 +172,10 @@ def _clean(rows: list[dict], key: str) -> list[dict]:
 @router.put("/{uid}")
 def update(deal_id: str, uid: str, body: UnitIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     _editor(user)
-    u = _unit(db, deal_id, uid, user)
+    u = _unit(db, deal_id, uid, user, write=True)
     data = body.model_dump(exclude_unset=True)
+    if body.inspected_on and body.inspected_on > msk_today():
+        raise HTTPException(422, "Фактическая дата приёмки не может быть в будущем")
     if ("mode" in data or "is_final" in data) and u.decision:
         raise HTTPException(409, "Решение по этой приёмке уже принято — для новой приёмки нажмите «Новая приёмка»")
     if data.get("mode") is not None:
@@ -169,6 +187,14 @@ def update(deal_id: str, uid: str, body: UnitIn, db: Session = Depends(get_db), 
             data["is_final"] = False
     if u.decision in ("accepted", "accepted_remarks") and any(k in data for k in ("serial", "checklist", "tests")) and not user.has(Role.CD, Role.GD):
         raise HTTPException(409, "Машина уже принята — номера и результаты проверок меняют КД или ЗГД")
+    if "serial" in data and data["serial"] is not None:
+        serial = data["serial"].strip()
+        if u.decision in ("accepted", "accepted_remarks") and not serial:
+            raise HTTPException(422, "У принятой машины должен оставаться заводской номер")
+        if serial and any(x.id != u.id and (x.serial or "").strip().casefold() == serial.casefold()
+                          for x in db.scalars(select(AcceptanceUnit).where(AcceptanceUnit.deal_id == u.deal_id,
+                                                                           AcceptanceUnit.position_id == u.position_id)).all()):
+            raise HTTPException(409, "Такой заводской номер уже указан у другой машины позиции")
     for k in ("checklist", "tests", "remarks", "components"):
         if k in data and data[k] is not None:
             data[k] = _clean(data[k], {"checklist": "item", "tests": "name", "remarks": "text", "components": "name"}[k])
@@ -189,7 +215,7 @@ def add_file(deal_id: str, uid: str, file: UploadFile = File(...), kind: str = F
     """Фото, видео испытаний, документы машины (паспорт, руководство, сертификат, протоколы…) — прямо во время приёмки.
     Документы машины видны в карточке машины в парке; D-269: только этой машины, на модель не распространяются."""
     _editor(user)
-    u = _unit(db, deal_id, uid, user)
+    u = _unit(db, deal_id, uid, user, write=True, evidence=True)
     deal = db.get(Deal, u.deal_id)
     name = safe_filename(file.filename, "file").replace("/", "-")
     fd, path = tempfile.mkstemp()
@@ -248,7 +274,9 @@ def _to_park(db: Session, u: AcceptanceUnit, pos: Position, user: CurrentUser) -
 def _mark_stage(db: Session, deal: Deal, pos: Position, user: CurrentUser) -> bool:
     """Все машины позиции приняты — этап «Приёмка на заводе» выполнен."""
     units = db.scalars(select(AcceptanceUnit).where(AcceptanceUnit.position_id == pos.id)).all()
-    full = len(units) >= int(pos.qty or 1)
+    qty = int(pos.qty or 0)
+    units = [u for u in units if 1 <= u.unit_no <= qty]
+    full = qty > 0 and {u.unit_no for u in units} == set(range(1, qty + 1))
     done = full and all(x.decision in ("accepted", "accepted_remarks") and x.is_final is not False for x in units)
     pre = db.scalars(select(ExecutionStage).where(ExecutionStage.deal_id == deal.id, ExecutionStage.code == "factory_preacceptance",
                                                   ExecutionStage.position_id == pos.id)).first()
@@ -285,16 +313,20 @@ def _mark_stage(db: Session, deal: Deal, pos: Position, user: CurrentUser) -> bo
 @router.post("/{uid}/decision")
 def decide(deal_id: str, uid: str, body: DecisionIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     _editor(user)
-    u = _unit(db, deal_id, uid, user)
+    u = _unit(db, deal_id, uid, user, write=True)
     err = acs.decision_error(body.decision, serial=u.serial or "", checklist=u.checklist or [], tests=u.tests or [], remarks=u.remarks or [], comment=body.comment)
     if err:
         raise HTTPException(422, err)
     deal = db.get(Deal, u.deal_id)
+    if deal.status != DealStatus.EXECUTION:
+        raise HTTPException(409, "Фактическое решение по приёмке принимается на стадии исполнения")
+    if u.decision:
+        raise HTTPException(409, "Решение по этой приёмке уже принято; для повторной используйте новую приёмку")
     pos = db.get(Position, u.position_id)
     u.decision, u.decided_at, u.decided_by = body.decision, datetime.now(timezone.utc), user.id
     if body.comment:
         u.comment = body.comment
-    if body.decision in ("accepted", "accepted_remarks"):
+    if body.decision in ("accepted", "accepted_remarks") and u.is_final is not False:
         _to_park(db, u, pos, user)
     all_done = _mark_stage(db, deal, pos, user)
     audit(db, user.id, deal.id, "acceptance_unit", u.id, "decision", None, {"decision": body.decision, "serial": u.serial, "comment": body.comment})
@@ -316,7 +348,7 @@ class ActIn(BaseModel):
 @router.put("/{uid}/act")
 def act(deal_id: str, uid: str, body: ActIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     _editor(user)
-    u = _unit(db, deal_id, uid, user)
+    u = _unit(db, deal_id, uid, user, write=True, evidence=True)
     d = body.model_dump(mode="json")
     d["date"] = d.pop("on")
     u.act = {**(u.act or {}), **d}
@@ -328,7 +360,7 @@ def act(deal_id: str, uid: str, body: ActIn, db: Session = Depends(get_db), user
 def act_file(deal_id: str, uid: str, file: UploadFile = File(...), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Подписанный обеими сторонами акт (скан)."""
     _editor(user)
-    u = _unit(db, deal_id, uid, user)
+    u = _unit(db, deal_id, uid, user, write=True, evidence=True)
     deal = db.get(Deal, u.deal_id)
     name = safe_filename(file.filename, "act.pdf").replace("/", "-")
     fd, path = tempfile.mkstemp()
@@ -372,7 +404,14 @@ def act_docx(deal_id: str, uid: str, db: Session = Depends(get_db), user: Curren
 def position_accepted(db: Session, position_id: str) -> bool:
     pos = db.get(Position, position_id)
     units = db.scalars(select(AcceptanceUnit).where(AcceptanceUnit.position_id == position_id)).all()
-    return bool(pos) and len(units) >= int(pos.qty or 1) and all(x.decision in ("accepted", "accepted_remarks") and x.is_final is not False for x in units)
+    if not pos:
+        return False
+    qty = int(pos.qty or 0)
+    deal = db.get(Deal, pos.deal_id)
+    if not deal or pos.id not in {p.id for p in supply_positions(deal)}:
+        return False
+    units = [u for u in units if 1 <= u.unit_no <= qty]
+    return qty > 0 and {u.unit_no for u in units} == set(range(1, qty + 1)) and all(x.decision in ("accepted", "accepted_remarks") and x.is_final is not False for x in units)
 
 
 class RoundIn(BaseModel):
@@ -385,7 +424,7 @@ def new_round(deal_id: str, uid: str, body: RoundIn, db: Session = Depends(get_d
     """Новая (повторная) приёмка машины: онлайн или на заводе. Текущая уходит в историю целиком; пункты, не принятые
     в предыдущих приёмках, отмечены; неустранённые замечания переносятся."""
     _editor(user)
-    u = _unit(db, deal_id, uid, user)
+    u = _unit(db, deal_id, uid, user, write=True)
     if u.decision == "accepted" and u.is_final is not False and not user.has(Role.CD, Role.GD):
         raise HTTPException(409, "Машина окончательно принята — повторную приёмку начинают КД или ЗГД")
     try:

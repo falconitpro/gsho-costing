@@ -25,7 +25,7 @@ from ..services import delivery as dv
 from ..services import delivery_docs as dd
 from ..services import execution_service as ex
 from ..services.deal_service import audit, ensure_folders
-from .common import get_deal_or_404
+from .common import get_deal_or_404, lock_active_deal
 
 router = APIRouter(prefix="/api/deals/{deal_id}/delivery", tags=["delivery"])
 FOLDER = "07_fact"
@@ -36,7 +36,7 @@ def _editor(user: CurrentUser) -> bool:
 
 
 def _write(db: Session, deal_id: str, user: CurrentUser) -> Deal:
-    deal = get_deal_or_404(db, deal_id, user)
+    deal = lock_active_deal(db, deal_id, user)
     if not _editor(user):
         raise HTTPException(403, "Поставку ведёт логист; также КД и ЗГД")
     return deal
@@ -268,6 +268,11 @@ def _stage_fact(db: Session, deal: Deal, st: ExecutionStage, on: Optional[date],
         prev = ex.previous_open(db, deal, st, on)
         if prev:
             raise HTTPException(409, prev)
+    if not ex.stage_in_scope(deal, st):
+        raise HTTPException(409, "Этап не входит в выигранный состав поставки")
+    conflict = ex.following_actual_conflict(db, deal, st, on)
+    if conflict:
+        raise HTTPException(409, conflict)
     ex.set_actual(db, deal, st, on, None, note, user)
     ex.push_history(st, "actual", on, note or ("" if on else "факт снят"), user.id)
     if deal.status == DealStatus.EXECUTION:

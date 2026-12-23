@@ -34,8 +34,8 @@ export default function ExecutionTab({ deal, me, reload }: { deal: Deal; me: Me;
   const [step, setStep] = useState<Record<string, { on: string; comment: string; number: string; fnumber: string }>>({});
   const [scan, setScan] = useState<Record<string, File | null>>({});
   const [amend, setAmend] = useState<{ side: "client" | "factory"; number: string; signed_at: string; reason: string } | null>(null);
-  const isMgr = me.roles.some((r) => r.code === "manager") && managesDeal(me, deal);
-  const isCdGd = me.roles.some((r) => r.code === "cd" || r.code === "gd");
+  const isMgr = !deal.archived_at && deal.status !== "closed" && me.roles.some((r) => r.code === "manager") && managesDeal(me, deal);
+  const isCdGd = !deal.archived_at && me.roles.some((r) => r.code === "cd" || r.code === "gd");
   const load = () => api.get<Resp>(`/api/deals/${deal.id}/execution/stages`).then(setData).catch((e) => setErr(e.message));
   useEffect(() => { load(); }, [deal.id, deal.status]);
   const [ver, setVer] = useState(0);
@@ -152,7 +152,7 @@ export default function ExecutionTab({ deal, me, reload }: { deal: Deal; me: Me;
             return (
               <div style={{ marginTop: 6 }}>
                 <label className="f">Реквизиты клиента в договоре <span className="muted">— из карточки клиента (раздел «Контрагенты»); по умолчанию подставляется набор «по умолчанию»</span>
-                  <select value={curId} disabled={!(isMgr || isCdGd)} onChange={(e) => setForm({ ...form, client_requisites_id: e.target.value })}>
+                  <select value={curId} disabled={!(isMgr || isCdGd) || !!data.client_locked && !!snap} onChange={(e) => setForm({ ...form, client_requisites_id: e.target.value })}>
                     <option value="">— не выбраны —</option>{opts.map((o) => <option key={o.id} value={o.id}>{o.title}{o.is_default ? " (по умолчанию)" : ""}{o.inn ? ` · ИНН ${o.inn}${o.kpp ? "/" + o.kpp : ""}` : ""}</option>)}</select></label>
                 {snap ? <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>В договоре: {reqSummary(snap)}{data.client_requisites_id && form.client_requisites_id && form.client_requisites_id !== data.client_requisites_id && <b style={{ color: "var(--warn)" }}> · выбран другой набор — нажмите «Сохранить реквизиты»</b>}</div>
                   : <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>Реквизиты ещё не зафиксированы в договоре{opts.length <= 1 ? " — добавьте наборы реквизитов в карточке клиента" : ""}.</div>}
@@ -169,9 +169,9 @@ export default function ExecutionTab({ deal, me, reload }: { deal: Deal; me: Me;
           </>; })()}
           <div className="grid cols-2" style={{ marginTop: 8 }}>
             {deal.has_alternatives && <label className="f">Предложение, которое выбрал клиент
-              <select value={form.won_variant_id} disabled={!(isMgr || isCdGd)} onChange={(e) => setForm({ ...form, won_variant_id: e.target.value })}><option value="">—</option>{deal.variants.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>}
+              <select value={form.won_variant_id} disabled={!(isMgr || isCdGd) || !!data.won_variant_id || !!data.client_locked || !!data.factory_locked} onChange={(e) => setForm({ ...form, won_variant_id: e.target.value })}><option value="">—</option>{deal.variants.filter(v => v.in_kp !== false).map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>}
           </div>
-          {(isMgr || isCdGd) && (
+          {(isMgr || isCdGd) && deal.status !== "closed" && (
             <div className="row" style={{ marginTop: 8 }}>
               <button className="btn secondary" onClick={() => act(() => api.patch(`/api/deals/${deal.id}/execution/contract`, { ...form, contract_signed_at: form.contract_signed_at || null, factory_contract_signed_at: form.factory_contract_signed_at || null, won_variant_id: form.won_variant_id || null,
                 client_requisites_id: form.client_requisites_id || data.client_requisites_id || (data.client_requisites_options || []).find((o) => o.is_default)?.id || null }))}>Сохранить реквизиты</button>
@@ -236,7 +236,7 @@ export default function ExecutionTab({ deal, me, reload }: { deal: Deal; me: Me;
                     {!s.with_vat && s.amount_rub_net != null && <div className="note-xs">без НДС</div>}
                     {s.actual_amount != null && <div className="muted">факт {fmtRub(s.actual_amount)} {s.currency}</div>}</td>}
                   <td className="muted">{s.responsible_roles.map((r) => ROLE_T[r] || r).join(", ")}</td>
-                  <td>{s.code === "factory_acceptance" ? <span className="muted" style={{ fontSize: 11 }}>факт — по решению приёмки всех машин (вкладка «Приёмка на заводе»)</span> : s.can_set && deal.status !== "closed" ? (
+                  <td>{s.code === "factory_acceptance" ? <span className="muted" style={{ fontSize: 11 }}>факт — по решению приёмки всех машин (вкладка «Приёмка на заводе»)</span> : (s.can_mark_actual ?? s.can_set) && deal.status !== "closed" ? (
                     <div className="row">
                       <input type="date" value={a.actual_on} max={new Date().toISOString().slice(0, 10)} title="факт — не позже сегодняшнего дня; ожидаемую дату — «уточнить»" onChange={(e) => setActual({ ...actual, [s.id]: { ...a, actual_on: e.target.value } })} />
                       {(s.kind === "payment_in" || s.kind === "payment_out") && <input type="number" placeholder={`сумма, ${s.currency}${s.with_vat ? " с НДС" : ""}`} title={`Сумма, ${s.currency}${s.with_vat ? " с НДС" : ""}`} value={a.actual_amount} style={{ width: 120 }} onChange={(e) => setActual({ ...actual, [s.id]: { ...a, actual_amount: e.target.value } })} />}

@@ -160,4 +160,5 @@ export interface Stage {
   responsible_roles: string[]; kind: string; finance?: { status: string; transaction_id: string; url: string }; position_id: string | null; position: string | null; batch_id: string | null; batch: string | null; note: string; done: boolean; overdue: boolean; can_set: boolean;
   baseline_on?: string | null; refined_on?: string | null; refined_note?: string; deviation_days?: number | null;
   factory_date?: boolean; history?: { kind: string; kind_title: string; on: string | null; note: string; by_name: string; at: string }[];
+  can_mark_actual?: boolean; in_supply?: boolean;
 }

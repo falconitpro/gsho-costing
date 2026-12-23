@@ -124,10 +124,27 @@ CLIENT_PAY = ("client_advance", "client_final")
 
 def won_variant(deal: Deal):
     if deal.won_variant_id:
-        v = next((v for v in deal.variants if v.id == deal.won_variant_id), None)
-        if v:
-            return v
+        return next((v for v in deal.variants if v.id == deal.won_variant_id and v.in_kp), None)
+    if deal.has_alternatives and deal.status in (DealStatus.WON, DealStatus.CONTRACT, DealStatus.EXECUTION, DealStatus.CLOSED):
+        return None  # не угадываем победителя среди альтернатив
     return next((v for v in deal.variants if v.in_kp and v.price_rub is not None), deal.variants[0] if deal.variants else None)
+
+
+def supply_positions(deal: Deal) -> list[Position]:
+    """Единый состав поставки: только выигранное предложение. Пустой список ID в варианте означает все позиции."""
+    v = won_variant(deal)
+    if not v and (deal.has_alternatives or deal.won_variant_id):
+        return []
+    return [p for p in deal.positions if v is None or not v.position_ids or p.id in v.position_ids]
+
+
+def stage_in_scope(deal: Deal, stage: ExecutionStage) -> bool:
+    positions = supply_positions(deal)
+    if stage.position_id and stage.position_id not in {p.id for p in positions}:
+        return False
+    if stage.batch_id and stage.batch_id not in {p.batch_id for p in positions}:
+        return False
+    return True
 
 
 def _d(v) -> Optional[date]:
@@ -163,7 +180,7 @@ def rebuild_stages(db: Session, deal: Deal) -> list[ExecutionStage]:
     existing = db.scalars(select(ExecutionStage).where(ExecutionStage.deal_id == deal.id)).all()
     by_key = {(s.code, s.position_id, s.batch_id, s.local_option_id): s for s in existing}
     keep: set[str] = set()
-    positions = {p.id: p for p in deal.positions if p.id in v.position_ids}
+    positions = {p.id: p for p in supply_positions(deal)}
     batches = {b.id: b for b in deal.batches}
     lead = int(settings_service.get(db, "local_options_order_reserve_days") or 14)
 
@@ -193,11 +210,15 @@ def rebuild_stages(db: Session, deal: Deal) -> list[ExecutionStage]:
             ev_deal[k] = max(ev_deal.get(k, dv), dv)
     # даты подписания, введённые в реквизитах контракта, — это факт этапа (этап закрывается, задача менеджера снимается)
     st_c = upsert("contract_signed", deal.contract_signed_at or ev_deal.get("contract"))
-    if deal.contract_signed_at and not st_c.actual_on:
+    if st_c.actual_on != deal.contract_signed_at:
         st_c.actual_on = deal.contract_signed_at
+        if not st_c.actual_on:
+            st_c.done_by = None
     st_f = upsert("factory_contract", deal.factory_contract_signed_at or ev_deal.get("factory_contract"))
-    if deal.factory_contract_signed_at and not st_f.actual_on:
+    if st_f.actual_on != deal.factory_contract_signed_at:
         st_f.actual_on = deal.factory_contract_signed_at
+        if not st_f.actual_on:
+            st_f.done_by = None
     client_lines = base.payment_dates
     # D-120: клиент платит с НДС в валюте договора; график расчёта — в рублях без НДС. Курс — курс цены, если договор в валюте цены,
     # иначе курс ЦБ на дату расчёта. Этап с введённым фактом не пересчитывается (факт записан в его валюте).
@@ -292,9 +313,15 @@ def rebuild_stages(db: Session, deal: Deal) -> list[ExecutionStage]:
     last = [d for d in (ev_deal.get("commissioning"), *(st.planned_on for k, st in by_key.items() if k[0] in ("client_final", "commissioning") and id(st) in keep)) if d]
     upsert("closing", max(last) if last else None)
     # устаревшие этапы (позиция удалена и т. п.) без факта — убираем
+    removed_blocks = set()
     for st in existing:
-        if id(st) not in keep and st.actual_on is None:
-            db.delete(st)
+        if id(st) not in keep:
+            removed_blocks.add(f"stage:{st.id}")
+            if st.actual_on is None and st.actual_amount is None:
+                db.delete(st)
+    if removed_blocks:
+        for t in db.scalars(select(Task).where(Task.deal_id == deal.id, Task.done_at.is_(None), Task.block.in_(removed_blocks))).all():
+            t.done_at = datetime.now(timezone.utc)
     db.flush()
     # открытые задачи по этапам — срок по новому прогнозу (уточнённые даты, факты, приёмка)
     open_tasks = {t.block: t for t in db.scalars(select(Task).where(Task.deal_id == deal.id, Task.done_at.is_(None), Task.block.like("stage:%"))).all()}
@@ -368,6 +395,8 @@ def previous_open(db: Session, deal: Deal, stage: ExecutionStage, on: date) -> O
         q = q.where(ExecutionStage.position_id == stage.position_id)
     elif level == "batch":
         q = q.where(ExecutionStage.batch_id == stage.batch_id)
+        if stage.batch_id is None:
+            q = q.where(ExecutionStage.position_id == stage.position_id)
     prev = db.scalars(q).first()
     if prev is None:
         return None
@@ -375,6 +404,25 @@ def previous_open(db: Session, deal: Deal, stage: ExecutionStage, on: date) -> O
         return f"Сначала отметьте «{prev.title}» — этапы отмечаются по порядку"
     if on < prev.actual_on:
         return f"Дата раньше, чем «{prev.title}» ({prev.actual_on:%d.%m.%Y})"
+    return None
+
+
+def following_actual_conflict(db: Session, deal: Deal, stage: ExecutionStage, on: Optional[date]) -> Optional[str]:
+    """Не откатываем/переносим факт раньше уже выполненного зависимого этапа."""
+    for code, (prev_code, level) in CHAINS.items():
+        if prev_code != stage.code:
+            continue
+        q = select(ExecutionStage).where(ExecutionStage.deal_id == deal.id, ExecutionStage.code == code,
+                                         ExecutionStage.actual_on.is_not(None))
+        if level == "position":
+            q = q.where(ExecutionStage.position_id == stage.position_id)
+        elif level == "batch":
+            q = q.where(ExecutionStage.batch_id == stage.batch_id)
+            if stage.batch_id is None:
+                q = q.where(ExecutionStage.position_id == stage.position_id)
+        successor = next((x for x in db.scalars(q).all() if on is None or x.actual_on < on), None)
+        if successor:
+            return f"Зависимый этап «{successor.title}» уже выполнен ({successor.actual_on:%d.%m.%Y}); сначала исправьте его факт"
     return None
 
 
@@ -390,6 +438,29 @@ def can_set(user, stage: ExecutionStage) -> bool:
     if stage.code == "closing":
         return user.can("execution_close", 2)
     return user.can("execution", 2) and (user.has(Role.CD) or any(Role(r) in user.roles for r in stage.responsible_roles))
+
+
+def sync_stage_planfact(db: Session, deal: Deal, stage: ExecutionStage, kind: str, user_id: str) -> None:
+    """Совместимость со старым план/фактом: одна текущая отметка на этап, не банковский факт."""
+    rows = db.scalars(select(PlanFactEntry).where(PlanFactEntry.deal_id == deal.id, PlanFactEntry.ref == f"stage:{stage.id}",
+                                                 PlanFactEntry.kind == kind).order_by(PlanFactEntry.entered_at, PlanFactEntry.id)).all()
+    current = rows[-1] if rows and stage.actual_on and stage.actual_amount else None
+    for extra in rows:
+        if extra is current:
+            continue
+        audit(db, user_id, deal.id, "fact", extra.id, "stage_projection_remove",
+              before={"amount": float(extra.amount), "currency": extra.currency, "on": str(extra.on), "ref": extra.ref})
+        db.delete(extra)
+    if not stage.actual_on or not stage.actual_amount:
+        return
+    if current is None:
+        current = PlanFactEntry(deal_id=deal.id, kind=kind, ref=f"stage:{stage.id}")
+        db.add(current)
+    elif current.amount != stage.actual_amount or current.on != stage.actual_on or current.currency != (stage.currency or "RUB"):
+        audit(db, user_id, deal.id, "fact", current.id, "stage_projection_update",
+              before={"amount": float(current.amount), "currency": current.currency, "on": str(current.on), "ref": current.ref})
+    current.position_id, current.amount, current.currency, current.on = stage.position_id, stage.actual_amount, stage.currency or "RUB", stage.actual_on
+    current.comment, current.entered_by = stage.note or stage.title, user_id
 
 
 def set_actual(db: Session, deal: Deal, stage: ExecutionStage, actual_on: Optional[date], actual_amount: Optional[float], note: str, user) -> None:
@@ -428,9 +499,8 @@ def set_actual(db: Session, deal: Deal, stage: ExecutionStage, actual_on: Option
             else:
                 o.installed_at, o.status = actual_on, ("installed" if actual_on else o.status)
     kind = STAGE_DEFS[code]["kind"]
-    if kind in ("payment_in", "payment_out") and actual_on and actual_amount:
-        db.add(PlanFactEntry(deal_id=deal.id, position_id=stage.position_id, kind=kind, ref=f"stage:{stage.id}", amount=actual_amount,
-                             currency=stage.currency or "RUB", on=actual_on, comment=note or stage.title, entered_by=user.id))
+    if kind in ("payment_in", "payment_out"):
+        sync_stage_planfact(db, deal, stage, kind, user.id)
     # задачи по этапу закрываем
     for t in db.scalars(select(Task).where(Task.deal_id == deal.id, Task.done_at.is_(None), Task.block == f"stage:{stage.id}")).all():
         t.done_at = datetime.now(timezone.utc)
@@ -447,7 +517,7 @@ def create_stage_tasks(db: Session, deal: Deal, user_id: Optional[str]) -> int:
     from ..core.workflow import TaskSpec
     for s in db.scalars(select(ExecutionStage).where(ExecutionStage.deal_id == deal.id, ExecutionStage.actual_on.is_(None))).all():
         block = f"stage:{s.id}"
-        if block in existing or not s.planned_on:
+        if block in existing or not s.planned_on or not stage_in_scope(deal, s):
             continue
         roles = [Role(r) for r in s.responsible_roles if r in Role._value2member_map_]
         if not roles:
