@@ -3,6 +3,7 @@ const enc = new TextEncoder();
 const rand = n => crypto.getRandomValues(new Uint8Array(n));
 const ttl = 24 * 3600000;
 let id = location.hash.slice(1), db, key, salt, state, timer, busy = false;
+let syncRequested = false;
 function status(text, warn = false) {
   $("status").textContent = text;
   $("status").classList.toggle("warn", warn);
@@ -85,6 +86,11 @@ async function run(fn) {
     busy = false;
     inputs.forEach((el,i) => el.disabled = disabled[i]);
     if (state) render();
+    // Связь могла восстановиться во время записи в IndexedDB.
+    if (syncRequested) {
+      syncRequested = false;
+      if (state && navigator.onLine) void run(sync);
+    }
   }
 }
 function render() {
@@ -149,6 +155,7 @@ async function push(entry) {
 }
 async function sync() {
   if (!state) return;
+  syncRequested = false;
   status("Проверяем назначение и отправляем очередь…");
   await save(await verify(state));
   let sent = 0;
@@ -157,7 +164,12 @@ async function sync() {
     const result = await push(entry);
     if (result?.id !== entry.id) throw new Error("Сервер не подтвердил номер события. Повторите синхронизацию.");
     if (["applied","merged"].includes(result.result)) {
-      await save({...state, queue:state.queue.filter(e => e.id !== entry.id)});
+      // Сохраняем отметку и квитанцию одной транзакцией: следующий GET может
+      // оборваться. Старый повторный ответ не должен затереть свежий снимок.
+      const checks = entry.kind === "checklist" && result.new_version > state.version
+        ? state.checks.map(item => item.id === entry.payload.item_id ? {...item, done:entry.payload.done} : item)
+        : state.checks;
+      await save({...state, checks, queue:state.queue.filter(e => e.id !== entry.id)});
       sent++;
     } else {
       const issue = result.reason || "Нужна проверка руководителя сервиса";
@@ -199,9 +211,16 @@ $("lock").onclick = () => location.reload();
 $("clear").onclick = () => run(async () => {
   if (state.queue.length || !confirm("Удалить локальную копию? В CRM история сохранится.")) return;
   await storage(s => s.delete(id));
+  state = key = null;
+  $("work").hidden = true;
   location.replace("/service");
 });
-window.addEventListener("online", () => { network(); if (state) run(sync); });
+window.addEventListener("online", () => {
+  network();
+  if (!state) return;
+  if (busy) syncRequested = true;
+  else void run(sync);
+});
 window.addEventListener("offline", network);
 window.addEventListener("hashchange", () => location.reload());
 window.addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
