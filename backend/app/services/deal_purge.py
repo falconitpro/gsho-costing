@@ -273,9 +273,11 @@ def inspect_deal(db, user, did, confirmation=None):
     check("другая сделка ссылается на вложение", "position_images",
           and_(tables["position_images"].c.attachment_id.in_(ids), tables["position_images"].c.deal_id != did))
     include("deals", Deal.id == did)
-    # Обрабатываем только локальные файлы. Ссылка вне выделенной папки сделки или общая ссылка блокирует удаление.
+    # Физически удаляем только файлы выделенной папки сделки. Ссылки на
+    # старое или общее хранилище удаляются вместе с записью, сами файлы остаются.
+    retained = set()
     try:
-        files = local_files(deal, files)
+        files, retained = local_files(deal, files)
     except ValueError as exc:
         blockers.append(str(exc))
     if files:
@@ -291,6 +293,8 @@ def inspect_deal(db, user, did, confirmation=None):
             check("файл используется другой записью", table.name, cond)
     for path in sorted(files):
         digest.update(path.encode())
+    for path in sorted(retained):
+        digest.update(("retained:" + path).encode())
     for key in sorted(quarantine):
         digest.update(("quarantine:" + key).encode())
     queue = [("local", p) for p in sorted(files)] + [("quarantine", p) for p in sorted(quarantine)]
@@ -298,7 +302,7 @@ def inspect_deal(db, user, did, confirmation=None):
         digest.update(root_identity(kind).encode())
         if db.get(DealPurgeFile, (kind, path)) is not None:
             blockers.append("файл уже в очереди другого удаления")
-    result = dict(number=deal.number, token=digest.hexdigest(), counts=counts, files=len(queue), blockers=sorted(set(blockers)),
+    result = dict(number=deal.number, token=digest.hexdigest(), counts=counts, files=len(queue), files_retained=len(retained), blockers=sorted(set(blockers)),
                   financial_impact={c: {k: str(v) for k, v in d.items()} for c, d in impact.items()})
     if not confirmation:
         return result
@@ -312,9 +316,9 @@ def inspect_deal(db, user, did, confirmation=None):
     for kind, path in queue:
         db.add(DealPurgeFile(kind=kind, storage_path=path, purge_id=purge_id, root_key=root_identity(kind)))
     audit(db, user.id, did, "deal", did, "purge", {"number": deal.number, "counts": counts},
-          {"purge_id": purge_id, "files_queued": len(queue)})
+          {"purge_id": purge_id, "files_queued": len(queue), "files_retained": len(retained)})
     db.commit()
-    return {"deleted": True, "purge_id": purge_id, "files_pending": len(queue)}
+    return {"deleted": True, "purge_id": purge_id, "files_pending": len(queue), "files_retained": len(retained)}
 
 
 def safe_storage_path(path: str) -> Path:
@@ -333,17 +337,21 @@ def safe_storage_path(path: str) -> Path:
 
 def local_files(deal, files):
     if not deal.storage_folder and not files:
-        return set()
+        return set(), set()
     folder = Path(deal.storage_folder or "")
     if not deal.storage_folder or not folder.name.startswith(deal.number + "–"):
         raise ValueError("Не удалось подтвердить выделенную папку сделки")
     directory = safe_storage_path(str(folder))
     result = set()
+    retained = set()
     for path in files:
         p = Path(path)
-        if not p.is_relative_to(folder):
-            raise ValueError("Есть файлы вне выделенной папки сделки")
         safe_storage_path(path)
+        if not p.is_relative_to(folder):
+            retained.add(str(p))
+            continue
+        if p == folder:
+            raise ValueError("Путь файла указывает на папку сделки")
         result.add(str(p))
     if directory.exists():
         if not directory.is_dir():
@@ -353,7 +361,7 @@ def local_files(deal, files):
             safe_storage_path(rel)
             if p.is_file():
                 result.add(rel)
-    return result
+    return result, retained
 
 
 def cleanup_files(db):

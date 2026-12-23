@@ -198,15 +198,15 @@ export default function DealCard({ me: meIn }: { me: Me }) {
     if (!deal?.can_purge) return;
     try {
       const path = `/api/deals/${deal.id}/purge`;
-      const p = await api.post<{number:string; token:string; counts:Record<string,number>; blockers:string[]; files:number; financial_impact:Record<string,{in:string;out:string}>}>(path + "-preview", {});
+      const p = await api.post<{number:string; token:string; counts:Record<string,number>; blockers:string[]; files:number; files_retained?:number; financial_impact:Record<string,{in:string;out:string}>}>(path + "-preview", {});
       if (p.blockers.length) { setErr("Удаление заблокировано. Проверьте связи — " + p.blockers.join(", ")); return; }
       const n = Object.values(p.counts).reduce((a,b) => a+b, 0);
       const impact = Object.entries(p.financial_impact || {}).map(([c,v]) => `${c}: поступления ${v.in}, расходы ${v.out}`).join("; ");
-      const number = await askPrompt(`Безвозвратно удалить ${p.number}? Записей в базе — ${n}, из них прогнозов — ${p.counts.finance_obligations || 0}, задач — ${p.counts.tasks || 0}. Активные прогнозы: ${impact || "нет"}. Журнал и резервные копии сохранятся. Файлов в хранилище для фоновой очистки — ${p.files}. Введите номер сделки.`);
+      const number = await askPrompt(`Безвозвратно удалить ${p.number}? Записей в базе — ${n}, из них прогнозов — ${p.counts.finance_obligations || 0}, задач — ${p.counts.tasks || 0}. Активные прогнозы: ${impact || "нет"}. Журнал и резервные копии сохранятся. Файлов в хранилище для фоновой очистки — ${p.files}.${p.files_retained ? ` Файлов вне папки сделки — ${p.files_retained}: они останутся в хранилище, будут удалены только ссылки этой сделки.` : ""} Введите номер сделки.`);
       if (number === null) return;
       if (number.trim() !== p.number) { setErr("Номер не совпадает. Сделка сохранена."); return; }
-      const r = await api.post<{deleted:boolean; files_pending:number; purge_id:string}>(path, {number:p.number, token:p.token});
-      toast(r.files_pending ? `Сделка удалена из базы. Файлов в очереди очистки: ${r.files_pending}. Операция: ${r.purge_id}` : "Сделка удалена из базы");
+      const r = await api.post<{deleted:boolean; files_pending:number; files_retained?:number; purge_id:string}>(path, {number:p.number, token:p.token});
+      toast((r.files_pending ? `Сделка удалена из базы. Файлов в очереди очистки: ${r.files_pending}. Операция: ${r.purge_id}` : "Сделка удалена из базы") + (r.files_retained ? `. Вне папки сделки сохранено файлов: ${r.files_retained}` : ""));
       nav("/deals", {replace:true});
     } catch (e) { setErr((e as Error).message); }
   }
