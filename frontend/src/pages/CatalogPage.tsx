@@ -8,8 +8,8 @@ import CatalogCard from "../components/CatalogCard";
 import CatalogAdd from "../components/CatalogAdd";
 import MachineClassifier from "../components/MachineClassifier";
 import { askPrompt } from "../components/Dialogs";
+import { catalogModels, catalogTreePath, type CatalogTree } from "../catalogTree";
 
-type Tree = { factory_id: string; factory: string; types: { machine_type: string; models: { id: string; model: string; trademark?: string; brand_name: string; status: string; image_url?: string; executions: { id: string; name: string; brand_name: string; status: string; params: number; images: number; source_deal_id: string | null }[] }[] }[] }[];
 type Exec = { id: string; name: string; brand_name: string; status: string; tech_params: { no: number; name_ru: string; unit: string; value_ru: string; required: boolean; local_ru: boolean }[]; images: unknown[];
   model: { id: string; model: string; trademark?: string; brand_name: string; machine_type: string; factory_id: string } | null; source_deal_id: string | null;
   factory_prices?: { on: string; unit_price: number; currency: string; production_term: { value?: number; unit?: string }; source: string; deal_id: string }[];
@@ -23,7 +23,7 @@ export default function CatalogPage({ me, embedded, openModelId }: { me: Me; emb
   const [cmp, setCmp] = useState<string[]>([]);
   const [showCmp, setShowCmp] = useState(false);
   const [archive, setArchive] = useState<{ models: { id: string; model: string; trademark?: string; brand_name: string }[]; executions: { id: string; name: string; model_id: string }[] }>({ models: [], executions: [] });
-  const [tree, setTree] = useState<Tree>([]);
+  const [tree, setTree] = useState<CatalogTree>([]);
   const [exec, setExec] = useState<Exec | null>(null);
   const [modelId, setModelId] = useState(openModelId || "");   // карточка машины справа
   useEffect(() => { if (openModelId) { setModelId(openModelId); setTab("tree"); } }, [openModelId]);
@@ -35,12 +35,12 @@ export default function CatalogPage({ me, embedded, openModelId }: { me: Me; emb
   const [msg, setMsg] = useState("");
   const editor = can(me, "catalog", 2);
   const contributor = me.roles.some((r) => ["manager", "cd", "gd"].includes(r.code));
-  const loadTree = () => api.get<Tree>(`/api/catalog/tree?include_pending=${editor}`).then(setTree);
+  const loadTree = () => api.get<CatalogTree>(catalogTreePath(editor)).then(setTree);
   const loadGl = () => api.get<Gl[]>(`/api/refs/glossary?q=${encodeURIComponent(glQ)}`).then(setGl).catch(() => setGl([]));
   useEffect(() => { loadTree(); api.get<typeof types>("/api/refs/machine-types").then(setTypes); if (editor) api.get<typeof pending>("/api/catalog/pending").then(setPending); }, []);
   useEffect(() => { if (tab === "glossary") loadGl(); if (tab === "archive") loadArchive(); }, [tab]);
   const loadArchive = () => api.get<typeof archive>("/api/catalog/archive").then(setArchive).catch(() => setArchive({ models: [], executions: [] }));
-  const allModels = tree.flatMap((f) => f.types.flatMap((t) => t.models.map((m) => ({ ...m, machine_type: t.machine_type, factory: f.factory, factory_id: f.factory_id }))));
+  const allModels = catalogModels(tree);
   const allExecs = allModels.flatMap((m) => m.executions.map((e) => ({ ...e, model: m.model, factory: m.factory })));
   async function act(fn: () => Promise<unknown>, ok: string) {
     try { await fn(); setMsg(ok); loadTree(); if (tab === "archive") loadArchive(); } catch (e) { setMsg((e as Error).message); }

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..core.auth import CurrentUser, get_current_user
@@ -110,6 +110,24 @@ def _machine_types_pending(db: Session) -> dict:
     return {"count": len(rows), "sample": _names(rows)}
 
 
+def _catalog_unclassified_models(db: Session) -> dict:
+    """Approved models must point to an approved classifier type within a section; never rewrite historical links."""
+    from ..models import EquipmentModel, MachineType
+    rows = db.scalars(select(EquipmentModel).outerjoin(MachineType, EquipmentModel.machine_type_id == MachineType.id)
+                      .where(EquipmentModel.status == "approved", or_(MachineType.id.is_(None), MachineType.status != "approved",
+                                                                   MachineType.section_id.is_(None)))
+                      .order_by(EquipmentModel.model, EquipmentModel.id)).all()
+    return {"count": len(rows), "sample": _names(rows, "model")}
+
+
+def _applicability_unverified(db: Session) -> dict:
+    """Same active / unverified scope as the applicability queue; count links, not parts."""
+    from ..models import Part, PartApplicability
+    count = db.scalar(select(func.count(PartApplicability.id)).join(Part, Part.id == PartApplicability.part_id)
+                      .where(Part.status == "active", PartApplicability.status == "unverified")) or 0
+    return {"count": int(count), "sample": []}
+
+
 def _fleet_no_responsible(db: Session) -> dict:
     from ..models import ClientMachine
     rows = db.scalars(select(ClientMachine).where(ClientMachine.active.is_(True), ClientMachine.responsible_id.is_(None)).order_by(ClientMachine.created_at)).all()
@@ -160,6 +178,10 @@ CHECKS: list[tuple[str, str, str, str, str, str, str, Callable[[Session], dict]]
     ("clients_no_manager", "refs", "Клиенты без ответственного менеджера", "Назначьте менеджера в карточке клиента", "КД", "/counterparties?type=clients", "warn", _clients_no_manager),
     ("clients_not_checked", "refs", "Клиенты не сверены с реестром ФНС", "Откройте карточку и нажмите «Проверить по ИНН»", "Менеджер клиента", "/counterparties?type=clients", "warn", _clients_not_checked),
     ("machine_types_pending", "refs", "Типы техники ждут утверждения", "Утвердите или объедините предложенные менеджерами типы", "КД", "/catalog?s=equipment", "warn", _machine_types_pending),
+    ("catalog_unclassified_models", "refs", "Утверждённые модели без утверждённого вида классификатора",
+     "Сопоставьте модель с утверждённым видом в разделе классификатора; не заменяйте исторические записи", "КД", "/catalog?s=equipment", "warn", _catalog_unclassified_models),
+    ("applicability_unverified", "refs", "Неподтверждённые связи применимости ЗИП",
+     "Проверьте связи «деталь — модель» в очереди применимости и укажите основание", "Закупки, сервис, КД", "/catalog?s=applicability", "warn", _applicability_unverified),
     ("fleet_no_start", "refs", "Машины парка без даты поставки или ввода", "Укажите дату — без неё гарантия не считается", "Сервис, менеджер",
      "/fleet", "warn", _fleet_no_start),
     # D-328: «машины без ответственного» — не проверка качества данных (ответственный по машине почти никогда не нужен)

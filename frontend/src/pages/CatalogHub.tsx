@@ -6,7 +6,8 @@ import type { IcoName } from "../components/Ico";
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api";
-import type { Me } from "../types";
+import { can, type Me } from "../types";
+import { catalogTreeCounts, catalogTreePath, type CatalogTree } from "../catalogTree";
 import CatalogPage from "./CatalogPage";
 import PartsCatalog from "../components/PartsCatalog";
 import CompetitorEquipment from "../components/CompetitorEquipment";
@@ -28,6 +29,7 @@ export default function CatalogHub({ me }: { me: Me }) {
   const nav = useNavigate();
   const qs = new URLSearchParams(loc.search);
   const has = (...r: string[]) => me.roles.some((x) => r.includes(x.code));
+  const catalogEditor = can(me, "catalog", 2);
   const partsReader = has("cd", "fd", "gd", "admin", "logistician", "manager", "purchasing", "service_head");
   const fleetReader = has("manager", "service_head", "cd", "gd", "admin", "fd", "logistician", "purchasing");
   const setupReader = has("cd", "fd", "gd", "admin", "logistician");
@@ -58,16 +60,17 @@ export default function CatalogHub({ me }: { me: Me }) {
   const [stats, setStats] = useState<{ models?: number; execs?: number; pending?: number; parts?: number; inStock?: number }>({});
   useEffect(() => {
     if (!overview) return;
-    api.get<{ types: { models: { status: string; executions: { status: string }[] }[] }[] }[]>("/api/catalog/tree").then((t) => {
-      const ms = t.flatMap((f) => f.types.flatMap((x) => x.models));
-      setStats((s) => ({ ...s, models: ms.length, execs: ms.reduce((a, m) => a + m.executions.length, 0) }));
+    let active = true;
+    setStats({});
+    api.get<CatalogTree>(catalogTreePath(catalogEditor)).then((tree) => {
+      if (active) setStats((s) => ({ ...s, ...catalogTreeCounts(tree) }));
     }).catch(() => undefined);
     if (partsReader) {
-      api.get<{ total: number }>("/api/parts/catalog?limit=1").then((r) => setStats((s) => ({ ...s, parts: r.total }))).catch(() => undefined);
-      api.get<{ total: number }>("/api/parts/catalog?limit=1&in_stock=true").then((r) => setStats((s) => ({ ...s, inStock: r.total }))).catch(() => undefined);
+      api.get<{ total: number }>("/api/parts/catalog?limit=1").then((r) => { if (active) setStats((s) => ({ ...s, parts: r.total })); }).catch(() => undefined);
+      api.get<{ total: number }>("/api/parts/catalog?limit=1&in_stock=true").then((r) => { if (active) setStats((s) => ({ ...s, inStock: r.total })); }).catch(() => undefined);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [overview]);
+    return () => { active = false; };
+  }, [overview, catalogEditor, partsReader]);
   useEffect(() => {
     if (q.trim().length < 2) { setFound(null); return; }
     const t = setTimeout(() => api.get<Found>(`/api/catalog/search?q=${encodeURIComponent(q.trim())}`).then(setFound).catch(() => setFound(null)), 300);
