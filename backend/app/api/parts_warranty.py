@@ -23,6 +23,7 @@ from ..db import get_db
 from ..models import (Client, ClientMachine, Deal, Factory, Part, PartBatch, PartRequest, PartRequestLine, PoLine, PurchaseOrder, SupplyRoute, User)
 from ..services.deal_service import audit
 from ..services.parts_pricing import to_rub
+from ..services.warranty_deadlines import answer_bucket
 from ..services.parts_supplier import supplier_language
 from ..services.parts_warranty import (BATCH_LINE_STATUS, BATCH_STATUS, CLAIM_STATUS, COMP_KINDS, allocate, build_claim_xlsx,
                                        status_after_compensation)
@@ -60,6 +61,7 @@ def _number(db: Session, model, prefix: str) -> str:
 
 def _claim_payload(db: Session, c) -> dict:
     d = serialize(c)
+    bucket = answer_bucket(c.status, c.answer_due, msk_today())
     sup = db.get(Factory, c.supplier_id)
     cl = db.get(Client, c.client_id) if c.client_id else None
     deal = db.get(Deal, c.deal_id) if c.deal_id else None
@@ -70,7 +72,7 @@ def _claim_payload(db: Session, c) -> dict:
              request_number=req.number if req else "", status_title=CLAIM_STATUS.get(c.status, c.status),
              cost_rub=round(sum(float(l.get("cost_rub") or 0) * float(l.get("qty") or 1) for l in c.lines or []), 2),
              compensated_rub=round(sum(float(x.get("amount_rub") or 0) for x in c.compensations or [] if x.get("received_on")), 2),
-             overdue=bool(c.status == "sent" and c.answer_due and c.answer_due < msk_today()))
+             overdue=bucket == "overdue", answer_bucket=bucket)
     d["photos"] = [{"i": i, "name": p.get("name", "")} for i, p in enumerate(c.photos or [])]
     return d
 
