@@ -403,7 +403,7 @@ export default function ApprovalScreen({ deal, me, reload }: { deal: Deal; me: M
                 </div>
               </div>
             )}
-            {(isCD || isFD) && (
+            {!deal.archived_at && (isCD || isFD) && ["draft", "logistics_calc", "service_calc", "calc_ready", "cd_approval", "fd_visa", "gd_visa", "rework", "approved", "kp_sent"].includes(deal.status) && (
               <div className="row" style={{ marginBottom: 8 }}>
                 <b>Доработать:</b>
                 <select value={rework.block} onChange={(e) => setRework({ ...rework, block: e.target.value })}>

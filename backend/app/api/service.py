@@ -17,7 +17,7 @@ from ..db import get_db
 from ..models import EquipmentModel, Position
 from ..services import settings_service
 from ..services.deal_service import apply_transition, audit, complete_tasks, sla
-from .common import can_fill_calculation, get_deal_or_404
+from .common import can_fill_calculation, get_deal_or_404, lock_active_deal
 from ..core.clock import today as msk_today
 
 router = APIRouter(prefix="/api/deals/{deal_id}/service", tags=["service"])
@@ -171,7 +171,7 @@ def calc(deal_id: str, pos_id: str, body: ServiceCalcIn, db: Session = Depends(g
 
 @router.post("/complete")
 def complete(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(SERVICE)):
-    deal = get_deal_or_404(db, deal_id, user)
+    deal = lock_active_deal(db, deal_id, user)
     if not deal.service_flag or deal.archived_at or deal.status not in (DealStatus.LOGISTICS_CALC, DealStatus.SERVICE_CALC, DealStatus.REWORK):
         raise HTTPException(409, "Завершить сервис можно на расчёте или доработке с включённым сервисом")
     missing = [p.designation for p in deal.positions if needs_service(p) and not (p.service_calc or {}).get("result")]

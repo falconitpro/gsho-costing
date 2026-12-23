@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..core.auth import CurrentUser
@@ -113,6 +114,36 @@ def get_deal_or_404(db: Session, deal_id: str, user: CurrentUser) -> Deal:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Сделка не найдена")
     user.enter_deal(deal.id)   # D-342: права участника — и для адресов без deal_id в пути (позиции, документы)
     return deal
+
+
+def lock_active_deal(db: Session, deal_id: str, user: CurrentUser) -> Deal:
+    """Сериализация переходов; права и архив проверяются после получения блокировки."""
+    deal = db.get(Deal, deal_id, with_for_update=True, populate_existing=True)
+    if deal is None or not can_see_deal(user, deal):
+        raise HTTPException(404, "Сделка не найдена")
+    if deal.archived_at:
+        raise HTTPException(409, "Архивная сделка доступна только для просмотра")
+    user.enter_deal(deal.id)
+    return deal
+
+
+def lock_outcome_group(db: Session, deal_id: str, user: CurrentUser) -> tuple[Deal, list[Deal]]:
+    """Один порядок блокировок для связанных заявок — два одновременных итога не пересекаются."""
+    before = get_deal_or_404(db, deal_id, user)
+    group_id = before.request_group_id
+    if not group_id:
+        deal = lock_active_deal(db, deal_id, user)
+        if deal.request_group_id:
+            raise HTTPException(409, "Состав связанных заявок изменился. Повторите операцию")
+        return deal, []
+    peers = list(db.scalars(select(Deal).where(Deal.request_group_id == group_id).order_by(Deal.id)
+                           .with_for_update().execution_options(populate_existing=True)))
+    deal = next((p for p in peers if p.id == deal_id), None)
+    if deal is None or not can_see_deal(user, deal):
+        raise HTTPException(404, "Сделка не найдена")
+    if deal.archived_at:
+        raise HTTPException(409, "Архивная сделка доступна только для просмотра")
+    return deal, [p for p in peers if p.id != deal_id]
 
 
 def position_payload(p) -> dict[str, Any]:

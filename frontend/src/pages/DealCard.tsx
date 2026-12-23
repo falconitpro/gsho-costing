@@ -293,7 +293,7 @@ export default function DealCard({ me: meIn }: { me: Me }) {
           </div>
         </div>
         <div className="row dc-acts" style={{ flexWrap: "wrap", justifyContent: "flex-end" }}>
-          {(editable || has("cd", "gd")) && ["draft", "rework"].includes(deal.status) && (
+          {!deal.archived_at && (editable || has("cd", "gd")) && ["draft", "rework"].includes(deal.status) && (
             <button className="btn" onClick={send} disabled={(deal.checks || []).length > 0 && !has("cd", "gd")} title={(deal.checks || []).join("\n")}>
               Отправить на расчёт{(deal.checks || []).length > 0 && has("cd", "gd") ? " (не всё заполнено)" : ""}</button>
           )}
@@ -339,8 +339,8 @@ export default function DealCard({ me: meIn }: { me: Me }) {
       {err && <div className={"alert " + (err.startsWith("Сделка выиграна") || err.startsWith("Результат") || err.startsWith("Сделка возвращена") || err.startsWith("Сделка перенесена") || err.startsWith("Статус уточнён") ? "info" : "error")}>{err}</div>}
       {phase === "sale" && <WaitingPanel deal={deal} me={me} onDone={(m) => { setErr(m); load(); }} />}
       <OutcomePanel deal={deal} me={me} onDone={(m) => { setErr(m); load(); if (m.startsWith("Сделка выиграна")) setTab("execution"); }} />
-      {phase === "sale" && <div className="dc-kp"><KpActions dealId={deal.id} status={deal.status} canAct={isOwner || has("cd", "gd", "admin")} canMark={isOwner || has("gd")} onDone={() => { load(); }} /></div>}
-      {(editable || has("cd", "gd")) && ["draft", "rework"].includes(deal.status) && (deal.check_items || []).length > 0 &&
+      {phase === "sale" && <div className="dc-kp"><KpActions dealId={deal.id} status={deal.status} canAct={!deal.archived_at && (isOwner || has("cd", "gd", "admin"))} canMark={!deal.archived_at && (isOwner || has("gd"))} onDone={() => { load(); }} /></div>}
+      {!deal.archived_at && (editable || has("cd", "gd")) && ["draft", "rework"].includes(deal.status) && (deal.check_items || []).length > 0 &&
         <ChecksPanel items={deal.check_items!} onTech={tab!=="technique"&&can(me,"tech_params")?(machine)=>{setSp({tab:"technique",machine});setTab("technique")}:undefined} onGo={(it) => { void confirmLeave().then((ok) => { if (!ok) return; setTab(it.tab as Tab); if (it.position_id) openPos(it.position_id); }); }} />}
       <RelatedDeals dealId={deal.id} me={me} />
 
