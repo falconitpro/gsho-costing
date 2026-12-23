@@ -38,6 +38,7 @@ type Exec = { meta: { generated_at: string; today: string; period: string; timez
 type Decision = { key: string; title: string; count: number; url: string; items: { title: string; sub: string; url: string }[] };
 type Analytics = { period: string; deals: number; lost: number; conversion_method: string; conversion: { code: string; title: string; count: number; pct: number | null }[];
   service: { open: number; overdue: number; requests_new: number; machine_down: number; url: string; rows: { engineer: string; open: number; in_progress: number; overdue: number }[] };
+  warranty?: { total: number; overdue: number; today: number; upcoming: number; undated: number; max_days_late: number; as_of: string };
   postpones?: { hot: { type: string; title: string; person: string; count: number; first_due: string | null; due: string | null; url: string }[]; hot_total: number;
     people: { person: string; month: number; items: number }[]; note: string } };
 type Approval = { kind: string; title: string; sub: string; url: string; waiting_since: string | null; tone: string };
@@ -324,6 +325,21 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
             <li key={r.engineer}><span>{r.engineer}</span><span className={r.overdue ? "bad" : "muted"}>{r.open} откр. · в работе {r.in_progress}{r.overdue ? ` · просрочено ${r.overdue}` : ""}</span></li>))}</ul>
             : <p className="muted">Открытых нарядов нет.</p>}</>}
       </div>);
+    const warranty = an ? an.warranty : undefined;
+    const warrantyCard = (
+      <div className="card wpx-svc">
+        <div className="wp-exec-h"><h2>Претензии к заводам</h2><Link to="/supply?tab=claims">Гарантия →</Link></div>
+        {an === null ? <Loading p /> : !warranty ? <p className="muted">Нет данных о сроках ответа.</p> : <>
+          <p>Ожидают ответа — <b>{warranty.total}</b> · на {warranty.as_of.split("-").reverse().join(".")} по Москве</p>
+          <div className="wpx-asg-nums">
+            <Link to="/supply?tab=claims&answer=overdue" className={warranty.overdue ? "bad" : ""}><b>{warranty.overdue}</b><small>просрочено</small></Link>
+            <Link to="/supply?tab=claims&answer=today" className={warranty.today ? "warn" : ""}><b>{warranty.today}</b><small>срок сегодня</small></Link>
+            <Link to="/supply?tab=claims&answer=upcoming"><b>{warranty.upcoming}</b><small>срок впереди</small></Link>
+            <Link to="/supply?tab=claims&answer=undated" className={warranty.undated ? "warn" : ""}><b>{warranty.undated}</b><small>без срока</small></Link>
+          </div>
+          {warranty.max_days_late > 0 && <p className="wp-exec-note">Наибольшая просрочка — {warranty.max_days_late} дн.</p>}
+        </>}
+      </div>);
     const pp = an ? an.postpones : undefined;
     const postCard = (   // D-301: переносы сроков — поручения и задачи, которые видит ЗГД
       <div className="card wpx-post">
@@ -464,7 +480,7 @@ export default function ExecWorkplace({ me, onClassic }: { me: Me; onClassic: ()
         {header}{tabs}{kpiTiles}
         <section className="wpx-grid2">{funnelCard}{moneyChart}</section>
         <section className="wpx-grid2">{convCard}{svcCard}</section>
-        <section className="wpx-grid2">{postCard}</section>
+        <section className="wpx-grid2">{postCard}{warrantyCard}</section>
         <section className="card">
           <div className="wp-exec-h"><h2>Направления</h2>{x.can_assign && <button className="btn ghost" onClick={() => setDirs(true)}>Руководители</button>}</div>
           <ul className="wpx-dirs">{x.directions.map((r) => (
