@@ -1183,7 +1183,9 @@ def outcome_ep(deal_id: str, body: OutcomeIn, db: Session = Depends(get_db), use
         if body.won_variant_id:
             selected_variant = next((v for v in deal.variants if v.id == body.won_variant_id and v.in_kp), None)
             if selected_variant is None:
-                raise HTTPException(422, "Выберите предложение из КП этой сделки")
+                from ..services import accepted_kp as ak
+                # В защищённой передаче чужой вариант означает конфликт с отправленным снимком.
+                raise HTTPException(409 if ak.enabled(deal.id) else 422, "Выберите предложение из КП этой сделки")
             if deal.approved_version_id:
                 version = db.get(DealVersion, deal.approved_version_id)
                 if version is None or version.deal_id != deal.id or selected_variant.id not in (version.calc_result or {}).get("variants", {}):

@@ -49,18 +49,20 @@ def test_reopen_draft_from_group_never_creates_false_kp(db):
     assert db.query(Task).filter(Task.deal_id == d.id, Task.block == "manager", Task.done_at.is_(None)).count() == 1
 
 
-def test_wrong_variant_from_other_deal_is_rejected_before_handover(db):
+@pytest.mark.parametrize("pilot, expected_status", [(False, 422), (True, 409)])
+def test_wrong_variant_from_other_deal_is_rejected_before_handover(db, monkeypatch, pilot, expected_status):
     from app.api.deals import OutcomeIn, outcome_ep
     from app.core.workflow import DealStatus
     from app.models import Variant
     one, two = db.get(Deal, "1"), db.get(Deal, "2")
     two.status = DealStatus.APPROVED
+    monkeypatch.setenv("ACCEPTED_KP_PILOT", two.id if pilot else "")
     v = Variant(deal_id=one.id, name="Synthetic foreign")
     db.add(v)
     db.commit()
     with pytest.raises(HTTPException) as exc:
         outcome_ep(two.id, OutcomeIn(outcome="won", reason="Synthetic", won_variant_id=v.id), db, actor())
-    assert exc.value.status_code == 422 and two.status == DealStatus.APPROVED
+    assert exc.value.status_code == expected_status and two.status == DealStatus.APPROVED
 
 
 def test_selected_offer_and_exact_partial_scope(db):
