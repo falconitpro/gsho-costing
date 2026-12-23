@@ -257,7 +257,11 @@ def _address(value: Any, flat: str) -> str:
 
 def _email(value: Any, flat: str) -> str:
     m = str(value or "").strip().lower()
-    return m if re.fullmatch(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", m) and m in flat else ""
+    if not re.fullmatch(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", m):
+        return ""
+    # Нельзя принять хвост другого ящика или начало более длинного домена.
+    pattern = r"(?<![\w.!#$%&'*+/=?^_\x60{|}~@-])" + re.escape(m) + r"(?![\w@-]|\.[\w-])"
+    return m if re.search(pattern, flat) else ""
 
 
 def inn_ok(inn: str) -> bool:
