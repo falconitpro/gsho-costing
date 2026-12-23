@@ -186,7 +186,11 @@ def parse(rows: list[list[Any]]) -> tuple[list[dict], list[dict], dict[str, int]
             errs.append({"row": n, "name": ln, "error": "нет имени — строка пропущена"})
             continue
         try:
-            rec = {"row": n, "tab_no": str(g("tab_no") or "").strip(), "last_name": ln, "first_name": fn, "middle_name": mn,
+            raw_tab = g("tab_no")
+            tab_no = "" if raw_tab is None else str(raw_tab).strip()
+            if len(tab_no) > 64:
+                raise ValueError("табельный номер длиннее 64 символов — строка пропущена")
+            rec = {"row": n, "tab_no": tab_no, "last_name": ln, "first_name": fn, "middle_name": mn,
                    "org": str(g("org") or "").strip(), "department": str(g("department") or "").strip(), "position": str(g("position") or "").strip(),
                    "hire_date": _date(g("hire_date")), "term_date": _date(g("term_date")),
                    "kind": KINDS.get(_norm(g("kind")), "main") if g("kind") else "main", "rate": _num(g("rate")), "salary": _num(g("salary"))}
