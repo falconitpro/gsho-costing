@@ -77,4 +77,40 @@ with sync_playwright() as pw:
     assert not supervisor.get(endpoint).json()["checklist"][0]["done"]
     supervisor.dispose()
     print("OK offline · conflict · supervisor · receipt", flush=True)
+
+    # Сеть вернулась, пока отметка сохранялась. После успешного POST
+    # оборвался GET наряда. Повторная синхронизация не дублирует событие.
+    reads = []
+    pushes = []
+
+    def interrupt_refresh(route):
+        reads.append(route.request.url)
+        if len(reads) == 2:
+            route.abort()
+        else:
+            route.continue_()
+
+    page.route("**/api/service/orders/" + order, interrupt_refresh)
+    page.on("request", lambda req: pushes.append(req.post_data_json["events"][0]["id"])
+            if req.url.endswith("/api/service/sync/push") else None)
+    page.locator("#checks input").first.evaluate("""box => {
+        box.click();
+        window.dispatchEvent(new Event("online"));
+        window.dispatchEvent(new Event("online"));
+    }""")
+    expect(page.locator("#status")).to_contain_text("Нет ответа сервера", timeout=25000)
+    expect(page.locator("#count")).to_contain_text("· 0")
+    expect(page.locator("#checks input").first).to_be_checked()
+    assert len(reads) == 2 and len(pushes) == 1
+    ctx.set_offline(True)
+    page.reload()
+    unlock()
+    expect(page.locator("#checks input").first).to_be_checked()
+    ctx.set_offline(False)
+    expect(page.locator("#status")).to_contain_text("Синхронизация завершена", timeout=25000)
+    assert len(pushes) == 1
+    refreshed = ctx.request.get(endpoint).json()
+    assert refreshed["checklist"][0]["done"]
+    assert sum(e["id"] == pushes[0] for e in refreshed["events"]) == 1
+    print("OK reconnect during save · interrupted refresh · no duplicate", flush=True)
     browser.close()
