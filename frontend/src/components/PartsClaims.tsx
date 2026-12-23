@@ -53,8 +53,8 @@ export default function PartsClaims({ me }: { me: Me }) {
     <>
       {msg && <div className="alert info">{msg}</div>}
       <div className="card">
-        <div className="row" style={{ flexWrap: "wrap" }}><h2 style={{ margin: 0 }}>Гарантийные претензии к заводам</h2>
-          <select style={{ maxWidth: "100%" }} aria-label="Срок ответа завода" value={answerFilter || ""} onChange={e => {
+        <div className="row"><h2 style={{ margin: 0 }}>Гарантийные претензии к заводам</h2>
+          <select aria-label="Срок ответа завода" value={answerFilter || ""} onChange={e => {
             const next = new URLSearchParams(params);
             if (e.target.value) next.set("answer", e.target.value);
             else next.delete("answer");
