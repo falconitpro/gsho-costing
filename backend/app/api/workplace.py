@@ -927,7 +927,8 @@ def executive_analytics(db: Session = Depends(get_db), user: CurrentUser = Depen
     """D-296: вкладка «Аналитика» пульта — конверсия по этапам (сделки ГШО за 12 месяцев) и нагрузка сервиса.
     Этап «достигнут», если сделка в нём была по журналу смен статуса или находится в нём/дальше сейчас.
     Проигранные и отменённые учитываются на том этапе, до которого дошли. Только чтение существующих данных."""
-    from ..models import AuditLog, ServiceRequest, WorkOrder
+    from ..models import AuditLog, ServiceRequest, WarrantyClaim, WorkOrder
+    from ..services.warranty_deadlines import answer_summary
     from ..services import work_orders as wo
     if not user.has(Role.GD):
         raise HTTPException(403, "Аналитика пульта — рабочее место ЗГД")
@@ -964,6 +965,8 @@ def executive_analytics(db: Session = Depends(get_db), user: CurrentUser = Depen
         r["overdue"] += 1 if w.planned_end and w.planned_end < now else 0
     req_new = db.scalar(select(func.count(ServiceRequest.id)).where(ServiceRequest.status == "new")) or 0
     req_down = db.scalar(select(func.count(ServiceRequest.id)).where(ServiceRequest.status.in_(("new", "accepted")), ServiceRequest.machine_down.is_(True))) or 0
+    waiting = db.execute(select(WarrantyClaim.status, WarrantyClaim.answer_due).where(WarrantyClaim.status == "sent"))
+    warranty = answer_summary(waiting, today)
     # D-301: переносы сроков — поручения (все, ЗГД их видит) и задачи раздела «Задачи», которые видит ЗГД (личные задачи
     # сотрудников и задачи коллег друг другу сюда не попадают — как и в самом разделе)
     from ..models import Assignment, AssignmentEvent, WorkTask, WorkTaskComment
@@ -1002,7 +1005,7 @@ def executive_analytics(db: Session = Depends(get_db), user: CurrentUser = Depen
     hot.sort(key=lambda x: -x["count"])
     postpones = {"hot": hot[:10], "hot_total": len(hot), "people": sorted((r for r in per.values() if r["month"] or r["items"]), key=lambda r: (-r["month"], -r["items"]))[:10],
                  "note": "Открытые поручения и задачи, которые вы видите; «часто» — 2 и более переносов. Личные задачи сотрудников не входят."}
-    return {"period": f"{since:%d.%m.%Y} — {today:%d.%m.%Y}", "conversion": conv, "deals": len(deals), "lost": lost, "postpones": postpones,
+    return {"period": f"{since:%d.%m.%Y} — {today:%d.%m.%Y}", "conversion": conv, "deals": len(deals), "lost": lost, "postpones": postpones, "warranty": warranty,
             "conversion_method": "Сделки ГШО с датой запроса за последние 12 месяцев. Этап достигнут, если сделка в нём была по журналу смен статуса "
                                  "или находится в нём или дальше сейчас; % — доля от предыдущего этапа. Запчасти не входят.",
             "service": {"rows": sorted(by.values(), key=lambda r: (-r["open"], r["engineer"])), "open": len(open_wo),

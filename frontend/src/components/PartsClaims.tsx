@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api, fmtDate, fmtRub } from "../api";
 import { can, type Me } from "../types";
 import { askPrompt } from "./Dialogs";
@@ -8,10 +9,14 @@ import { askPrompt } from "./Dialogs";
 type Comp = { id: string; kind: string; qty?: number; received_qty?: number; remaining_qty?: number; amount?: number; currency?: string; amount_rub?: number; note: string; received_on: string | null; po_numbers?: string[] };
 type Claim = { id: string; number: string; supplier_id: string; supplier_name: string; client_name: string; machine_title: string; deal_number: string; request_number: string;
   failure_on: string | null; machine_hours: number | null; description: string; status: string; status_title: string; answer_due: string | null; sent_at: string | null;
-  answer: string; overdue: boolean; created_at: string; cost_rub: number; compensated_rub: number; close_reason: string;
+  answer_bucket?: string | null; answer: string; overdue: boolean; created_at: string; cost_rub: number; compensated_rub: number; close_reason: string;
   lines: { part_id: string | null; article: string; name: string; qty: number; cost_rub: number | null }[]; photos: { i: number; name: string }[]; compensations: Comp[] };
 type Ref = { id: string; name: string; short_name?: string };
 
+const ANSWERS = [
+  ["overdue", "Ответ просрочен"], ["today", "Срок ответа сегодня"],
+  ["upcoming", "Срок ответа впереди"], ["undated", "Срок ответа не задан"],
+] as const;
 const KIND: Record<string, string> = { part: "деталью", money: "деньгами", discount: "скидкой на следующий заказ" };
 const EMPTY = { supplier_id: "", client_id: "", failure_on: "", machine_hours: "", description: "", lines: "" };
 
@@ -39,17 +44,31 @@ export default function PartsClaims({ me }: { me: Me }) {
       machine_hours: form.machine_hours ? Number(form.machine_hours) : null, description: form.description, lines }), "Претензия создана — приложите фото и отправьте заводу")
       .then(() => setForm(null));
   }
+  const [params, setParams] = useSearchParams();
+  const answerFilter = ANSWERS.find(([value]) => value === params.get("answer"))?.[0];
+  const visible = answerFilter ? list.filter(x => x.answer_bucket === answerFilter)
+    .sort((a, b) => (a.answer_due || "").localeCompare(b.answer_due || "")) : list;
   const c = cur;
   return (
     <>
       {msg && <div className="alert info">{msg}</div>}
       <div className="card">
         <div className="row"><h2 style={{ margin: 0 }}>Гарантийные претензии к заводам</h2>
+          <select aria-label="Срок ответа завода" value={answerFilter || ""} onChange={e => {
+            const next = new URLSearchParams(params);
+            if (e.target.value) next.set("answer", e.target.value);
+            else next.delete("answer");
+            setParams(next);
+            setCur(null);
+          }}>
+            <option value="">Все сроки ответа</option>
+            {ANSWERS.map(([value, title]) => <option key={value} value={value}>{title}</option>)}
+          </select>
           <label className="row" style={{ marginLeft: "auto" }}><input type="checkbox" checked={openOnly} onChange={(e) => setOpenOnly(e.target.checked)} /> только открытые</label>
           {edit && <button className="btn add" onClick={() => { setForm({ ...EMPTY }); setCur(null); }}>Претензия</button>}</div>
         <table style={{ marginTop: 8 }}>
           <thead><tr><th>Номер</th><th>Дата</th><th>Завод</th><th>Клиент / машина</th><th>Статус</th><th>Ответ до</th>{seesCost && <><th className="num">Расход, ₽</th><th className="num">Компенсировано, ₽</th></>}</tr></thead>
-          <tbody>{list.map((x) => (
+          <tbody>{visible.map((x) => (
             <tr key={x.id} style={{ cursor: "pointer", background: cur?.id === x.id ? "var(--accent-soft)" : undefined }} onClick={() => { setCur(x); setForm(null); }}>
               <td><b>{x.number}</b></td><td>{fmtDate(x.created_at)}</td><td>{x.supplier_name}</td><td>{x.client_name}{x.machine_title && <div className="muted" style={{ fontSize: 11 }}>{x.machine_title}</div>}</td>
               <td>{x.status_title}</td><td style={{ color: x.overdue ? "var(--bad)" : undefined }}>{fmtDate(x.answer_due)}</td>
