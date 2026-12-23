@@ -236,3 +236,65 @@ def test_worker_rechecks_shared_file(db, tmp_path):
     assert p.exists()
     queued = db.scalar(select(DealPurgeFile))
     assert queued.attempts == 1 and queued.last_error
+
+
+def test_legacy_external_files_retained_and_deal_deleted(db, tmp_path):
+    """An old attachment can reference the same physical file as another deal."""
+    from app.models import Attachment, AuditLog
+    deal = db.get(Deal, "2")
+    deal.storage_folder = "Test/2030/D-2030-0002–Test"
+    storage = tmp_path / "storage"
+    own = deal.storage_folder + "/own.txt"
+    external = "Test/2030/D-2030-0001–Test/shared.txt"
+    for path in (own, external):
+        file = storage / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("synthetic")
+    for did, path in (("2", own), ("2", external), ("1", external)):
+        db.add(Attachment(deal_id=did, folder="01_rfq", file_name="test.txt", storage_path=path, sha256="test"))
+    db.commit()
+    preview = SimpleNamespace(**inspect_deal(db, actor(), "2"))
+    assert preview.blockers == []
+    assert preview.files == 1 and preview.files_retained == 1
+    result = inspect_deal(db, actor(), "2", preview)
+    assert result["files_pending"] == 1 and result["files_retained"] == 1
+    assert db.scalar(select(AuditLog).where(AuditLog.action == "purge")).after["files_retained"] == 1
+    assert list(db.scalars(select(DealPurgeFile.storage_path))) == [own]
+    cleanup_files(db)
+    db.commit()
+    assert not (storage / own).exists()
+    assert (storage / external).read_text() == "synthetic"
+    db.expire_all()
+    assert db.get(Deal, "2") is None
+    assert db.scalar(select(Attachment).where(Attachment.deal_id == "1")).storage_path == external
+
+
+@pytest.mark.parametrize("path", ["../external.txt", "/external.txt", "Test/2030/D-2030-0002–Test/../external.txt"])
+def test_unsafe_legacy_path_still_blocks_purge(db, path):
+    from app.models import Attachment
+    deal = db.get(Deal, "2")
+    deal.storage_folder = "Test/2030/D-2030-0002–Test"
+    db.add(Attachment(deal_id="2", folder="01_rfq", file_name="test.txt", storage_path=path, sha256="test"))
+    db.commit()
+    preview = SimpleNamespace(**inspect_deal(db, actor(), "2"))
+    assert "Небезопасный путь файла" in preview.blockers
+    with pytest.raises(HTTPException) as exc:
+        inspect_deal(db, actor(), "2", preview)
+    assert exc.value.status_code == 409
+    assert db.get(Deal, "2")
+    assert not list(db.scalars(select(DealPurgeFile)))
+
+
+def test_external_symlink_still_blocks_purge(db, tmp_path):
+    from app.models import Attachment
+    deal = db.get(Deal, "2")
+    deal.storage_folder = "Test/2030/D-2030-0002–Test"
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("synthetic")
+    (storage / "link.txt").symlink_to(outside)
+    db.add(Attachment(deal_id="2", folder="01_rfq", file_name="test.txt", storage_path="link.txt", sha256="test"))
+    db.commit()
+    assert "Небезопасный путь файла" in inspect_deal(db, actor(), "2")["blockers"]
+    assert outside.read_text() == "synthetic"
