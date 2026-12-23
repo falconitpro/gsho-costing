@@ -26,22 +26,61 @@ def reason_text(outcome: str, codes: list[str], comment: str) -> str:
     return "; ".join([t for t in titles if t] + ([comment.strip()] if comment.strip() else []))
 
 
-def scope(db: Session, deal: Deal) -> dict[str, Any]:
+def scope(db: Session, deal: Deal, variant_id: Optional[str] = None) -> dict[str, Any]:
     """Сравнение подтверждённого запроса клиента (этап 5а) с позициями сделки: чего нет в КП — кандидаты в проигранные строки."""
     req = db.scalar(select(ClientRequest).where(ClientRequest.deal_id == deal.id, ClientRequest.status == "confirmed")
                     .order_by(ClientRequest.version.desc()))
-    qty_by_pos = {p.id: int(p.qty or 0) for p in deal.positions}
+    variant = next((v for v in deal.variants if v.id == variant_id and v.in_kp), None) if variant_id else None
+    if variant_id and variant is None:
+        raise ValueError("Выберите предложение из КП этой сделки")
+    positions = [p for p in deal.positions if not variant or not variant.position_ids or p.id in variant.position_ids]
+    qty_by_pos = {p.id: int(p.qty or 0) for p in positions}
     gaps = []
     if req is not None:
         for it in req.items:
             if it.removed or not it.qty:
                 continue
             have = qty_by_pos.get(it.position_id or "", 0)
+            qty_by_pos[it.position_id or ""] = max(0, have - it.qty)  # одна машина не покрывает несколько строк запроса
             if have < it.qty:
                 gaps.append({"request_item_id": it.id, "position_id": it.position_id, "qty": it.qty - have, "requested": it.qty, "in_kp": have,
                              "name": it.machine_type or it.client_text or it.proposed_model})
     return {"request_version": req.version if req else None, "gaps": gaps,
             "positions": [{"id": p.id, "name": p.designation or p.model, "qty": p.qty} for p in deal.positions]}
+
+
+def check_lost_scope(data: dict[str, Any], lines: list[dict]) -> None:
+    """Привязать проигранное к подтверждённому запросу и исключить двойной учёт."""
+    gaps = {g["request_item_id"]: g for g in data["gaps"]}
+    if data["request_version"] is None:
+        positions = {p["id"]: p["qty"] for p in data["positions"]}
+        remaining = dict(positions)
+        for x in lines:
+            if x["request_item_id"]:
+                raise ValueError("Нет подтверждённого запроса для проигранной строки")
+            pid = x["position_id"]
+            if pid:
+                if pid not in remaining or x["qty"] > remaining[pid]:
+                    raise ValueError("Проигранная строка не соответствует позиции и количеству сделки")
+                remaining[pid] -= x["qty"]
+        return
+    remaining = {key: g["qty"] for key, g in gaps.items()}
+    for x in lines:
+        key, pid = x["request_item_id"], x["position_id"]
+        if not key:
+            candidates = [k for k, g in gaps.items() if
+                          (pid and g["position_id"] == pid) or
+                          (not pid and str(g["name"]).strip().casefold() == x["name"].casefold())]
+            key = candidates[0] if len(candidates) == 1 else None
+        g = gaps.get(key)
+        if not g or (pid and pid != g["position_id"]):
+            raise ValueError("Проигранная строка не соответствует подтверждённому запросу и составу КП")
+        if x["qty"] > remaining[key]:
+            raise ValueError("Количество проигранной строки превышает невыигранный остаток")
+        remaining[key] -= x["qty"]
+        x.update(request_item_id=key, position_id=g["position_id"], name=g["name"])
+    if any(remaining.values()):
+        raise ValueError("Укажите причины для всего невыигранного количества запроса")
 
 
 def lost_lines(db: Session, deal: Deal) -> list[dict]:

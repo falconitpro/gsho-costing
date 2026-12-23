@@ -15,7 +15,7 @@ type Choice = { id:string; hash:string; no:number; variant:string; name:string; 
 export default function OutcomePanel({ deal, me, onDone }: { deal: Deal; me: Me; onDone: (msg: string) => void }) {
   const has = (...r: string[]) => me.roles.some((x) => r.includes(x.code));
   const isMgr = has("manager", "cd") && managesDeal(me, deal);
-  const canSet = isMgr || has("cd", "gd");
+  const canSet = !deal.archived_at && (isMgr || has("cd", "gd"));
   const [open, setOpen] = useState<"" | "won" | "lost" | "cancelled" | "reopen">("");
   const [reason, setReason] = useState("");
   const [picked, setPicked] = useState<string[]>([]);   // коды причин из справочника (D-320), можно несколько
@@ -28,12 +28,16 @@ export default function OutcomePanel({ deal, me, onDone }: { deal: Deal; me: Me;
   const [basis,setBasis] = useState("");
   const [full,setFull] = useState(false);
   const [scope, setScope] = useState<Scope | null>(null);
+  const chosen=handover?.options.find(x=>x.id+":"+x.variant===choice);
+  const selectedVariant = open === "won" ? chosen?.variant || variant : "";
   const [partial, setPartial] = useState(false);
   const [lines, setLines] = useState<Line[]>([]);
   const [win, setWin] = useState<Winner>(emptyWinner());   // D-329: кто выиграл торги при проигрыше
   useEffect(() => {
     let live = true;
-    if (open && open !== "reopen" || deal.outcome_partial || deal.status === "lost") api.get<Scope>(`/api/deals/${deal.id}/outcome-scope`).then((r) => {
+    if (open === "won") setScope(null);
+    const query = selectedVariant ? "?variant_id=" + encodeURIComponent(selectedVariant) : "";
+    if (open && open !== "reopen" || deal.outcome_partial || deal.status === "lost") api.get<Scope>(`/api/deals/${deal.id}/outcome-scope${query}`).then((r) => {
       if (!live) return;
       setScope(r);
       if (open === "won") {
@@ -42,7 +46,7 @@ export default function OutcomePanel({ deal, me, onDone }: { deal: Deal; me: Me;
       }
     }).catch(() => { if (live) setScope(null); });
     return () => { live = false; };
-  }, [deal.id, open, deal.outcome_partial, deal.status]);
+  }, [deal.id, open, deal.outcome_partial, deal.status, selectedVariant]);
   const num = (v: string) => (v.trim() ? Number(v.replace(",", ".").replace(/\s/g, "")) : null);
   const linesOk = !partial || (lines.length > 0 && lines.every((l) => l.name.trim() && l.qty > 0 && l.reason_code && (!l.winner.mode || winnerOk(l.winner))));
   const winOk = open !== "lost" || !win.mode || winnerOk(win);   // D-330: победитель при проигрыше — необязательно
@@ -55,7 +59,6 @@ export default function OutcomePanel({ deal, me, onDone }: { deal: Deal; me: Me;
     }
     return ()=>{live=false};
   },[deal.id,open]);
-  const chosen=handover?.options.find(x=>x.id+":"+x.variant===choice);
   const ready = deal.status === "kp_sent";   // D-098: решение клиента — после отправки КП
   const closed = ["lost", "cancelled"].includes(deal.status);
   if (deal.outcome === "won" && deal.outcome_partial && !ready && !closed) return scope && scope.lost_lines.length > 0 ? (
@@ -73,7 +76,7 @@ export default function OutcomePanel({ deal, me, onDone }: { deal: Deal; me: Me;
     try {
       if (open === "reopen") {
         await api.post(`/api/deals/${deal.id}/reopen`, { reason: reason.trim() });
-        onDone("Сделка возвращена в работу (статус «КП отправлено»)");
+        onDone("Сделка возвращена на допустимую предыдущую стадию");
       } else {
         const extra = open === "won" ? { partial, lost_lines: partial ? lines.map((l) => ({ ...l, competitor_price: num(l.competitor_price), winner: winnerBody(l.winner) })) : [] }
           : open === "lost" ? { winner: winnerBody(win) } : {};
@@ -109,7 +112,7 @@ export default function OutcomePanel({ deal, me, onDone }: { deal: Deal; me: Me;
       {open && (
         <div style={{ marginTop: 10, borderTop: "1px solid var(--line)", paddingTop: 10 }}>
           <b>{open === "reopen" ? "Вернуть сделку в работу" : `Результат: ${TITLES[open]}`}</b>
-          {open==="won" && deal.request_group_id && <div className="alert warn" role="alert">Это связанная заявка. При победе CRM закроет другие открытые заявки этого запроса как проигранные, в том числе исходную, если она ещё открыта. Для учебной проверки используйте отдельную базу.</div>}
+          {open==="won" && deal.request_group_id && <div className="alert warn" role="alert">Это связанная заявка. При полной победе CRM закроет другие активные заявки этого клиента в рамках запроса как проигранные. При частичной победе они остаются открытыми. Для учебной проверки используйте отдельную базу.</div>}
           {open==="won" && handover?.enabled && <div>
             <label className="f">Принятое клиентом КП и вариант<select value={choice} onChange={e=>setChoice(e.target.value)}><option value="">Выберите редакцию</option>
               {handover.options.map(x=><option key={x.id+":"+x.variant} value={x.id+":"+x.variant}>{x.no ? "Редакция "+x.no : "Исходное КП"} · {x.name} · {x.total.toLocaleString("ru-RU")} {x.currency} с НДС</option>)}</select></label>
@@ -120,7 +123,7 @@ export default function OutcomePanel({ deal, me, onDone }: { deal: Deal; me: Me;
           {open === "won" && !handover?.enabled && deal.has_alternatives && (
             <label className="f" style={{ marginTop: 6 }}>Какое предложение выбрал клиент
               <select value={variant} onChange={(e) => setVariant(e.target.value)}><option value="">— выберите —</option>
-                {deal.variants.filter((v) => !v.is_default).map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>)}
+                {deal.variants.filter((v) => !v.is_default && v.in_kp).map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>)}
           {open !== "reopen" && <>
             <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>Причины — можно отметить несколько:</div>
             <div className="row" style={{ flexWrap: "wrap", marginTop: 4 }}>{Object.entries(scope?.reasons[open] || {}).map(([r, title]) => (
@@ -144,7 +147,7 @@ export default function OutcomePanel({ deal, me, onDone }: { deal: Deal; me: Me;
           {open === "lost" && scope && <WinnerPicker refs={scope} value={win} onChange={setWin} idp="oc-win" />}
           <div className="row" style={{ marginTop: 6 }}>
             <input placeholder={open === "reopen" ? "почему возвращаем (обязательно)" : "другая причина / комментарий"} value={reason} onChange={(e) => setReason(e.target.value)} style={{ width: 420 }} />
-            <button className="btn" disabled={busy || !(open === "reopen" ? reason.trim() : fullReason) || !linesOk || !winOk || (open === "won" && (!handover || (handover.enabled ? !chosen || !full || !basis.trim() : deal.has_alternatives && !variant)))} onClick={submit}>Подтвердить</button>
+            <button className="btn" disabled={busy || (open !== "reopen" && !scope) || !(open === "reopen" ? reason.trim() : fullReason) || !linesOk || !winOk || (open === "won" && !!scope?.gaps.length && !partial) || (open === "won" && (!handover || (handover.enabled ? !chosen || !full || !basis.trim() : deal.has_alternatives && !variant)))} onClick={submit}>Подтвердить</button>
             <button className="btn ghost" onClick={() => setOpen("")}>Отмена</button>
           </div>
           {err && <div className="alert error">{err}</div>}

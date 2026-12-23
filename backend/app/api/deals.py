@@ -23,7 +23,7 @@ from ..models import Attachment, AuditLog, Client, Deal, DealVersion, EquipmentM
 from ..services import settings_service
 from ..services.deal_service import apply_transition, audit, complete_tasks, ensure_folders, next_number, sla
 from ..services.rfq_import import parse_rfq, price_reference
-from .common import deal_payload, get_deal_or_404, is_deal_owner, payment_terms_set, serialize
+from .common import deal_payload, get_deal_or_404, is_deal_owner, payment_terms_set, serialize, lock_active_deal, lock_outcome_group
 from ..core.clock import msk_date, today as msk_today
 
 router = APIRouter(prefix="/api/deals", tags=["deals"])
@@ -970,7 +970,7 @@ class SendToCalcIn(BaseModel):
 @router.post("/{deal_id}/send-to-calc")
 def send_to_calc_ep(deal_id: str, body: Optional[SendToCalcIn] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     body = body or SendToCalcIn()
-    deal = get_deal_or_404(db, deal_id, user)
+    deal = lock_active_deal(db, deal_id, user)
     if not user.has(Role.CD, Role.GD):      # КД и ЗГД отправляют на расчёт и не свою сделку
         _editable_by_manager(deal, user)
     errors = manager_checks(_deal_dict(deal))
@@ -1074,7 +1074,7 @@ class StatusCheckIn(BaseModel):
 @router.post("/{deal_id}/status-check")
 def status_check(deal_id: str, body: StatusCheckIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Менеджер уточнил статус у клиента: отметка «уточнил», заметка, следующая дата напоминания."""
-    deal = get_deal_or_404(db, deal_id, user)
+    deal = lock_active_deal(db, deal_id, user)
     if deal.status != DealStatus.KP_SENT:
         raise HTTPException(409, "Ожидание результата — только после отправки КП")
     if not (user.has(Role.CD, Role.GD) or user.manages(deal)):
@@ -1126,7 +1126,7 @@ def handover_options(deal_id: str, db: Session = Depends(get_db), user: CurrentU
 
 
 @router.get("/{deal_id}/outcome-scope")
-def outcome_scope(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+def outcome_scope(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user), variant_id: Optional[str] = None):
     """D-320: справочник причин, что из запроса клиента не вошло в КП (кандидаты в проигранные строки), сохранённые строки."""
     from ..services import outcomes as oc
     deal = get_deal_or_404(db, deal_id, user)
@@ -1141,7 +1141,11 @@ def outcome_scope(deal_id: str, db: Session = Depends(get_db), user: CurrentUser
         for x in lines:
             x["winner"] = tw.strip_price(x.get("winner") or {})
     # D-329: цены конкурентов сделки — для выбора победителя (менеджеру — без цен); справочник конкурентов и моделей — подсказки
-    return {"reasons": oc.REASONS, **oc.scope(db, deal), "lost_lines": lines, "can_price": can_price,
+    try:
+        scope_data = oc.scope(db, deal, variant_id)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"reasons": oc.REASONS, **scope_data, "lost_lines": lines, "can_price": can_price,
             "competitor": deal.competitor, "competitor_price": deal.competitor_price if can_price else None,
             "competitor_currency": deal.competitor_currency,
             "winner": (deal.winner or {}) if can_price else tw.strip_price(deal.winner or {}),
@@ -1152,7 +1156,7 @@ def outcome_scope(deal_id: str, db: Session = Depends(get_db), user: CurrentUser
 
 @router.post("/{deal_id}/outcome")
 def outcome_ep(deal_id: str, body: OutcomeIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    deal = get_deal_or_404(db, deal_id, user)
+    deal, peers = lock_outcome_group(db, deal_id, user)
     # исход сделки отмечают менеджер сделки, КД и ЗГД
     if not (user.has(Role.CD, Role.GD) or (user.acts_as_manager(deal))):
         raise HTTPException(403, "Результат сделки отмечают менеджер сделки, КД или ЗГД")
@@ -1173,11 +1177,30 @@ def outcome_ep(deal_id: str, body: OutcomeIn, db: Session = Depends(get_db), use
                 raise HTTPException(422, str(e))
             if not lines:
                 raise HTTPException(422, "Частичная победа: укажите, что не выиграно (позиция, количество, причина)")
-        elif gaps := oc.scope(db, deal)["gaps"]:
-            raise HTTPException(422, {"message": "Часть запроса клиента не вошла в КП — отметьте частичную победу и укажите причины",
-                                      "gaps": gaps})
     if (body.competitor_price or any(x.get("competitor_price") for x in lines)) and not user.has(Role.CD, Role.GD):
         raise HTTPException(403, "Цену конкурента вводят КД или ЗГД (D-066); укажите только название")
+    if body.outcome == "won":
+        if body.won_variant_id:
+            selected_variant = next((v for v in deal.variants if v.id == body.won_variant_id and v.in_kp), None)
+            if selected_variant is None:
+                from ..services import accepted_kp as ak
+                # В защищённой передаче чужой вариант означает конфликт с отправленным снимком.
+                raise HTTPException(409 if ak.enabled(deal.id) else 422, "Выберите предложение из КП этой сделки")
+            if deal.approved_version_id:
+                version = db.get(DealVersion, deal.approved_version_id)
+                if version is None or version.deal_id != deal.id or selected_variant.id not in (version.calc_result or {}).get("variants", {}):
+                    raise HTTPException(409, "Предложение не входит в утверждённую версию. Повторите согласование")
+        if deal.has_alternatives and not body.won_variant_id:
+            raise HTTPException(422, "Укажите, какое предложение выбрал клиент")
+        data = oc.scope(db, deal, body.won_variant_id)
+        if body.partial:
+            try:
+                oc.check_lost_scope(data, lines)
+            except ValueError as e:
+                raise HTTPException(422, str(e))
+        elif data["gaps"]:
+            raise HTTPException(422, {"message": "Часть запроса клиента не вошла в КП — отметьте частичную победу и укажите причины",
+                                      "gaps": data["gaps"]})
     # D-329: победитель торгов — из цен конкурентов сделки или вручную; копия фиксируется в итоге
     from ..services import tender_winner as tw
     can_price = user.has(Role.CD, Role.GD)
@@ -1204,8 +1227,6 @@ def outcome_ep(deal_id: str, body: OutcomeIn, db: Session = Depends(get_db), use
             deal.accepted_kp=dict(offer=p["variants"][body.won_variant_id], variant_id=body.won_variant_id,version_id=deal.approved_version_id,
                                   source_id=body.offer_id,revision=no,sha256=body.offer_hash,basis=body.acceptance_basis.strip(),by=user.id,at=datetime.now(timezone.utc).isoformat())
             audit(db,user.id,deal.id,"deal",deal.id,"accepted_kp",None,{k:v for k,v in deal.accepted_kp.items() if k!="offer"})
-    if body.outcome == "won" and deal.has_alternatives and not body.won_variant_id:
-        raise HTTPException(422, "Укажите, какое предложение выбрал клиент")
     try:
         tr = wf_close(DealState(status=deal.status, service_flag=deal.service_flag), body.outcome, body.reason, msk_today(), sla(db))
     except Exception as e:
@@ -1250,16 +1271,22 @@ def outcome_ep(deal_id: str, body: OutcomeIn, db: Session = Depends(get_db), use
             if not payable or any(s.amount is None or s.currency != o["currency"] for s in payable) or abs(sum(float(s.amount) for s in payable)-o["gross"]) > 0.011:
                 raise HTTPException(409,"Сумма графика или валюта не совпадает с принятым КП. Передача остановлена; проверьте график и пересчитайте редакцию")
         # задача 9: связанные заявки по тому же запросу клиента закрываются автоматически
-        if deal.request_group_id:
+        if deal.request_group_id and not lines:
             from ..core.workflow import OPEN_STATUSES
-            for d in db.scalars(select(Deal).where(Deal.request_group_id == deal.request_group_id, Deal.id != deal.id)).all():
-                if d.status in OPEN_STATUSES:
+            from ..services.notification_kinds import close_stage_notices
+            from ..services.finance.sources import sync_calculation
+            for d in peers:
+                if d.status in OPEN_STATUSES and not d.archived_at and not d.deleted_at and d.client_id == deal.client_id:
                     before = d.status.value
                     d.status, d.outcome, d.outcome_reason = DealStatus.LOST, "lost", f"Клиент выбрал другое предложение ({deal.number})"
-                    audit(db, user.id, d.id, "deal", d.id, "status", {"status": before}, {"status": "lost"}, d.outcome_reason)
+                    d.outcome_at, d.outcome_codes = deal.outcome_at, ["other"]
+                    close_stage_notices(db, d.id)
+                    audit(db, user.id, d.id, "deal", d.id, "status", {"status": before}, {"status": "lost", "auto_group": True}, d.outcome_reason)
                     db.add(FeedEntry(deal_id=d.id, kind="system", subject="Заявка закрыта", body=d.outcome_reason, user_id=user.id))
                     complete_tasks(db, d)
                     update_client_price_outcome(db, d)
+                    if d.approved_version_id:
+                        sync_calculation(db, d, user.id)
                     closed_related.append(d.number)
     db.commit()
     return {"status": deal.status.value, "closed_related": closed_related}
@@ -1271,21 +1298,49 @@ class ReopenIn(BaseModel):
 
 @router.post("/{deal_id}/reopen")
 def reopen(deal_id: str, body: ReopenIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    """Вернуть в работу проигранную или отменённую сделку (ошибочная отметка, клиент вернулся) — КД или ЗГД; статус «КП отправлено»."""
-    deal = get_deal_or_404(db, deal_id, user)
+    """Вернуть в работу, не объявляя неотправленное КП отправленным и не восстанавливая утраченную визу."""
+    deal = lock_active_deal(db, deal_id, user)
     if not user.has(Role.CD, Role.GD):
         raise HTTPException(403, "Вернуть сделку в работу могут КД или ЗГД")
     if deal.status not in (DealStatus.LOST, DealStatus.CANCELLED):
         raise HTTPException(409, "Вернуть в работу можно проигранную или отменённую сделку")
     if not body.reason.strip():
         raise HTTPException(422, "Укажите причину")
-    before = deal.status.value
-    deal.status, deal.outcome, deal.outcome_reason = DealStatus.KP_SENT, None, ""
+    if deal.contract_signed_at or deal.factory_contract_signed_at or deal.accepted_kp:
+        raise HTTPException(409, "Есть принятые или подписанные обязательства. Требуется сверка, автоматический возврат запрещён")
+    from ..core.workflow import TransitionResult, TaskSpec, add_business_days
+    from ..models import Approval
+    from datetime import datetime, timezone
+    prior = db.scalar(select(AuditLog).where(AuditLog.deal_id == deal.id, AuditLog.entity == "deal", AuditLog.action == "status")
+                      .order_by(AuditLog.id.desc()).limit(1))
+    before = (prior.before or {}).get("status") if prior and (prior.after or {}).get("status") == deal.status.value else None
+    version = db.get(DealVersion, deal.approved_version_id) if deal.approved_version_id else None
+    valid_version = version is not None and version.deal_id == deal.id and version.reason == "approval"
+    if valid_version and before in (DealStatus.APPROVED.value, DealStatus.KP_SENT.value):
+        status = DealStatus(before)
+    elif before == DealStatus.DRAFT.value:
+        status = DealStatus.DRAFT
+    else:
+        status = DealStatus.REWORK
+    deal.outcome, deal.outcome_reason = None, ""
     deal.outcome_codes, deal.outcome_partial, deal.outcome_at, deal.competitor, deal.competitor_price, deal.competitor_currency = [], False, None, "", None, ""
-    deal.winner = {}
+    deal.winner, deal.won_variant_id = {}, None
+    deal.decision_expected_on = None
     from ..services import outcomes as oc
     oc.save_lines(db, deal, [], user.id)
-    audit(db, user.id, deal.id, "deal", deal.id, "status", {"status": before}, {"status": "kp_sent"}, f"Возвращена в работу: {body.reason}")
+    tr = TransitionResult(status=status, audit=f"Возвращена в работу: {body.reason.strip()}")
+    if status == DealStatus.APPROVED:
+        tr.tasks.append(TaskSpec(Role.MANAGER, "Проверить и отправить согласованное КП", add_business_days(msk_today(), sla(db).manager_rework_days), "kp"))
+    elif status in (DealStatus.DRAFT, DealStatus.REWORK):
+        # Утверждённый снимок сохраняем как историю, не считаем его действующей визой.
+        for approval in db.scalars(select(Approval).where(Approval.deal_id == deal.id, Approval.reset_at.is_(None))):
+            approval.reset_at = datetime.now(timezone.utc)
+        deal.logistics_done = deal.service_done = False
+        tr.tasks.append(TaskSpec(Role.MANAGER, "Проверить исходные данные после возврата", add_business_days(msk_today(), sla(db).manager_rework_days), "manager"))
+    complete_tasks(db, deal)
+    apply_transition(db, deal, tr, user.id)
+    if status == DealStatus.KP_SENT:
+        schedule_status_check(db, deal, user.id, note="Сделка возвращена в работу")
     db.add(FeedEntry(deal_id=deal.id, kind="system", subject="Сделка возвращена в работу", body=body.reason, user_id=user.id))
     from ..services.catalog_service import update_client_price_outcome
     update_client_price_outcome(db, deal)

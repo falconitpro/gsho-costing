@@ -173,3 +173,9 @@ def test_finance_analytics_group():
     m = filter_payload(payload, effective_perms([Role.MANAGER]))
     assert m == {"name": "Клиент", "funnel": {"requests": 2}}
     assert filter_payload(payload, effective_perms([Role.FD])) == payload
+
+
+@pytest.mark.parametrize("status", [DealStatus.WON, DealStatus.LOST, DealStatus.CANCELLED, DealStatus.CONTRACT, DealStatus.EXECUTION, DealStatus.CLOSED])
+def test_terminal_and_contract_cannot_return_to_commercial_rework(status):
+    with pytest.raises(WorkflowError):
+        rework(DealState(status=status, service_flag=False), "manager", "Synthetic test", TODAY, SLA)

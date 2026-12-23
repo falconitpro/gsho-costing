@@ -11,7 +11,7 @@ export default function WaitingPanel({ deal, me, onDone }: { deal: Deal; me: Me;
   const [on, setOn] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  if (deal.status !== "kp_sent") return null;
+  if (deal.archived_at || deal.status !== "kp_sent") return null;
   const exp = deal.decision_expected_on;
   const days = exp ? Math.round((new Date(exp).getTime() - new Date(new Date().toISOString().slice(0, 10)).getTime()) / 86400000) : null;
   async function check() {

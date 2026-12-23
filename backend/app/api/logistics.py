@@ -17,7 +17,7 @@ from ..models import Batch, Deal, HsCode, LogisticsHistory, Position
 from ..services import settings_service
 from ..services.deal_service import apply_transition, audit, complete_tasks, sla
 from ..services.history_check import history_check, hs_check
-from .common import get_deal_or_404, serialize
+from .common import get_deal_or_404, serialize, lock_active_deal
 from ..core.clock import today as msk_today
 
 router = APIRouter(prefix="/api/deals/{deal_id}/logistics", tags=["logistics"])
@@ -403,7 +403,7 @@ def item_history(deal_id: str, item: str, route: str = "", machine_type: str = "
 
 @router.post("/complete")
 def complete(deal_id: str, body: Optional[CompleteIn] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(LOGIST)):
-    deal = get_deal_or_404(db, deal_id, user)
+    deal = lock_active_deal(db, deal_id, user)
     _ensure_logistics_stage(deal)
     from ..services.logistics_kit import kit_parent
     kits = {p.id: kit_parent(p, deal.positions) for p in deal.positions}

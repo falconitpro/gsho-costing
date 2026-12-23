@@ -29,7 +29,7 @@ from ..services.deal_service import apply_transition, audit, complete_tasks, cre
 from ..services.kp_people import KpForm, KpPeople
 from ..services.kp_generator import KpData, KpVariant, build_kp
 from ..services.offers_service import kp_brand_check, kp_model_name
-from .common import get_deal_or_404, payment_terms_set, serialize
+from .common import get_deal_or_404, payment_terms_set, serialize, lock_active_deal
 from ..core.clock import today as msk_today
 
 router = APIRouter(prefix="/api/deals/{deal_id}", tags=["pricing"])
@@ -202,9 +202,11 @@ def production_term_history(deal_id: str, pos_id: str, db: Session = Depends(get
 
 @router.post("/payment-terms")
 def payment_terms(deal_id: str, body: PaymentTermsIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    deal = get_deal_or_404(db, deal_id, user)
+    deal = lock_active_deal(db, deal_id, user)
     if not user.can("payment_terms", 2):
         raise HTTPException(403, "Условия оплаты задаёт коммерческий директор")
+    if deal.status not in (DealStatus.DRAFT, DealStatus.LOGISTICS_CALC, DealStatus.SERVICE_CALC, DealStatus.CALC_READY, DealStatus.CD_APPROVAL, DealStatus.REWORK, DealStatus.FD_VISA, DealStatus.GD_VISA, DealStatus.APPROVED):
+        raise HTTPException(409, "Условия отправленного КП изменяются через редакцию, подписанного договора — через согласование изменений")
     for term in (body.delivery_terms or {}).values():
         days = term.get("base_plan_days")
         if days is not None and (type(days) is not int or not 1 <= days <= 3650):
@@ -233,7 +235,7 @@ def payment_terms(deal_id: str, body: PaymentTermsIn, db: Session = Depends(get_
         db.add(FeedEntry(deal_id=deal.id, kind="system", subject="Пожелания клиента по оплате приняты КД", body=deal.client_payment_wishes or "", user_id=user.id))
     # изменение условий после визы сбрасывает визы (как цена)
     reset = price_changed_after_visa(DealState(status=deal.status, service_flag=deal.service_flag))
-    if reset and (body.client_payments is not None or body.variant_payments or body.factory_payments or changed_terms):
+    if reset and (body.client_payments is not None or body.variant_payments or body.factory_payments or changed_terms or body.bank_guarantee is not None):
         for a in db.scalars(select(Approval).where(Approval.deal_id == deal.id, Approval.reset_at.is_(None))).all():
             a.reset_at = datetime.now(timezone.utc)
         apply_transition(db, deal, reset, user.id)
@@ -353,14 +355,22 @@ def model_prices(deal_id: str, vid: str, body: Schedule, preview: bool = True, e
 @router.post("/price")
 def set_price(deal_id: str, body: PriceIn, db: Session = Depends(get_db), user: CurrentUser = Depends(CD)):
     """Цена суммой, наценкой или целевой маржой — остальные два пересчитываются; живой пересчёт маржи/разрыва."""
-    deal = get_deal_or_404(db, deal_id, user)
+    deal = lock_active_deal(db, deal_id, user)
+    if deal.status not in (DealStatus.DRAFT, DealStatus.LOGISTICS_CALC, DealStatus.SERVICE_CALC, DealStatus.CALC_READY, DealStatus.CD_APPROVAL, DealStatus.REWORK, DealStatus.FD_VISA, DealStatus.GD_VISA, DealStatus.APPROVED):
+        raise HTTPException(409, "Назначение цены недоступно на этом этапе. После отправки КП используйте торги и редакции")
     v = db.get(Variant, body.variant_id)
     if v is None or v.deal_id != deal.id:
         raise HTTPException(404)
     if v.model_prices:
         if body.service_in_kp is None:
             raise HTTPException(409, "Для этого предложения измените цены в таблице моделей")
+        changed = v.service_in_kp != body.service_in_kp
         v.service_in_kp = body.service_in_kp
+        reset = price_changed_after_visa(DealState(status=deal.status, service_flag=deal.service_flag)) if changed else None
+        if reset:
+            for a in db.scalars(select(Approval).where(Approval.deal_id == deal.id, Approval.reset_at.is_(None))):
+                a.reset_at = datetime.now(timezone.utc)
+            apply_transition(db, deal, reset, user.id)
         db.commit()
         return {"variant": serialize(v)}
     if body.overhead_pct_override is not None and not body.overhead_override_comment:
@@ -405,7 +415,8 @@ def set_price(deal_id: str, body: PriceIn, db: Session = Depends(get_db), user: 
     v.price_input_currency = in_cur if body.mode == "amount" else None
     v.price_input_units = n if body.mode == "amount" else None
     reset = price_changed_after_visa(DealState(status=deal.status, service_flag=deal.service_flag))
-    if reset and before.get("price_rub") != v.price_rub:
+    commercial_fields = ("price_rub", "price_currency", "price_amount", "price_vat_included", "price_vat_pct", "service_in_kp", "client_payments", "overhead_pct_override")
+    if reset and any(before.get(k) != getattr(v, k) for k in commercial_fields):
         for a in db.scalars(select(Approval).where(Approval.deal_id == deal.id, Approval.reset_at.is_(None))).all():
             a.reset_at = datetime.now(timezone.utc)
         apply_transition(db, deal, reset, user.id)
@@ -499,7 +510,7 @@ class DealCurrencyIn(BaseModel):
 @router.put("/deal-currency")
 def set_deal_currency(deal_id: str, body: DealCurrencyIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Смена валюты сделки (КД / ЗГД) до утверждения расчёта; назначенные цены пересчитываются в новую валюту по курсу ЦБ."""
-    deal = get_deal_or_404(db, deal_id, user)
+    deal = lock_active_deal(db, deal_id, user)
     if not user.has(Role.CD, Role.GD):
         raise HTTPException(403, "Валюту сделки меняют КД или ЗГД")
     if deal.status in (DealStatus.APPROVED, DealStatus.KP_SENT, DealStatus.WON, DealStatus.CONTRACT, DealStatus.EXECUTION, DealStatus.CLOSED):
@@ -567,7 +578,7 @@ class ScenarioOverrideIn(BaseModel):
 
 @router.post("/scenario-override")
 def scenario_override(deal_id: str, body: ScenarioOverrideIn, db: Session = Depends(get_db), user: CurrentUser = Depends(CD)):
-    deal = get_deal_or_404(db, deal_id, user)
+    deal = lock_active_deal(db, deal_id, user)
     if not body.comment:
         raise HTTPException(422, "Нужен комментарий")
     before = deal.scenario_override
@@ -580,7 +591,9 @@ def scenario_override(deal_id: str, body: ScenarioOverrideIn, db: Session = Depe
 @router.post("/submit")
 def submit(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(CD)):
     """КД задал цену по каждому варианту → коммерческая виза; далее ФД/ЗГД по условиям или утверждение."""
-    deal = get_deal_or_404(db, deal_id, user)
+    deal = lock_active_deal(db, deal_id, user)
+    if deal.status == DealStatus.REWORK and (not deal.logistics_done or (deal.service_flag and not deal.service_done)):
+        raise HTTPException(409, "Завершите необходимые расчёты после возврата на доработку")
     for v in deal.variants:
         if v.in_kp and v.model_prices and v.model_prices["qty"] != {p.id: p.qty for p in deal.positions if not v.position_ids or p.id in v.position_ids}:
             raise HTTPException(409, "Состав предложения изменился. Пересохраните цены по моделям")
@@ -630,7 +643,7 @@ class VisaIn(BaseModel):
 
 @router.post("/visa")
 def visa(deal_id: str, body: VisaIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    deal = get_deal_or_404(db, deal_id, user)
+    deal = lock_active_deal(db, deal_id, user)
     by = Role.GD if deal.status == DealStatus.GD_VISA else Role.FD
     acting = None
     if by not in user.roles:
@@ -687,7 +700,7 @@ class InsistIn(BaseModel):
 @router.post("/insist")
 def insist(deal_id: str, body: InsistIn, db: Session = Depends(get_db), user: CurrentUser = Depends(CD)):
     """ФД отказал, КД настаивает: сделка уходит на визу ЗГД с той же ценой (ступень ЗГД, условие fd_declined)."""
-    deal = get_deal_or_404(db, deal_id, user)
+    deal = lock_active_deal(db, deal_id, user)
     if not body.comment.strip():
         raise HTTPException(422, "Укажите, почему КД настаивает на цене")
     if _fd_decline(db, deal) is None:
@@ -722,7 +735,7 @@ class ReworkIn(BaseModel):
 
 @router.post("/rework")
 def rework(deal_id: str, body: ReworkIn, db: Session = Depends(get_db), user: CurrentUser = Depends(require_roles(Role.CD, Role.GD, Role.FD))):
-    deal = get_deal_or_404(db, deal_id, user)
+    deal = lock_active_deal(db, deal_id, user)
     from ..services import rework_reasons as rr
     item = None
     reason = body.reason.strip()
@@ -735,9 +748,9 @@ def rework(deal_id: str, body: ReworkIn, db: Session = Depends(get_db), user: Cu
         tr = wf_rework(DealState(status=deal.status, service_flag=deal.service_flag), body.block, reason, msk_today(), sla(db))
     except Exception as e:
         raise HTTPException(409, str(e))
-    if body.block == "logistics":
+    if body.block in ("manager", "logistics"):
         deal.logistics_done = False
-    if body.block == "service":
+    if body.block in ("manager", "service"):
         deal.service_done = False
     for a in db.scalars(select(Approval).where(Approval.deal_id == deal.id, Approval.reset_at.is_(None))).all():
         a.reset_at = datetime.now(timezone.utc)

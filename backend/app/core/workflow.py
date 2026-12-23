@@ -363,7 +363,9 @@ def approve(state: DealState, today: date, sla: SlaDefaults, by: Role) -> Transi
 
 def rework(state: DealState, block: str, reason: str, today: date, sla: SlaDefaults) -> TransitionResult:
     """Возврат на доработку (КД, ЗГД или ФД, на любом этапе расчёта). Создаёт новую версию расчёта."""
-    if not reason:
+    if state.status not in OPEN_STATUSES:
+        raise WorkflowError("Возврат на коммерческую доработку возможен только до выигрыша. Для закрытых сделок используйте предусмотренный процесс возврата, для контрактов — изменение условий.")
+    if not reason.strip():
         raise WorkflowError("Укажите причину возврата.")
     role = {"manager": Role.MANAGER, "logistics": Role.LOGISTICIAN, "service": Role.SERVICE_HEAD, "pricing": Role.CD, "gd": Role.GD}.get(block)
     if role is None:

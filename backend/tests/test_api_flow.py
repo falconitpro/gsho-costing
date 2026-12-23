@@ -955,7 +955,7 @@ def test_outcome_lost_and_reopen(client):
     assert _ok(client.post(f"/api/deals/{did}/outcome", headers=H(GD), json={"outcome": "lost", "reason": "цена выше конкурентов"}))["status"] == "lost"
     assert client.post(f"/api/deals/{did}/reopen", headers=H(MGR), json={"reason": "x"}).status_code == 403
     assert client.post(f"/api/deals/{did}/reopen", headers=H(CD), json={"reason": ""}).status_code == 422
-    assert _ok(client.post(f"/api/deals/{did}/reopen", headers=H(CD), json={"reason": "клиент вернулся к переговорам"}))["status"] == "kp_sent"
+    assert _ok(client.post(f"/api/deals/{did}/reopen", headers=H(CD), json={"reason": "клиент вернулся к переговорам"}))["status"] == "approved"
     assert client.post(f"/api/deals/{did}/reopen", headers=H(CD), json={"reason": "ещё раз"}).status_code == 409
 
 
