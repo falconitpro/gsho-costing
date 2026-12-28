@@ -16,7 +16,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from ...core.clock import today as msk_today
 
-KINDS = {"obligations": "Платёжный календарь", "debt": "Дебиторка и кредиторка", "liquidity": "Ликвидность", "economy": "Экономика сделки", "reconciliation": "Сверка"}
+KINDS = {"transactions": "Операции по счетам", "obligations": "Платёжный календарь", "debt": "Дебиторка и кредиторка", "liquidity": "Ликвидность", "economy": "Экономика сделки", "reconciliation": "Сверка"}
 MAX_ROWS = 20_000
 _DANGER = ("=", "+", "-", "@", "\t", "\r")
 HEAD = PatternFill("solid", fgColor="E30613")

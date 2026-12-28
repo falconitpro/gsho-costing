@@ -424,6 +424,36 @@ class FinBudgetRule(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class FinanceTxCategory(Base):
+    """D-347: статья операции, указанная человеком (кроме статей бюджета — они в fin_tx_budget)."""
+    __tablename__ = "finance_tx_categories"
+    transaction_id: Mapped[str] = mapped_column(ForeignKey("finance_transactions.id", ondelete="CASCADE"), primary_key=True)
+    code: Mapped[str] = mapped_column(String(24), index=True)
+    assigned_by: Mapped[Optional[str]] = mapped_column(String(36))
+    assigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class FinanceCategoryRule(Base):
+    """D-347: статья для всех операций контрагента в этом направлении."""
+    __tablename__ = "finance_category_rules"
+    cp_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    direction: Mapped[str] = mapped_column(String(3), primary_key=True)
+    code: Mapped[str] = mapped_column(String(24))
+    created_by: Mapped[Optional[str]] = mapped_column(String(36))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class FinanceView(Base):
+    """D-347: сохранённый набор фильтров «Операций» — личный."""
+    __tablename__ = "finance_views"
+    __table_args__ = (UniqueConstraint("user_id", "title", name="uq_finance_views_user_title"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    title: Mapped[str] = mapped_column(String(80))
+    query: Mapped[str] = mapped_column(String(1000))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class EntityDocument(Base):
     """D-293: документ компании группы — учредительные, регистрационные, лицензии, дилерские сертификаты, свидетельства.
     История: новая редакция документа того же вида заменяет прежнюю (prev_id), прежняя остаётся в истории и доступна."""

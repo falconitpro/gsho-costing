@@ -259,6 +259,18 @@ Body:
 
 Сервер повторно проверяет доступ к каждому обязательству, направление, валюту, суммы и гонки. Клиент не может подтвердить allocation для непроведённой операции.
 
+### Страница «Операции» (D-347)
+
+Общие фильтры списка, итогов, выгрузки и массовой статьи: `account_id`, `category` (через запятую), `status`, `direction`, `currency`, `date_from`, `date_to`, `search`,
+`amount_min`, `amount_max`, `cp_kind`, `cp_key`, `contract=yes|no`, `unallocated`, `origin`, `include_withdrawn`, `internal=show|hide|auto|only`
+(`auto` скрывает внутренние перемещения, пока не выбраны статья или контрагент).
+
+- `GET /api/finance/transactions/summary` — итоги по валютам, скрытые внутренние, ряд по времени, статьи, контрагенты, счета, справочник статей;
+- `GET /api/finance/transactions/export` — Excel, пишется в журнал выгрузок;
+- `POST /api/finance/transactions/category` `{ids | all + expected, code, remember}` — бухгалтер, ФД, ЗГД; пустой `code` возвращает автоматическую статью; 409, если список изменился;
+- `GET /api/finance/transactions/{id}/contract-options?search=`, `POST /api/finance/transactions/{id}/contract` `{contract_id}` — право правки финансов и видимость договора; пусто — отвязать;
+- `GET | POST /api/finance/transactions/views`, `DELETE …/views/{id}` — личные виды.
+
 ## 8. Импорт выписки
 
 ### `POST /api/finance/imports/upload` (D-345)
