@@ -794,11 +794,11 @@ def transaction_create(body: TransactionIn, idem: Optional[str] = Header(None, a
 
 
 @router.post("/transactions/{tid}/post")
-def transaction_post(tid: str, idem: Optional[str] = Header(None, alias="Idempotency-Key"),
+def transaction_post(tid: str, force: bool = False, idem: Optional[str] = Header(None, alias="Idempotency-Key"),
                      db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     access.require_edit(user)
     _tx_scoped(db, user, tid)
-    tx = txs.post(db, user, tid, _key(idem))
+    tx = txs.post(db, user, tid, _key(idem), force)
     _commit(db)
     return _tx_out(db, access.Visibility(db, user), tx)
 

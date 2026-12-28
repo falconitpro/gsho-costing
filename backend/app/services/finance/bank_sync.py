@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 
 from ...core.clock import today as msk_today
 from ...models.finance import BankConnection, FinanceAccount, FinanceImportBatch
+from . import dedup
 
 log = logging.getLogger("gsho.bank_sync")
 PROVIDERS = {"sber_api": "Сбербанк — Sber API", "alfa_api": "Альфа-Банк — API (следующий этап)", "demo": "Демо (только тестовый стенд)"}
@@ -247,15 +248,18 @@ def clean_rows(db: Session, b: FinanceImportBatch) -> list[int]:
 def load_day(db: Session, conn: BankConnection, day: date) -> Optional[FinanceImportBatch]:
     """Выписка за день → (auto: исправные строки проведены отдельным пакетом) → предпросмотр остального.
     Открытый предпросмотр этого же дня заменяется; пакет без новых строк не сохраняется. Пакет автопроведения — в conn.last_auto."""
-    conn.last_auto = None
+    conn.last_auto, conn.unchanged = None, False
     from . import imports as imp
     account = db.get(FinanceAccount, conn.account_id)
     if account is None or account.status != "active":
         raise BankNotReady("Счёт в архиве")
     rows = provider(conn.provider).fetch(conn, _account_number(db, account), day)
+    dedup.lock_account(db, account.id)   # сверка и автопроведение — под одной блокировкой
+    before: set[str] = set()
     for old in db.scalars(select(FinanceImportBatch).where(FinanceImportBatch.account_id == account.id, FinanceImportBatch.status == "preview")).all():
         m = old.mapping or {}
         if m.get("connection_id") == conn.id and m.get("day") == day.isoformat():
+            before.add(old.file_sha256)
             db.delete(old)
     db.flush()
     if not rows:
@@ -263,6 +267,12 @@ def load_day(db: Session, conn: BankConnection, day: date) -> Optional[FinanceIm
     raw = [{"n": i, "booked_on": t.booked_on.isoformat(), "direction": t.direction, "amount": t.amount, "counterparty": t.counterparty[:255],
             "counterparty_inn": t.counterparty_inn, "purpose": t.purpose, "external_ref": t.external_ref, "currency": t.currency, "errors": []}
            for i, t in enumerate(rows, start=1)]
+    seen: set[str] = set()
+    for r in raw:   # одинаковые строки из API: повтор при постраничной выдаче или две операции — сам не решаем
+        sig = json.dumps([str(v) for k, v in r.items() if k != "n"], ensure_ascii=False)
+        if sig in seen:
+            r["suspect"] = "строка повторяется в ответе банка — проверьте, одна это операция или две"
+        seen.add(sig)
     sha = hashlib.sha256(json.dumps([{k: str(v) for k, v in r.items()} for r in raw], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     meta = {"format": PROVIDERS.get(conn.provider, conn.provider), "header_row": None, "columns": {}, "headers": [], "source": "bank_api",
             "connection_id": conn.id, "day": day.isoformat()}
@@ -275,14 +285,16 @@ def load_day(db: Session, conn: BankConnection, day: date) -> Optional[FinanceIm
             db.flush()
             part = [r for r in raw if r["n"] in ok]
             a = imp.build_batch(db, _system_user(db, conn), account, title + " — проведено автоматически", hashlib.sha256((sha + ":auto").encode()).hexdigest(),
-                                part, {**meta, "auto": True, "warnings": []})
-            imp.confirm(db, _system_user(db, conn), a, None, f"bank-auto:{conn.id}:{day.isoformat()}:{sha[:24]}")
+                                part, {**meta, "auto": True, "warnings": []}, statuses={n: ("valid", "") for n in ok})
+            part_sha = hashlib.sha256(f"{sha}:{sorted(ok)}".encode()).hexdigest()   # та же выписка, но набор исправных строк мог вырасти
+            imp.confirm(db, _system_user(db, conn), a, None, f"bank-auto:{conn.id}:{day.isoformat()}:{part_sha[:24]}", checked=True)
             conn.last_auto = a
             b = imp.build_batch(db, _system_user(db, conn), account, title, sha, raw, meta)   # проведённые теперь — дубли
-    if not b.rows_valid:
-        db.delete(b)   # всё уже проведено или с ошибками — пакет не нужен
+    if not (b.rows_valid or b.rows_errors or imp.rows_review(b)):
+        db.delete(b)   # всё уже проведено — пакет не нужен; ошибки и возможные дубли остаются на виду (D-344)
         db.flush()
         return None
+    conn.unchanged = b.file_sha256 in before   # тот же ответ банка, что и час назад, — без повторного уведомления
     return b
 
 
@@ -296,8 +308,11 @@ def _notify(db: Session, account: FinanceAccount, b: Optional[FinanceImportBatch
     if b is None:
         text, link = head + f"проведено автоматически {posted}", "/finance?tab=liquidity&import=" + auto.id
     else:
-        text = head + (f"проведено автоматически {posted}, на проверку {b.rows_valid} — проверьте и проведите" if posted
-                       else f"новых операций {b.rows_valid} — проверьте и проведите")
+        from .imports import rows_review
+        n = b.rows_valid + rows_review(b)
+        parts = ([f"проведено автоматически {posted}"] if posted else []) + ([f"на проверку {n}" if posted else f"новых операций {n}"] if n else []) \
+            + ([f"с ошибками {b.rows_errors}"] if b.rows_errors else [])
+        text = head + ", ".join(parts) + (" — проверьте и проведите" if n else " — проверьте")
         link = "/finance?tab=liquidity&import=" + b.id
     users = [u for u in db.scalars(select(User).where(User.is_active.is_(True))).all() if {"fd", "accountant"} & set(u.roles or [])]
     for u in users:
@@ -329,7 +344,7 @@ def sync(db: Session, conn: BankConnection, now: Optional[datetime] = None, forc
             if b is not None:
                 made.append(b)
                 conn.last_batch_id = b.id
-            _notify(db, account, b, day, auto)
+            _notify(db, account, None if getattr(conn, "unchanged", False) else b, day, auto)
             if day < today:
                 conn.loaded_through = day
         conn.last_ok_at, conn.last_error = datetime.now(timezone.utc), ""

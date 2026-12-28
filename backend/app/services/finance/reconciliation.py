@@ -5,7 +5,7 @@
   manual_marks      — старые отметки «оплачено» без банковского подтверждения (needs_reconciliation);
   provisional       — временные разнесения, ждут подтверждения;
   source_conflict   — источник изменился/исчез, а по обязательству уже есть разнесения (conflict | orphaned);
-  duplicates        — отметка без банка с тем же номером документа, что и проведённая операция того же счёта;
+  duplicates        — отметка без банка с тем же номером документа и суммой, что и проведённая операция того же счёта;
   no_date           — активные обязательства без юридического и прогнозного срока;
   stale_balance     — счёт без подтверждённого остатка или остаток старше 7 дней;
   pnl_vs_cash       — информационно: деньги по сделке поступили, а выручка не признана;
@@ -87,7 +87,7 @@ def build(db: Session, user, vis, today: Optional[date] = None, queue: Optional[
                 return o.deal_id
         return None
 
-    posted_refs = {(t.account_id, t.external_ref) for t in txs if t.status == "posted" and t.external_ref}
+    posted_refs = {(t.account_id, t.external_ref, t.direction, t.amount) for t in txs if t.status == "posted" and t.external_ref}
     for t in txs:
         if deal_id and tx_deal(t) != deal_id:
             continue
@@ -104,9 +104,9 @@ def build(db: Session, user, vis, today: Optional[date] = None, queue: Optional[
                               "problem": f"отметка «оплачено» ({ORIGIN.get(t.origin_type, t.origin_type)}) без банковского подтверждения — в остатки и оплату не входит",
                               "amount": s(t.amount), "currency": t.currency, "on": msk_date(t.booked_at).isoformat(), "counterparty": t.counterparty_name,
                               "action": {"title": "Подтвердить по банку", "url": f"/finance?tab=liquidity&tx={t.id}"}})
-            if want("duplicates") and t.external_ref and (t.account_id, t.external_ref) in posted_refs:
+            if want("duplicates") and t.external_ref and (t.account_id, t.external_ref, t.direction, t.amount) in posted_refs:
                 items.append({"queue": "duplicates", "severity": "high", "object": _tx_ref(t), "deal": deal_ref(tx_deal(t)),
-                              "problem": f"номер документа {t.external_ref} уже есть у проведённой операции этого счёта — вероятно, это та же оплата",
+                              "problem": f"номер документа {t.external_ref} и сумма уже есть у проведённой операции этого счёта — вероятно, это та же оплата",
                               "amount": s(t.amount), "currency": t.currency, "on": msk_date(t.booked_at).isoformat(), "counterparty": t.counterparty_name,
                               "action": {"title": "Отозвать отметку или связать", "url": f"/finance?tab=liquidity&tx={t.id}"}})
 

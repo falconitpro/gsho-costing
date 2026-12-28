@@ -122,9 +122,8 @@ class FinanceTransaction(_Stamp, Base):
         CheckConstraint("direction in ('in','out')", name="ck_fin_tx_direction"),
         CheckConstraint("status in ('draft','needs_reconciliation','posted','reversed')", name="ck_fin_tx_status"),
         Index("ix_fin_tx_account_booked", "account_id", "booked_at"),
-        # дубль банковской операции по счёту — защита на уровне БД
-        Index("uq_fin_tx_account_extref", "account_id", "external_ref", unique=True,
-              postgresql_where=text("external_ref <> '' AND status IN ('posted','reversed') AND origin_type <> 'reversal'")),
+        # D-344: номер платёжки не уникален; дубли определяет services/finance/dedup.py
+        Index("ix_fin_tx_account_extref", "account_id", "external_ref", postgresql_where=text("external_ref <> ''")),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     account_id: Mapped[Optional[str]] = mapped_column(ForeignKey("finance_accounts.id"))

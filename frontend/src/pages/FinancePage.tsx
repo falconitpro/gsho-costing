@@ -2,6 +2,7 @@ import { Crumbs, EntryGrid, type Entry } from "../components/Levels";
 import NewCounterparty, { CpBadge, type CpMatch } from "../components/finance/StatementCounterparty";
 import StatementContract, { TxContract, type RowContract } from "../components/finance/StatementContract";
 import BankSync from "../components/finance/BankSync";
+import { askConfirm } from "../components/Dialogs";
 import { MeContext } from "../App";
 import type { IcoName } from "../components/Ico";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -545,6 +546,7 @@ function AccountForm({ onDone }: { onDone: () => void }) {
   const [err, setErr] = useState("");
   useEffect(() => { api.get<{ items: BankOption[] }>("/api/finance/accounts/options").then((r) => setOpts(r.items)).catch((e) => setErr(errText(e))); }, []);
   const o = opts?.find((x) => x.bank_profile_id === sel);
+  const free = (opts || []).filter((x) => !x.has_account);
   const submit = async () => {
     if (!o) return;
     setBusy(true); setErr("");
@@ -556,13 +558,20 @@ function AccountForm({ onDone }: { onDone: () => void }) {
       <b>Новый финансовый счёт</b> <span className="muted">— на существующем банковском профиле компании группы; реквизиты не копируются</span>
       {err && <div className="alert error">{err}</div>}
       {!opts ? <Loading text="Загружаю…" /> : opts.length === 0 ? <div className="muted">У компаний группы нет действующих банковских профилей. Добавьте их в «Юридический блок» → карточка БЕРГ-ХАУС.</div> : (
+        <>
+        {free.length === 0 ? <div className="muted">Все банковские профили уже добавлены в «Финансы».</div> : (
+          <div className="fa-pick" role="radiogroup" aria-label="Банковский профиль">
+            {[...new Set(free.map((x) => x.legal_entity))].map((le) => <div key={le}><div className="fa-le">{le}</div>
+              {free.filter((x) => x.legal_entity === le).map((x) => <label key={x.bank_profile_id} className={`fa-opt${sel === x.bank_profile_id ? " on" : ""}`}>
+                <input type="radio" name="fa-bank" checked={sel === x.bank_profile_id} onChange={() => setSel(x.bank_profile_id)} />
+                <span className="fa-bank">{x.bank_name || x.title}{x.title && x.bank_name && x.title !== x.currency && <span className="muted"> · {x.title}</span>}</span>
+                <span className="fa-acc">{x.account_masked}</span><b className="fa-cur">{x.currency}</b></label>)}</div>)}
+          </div>)}
+        {opts.length > free.length && free.length > 0 && <div className="muted fi-format">Уже добавлены: {opts.length - free.length}</div>}
         <div className="row" style={{ marginTop: 8, alignItems: "flex-end" }}>
-          <label className="f" style={{ flex: "1 1 320px" }}>Банковский профиль
-            <select value={sel} onChange={(e) => setSel(e.target.value)}><option value="">— выберите —</option>
-              {opts.map((x) => <option key={x.bank_profile_id} value={x.bank_profile_id} disabled={x.has_account}>{x.legal_entity} · {x.title} · {x.bank_name} {x.account_masked} · {x.currency}{x.has_account ? " (счёт уже есть)" : ""}</option>)}</select></label>
           <label className="f">Рабочее название<input value={title} placeholder={o?.title || ""} onChange={(e) => setTitle(e.target.value)} /></label>
           <button className="btn" disabled={!o || busy} onClick={submit}>{busy ? "Сохраняю…" : "Создать счёт"}</button>
-        </div>)}
+        </div></>)}
     </div>
   );
 }
@@ -698,6 +707,14 @@ function TxCard({ id, canEdit, stamp, onChanged }: { id: string; canEdit: boolea
   const [busy, setBusy] = useState(false);
   const [alloc, setAlloc] = useState(false);
   const postKey = useRef(newKey());
+  const postTx = async () => {   // D-344: тот же номер и сумма уже проведены — решает человек
+    const url = `/api/finance/transactions/${id}/post`;
+    try { return await api.postIdem(url, {}, postKey.current); }
+    catch (e) {
+      if (!(e instanceof ApiError) || (e.detail as { code?: string } | null)?.code !== "possible_duplicate") throw e;
+      if (await askConfirm(`${e.message}. Провести как отдельную операцию?`)) return api.postIdem(`${url}?force=true`, {}, postKey.current);
+    }
+  };
   const revKey = useRef(newKey());
   const load = useCallback(() => api.get<Tx>(`/api/finance/transactions/${id}`).then(setT).catch((e) => setErr(errText(e))), [id]);
   useEffect(() => { load(); }, [load, stamp]);
@@ -732,7 +749,7 @@ function TxCard({ id, canEdit, stamp, onChanged }: { id: string; canEdit: boolea
         {canEdit && (
           <div className="row" style={{ marginTop: 8 }}>
             {pending && <button className="btn" disabled={busy || !t.account_id} title={t.account_id ? "" : "Без счёта провести нельзя"}
-              onClick={() => run(() => api.postIdem(`/api/finance/transactions/${t.id}/post`, {}, postKey.current))}>Провести</button>}
+              onClick={() => run(postTx)}>Провести</button>}
             {t.status === "posted" && t.origin_type !== "reversal" && <button className="btn ghost" disabled={busy} onClick={reverse}>Сторнировать</button>}
             {editable && Number(t.unallocated) > 0 && <button className="btn secondary" onClick={() => setAlloc((x) => !x)}>{alloc ? "Отмена" : "Разнести на обязательства"}</button>}
             {pending && <button className="btn ghost" disabled={busy} onClick={withdraw}>Отозвать</button>}
@@ -973,10 +990,11 @@ function LiqChart({ cur, onPick }: { cur: LiqCur; onPick: (on: string) => void }
 
 // ------------------------------------------------------------------ импорт выписки
 
-type ImpRow = { n: number; status: "valid" | "duplicate" | "error"; booked_on: string; direction: string; amount: string; counterparty: string; counterparty_inn?: string; cp_match?: CpMatch; cp_group_hint?: string; contract?: RowContract; purpose: string; external_ref: string; errors: string[] };
-type Imp = { id: string; file_name: string; status: string; rows: ImpRow[]; rows_valid: number; rows_duplicates: number; rows_errors: number; totals: { in: string; out: string };
-  result: { created?: number; skipped_duplicates?: number; errors?: number; same_file_confirmed_at?: string | null; contracts_registered?: { id: string; number: string }[] }; mapping: { header_row: number | null; columns: Record<string, number>; headers: string[]; format?: string; warnings?: string[] }; fields: Record<string, string> };
-const IMP_STATUS: Record<ImpRow["status"], [string, string]> = { valid: ["к загрузке", "ok"], duplicate: ["уже есть", ""], error: ["ошибка", "bad"] };
+type ImpRow = { n: number; status: "valid" | "duplicate" | "review" | "error"; reason?: string; booked_on: string; direction: string; amount: string; counterparty: string; counterparty_inn?: string; cp_match?: CpMatch; cp_group_hint?: string; contract?: RowContract; purpose: string; external_ref: string; errors: string[] };
+type Imp = { id: string; file_name: string; status: string; rows: ImpRow[]; rows_valid: number; rows_duplicates: number; rows_errors: number; rows_review: number; totals: { in: string; out: string };
+  summary: Record<"total" | ImpRow["status"], { count: number; in: string; out: string }>;
+  result: { created?: number; skipped_duplicates?: number; errors?: number; undecided?: number; same_file_confirmed_at?: string | null; contracts_registered?: { id: string; number: string }[] }; mapping: { header_row: number | null; columns: Record<string, number>; headers: string[]; format?: string; warnings?: string[]; bank_totals_ok?: boolean | null }; fields: Record<string, string> };
+const IMP_STATUS: Record<ImpRow["status"], [string, string]> = { valid: ["к загрузке", "ok"], duplicate: ["уже есть", ""], review: ["возможный дубль", "warn"], error: ["ошибка", "bad"] };
 
 /** D-262: контрагент строки по ИНН — ссылка на карточку или «+ Новый контрагент»; клик не раскрывает строку таблицы. */
 function CpCell({ inn, name, direction, m, onCreated, groupHint, onSetInn }: { inn: string; name: string; direction: string; m: CpMatch; onCreated: (msg: string) => void;
@@ -1052,25 +1070,26 @@ function ImportForm({ accounts, onDone, importId }: { accounts: Account[]; onDon
       </div>}
       {imp && <>
         {imp.result.same_file_confirmed_at && imp.status === "preview" && <div className="alert warn" style={{ fontSize: 13 }}>Этот файл уже загружался по счёту {dt(imp.result.same_file_confirmed_at)} — совпадающие строки отмечены «уже есть» и не загрузятся.</div>}
-        {imp.mapping.format && <div className="muted fi-format">Формат: {imp.mapping.format}</div>}
+        {imp.mapping.format && <div className="muted fi-format">Формат: {imp.mapping.format}{imp.mapping.bank_totals_ok && " · обороты сходятся с итогами банка в файле"}</div>}
         {cpMsg && <div className="alert ok" role="status">{cpMsg}</div>}
         {imp.status === "preview" && (() => { const miss = new Set(imp.rows.filter((r) => r.status !== "error" && !r.cp_match).map((r) => r.counterparty_inn || r.counterparty)); return miss.size > 0 ? <div className="muted sc-note">Контрагентов нет в справочнике: {miss.size}. Их можно завести прямо из строки — «+ Новый контрагент»; связь с операциями — по ИНН.</div> : null; })()}
         {(imp.mapping.warnings || []).map((w) => <div key={w} className="alert warn fi-warn">{w}</div>)}
-        {imp.status === "confirmed" && <div className="alert ok">Загружено операций: {imp.result.created}; пропущено как дубли: {imp.result.skipped_duplicates}; с ошибками: {imp.result.errors}. Операции проведены — разнесите их на обязательства.</div>}
+        {imp.status === "confirmed" && <div className="alert ok">Загружено операций: {imp.result.created}; пропущено как дубли: {imp.result.skipped_duplicates}; {imp.result.undecided ? `не загружены как возможные дубли: ${imp.result.undecided}; ` : ""}с ошибками: {imp.result.errors}. Операции проведены — разнесите их на обязательства.</div>}
         {imp.status === "confirmed" && (imp.result.contracts_registered || []).length > 0 && <div className="alert warn">Внесены в реестр договоров с отметкой «не подтверждён»: {(imp.result.contracts_registered || []).map((x) => x.number).join(", ")}. Ответственным отправлено напоминание заполнить реквизиты и приложить скан (срок — 3 рабочих дня).</div>}
         {imp.status === "preview" && (() => { const und = imp.rows.filter((r) => r.contract?.status !== "found" && r.contract && !r.contract.choice).length; return und > 0 ? <div className="muted sc-note">Ссылки на договоры, которых нет в реестре или которые нужно подтвердить: {und}. Без решения такие договоры внесутся при проведении с отметкой «не подтверждён».</div> : null; })()}
-        <div className="row" style={{ marginTop: 8, fontSize: 13 }}>
-          <span className="badge ok">к загрузке {imp.rows_valid}</span><span className="badge">уже есть {imp.rows_duplicates}</span><span className="badge bad">ошибки {imp.rows_errors}</span>
-          <span className="muted">поступления +{fmtMoney(imp.totals.in)} · списания −{fmtMoney(imp.totals.out)}</span>
-        </div>
+        <table className="fi-sum"><thead><tr><th>{imp.status === "preview" ? "Сверка с файлом" : "Сверка до загрузки"}</th><th className="num">Операций</th><th className="num">Поступления</th><th className="num">Списания</th></tr></thead>
+          <tbody>{(["total", "valid", "duplicate", "review", "error"] as const).filter((k) => k === "total" || imp.summary[k].count > 0).map((k) => <tr key={k}>
+            <td>{k === "total" ? <b>Всего в файле</b> : <span className={`badge ${IMP_STATUS[k][1]}`}>{IMP_STATUS[k][0]}</span>}</td>
+            <td className="num">{imp.summary[k].count}</td><td className="num">{fmtMoney(imp.summary[k].in)}</td><td className="num">{fmtMoney(imp.summary[k].out)}</td></tr>)}</tbody></table>
+        {imp.status === "preview" && imp.rows_review > 0 && <div className="alert warn">Возможные дубли сами не загрузятся. Если это отдельная операция — поставьте галочку в её строке.</div>}
         <div style={{ maxHeight: 360, overflowY: "auto", marginTop: 6 }}><table style={{ fontSize: 13 }}>
           <thead><tr><th></th><th>Стр.</th><th>Дата</th><th>Направление</th><th className="num">Сумма</th><th>Контрагент / назначение</th><th>№</th><th>Статус</th></tr></thead>
-          <tbody>{imp.rows.map((r) => <tr key={r.n} style={r.status !== "valid" ? { color: "var(--muted)" } : undefined}>
-            <td>{r.status === "valid" && imp.status === "preview" && <input type="checkbox" checked={pick.has(r.n)} aria-label={`Загрузить строку ${r.n}`} onChange={(e) => { const s = new Set(pick); if (e.target.checked) s.add(r.n); else s.delete(r.n); setPick(s); }} />}</td>
+          <tbody>{imp.rows.map((r) => <tr key={r.n} style={r.status !== "valid" && r.status !== "review" ? { color: "var(--muted)" } : undefined}>
+            <td>{(r.status === "valid" || r.status === "review") && imp.status === "preview" && <input type="checkbox" checked={pick.has(r.n)} aria-label={`Загрузить строку ${r.n}`} onChange={(e) => { const s = new Set(pick); if (e.target.checked) s.add(r.n); else s.delete(r.n); setPick(s); }} />}</td>
             <td>{r.n}</td><td>{r.booked_on ? fmtDate(r.booked_on) : "—"}</td><td>{r.direction === "in" ? "поступление" : r.direction === "out" ? "списание" : "—"}</td>
             <td className="num">{r.amount ? fmtMoney(r.amount) : "—"}</td><td>{r.counterparty}<div className="muted" style={{ fontSize: 11 }}>{r.purpose}</div><CpCell inn={r.counterparty_inn || ""} name={r.counterparty} direction={r.direction} m={r.cp_match ?? null} onCreated={cpCreated} groupHint={r.cp_group_hint}
               onSetInn={(code) => api.post<Imp>(`/api/finance/imports/${imp.id}/rows/${r.n}/inn`, { inn: code }).then(setImp)} />{r.contract && <StatementContract importId={imp.id} n={r.n} direction={r.direction} c={r.contract} preview={imp.status === "preview"} onChanged={(x, m) => { setImp(x as Imp); if (m) setCpMsg(m); }} />}</td><td>{r.external_ref || "—"}</td>
-            <td><span className={`badge ${IMP_STATUS[r.status][1]}`}>{IMP_STATUS[r.status][0]}</span>{r.errors.length > 0 && <div style={{ fontSize: 11, color: "var(--bad)" }}>{r.errors.join("; ")}</div>}</td></tr>)}</tbody>
+            <td><span className={`badge ${IMP_STATUS[r.status][1]}`}>{IMP_STATUS[r.status][0]}</span>{r.errors.length > 0 && <div style={{ fontSize: 11, color: "var(--bad)" }}>{r.errors.join("; ")}</div>}{r.status === "review" && r.reason && <div className="fi-why">{r.reason}</div>}</td></tr>)}</tbody>
         </table></div>
         {imp.status === "preview" && <button className="btn" style={{ marginTop: 8 }} disabled={busy || pick.size === 0} onClick={confirm}>{busy ? "Загружаю…" : `Загрузить и провести (${pick.size})`}</button>}
       </>}

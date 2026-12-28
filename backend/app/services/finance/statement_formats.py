@@ -67,6 +67,32 @@ def _row(booked: Optional[date], direction: str, amount: Optional[Decimal], coun
 
 # ------------------------------------------------------------------ 1С: 1CClientBankExchange
 
+def _doc_accounts(d: dict[str, str]) -> tuple[str, str]:
+    return _acc(d.get("ПлательщикСчет") or d.get("ПлательщикРасчСчет")), _acc(d.get("ПолучательСчет") or d.get("ПолучательРасчСчет"))
+
+
+def _ru(v: Decimal) -> str:
+    return f"{v:,.2f}".replace(",", " ").replace(".", ",")
+
+
+def _turnover(lines: list[str], ours: str) -> Optional[dict[str, Decimal]]:
+    """Сумма «ВсегоПоступило» / «ВсегоСписано» по секциям счёта (бывает секция на каждый день). None — банк их не указал."""
+    out, found, sec = {"in": Decimal(0), "out": Decimal(0)}, False, None
+    for ln in lines:
+        t = ln.strip()
+        if t == "СекцияРасчСчет":
+            sec = {}
+        elif t == "КонецРасчСчет" and sec is not None:
+            i, o = _dec(sec.get("ВсегоПоступило", "")), _dec(sec.get("ВсегоСписано", ""))
+            if ours and _acc(sec.get("РасчСчет", "")) == ours and i is not None and o is not None:
+                out["in"], out["out"], found = out["in"] + i, out["out"] + o, True
+            sec = None
+        elif sec is not None and "=" in t:
+            k, _, v = t.partition("=")
+            sec[k.strip()] = v.strip()
+    return out if found else None
+
+
 def parse_1c(content: bytes, our_account: str) -> dict:
     text = _text(content)
     lines = [ln.rstrip("\r") for ln in text.split("\n")]
@@ -101,8 +127,23 @@ def parse_1c(content: bytes, our_account: str) -> dict:
     elif file_accounts and ours not in file_accounts:
         warnings.append(f"В выписке счёт …{', …'.join(a[-4:] for a in sorted(file_accounts))}, а выбран счёт …{ours[-4:]} — проверьте, тот ли счёт выбран.")
     rows = []
+    own_seen: set[tuple] = set()
+    own_side: set[tuple] = set()   # перевод между счетами файла: чьей стороной он записан (заполнена дата списания или поступления)
     for d in docs:
-        payer, payee = _acc(d.get("ПлательщикСчет") or d.get("ПлательщикРасчСчет")), _acc(d.get("ПолучательСчет") or d.get("ПолучательРасчСчет"))
+        pr, pe = _doc_accounts(d)
+        for side, k in (("out", "ДатаСписано"), ("in", "ДатаПоступило")):
+            if d.get(k):
+                own_side.add((side, d.get("Номер", ""), d.get("Дата", ""), pr, pe))
+    for d in docs:
+        payer, payee = _doc_accounts(d)
+        if ours in file_accounts and ours not in (payer, payee):
+            continue   # документ другого счёта: в файле несколько счетов
+        if payer in file_accounts and payee in file_accounts and payer != payee:
+            # D-344: ВТБ пишет перевод между своими счетами дважды — от имени каждого счёта, при конвертации — в разных валютах.
+            # Берём запись своей стороны; чужую пропускаем, только если своя в файле есть.
+            side, mine, theirs = ("out", "ДатаСписано", "ДатаПоступило") if payer == ours else ("in", "ДатаПоступило", "ДатаСписано")
+            if not d.get(mine) and d.get(theirs) and (side, d.get("Номер", ""), d.get("Дата", ""), payer, payee) in own_side:
+                continue
         if ours and payee == ours and payer != ours:
             direction, booked = "in", _d(d.get("ДатаПоступило") or d.get("Дата", ""))
             cp, cp_inn = d.get("Плательщик1") or d.get("Плательщик") or "", d.get("ПлательщикИНН", "")
@@ -112,8 +153,6 @@ def parse_1c(content: bytes, our_account: str) -> dict:
         elif ours and payer == ours and payee == ours:
             continue   # перевод между своими счетами в одном файле — встретится дважды; пропускаем
         else:
-            if ours and file_accounts and payer not in file_accounts and payee not in file_accounts:
-                continue   # документ другого счёта (в файле несколько счетов)
             direction, booked = "", _d(d.get("Дата", ""))
             cp, cp_inn = d.get("Получатель1") or d.get("Плательщик1") or "", ""
         cp = re.sub(r"^ИНН\s*\d+\s*", "", cp).strip()
@@ -123,6 +162,17 @@ def parse_1c(content: bytes, our_account: str) -> dict:
         # номера платёжек у разных плательщиков совпадают — в ключ входит окончание счёта другой стороны
         ref = f"№ {num} от {dt}" + (f", сч. …{other[-6:]}" if other else "") if num else ""
         rows.append(_row(booked, direction, _dec(d.get("Сумма", "")), cp, d.get("НазначениеПлатежа", ""), ref, inn=cp_inn))   # D-262: ИНН — отдельным полем
+        if payer in file_accounts and payee in file_accounts:   # перевод между счетами одного файла бывает записан в секции каждого счёта
+            sig = (num, dt, d.get("Сумма", ""), payer, payee, d.get("НазначениеПлатежа", ""))
+            if sig in own_seen:
+                rows[-1]["suspect"] = "перевод между своими счетами записан в файле дважды — проверьте, одна это операция или две"
+            own_seen.add(sig)
+    if (bank := _turnover(lines, ours)) is not None:   # D-344: обороты, которые указал банк, — независимая проверка полноты
+        got = {k: sum((r["amount"] for r in rows if r["direction"] == k and r["amount"]), Decimal(0)) for k in ("in", "out")}
+        diff = [f"{t}: в строках {_ru(got[k])}, по данным банка {_ru(bank[k])}" for k, t in (("in", "поступления"), ("out", "списания")) if got[k] != bank[k]]
+        if diff:
+            warnings.append("Обороты не сходятся с итогами банка в файле — " + "; ".join(diff) + ". Проверьте строки до загрузки.")
+        return {"format": "1С (1CClientBankExchange)", "rows": rows, "warnings": warnings, "bank_totals_ok": not diff}
     return {"format": "1С (1CClientBankExchange)", "rows": rows, "warnings": warnings}
 
 

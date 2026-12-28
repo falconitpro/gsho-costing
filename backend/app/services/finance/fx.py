@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from ...models import FinanceAccount, FinanceAllocation, FinanceFxOperation, FinanceTransaction
 from ..deal_service import audit
+from . import dedup
 from . import transactions as txs
 from .money import TOLERANCE, s
 
@@ -64,6 +65,9 @@ def _leg(db: Session, tid: str, direction: str, account: FinanceAccount, amount:
 
 
 def _new_leg(db: Session, user, account: FinanceAccount, direction: str, amount: Decimal, at: datetime, ref: str, purpose: str, key: str, origin: str) -> FinanceTransaction:
+    if (like := dedup.similar(db, account.id, ref, direction, amount)) is not None:
+        raise HTTPException(409, f"По счёту «{account.title}» уже проведена операция с номером «{like.external_ref}» и суммой {s(like.amount)} {like.currency} — "
+                                 "отметьте «операции уже есть (из выписки) — связать»")
     tx = FinanceTransaction(account_id=account.id, direction=direction, amount=amount, currency=account.currency, booked_at=at, purpose=purpose[:1000],
                             external_ref=ref[:128], status="posted", origin_type=origin, idempotency_key=key, created_by=user.id, posted_by=user.id,
                             posted_at=datetime.now(timezone.utc), counterparty_name="конвертация валют")
@@ -92,6 +96,8 @@ def create(db: Session, user, *, sell_account_id: str, buy_account_id: str, sell
     if fee_amount is not None and fee_amount <= 0:
         raise HTTPException(422, "Комиссия — положительная сумма или пусто")
     ref = (external_ref or "").strip()
+    for aid in sorted((sa.id, ba.id)):   # проверка на дубль и запись ног — под блокировкой счетов, в одном порядке
+        dedup.lock_account(db, aid)
     sell = (_leg(db, sell_transaction_id, "out", sa, sell_amount, "Нога продажи") if sell_transaction_id
             else _new_leg(db, user, sa, "out", sell_amount, executed_at, ref, f"Продажа {sa.currency} → покупка {ba.currency} по курсу {rate}", f"{key}:sell", "fx"))
     buy = (_leg(db, buy_transaction_id, "in", ba, buy_amount, "Нога покупки") if buy_transaction_id
