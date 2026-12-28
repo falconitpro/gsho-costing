@@ -143,7 +143,7 @@ def responsible(db: Session, cp_kind: str, cp_id: Optional[str], uploader_id: st
 
 def register(db: Session, user_id: str, *, inn: str, cp_name: str, direction: str, number: str, on: Optional[date], own_entity_id: Optional[str],
              kind: str = "", subject: str = "", amount: Optional[float] = None, currency: str = "RUB", confirmed_now: bool = False,
-             note: str = "") -> tuple[Contract, bool]:
+             note: str = "", fx_row: Optional[dict] = None) -> tuple[Contract, bool]:
     """Договор из выписки в реестр. Существующий с тем же ИНН и номером (или датой) — возвращается он, дубль не создаётся."""
     from ...models import LegalEntity
     from .. import legal_contracts as svc
@@ -157,6 +157,9 @@ def register(db: Session, user_id: str, *, inn: str, cp_name: str, direction: st
         if len(same) == 1:
             return db.get(Contract, same[0]["id"]), False
     entry = cps.pick(cps.index(db, [inn]).get(inn), "in" if direction == "income" else "out") if inn else None
+    if fx_row and cps.is_fx(fx_row.get("purpose") or ""):   # D-346: ИНН в строке — банка-посредника; контрагент — из назначения
+        w = cps.resolve(db, [fx_row])[0]
+        entry, cp_name = w["match"] if w["match"] and w["match"]["kind"] != "own" else None, w["payee"] or cp_name
     cp_kind, cp_id = (entry["kind"], entry["id"]) if entry else ("other", None)
     if not kind or kind not in svc.KINDS:
         kind = "client_supply" if direction == "income" and cp_kind == "client" else "supplier" if cp_kind == "factory" else "other"

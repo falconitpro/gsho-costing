@@ -200,7 +200,7 @@ def make_registry(provider: str, dadata_key: str = "") -> CompanyRegistry:
 
 def inn_valid(inn: str) -> bool:
     """Контрольные цифры ИНН (10 знаков — организация, 12 — ИП/физлицо)."""
-    if not inn.isdigit() or len(inn) not in (10, 12):
+    if not inn.isdigit() or len(inn) not in (10, 12) or not inn.strip("0"):   # D-346: банк ставит нули физлицу без ИНН
         return False
     d = [int(c) for c in inn]
     def ctrl(coefs: list[int], digits: list[int]) -> int:

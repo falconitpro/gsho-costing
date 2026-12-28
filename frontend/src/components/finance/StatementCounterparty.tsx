@@ -6,7 +6,7 @@ import { lookupInn } from "../OtherCounterparties";
 /** D-262/D-265: контрагент банковской операции по ИНН. Есть в справочнике — ссылка на карточку; нет — «+ Новый контрагент»:
  *  клиент, поставщик или прочий контрагент с группой (подсказка — по назначению платежа). Реквизиты подставляются по ИНН сразу
  *  при открытии формы. Если ИНН в выписке не было — его можно ввести: он запишется в строку выписки (операцию) и свяжет её с карточкой. */
-export type CpMatch = { kind: "client" | "factory" | "other"; id: string; name: string; url: string; pending?: boolean; archived?: boolean; group_title?: string } | null;
+export type CpMatch = { kind: "client" | "factory" | "other" | "own"; foreign?: boolean; review?: boolean; id: string; name: string; url: string; pending?: boolean; archived?: boolean; group_title?: string } | null;
 type Group = { key: string; title: string };
 type Kind = "client" | "factory" | "other";
 
@@ -17,9 +17,10 @@ const KIND_TITLE: Record<Kind, string> = { client: "клиент", factory: "п�
 
 export function CpBadge({ m }: { m: CpMatch }) {
   if (!m) return null;
+  if (m.kind === "own") return <div className="sc-match"><span className="sc-kind">компания группы</span> {m.name}</div>;
   return <div className="sc-match">
-    <span className="sc-kind">{m.kind === "other" ? m.group_title || "прочий" : KIND_TITLE[m.kind]}</span> <Link to={m.url}>{m.name}</Link>
-    {m.pending && <span className="muted"> · ждёт утверждения КД/ЗГД</span>}{m.archived && <span className="muted"> · в архиве</span>}</div>;
+    <span className="sc-kind">{m.foreign ? "иностранный контрагент" : m.kind === "other" ? m.group_title || "прочий" : KIND_TITLE[m.kind]}</span> <Link to={m.url}>{m.name}</Link>
+    {m.pending && <span className="muted"> · ждёт утверждения КД/ЗГД</span>}{m.archived && <span className="muted"> · в архиве</span>}{m.review && <span className="muted"> · проверить</span>}</div>;
 }
 
 let groupsCache: Group[] | null = null;

@@ -131,6 +131,10 @@ def _one_time_repairs() -> None:
         repair_client_vat(db)                  # D-147: сумма договора с клиентом — с НДС
     with SessionLocal() as db:
         repair_unprojected(db)                 # D-146: подписанные в сделке договоры без строк в «Финансах»
+    from .services.counterparty_autofill import backfill
+    with SessionLocal() as db:
+        backfill(db)                           # D-346: карточки контрагентов по уже загруженным выпискам
+        db.commit()
 
 
 def _scanner() -> None:
@@ -165,6 +169,7 @@ def _jobs(first: bool) -> list[tuple[str, Callable[[], None]]]:
     from .services.plan_vs_fact import check_all as plan_fact_watch
     from .services.mail_cert import check as mail_cert_watch
     from .services.mail_inbound import purge as mail_inbound_purge
+    from .services.counterparty_autofill import enqueue_missing
     from .services.deal_purge import cleanup_files as cleanup_deal_files
     jobs: list[tuple[str, Callable[[], None]]] = [
         ("deal purge file cleanup", _commit_if(cleanup_deal_files)),
@@ -184,6 +189,7 @@ def _jobs(first: bool) -> list[tuple[str, Callable[[], None]]]:
         ("contracts expiry check", _commit_if(check_contracts)),     # договоры
         ("statement contracts reminders", _commit_if(check_unconfirmed)),   # D-263: договоры из выписок без скана
         ("bank statements sync", _commit_if(bank_sync)),             # D-266: выписки из банков → предпросмотр
+        ("registry autofill queue", _commit_if(enqueue_missing)),    # D-346: карточки с ИНН без реквизитов → очередь
         ("service SLA watch", _commit_if(service_sla)),              # D-271: просрочка реакции и выезда по договору
         ("deal plan-fact watch", _commit_if(plan_fact_watch)),       # D-322: отклонения от снимка плана — задача указать причину
         ("mail cert watch", _commit_if(mail_cert_watch)),            # D-323: срок сертификата почты Microsoft 365
@@ -217,6 +223,8 @@ def _frequent() -> None:
     _run("mail inbound sync", _commit_if(mail_inbound))     # D-325: входящие общих ящиков — по уведомлению Graph сразу, иначе раз в 5 минут
     from .services.tech_pilot_queue import drain
     _run("technical analysis", drain)
+    from .services.counterparty_autofill import drain as registry_drain
+    _run("registry autofill", registry_drain)   # D-346: реквизиты карточек по ИНН — по несколько за проход
 
 
 def run_cycle(runner: str, force: bool = False) -> str:

@@ -384,7 +384,7 @@ async def import_row_contract_create(iid: str, n: int, number: str = Form(""), s
     if kind and kind not in legal.KINDS:
         raise HTTPException(422, "Неизвестный вид договора")
     a = db.get(FinanceAccount, b.account_id)
-    c, new = crf.register(db, user.id, inn=row.get("counterparty_inn") or "", cp_name=imp._clean_cp(row.get("counterparty") or ""),
+    c, new = crf.register(db, user.id, inn=row.get("counterparty_inn") or "", fx_row=row, cp_name=imp._clean_cp(row.get("counterparty") or ""),
                           direction="income" if row["direction"] == "in" else "expense", number=number, on=on, own_entity_id=a.legal_entity_id if a else None,
                           kind=kind, subject=subject.strip()[:2000], amount=amount, currency=a.currency if a else "RUB", confirmed_now=True)
     if not new and c.unconfirmed:   # такой договор уже внесён (неподтверждённым) — дополняем его
@@ -727,11 +727,11 @@ def _tx_out(db: Session, vis: access.Visibility, tx: FinanceTransaction) -> dict
 def _with_counterparty(db: Session, items: list[dict]) -> None:
     """D-262: карточка контрагента по ИНН операции (клиент или поставщик); нет в справочнике — None. D-263: договор по ссылке."""
     from ..services.finance import counterparties as cps
-    idx = cps.index(db, (x.get("counterparty_inn") or "" for x in items))
+    who = cps.resolve(db, items, "counterparty_name")
     cids = {x["contract_id"] for x in items if x.get("contract_id")}
     cs = {c.id: c for c in db.scalars(select(Contract).where(Contract.id.in_(cids))).all()} if cids else {}
-    for x in items:
-        x["counterparty"] = cps.pick(idx.get(x.get("counterparty_inn") or ""), x.get("direction") or "")
+    for x, w in zip(items, who):
+        x["counterparty"], x["cp_skip"], x["cp_payee"] = w["match"], w["skip"], w["payee"]
         if not x["counterparty"]:
             from ..services.counterparty_groups import guess
             x["cp_group_hint"] = guess(x.get("purpose") or "", x.get("counterparty_name") or "")

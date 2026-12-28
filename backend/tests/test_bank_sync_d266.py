@@ -124,6 +124,9 @@ def test_auto_mode_posts_clean_rows_d268(monkeypatch, alpha_only):
         if not any((cps.index(db, ["7728168971"]).get("7728168971") or {}).values()):
             db.add(Counterparty(name="ООО «Демо-Перевозчик»", inn="7728168971", group="logistics"))
             db.commit()
+        for x in db.query(Counterparty).filter(Counterparty.inn == "7728168971", Counterparty.needs_review.is_(True)):
+            x.needs_review = False   # D-346: карточку завела выписка из теста выше — отметить «Проверено»
+        db.commit()
     run = uuid.uuid4().hex[:6]
     # Две детерминированные формы номера: с цифрой и без цифр (буквенный идентификатор).
     contract_number = "Z-" + (run.translate(str.maketrans("0123456789", "ghijklmnop")) if alpha_only else "1" + run)

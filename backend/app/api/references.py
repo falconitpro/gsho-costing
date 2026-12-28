@@ -15,7 +15,7 @@ from ..core.auth import CurrentUser, get_current_user, require_roles
 from ..core.roles import Role, filter_payload
 from ..core.workflow import DealStatus
 from ..db import get_db
-from ..models import Client, Deal, DealVersion, EquipmentModel, Factory, FactoryPriceHistory, FxRate, HsCode, PaymentScheme, Position
+from ..models import Client, Counterparty, Deal, DealVersion, EquipmentModel, Factory, FactoryPriceHistory, FxRate, HsCode, PaymentScheme, Position
 from ..services.deal_service import audit
 from .common import serialize
 from ..core.clock import today as msk_today
@@ -735,6 +735,10 @@ def update_factory(factory_id: str, body: FactoryIn, db: Session = Depends(get_d
     if body.name != f.name and db.scalar(select(Factory).where(Factory.name == body.name)):
         raise HTTPException(409, "Завод с таким наименованием уже есть")
     before = {"name": f.name, "contacts": len(f.contacts or [])}
+    if body.is_active and f.is_active is False and f.inn:   # D-346: поставщика перевели в прочие — вторая действующая карточка не нужна
+        o = db.scalar(select(Counterparty).where(Counterparty.inn == f.inn, Counterparty.is_active.is_(True)))
+        if o is not None:
+            raise HTTPException(409, f"Этот ИНН у прочего контрагента «{o.name}» — смените тип в его карточке")
     data = _apply_factory(f, body, user)
     _inn_unique(db, data.get("inn", ""), f.id)
     ch = _save_factory(db, f, data, user)

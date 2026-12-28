@@ -242,6 +242,10 @@ def parse_1c(content: bytes, our_account: str) -> dict:
         # номера платёжек у разных плательщиков совпадают — в ключ входит окончание счёта другой стороны
         ref = f"№ {num} от {dt}" + (f", сч. …{other[-6:]}" if other else "") if num else ""
         rows.append(_row(booked, direction, _dec(d.get("Сумма", "")), cp, d.get("НазначениеПлатежа", ""), ref, inn=cp_inn))   # D-262: ИНН — отдельным полем
+        side = {"in": "Плательщик", "out": "Получатель"}.get(direction)
+        if side:   # D-346: реквизиты другой стороны — для карточки контрагента
+            rows[-1]["cp_bank"] = {"bank": d.get(side + "Банк1", "")[:255], "bik": d.get(side + "БИК", "")[:9], "account": other,
+                                   "corr_account": d.get(side + "Корсчет", "")[:20], "kpp": re.sub(r"\D", "", d.get(side + "КПП", ""))[:9]}
         if payer in file_accounts and payee in file_accounts:   # перевод между счетами одного файла бывает записан в секции каждого счёта
             sig = (num, dt, d.get("Сумма", ""), payer, payee, d.get("НазначениеПлатежа", ""))
             if sig in own_seen:

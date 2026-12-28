@@ -373,6 +373,8 @@ def build_batch(db: Session, user, account: FinanceAccount, file_name: str, sha:
         r["status"] = "error" if errs else "valid"
         if not errs:
             r["key"] = _row_key(account.id, r)
+            if x.get("cp_bank"):
+                r["cp_bank"] = x["cp_bank"]
             if x.get("suspect"):
                 r["suspect"] = x["suspect"]
         if r["direction"] in ("in", "out"):
@@ -455,23 +457,27 @@ def confirm(db: Session, user, b: FinanceImportBatch, rows: Optional[list[int]],
         created.append(tx.id)
         if r.get("contract_ref"):
             pending.append((tx, r))
+    from ..counterparty_autofill import create_from_rows
+    taken = [r for r in b.rows if r["status"] in ("valid", "duplicate") or r["n"] in approved]
+    cards = create_from_rows(db, user.id, [r for r in taken if chosen is None or r["n"] in chosen or r["status"] == "duplicate"])   # D-346
     registered = _link_contracts(db, user, a, pending)
     b.status, b.confirmed_at, b.idempotency_key = "confirmed", now, key
     b.result = {**(b.result or {}), "created": len(created), "skipped_duplicates": skipped, "errors": errors, "undecided": undecided, "approved_review": approved, "transaction_ids": created,
-                "contracts_registered": [{"id": c.id, "number": c.cp_number or c.number} for c in registered]}
+                "contracts_registered": [{"id": c.id, "number": c.cp_number or c.number} for c in registered],
+                "counterparties_created": [{"id": c.id, "name": c.name} for c in cards]}
     audit(db, user.id, None, "finance_import", b.id, "confirm", after={**b.result, "idempotency_key": key})
     return b
 
 
 def dto(b: FinanceImportBatch, db: Optional[Session] = None) -> dict:
-    rows = [{k: v for k, v in r.items() if k not in ("key", "suspect")} for r in b.rows]
+    rows = [{k: v for k, v in r.items() if k not in ("key", "suspect", "cp_bank")} for r in b.rows]
     if db is not None:   # D-262: контрагент по ИНН — клиент или поставщик из справочника; нет в справочнике — предложение завести
         from . import counterparties as cps
-        idx = cps.index(db, (r.get("counterparty_inn") or "" for r in rows))
+        who = cps.resolve(db, rows)
         from . import contract_refs as crf
         from ..counterparty_groups import guess
-        for r in rows:
-            r["cp_match"] = cps.pick(idx.get(r.get("counterparty_inn") or ""), r.get("direction") or "")
+        for r, w in zip(rows, who):
+            r["cp_match"], r["cp_skip"], r["cp_payee"] = w["match"], w["skip"], w["payee"]
             if not r["cp_match"]:   # D-265: подсказка группы для «+ Новый контрагент» (прочий)
                 r["cp_group_hint"] = guess(r.get("purpose") or "", r.get("counterparty") or "")
             if r.get("contract_ref"):   # D-263: договор из назначения платежа — сверка с реестром на момент показа
@@ -555,7 +561,7 @@ def _link_contracts(db: Session, user, account: FinanceAccount, pending: list) -
             note = ""
             if m.get("status") == "maybe":
                 note = "При загрузке выписки найден похожий договор: " + ", ".join(f"{x['number']} (№ {x['cp_number'] or '—'})" for x in m.get("candidates", []))
-            c, new = crf.register(db, user.id, inn=inn, cp_name=_clean_cp(r.get("counterparty") or ""), direction="income" if r["direction"] == "in" else "expense",
+            c, new = crf.register(db, user.id, inn=inn, fx_row=r, cp_name=_clean_cp(r.get("counterparty") or ""), direction="income" if r["direction"] == "in" else "expense",
                              number=ref.get("number") or "", on=date.fromisoformat(ref["on"]) if ref.get("on") else None,
                              own_entity_id=account.legal_entity_id, currency=account.currency, note=note)
             made[k] = c
