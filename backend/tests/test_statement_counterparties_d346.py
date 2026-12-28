@@ -220,3 +220,46 @@ def test_review_and_convert(c):
     assert c.post(f"/api/refs/counterparties/{old}/archive?active=true", headers=H(GD)).status_code == 409   # ИНН уже у клиента
     f = c.post(f"/api/refs/counterparties/{card(b).id}/convert", headers=H(GD), json={"to": "factory"})
     assert f.status_code == 200, f.text
+
+
+def test_supplier_type_both_ways(c):
+    a = inn()
+    load(c, ("out", f"ООО Запчасть {a}", a, "За запчасти", "2.00"))
+    cid = card(a).id
+    conv = lambda k: c.post(f"/api/refs/counterparties/{cid}/convert", headers=H(GD), json={"to": "factory", "supplies": k})   # noqa: E731
+    assert conv([]).status_code == 422
+    fid = conv(["parts"]).json()["id"]
+    with SessionLocal() as db:
+        f = db.get(Factory, fid)
+        assert f.supplies == ["parts"] and f.bank_details["bik"] == "044525999"
+        f.contacts = [{"name": "Пётр", "email": "p@example.com", "primary": True}]
+        db.commit()
+    back = c.post(f"/api/refs/counterparties/from-factory/{fid}", headers=H(GD), json={"group": "parts_supplier"})
+    assert back.status_code == 200 and back.json()["id"] == cid, back.text
+    assert fid not in [n["id"] for n in c.get("/api/refs/factory-changes", headers=H(GD)).json()["new"]]
+    x = card(a)
+    assert x.is_active and x.group == "parts_supplier" and x.email == "p@example.com" and x.bank_details["bik"] == "044525999"
+    with SessionLocal() as db:
+        assert cps.resolve(db, [{"counterparty": "", "counterparty_inn": a, "direction": "out"}])[0]["match"]["kind"] == "other"   # архивный поставщик не перекрывает
+    d = c.get(f"/api/refs/counterparties/{cid}", headers=H(GD)).json()
+    assert c.put(f"/api/refs/counterparties/{cid}", headers=H(GD), json={**d, "comment": "x"}).status_code == 200
+    f = c.get(f"/api/refs/factories/{fid}", headers=H(GD)).json()
+    assert c.put(f"/api/refs/factories/{fid}", headers=H(GD), json={**f, "is_active": True}).status_code == 409
+    again = conv(["gsho", "parts"])
+    assert again.status_code == 200 and again.json()["id"] == fid   # вернулась прежняя карточка
+    with SessionLocal() as db:
+        f = db.get(Factory, fid)
+        assert f.is_active and f.supplies == ["gsho", "parts"] and f.contacts[0]["name"] == "Пётр"
+
+
+def test_used_supplier_stays(c):
+    from app.models import EquipmentModel
+    with SessionLocal() as db:
+        f = Factory(name=f"Завод {tag()}", supplies=["gsho"])
+        db.add(f)
+        db.flush()
+        db.add(EquipmentModel(factory_id=f.id, machine_type="LHD", model=tag()))
+        db.commit()
+        fid = f.id
+    r = c.post(f"/api/refs/counterparties/from-factory/{fid}", headers=H(GD), json={"group": "other"})
+    assert r.status_code == 409 and "каталоге" in r.json()["detail"]

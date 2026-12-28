@@ -13,6 +13,7 @@ type Found = { inn: string; name: string; full_name: string; kpp: string; ogrn: 
 
 const EMPTY = { group: "other", name: "", full_name: "", inn: "", kpp: "", ogrn: "", address: "", director: "", legal_status: "", okved: "", phone: "", email: "",
   website: "", comment: "", is_foreign: false, tax_number: "", bank_details: {} as Cp["bank_details"], registry: {} as Record<string, unknown> };
+const TYPES: [string, string][] = [["gsho", "поставщик ГШО"], ["parts", "поставщик запасных частей"], ["both", "поставщик ГШО и запасных частей"], ["client", "клиент"]];
 const FILL_RU: Record<string, string> = { pending: "ждут загрузки из реестра по ИНН", not_found: "ИНН не найден в реестре — заполните вручную" };
 const STATUS_RU: Record<string, string> = { ACTIVE: "действует", LIQUIDATING: "ликвидируется", LIQUIDATED: "ликвидирована", BANKRUPT: "банкротство", REORGANIZING: "реорганизация" };
 
@@ -84,6 +85,7 @@ export default function OtherCounterparties() {
   const [data, setData] = useState<{ items: Cp[]; groups: Group[]; review_count: number; can_edit: boolean } | null>(null);
   const [group, setGroup] = useState("");
   const [review, setReview] = useState(false);
+  const [kind, setKind] = useState("other");
   const [busy, setBusy] = useState(false);
   const [q, setQ] = useState("");
   const [edit, setEdit] = useState<(typeof EMPTY & { id?: string }) | null>(null);
@@ -91,16 +93,18 @@ export default function OtherCounterparties() {
   const [msg, setMsg] = useState("");
   const load = () => api.get<typeof data>(`/api/refs/counterparties?group=${group}&review=${review}&q=${encodeURIComponent(q)}`).then(setData).catch((e) => setMsg((e as Error).message));
   useEffect(() => { const t = setTimeout(load, 200); return () => clearTimeout(t); }, [group, q, review]);
+  useEffect(() => setKind("other"), [open]);
   if (!data) return msg ? <div className="alert error">{msg}</div> : null;
   const act = async (path: string, body: object, done: (r: { name: string; pending?: boolean }) => string) => {
     setBusy(true);
     try { const r = await api.post<{ name: string; pending?: boolean }>(`/api/refs/counterparties/${open}/${path}`, body); setMsg(done(r)); if (path === "convert") setOpen(""); await load(); }
     catch (e) { setMsg((e as Error).message); } finally { setBusy(false); }
   };
-  const convert = async (c: Cp, to: "client" | "factory") => {
-    const where = to === "client" ? "клиенты" : "поставщики";
-    if (await askConfirm(`Перевести «${c.name}» в ${where}? Реквизиты, договоры и операции перейдут в новую карточку, эта уйдёт в архив.`))
-      act("convert", { to }, (r) => `${r.name}: карточка теперь в разделе «${to === "client" ? "Клиенты" : "Поставщики"}»${r.pending ? ", ждёт утверждения КД или ЗГД" : ""}`);
+  const convert = async (c: Cp) => {
+    const t = TYPES.find(([k]) => k === kind);
+    if (!t || !(await askConfirm(`${c.name}: тип карточки — «${t[1]}»? Реквизиты, договоры и операции перейдут в новую карточку, эта уйдёт в архив.`))) return;
+    act("convert", kind === "client" ? { to: "client" } : { to: "factory", supplies: kind === "both" ? ["gsho", "parts"] : [kind] },
+      (r) => `${r.name}: сохранено, теперь это ${t[1]}${r.pending ? " — ждёт утверждения КД или ЗГД" : ""}`);
   };
   const cur = data.items.find((x) => x.id === open);
   return (
@@ -117,18 +121,20 @@ export default function OtherCounterparties() {
         </div>
       </div>
       <p className="muted oc-note">Перевозчики, брокеры, подрядчики, аренда, банки, связь, госорганы и другие стороны платежей и договоров, кроме клиентов и поставщиков техники.
-        Из банковских выписок карточки создаются сами — проверьте их и при необходимости переведите в клиенты или поставщики.</p>
+        Из банковских выписок карточки создаются сами — проверьте их и при необходимости смените тип: поставщик ГШО, поставщик запасных частей или клиент.</p>
       {msg && <div className="alert info" onClick={() => setMsg("")}>{msg}</div>}
       {edit && <Form init={edit} groups={data.groups} onCancel={() => setEdit(null)} onSaved={(c) => { setEdit(null); setOpen(c.id); setMsg(`Сохранено: ${c.name}`); load(); }} />}
       {cur && !edit && <div className="card oc-card">
         <div className="oc-card-head"><b>{cur.name}</b> <span className="badge">{cur.group_title}</span>{cur.is_foreign && <span className="badge info">иностранный контрагент</span>}{cur.needs_review && <span className="badge warn">из выписки, проверить</span>}{!cur.is_active && <span className="badge">в архиве</span>}
           <span className="oc-acts">
             {cur.needs_review && data.can_edit && <button className="btn primary" disabled={busy} onClick={() => act("reviewed", {}, (r) => `Проверено: ${r.name}`)}>Проверено</button>}
-            {data.can_edit && cur.is_active && cur.inn && <button className="btn ghost" disabled={busy} onClick={() => convert(cur, "client")}>В клиенты</button>}
-            {data.can_edit && cur.is_active && (cur.inn || cur.is_foreign) && <button className="btn ghost" disabled={busy} onClick={() => convert(cur, "factory")}>В поставщики</button>}
             <button className="btn ghost" onClick={() => setEdit({ ...EMPTY, ...cur, registry: {} })}>Изменить</button>
             {data.can_edit && <button className="btn ghost" onClick={async () => { if (await askConfirm(`Перенести «${cur.name}» в архив?`)) api.post(`/api/refs/counterparties/${cur.id}/archive`).then(() => { setOpen(""); load(); }).catch((e) => setMsg((e as Error).message)); }}>В архив</button>}
             <button className="btn ghost" onClick={() => setOpen("")}>Закрыть</button></span></div>
+        {data.can_edit && cur.is_active && (cur.inn || cur.is_foreign) && <div className="row oc-type">
+          <label>Тип карточки <select value={kind} onChange={(e) => setKind(e.target.value)}><option value="other">прочий контрагент</option>
+            {TYPES.filter(([k]) => k !== "client" || !cur.is_foreign).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
+          {kind !== "other" && <button className="btn primary" disabled={busy} onClick={() => convert(cur)}>Сохранить тип</button>}</div>}
         {cur.needs_review && cur.suggested_kind === "client" && !cur.is_foreign && <div className="muted oc-msg">Все операции — поступления: похоже, это клиент.</div>}
         {cur.registry_fill && FILL_RU[cur.registry_fill.status] && <div className="muted oc-msg">Реквизиты: {FILL_RU[cur.registry_fill.status]}{cur.registry_fill.error && ` (последняя попытка: ${cur.registry_fill.error})`}</div>}
         <dl className="oc-dl">

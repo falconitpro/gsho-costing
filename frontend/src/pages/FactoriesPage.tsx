@@ -6,6 +6,7 @@ import { STATUS_TITLES } from "../types";
 import { toneOf } from "../colors";
 import { can, type Me } from "../types";
 import LegalProfileBlock from "../components/LegalProfileBlock";
+import SupplierToOther from "../components/SupplierToOther";
 import { askPrompt } from "../components/Dialogs";
 
 type Contact = {
@@ -233,6 +234,8 @@ export default function FactoriesPage({ me, embedded = false }: { me: Me; embedd
                       <button className="btn" onClick={() => api.post(`/api/refs/factory-changes/${ch.id}/approve`, {}).then(() => { open(cur.id!); load(); setMsg("Изменения утверждены и внесены в карточку"); }).catch((e) => setMsg((e as Error).message))}>Утвердить изменения</button>
                       <button className="btn ghost" onClick={async () => { const c = (await askPrompt("Причина отказа")); if (c !== null) api.post(`/api/refs/factory-changes/${ch.id}/reject`, { comment: c }).then(() => { open(cur.id!); load(); setMsg("Изменения отклонены"); }).catch((e) => setMsg((e as Error).message)); }}>Отклонить</button></div>}
                   </div>))}
+                {cur.id && cur.is_active && cur.supplier_status !== "group_company" && me.roles.some((r) => (cur.approval_status === "pending" ? ["fd", "gd", "cd", "lawyer", "accountant", "payroll", "admin"] : ["fd", "gd", "cd"]).includes(r.code))
+                  && <SupplierToOther key={cur.id} id={cur.id} name={cur.short_name || cur.name} supplies={cur.supplies || []} saved={list.find((f) => f.id === cur.id)?.supplies} onSupplies={(x) => set({ supplies: x })} onSave={save} onSaved={(m) => { setCur(null); load(); setMsg(m); }} />}
                 <div className="grid cols-3">
                   <label className="f">Страна поставщика<select value={cur.country || ""} disabled={!editor} onChange={(e) => setCountry(e.target.value)}>
                     {!COUNTRIES.some(([c]) => c === (cur.country || "").toUpperCase()) && <option value={cur.country || ""}>{cur.country || "— выберите —"}</option>}

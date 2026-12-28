@@ -70,7 +70,8 @@ def pick(entry: Optional[dict], direction: str) -> Optional[dict]:
     if not entry:
         return None
     first, second = ("client", "factory") if direction != "out" else ("factory", "client")
-    return entry.get(first) or entry.get(second) or entry.get("other")
+    have = [e for e in (entry.get(first), entry.get(second), entry.get("other")) if e]
+    return next((e for e in have if not e.get("archived")), have[0] if have else None)   # D-346: после смены типа — действующая карточка
 
 
 # ------------------------------------------------------------------ D-346: кто на другой стороне операции
@@ -194,15 +195,16 @@ def resolve(db: Session, items: list[dict], name_field: str = "counterparty") ->
         skip, who = skip_reason(inn, name, purpose, own, names), fx_party(purpose, name)
         if is_fx(purpose):   # ИНН банка-посредника с карточкой не сопоставляется: под ним идут разные получатели
             m, k = None, name_key(who["name"]) if who else ""
+            c = foreign_card(foreign, who) if who else None
             if who and k in names:
                 m = {"kind": "own", "id": "", "name": names[k], "url": "", "archived": False}
-            elif who and k in named:
+            elif who and k in named and not (named[k][1].is_active is False and c is not None and c.is_active):
                 kind, o = named[k]
                 m = {"kind": kind, "id": o.id, "name": getattr(o, "short_name", "") or o.name, "archived": o.is_active is False,
                      "url": f"/legal?tab=counterparties&type=suppliers&factory={o.id}" if kind == "factory" else f"/legal?tab=counterparties&type=clients&client={o.id}"}
                 if kind == "factory":
                     m["pending"] = o.approval_status == "pending"
-            elif who and (c := foreign_card(foreign, who)) is not None:
+            elif c is not None:
                 m = {"kind": "other", "id": c.id, "name": c.name, "archived": c.is_active is False, "group": c.group, "group_title": t.get(c.group, c.group),
                      "foreign": True, "review": bool(c.needs_review), "url": f"/legal?tab=counterparties&type=other&cp={c.id}"}
             out.append({"match": m, "skip": skip, "payee": who["name"] if who else ""})

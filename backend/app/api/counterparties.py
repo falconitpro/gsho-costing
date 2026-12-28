@@ -84,7 +84,7 @@ def _check(db: Session, body: CounterpartyIn, cid: Optional[str]) -> None:
         cl = db.scalar(select(Client).where(Client.inn == inn))
         if cl is not None:
             raise HTTPException(409, f"ИНН {inn} уже у клиента «{cl.name}» — используйте карточку клиента")
-        f = db.scalar(select(Factory).where(Factory.inn == inn))
+        f = db.scalar(select(Factory).where(Factory.inn == inn, Factory.is_active.is_not(False)))   # архивная карточка поставщика (сменили тип) не мешает
         if f is not None:
             raise HTTPException(409, f"ИНН {inn} уже у поставщика «{f.short_name or f.name}» — используйте карточку поставщика")
 
@@ -215,19 +215,24 @@ def reviewed(cid: str, db: Session = Depends(get_db), user: CurrentUser = Depend
 
 class ConvertIn(BaseModel):
     to: Literal["client", "factory"]
+    supplies: list[Literal["gsho", "parts"]] = Field(default_factory=lambda: ["gsho"], min_length=1)   # что поставляет
 
 
 CLIENT_CREATORS = (Role.MANAGER, Role.CD, Role.GD, Role.FD, Role.ACCOUNTANT, Role.PAYROLL, Role.ADMIN)   # те же, кто заводит клиентов
 
 
+def _move_contracts(db: Session, kind: str, old: str, to: str, new: str) -> None:
+    db.execute(sa_update(Contract).where(Contract.cp_kind == kind, Contract.cp_id == old).values(cp_kind=to, cp_id=new))
+
+
 @router.post("/{cid}/convert")
 def convert(cid: str, body: ConvertIn, db: Session = Depends(get_db), user: CurrentUser = Depends(_writer)):
     """Прочий контрагент → клиент или поставщик: реквизиты и банк переносятся, прежняя карточка — в архив, договоры — на новую.
-    Операции переходят сами: связь по ИНН."""
+    Операции переходят сами: связь по ИНН, у иностранных — по наименованию."""
     from . import references as refs
     c = _get(db, cid)
     if not user.has(*EDITORS) or (body.to == "client" and not user.has(*CLIENT_CREATORS)):
-        raise HTTPException(403, "Переводят ФД, ЗГД, КД и бухгалтерия" + ("" if body.to == "client" else ", юрист"))
+        raise HTTPException(403, "Меняют тип ФД, ЗГД, КД и бухгалтерия" + ("" if body.to == "client" else ", юрист"))
     if not c.is_active:
         raise HTTPException(409, "Карточка в архиве")
     if c.is_foreign and body.to == "client":
@@ -236,9 +241,7 @@ def convert(cid: str, body: ConvertIn, db: Session = Depends(get_db), user: Curr
         raise HTTPException(422, "Укажите ИНН: по нему операции связываются с карточкой")
     bank = {k: v for k, v in (c.bank_details or {}).items() if v}
     c.is_active, c.needs_review = False, False
-    where = "клиенты" if body.to == "client" else "поставщики"
-    c.comment = f"{c.comment}\nПереведён в {where}".strip()
-    audit(db, user.id, None, "counterparty", c.id, "convert", after={"to": body.to, "name": c.name, "inn": c.inn})
+    audit(db, user.id, None, "counterparty", c.id, "convert", after={"to": body.to, "supplies": body.supplies if body.to == "factory" else [], "name": c.name, "inn": c.inn})
     # создание фиксирует обе карточки одной транзакцией; отказ (ИНН или имя заняты) отменяет и архив
     if body.to == "client":
         new = refs.create_client(refs.ClientIn(name=c.name, inn=c.inn, address=c.address, full_name=c.full_name, kpp=c.kpp, ogrn=c.ogrn, director=c.director,
@@ -247,9 +250,92 @@ def convert(cid: str, body: ConvertIn, db: Session = Depends(get_db), user: Curr
             db.get(Client, new["id"]).requisites = [{"id": str(uuid4()), "title": "Основной", "is_default": True, "bank_name": bank.get("bank", ""), "bik": bank.get("bik", ""),
                                                      "account": bank.get("account", ""), "corr_account": bank.get("corr_account", "")}]
     else:
-        new = refs.create_factory(refs.FactoryIn(name=c.name, short_name=c.name[:128], inn=c.inn, kpp=c.kpp, ogrn=c.ogrn, address=c.address, **({"country": "", "uscc": c.tax_number} if c.is_foreign else {"country": "RU", "default_currency": "RUB"}),
-                                                 bank_details=bank), db=db, user=user)
-    db.execute(sa_update(Contract).where(Contract.cp_kind == "other", Contract.cp_id == cid).values(cp_kind=body.to, cp_id=new["id"]))
+        new = _to_factory(db, user, c, bank, list(dict.fromkeys(body.supplies)))
+    _move_contracts(db, "other", cid, body.to, new["id"])
     db.commit()
     url = f"/legal?tab=counterparties&type=clients&client={new['id']}" if body.to == "client" else f"/legal?tab=counterparties&type=suppliers&factory={new['id']}"
     return {"kind": body.to, "id": new["id"], "name": new["name"], "url": url, "pending": new.get("approval_status") == "pending"}
+
+
+def _to_factory(db: Session, user: CurrentUser, c: Counterparty, bank: dict, supplies: list[str]) -> dict:
+    from . import references as refs
+    same = (Factory.inn == c.inn) if c.inn else (Factory.name == c.name)
+    f = db.scalar(select(Factory).where(same, Factory.is_active.is_(False)))
+    if f is None:
+        return refs.create_factory(refs.FactoryIn(name=c.name, short_name=c.name[:128], inn=c.inn, kpp=c.kpp, ogrn=c.ogrn, address=c.address, supplies=supplies,
+                                                  **({"country": "", "uscc": c.tax_number} if c.is_foreign else {"country": "RU", "default_currency": "RUB"}),
+                                                  bank_details=bank), db=db, user=user)
+    # поставщика раньше перевели в прочие — возвращается прежняя карточка со своими контактами и настройками
+    f.is_active, f.supplies = True, supplies
+    for k in ("kpp", "ogrn", "address"):
+        setattr(f, k, getattr(c, k) or getattr(f, k))
+    f.bank_details = {**(f.bank_details or {}), **bank}
+    ok = user.has(*refs.APPROVERS)
+    f.approval_status, f.approved_by, f.approved_at = ("approved", user.id, datetime.now(timezone.utc)) if ok else ("pending", None, None)
+    if not ok:
+        refs._notify_approvers(db, user, f"Поставщик «{f.short_name or f.name}» возвращён из прочих контрагентов — утвердите карточку")
+    audit(db, user.id, None, "factory", f.id, "restore", after={"name": f.name, "supplies": supplies, "approval": f.approval_status})
+    db.flush()
+    return {"id": f.id, "name": f.name, "approval_status": f.approval_status}
+
+
+class FromFactoryIn(BaseModel):
+    group: str = "other"
+
+
+def _factory_used(db: Session, fid: str) -> bool:
+    """Есть ли на поставщика ссылки: сделки, каталог, цены, запросы, заказы запчастей — всё, что ссылается на таблицу поставщиков."""
+    from ..db import Base
+    from ..models import FactoryChange
+    for t in Base.metadata.tables.values():
+        if t.name == FactoryChange.__tablename__:   # предложенные правки карточки — не использование
+            continue
+        for col in t.columns:
+            if any(k.column.table.name == "factories" for k in col.foreign_keys) or col.name in ("factory_id", "end_supplier_id"):
+                if db.execute(select(col).where(col == fid).limit(1)).first() is not None:
+                    return True
+    return False
+
+
+@router.post("/from-factory/{fid}")
+def from_factory(fid: str, body: FromFactoryIn, db: Session = Depends(get_db), user: CurrentUser = Depends(_writer)):
+    """Поставщик ГШО или запчастей → прочий контрагент: реквизиты, контакт и договоры переходят, карточка поставщика — в архив."""
+    from ..models import FactoryChange
+    f = db.get(Factory, fid)
+    if f is None:
+        raise HTTPException(404, "Поставщик не найден")
+    if not user.has(*EDITORS) or (f.approval_status in (None, "approved") and not user.has(Role.GD, Role.CD, Role.FD)):
+        raise HTTPException(403, "Утверждённого поставщика переводят в прочие ФД, КД и ЗГД; ещё не утверждённого — также юрист и бухгалтерия")
+    if f.is_active is False:
+        raise HTTPException(409, "Карточка поставщика в архиве")
+    if f.supplier_status == "group_company":
+        raise HTTPException(409, "Это компания группы — тип карточки не меняется")
+    if body.group not in cg.titles(db):
+        raise HTTPException(422, "Неизвестная группа контрагента")
+    if _factory_used(db, fid):
+        raise HTTPException(409, f"Поставщик «{f.short_name or f.name}» есть в сделках, каталоге или заказах — перевести его в прочие нельзя")
+    if f.inn and (cl := db.scalar(select(Client).where(Client.inn == f.inn, Client.is_active.is_not(False)))) is not None:
+        raise HTTPException(409, f"ИНН {f.inn} уже у клиента «{cl.name}» — используйте карточку клиента")
+    foreign = not f.inn and (f.country or "").upper() != "RU"
+    c = db.scalar(select(Counterparty).where(Counterparty.inn == f.inn)) if f.inn else db.scalar(
+        select(Counterparty).where(Counterparty.name == f.name, Counterparty.is_active.is_(False)))
+    if c is None:
+        c = Counterparty(name=f.name, inn=f.inn or "", created_by=user.id, bank_details={}, comment="")
+        db.add(c)
+    ct = next((x for x in f.contacts or [] if x.get("primary")), (f.contacts or [{}])[0])
+    c.is_active, c.needs_review, c.group, c.name = True, False, body.group, f.name
+    c.is_foreign, c.tax_number = foreign, (f.uscc or c.tax_number or "") if foreign else ""
+    for k, v in (("kpp", f.kpp), ("ogrn", f.ogrn), ("address", f.address), ("website", f.website), ("phone", ct.get("phone") or ct.get("mobile")), ("email", ct.get("email"))):
+        n = getattr(Counterparty, k).type
+        setattr(c, k, (v or getattr(c, k) or "")[:getattr(n, "length", None) or 10_000])
+    c.bank_details = {**(c.bank_details or {}), **{k: v for k, v in (f.bank_details or {}).items() if v}}
+    f.is_active = False
+    if f.approval_status == "pending":   # из списка «На утверждении» уходит вместе с карточкой
+        f.approval_status = "rejected"
+    db.execute(sa_update(FactoryChange).where(FactoryChange.factory_id == fid, FactoryChange.status == "pending").values(
+        status="rejected", decided_by=user.id, decided_at=datetime.now(timezone.utc), decision_comment="Карточка переведена в прочие контрагенты"))
+    db.flush()
+    _move_contracts(db, "factory", fid, "other", c.id)
+    audit(db, user.id, None, "factory", fid, "convert", after={"to": "other", "group": body.group, "name": f.name, "inn": f.inn})
+    db.commit()
+    return {"kind": "other", "id": c.id, "name": c.name, "url": f"/legal?tab=counterparties&type=other&cp={c.id}"}
