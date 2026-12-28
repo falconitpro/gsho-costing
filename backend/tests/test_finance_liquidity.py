@@ -155,26 +155,26 @@ def test_bank_statement_import_preview_confirm_idempotent():
         p = r.json()
         st = {row["n"]: (row["status"], row["direction"], row["amount"]) for row in p["rows"]}
         assert st[2] == ("valid", "in", "1250000.50") and st[3] == ("valid", "out", "45000.00")
-        assert st[4][0] == "error" and st[5][0] == "error" and st[6][0] == "error" and st[7] == ("valid", "out", "990.00")
+        assert st[4] == ("valid", "out", "1.00") and st[5][0] == "error" and st[6][0] == "error" and st[7] == ("valid", "out", "990.00")
         assert 8 not in st                                                                       # строка «Итого» пропущена
-        assert p["rows_valid"] == 3 and p["rows_errors"] == 3 and p["totals"] == {"in": "1250000.50", "out": "45990.00"}
-        assert any("повторяется" in e for e in next(x for x in p["rows"] if x["n"] == 4)["errors"])
+        assert p["rows_valid"] == 4 and p["rows_errors"] == 2 and p["totals"] == {"in": "1250000.50", "out": "45991.00"}
+        assert p["summary"]["total"]["count"] == 6 and p["summary"]["valid"] == {"count": 4, "in": "1250000.50", "out": "45991.00"}   # D-344
         assert any("валюта строки USD" in e for e in next(x for x in p["rows"] if x["n"] == 6)["errors"])
         bal0 = next(x for x in c.get("/api/finance/accounts", headers=H(FD)).json()["items"] if x["id"] == a["id"])["balance"]
         assert bal0 == "100000.00"                                                               # preview ничего не проводит
         assert c.post(f"/api/finance/imports/{p['id']}/confirm", headers=H(FD), json={}).status_code == 400
         done = c.post(f"/api/finance/imports/{p['id']}/confirm", headers=H(FD, f"ic-{run}"), json={}).json()
-        assert done["status"] == "confirmed" and done["result"]["created"] == 3 and done["result"]["errors"] == 3
-        assert next(x for x in c.get("/api/finance/accounts", headers=H(FD)).json()["items"] if x["id"] == a["id"])["balance"] == "1304010.50"
+        assert done["status"] == "confirmed" and done["result"]["created"] == 4 and done["result"]["errors"] == 2
+        assert next(x for x in c.get("/api/finance/accounts", headers=H(FD)).json()["items"] if x["id"] == a["id"])["balance"] == "1304009.50"
         txs = c.get(f"/api/finance/transactions?account_id={a['id']}", headers=H(FD)).json()["items"]
-        assert {t["origin_type"] for t in txs} == {"bank_import"} and all(t["status"] == "posted" for t in txs) and len(txs) == 3
+        assert {t["origin_type"] for t in txs} == {"bank_import"} and all(t["status"] == "posted" for t in txs) and len(txs) == 4
         # повтор подтверждения — тот же результат; повторная загрузка того же файла — все строки дубли
         again = c.post(f"/api/finance/imports/{p['id']}/confirm", headers=H(FD, f"ic-{run}"), json={}).json()
-        assert again["result"]["created"] == 3 and len(c.get(f"/api/finance/transactions?account_id={a['id']}", headers=H(FD)).json()["items"]) == 3
+        assert again["result"]["created"] == 4 and len(c.get(f"/api/finance/transactions?account_id={a['id']}", headers=H(FD)).json()["items"]) == 4
         p2 = c.post("/api/finance/imports/preview", headers=H(FD), data={"account_id": a["id"]}, files={"file": f}).json()
-        assert p2["rows_valid"] == 0 and p2["rows_duplicates"] == 3 and p2["result"]["same_file_confirmed_at"]
+        assert p2["rows_valid"] == 0 and p2["rows_duplicates"] == 4 and p2["result"]["same_file_confirmed_at"]
         d2 = c.post(f"/api/finance/imports/{p2['id']}/confirm", headers=H(FD, f"ic2-{run}"), json={}).json()
-        assert d2["result"]["created"] == 0 and d2["result"]["skipped_duplicates"] == 3
+        assert d2["result"]["created"] == 0 and d2["result"]["skipped_duplicates"] == 4
 
         # XLSX с колонками «Сумма» (±) и явным сопоставлением
         from openpyxl import Workbook

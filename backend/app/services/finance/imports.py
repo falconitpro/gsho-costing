@@ -7,7 +7,7 @@ XLSX, XLS (в том числе HTML-таблица с расширением .x
 («Счёт: Дебет | Кредит» СберБизнеса) склеиваются; сопоставление можно задать явно. PDF — понятная ошибка с подсказкой.
 
 - preview ничего не проводит; повтор того же файла по счёту, уже подтверждённого, — предупреждение;
-- строка с банковским номером, уже проведённым по счёту, — дубль; без номера — ключ по содержимому строки;
+- дубль — совпадает вся операция, а не только номер; похожие строки — «возможный дубль», решает человек (D-344, dedup.py);
 - confirm создаёт проведённые операции (`origin_type=bank_import`) только из выбранных валидных строк, повтор — тот же результат;
 - валюта строки, если указана, должна совпадать с валютой счёта.
 """
@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from ...models import Contract, FinanceAccount, FinanceImportBatch, FinanceTransaction
 from ..deal_service import audit
+from . import dedup
 from .money import dec, s
 
 MSK = ZoneInfo("Europe/Moscow")
@@ -334,7 +335,7 @@ def preview(db: Session, user, account: FinanceAccount, file_name: str, content:
         res = sf.parse(kind, content, our_number)
         warnings = res["warnings"]
         raw = [{**r, "n": i} for i, r in enumerate(res["rows"], start=1)]
-        meta = {"format": res["format"], "header_row": None, "columns": {}, "headers": []}
+        meta = {"format": res["format"], "header_row": None, "columns": {}, "headers": [], "bank_totals_ok": res.get("bank_totals_ok")}
         if not raw:
             raise HTTPException(422, f"В файле формата {res['format']} не найдено операций" + (f": {warnings[0]}" if warnings else ""))
     else:
@@ -344,12 +345,13 @@ def preview(db: Session, user, account: FinanceAccount, file_name: str, content:
     return build_batch(db, user, account, file_name, sha, raw, meta)
 
 
-def build_batch(db: Session, user, account: FinanceAccount, file_name: str, sha: str, raw: list[dict], meta: dict) -> FinanceImportBatch:
-    """Общая часть предпросмотра: строки → проверки валюты, дублей, ИНН, ссылки на договор → пакет. D-266: и для выписки из API банка."""
+def build_batch(db: Session, user, account: FinanceAccount, file_name: str, sha: str, raw: list[dict], meta: dict,
+                statuses: Optional[dict[int, tuple[str, str]]] = None) -> FinanceImportBatch:
+    """Общая часть предпросмотра: строки → проверки валюты, дублей, ИНН, ссылки на договор → пакет. D-266: и для выписки из API банка.
+    statuses — готовая сверка с проведёнными, если raw — часть уже сверенной выписки."""
     from . import contract_refs as crf
     from . import counterparties as cps
     meta.setdefault("warnings", [])
-    seen_refs: dict[str, int] = {}
     parsed = []
     for x in raw:
         n, errs, amount = x["n"], list(x["errors"]), x["amount"]
@@ -362,20 +364,11 @@ def build_batch(db: Session, user, account: FinanceAccount, file_name: str, sha:
         r = {"n": n, "booked_on": x["booked_on"], "direction": x["direction"] or "", "amount": s(amount) if amount else "",
              "counterparty": (x.get("counterparty") or "")[:255], "counterparty_inn": cps.inn_of(x.get("counterparty_inn") or "", x.get("counterparty") or ""),
              "purpose": (x.get("purpose") or "")[:1000], "external_ref": ref, "currency": account.currency, "errors": errs}
-        status = "error" if errs else "valid"
-        if status == "valid":
-            if ref and ref in seen_refs:
-                status, r["errors"] = "error", [f"номер «{ref}» повторяется в файле (строка {seen_refs[ref]})"]
-            elif ref and db.scalar(select(FinanceTransaction.id).where(FinanceTransaction.account_id == account.id, FinanceTransaction.external_ref == ref,
-                                                                       FinanceTransaction.status.in_(("posted", "reversed")), FinanceTransaction.origin_type != "reversal")):
-                status = "duplicate"
-            else:
-                r["key"] = _row_key(account.id, r)
-                if db.scalar(select(FinanceTransaction.id).where(FinanceTransaction.idempotency_key == f"import:{account.id}:{r['key']}")):
-                    status = "duplicate"
-        if ref:
-            seen_refs.setdefault(ref, n)
-        r["status"] = status
+        r["status"] = "error" if errs else "valid"
+        if not errs:
+            r["key"] = _row_key(account.id, r)
+            if x.get("suspect"):
+                r["suspect"] = x["suspect"]
         if r["direction"] in ("in", "out"):
             ref = crf.parse(r["purpose"])   # D-263: ссылка на договор в назначении платежа
             if ref:
@@ -383,6 +376,11 @@ def build_batch(db: Session, user, account: FinanceAccount, file_name: str, sha:
         parsed.append(r)
     if not parsed:
         raise HTTPException(422, "В файле нет строк операций под заголовком")
+    if statuses is None:
+        statuses = dedup.classify(db, account.id, [r for r in parsed if r["status"] == "valid"])
+    for r in parsed:
+        if r["status"] == "valid":
+            r["status"], r["reason"] = statuses[r["n"]]
     prev = db.scalar(select(FinanceImportBatch).where(FinanceImportBatch.account_id == account.id, FinanceImportBatch.file_sha256 == sha,
                                                       FinanceImportBatch.status == "confirmed"))
     b = FinanceImportBatch(account_id=account.id, file_name=(file_name or "")[:255], file_sha256=sha, mapping=meta,
@@ -392,11 +390,19 @@ def build_batch(db: Session, user, account: FinanceAccount, file_name: str, sha:
     db.add(b)
     db.flush()
     audit(db, user.id, None, "finance_import", b.id, "preview", after={"account_id": account.id, "file": b.file_name, "sha256": sha, "rows": b.rows_total,
-                                                                       "valid": b.rows_valid, "duplicates": b.rows_duplicates, "errors": b.rows_errors})
+                                                                       "valid": b.rows_valid, "duplicates": b.rows_duplicates, "review": rows_review(b), "errors": b.rows_errors})
     return b
 
 
-def confirm(db: Session, user, b: FinanceImportBatch, rows: Optional[list[int]], key: str) -> FinanceImportBatch:
+def rows_review(b: FinanceImportBatch) -> int:
+    return sum(1 for r in b.rows if r["status"] == "review")
+
+
+def confirm(db: Session, user, b: FinanceImportBatch, rows: Optional[list[int]], key: str, checked: bool = False) -> FinanceImportBatch:
+    """Проводит выбранные строки; rows=None — все «к загрузке». «Возможный дубль» проводится, только если выбран явно.
+    checked — сверка уже сделана в этой же транзакции под блокировкой счёта (автозагрузка)."""
+    a = dedup.lock_account(db, b.account_id)   # параллельная загрузка по счёту ждёт: сверка и запись — вместе
+    db.refresh(b)
     if b.status == "confirmed":
         return b   # повтор подтверждения — тот же результат
     if b.status != "preview":
@@ -404,28 +410,35 @@ def confirm(db: Session, user, b: FinanceImportBatch, rows: Optional[list[int]],
     other = db.scalar(select(FinanceImportBatch).where(FinanceImportBatch.idempotency_key == key))
     if other is not None and other.id != b.id:
         raise HTTPException(409, "Ключ идемпотентности уже использован другим импортом")
-    a = db.get(FinanceAccount, b.account_id)
     if a is None or a.status != "active":
         raise HTTPException(409, "Счёт в архиве")
     chosen = set(rows) if rows is not None else None
-    created, skipped, errors = [], 0, 0
+    created, skipped, errors, undecided, approved = [], 0, 0, 0, []
+    fresh = {} if checked else dedup.classify(db, a.id, [r for r in b.rows if r["status"] != "error"])
     pending: list[tuple[FinanceTransaction, dict]] = []
     now = datetime.now(MSK)
     for r in b.rows:
         if chosen is not None and r["n"] not in chosen:
+            undecided += r["status"] == "review"
             continue
         if r["status"] == "error":
             errors += 1
             continue
-        if r["status"] == "duplicate":
+        if r["status"] == "duplicate" or fresh.get(r["n"], ("",))[0] == "duplicate":   # второе — появилась после предпросмотра
             skipped += 1
             continue
+        if r["status"] == "review":
+            if chosen is None:
+                undecided += 1
+                continue
+            approved.append(r["n"])
+        elif fresh.get(r["n"], ("",))[0] == "review":
+            raise HTTPException(409, f"Строка {r['n']}: {fresh[r['n']][1]}. Она проведена после предпросмотра — нажмите «Предпросмотр» ещё раз и решите, загружать ли строку")
         ik = f"import:{a.id}:{r['key']}"
-        if db.scalar(select(FinanceTransaction.id).where(FinanceTransaction.idempotency_key == ik)) or (
-                r["external_ref"] and db.scalar(select(FinanceTransaction.id).where(FinanceTransaction.account_id == a.id, FinanceTransaction.external_ref == r["external_ref"],
-                                                                                    FinanceTransaction.status.in_(("posted", "reversed")), FinanceTransaction.origin_type != "reversal"))):
-            skipped += 1   # появилась после preview (параллельный импорт или ручной ввод)
-            continue
+        base, k = ik, 1
+        while db.scalar(select(FinanceTransaction.id).where(FinanceTransaction.idempotency_key == ik)):   # одинаковые строки — отдельные операции
+            k += 1
+            ik = f"{base}:{k}"
         booked = datetime.combine(date.fromisoformat(r["booked_on"]), time(12, 0), tzinfo=MSK)
         tx = FinanceTransaction(account_id=a.id, direction=r["direction"], amount=Decimal(r["amount"]), currency=a.currency, booked_at=booked,
                                 value_date=date.fromisoformat(r["booked_on"]), counterparty_name=r["counterparty"], counterparty_inn=r.get("counterparty_inn") or "", purpose=r["purpose"],
@@ -438,14 +451,14 @@ def confirm(db: Session, user, b: FinanceImportBatch, rows: Optional[list[int]],
             pending.append((tx, r))
     registered = _link_contracts(db, user, a, pending)
     b.status, b.confirmed_at, b.idempotency_key = "confirmed", now, key
-    b.result = {**(b.result or {}), "created": len(created), "skipped_duplicates": skipped, "errors": errors, "transaction_ids": created,
+    b.result = {**(b.result or {}), "created": len(created), "skipped_duplicates": skipped, "errors": errors, "undecided": undecided, "approved_review": approved, "transaction_ids": created,
                 "contracts_registered": [{"id": c.id, "number": c.cp_number or c.number} for c in registered]}
     audit(db, user.id, None, "finance_import", b.id, "confirm", after={**b.result, "idempotency_key": key})
     return b
 
 
 def dto(b: FinanceImportBatch, db: Optional[Session] = None) -> dict:
-    rows = [{k: v for k, v in r.items() if k != "key"} for r in b.rows]
+    rows = [{k: v for k, v in r.items() if k not in ("key", "suspect")} for r in b.rows]
     if db is not None:   # D-262: контрагент по ИНН — клиент или поставщик из справочника; нет в справочнике — предложение завести
         from . import counterparties as cps
         idx = cps.index(db, (r.get("counterparty_inn") or "" for r in rows))
@@ -459,7 +472,7 @@ def dto(b: FinanceImportBatch, db: Optional[Session] = None) -> dict:
                 r["contract"] = _contract_view(db, r)
     return {"id": b.id, "account_id": b.account_id, "file_name": b.file_name, "file_sha256": b.file_sha256, "mapping": b.mapping, "status": b.status,
             "rows_total": b.rows_total, "rows_valid": b.rows_valid, "rows_duplicates": b.rows_duplicates, "rows_errors": b.rows_errors,
-            "rows": rows, "result": b.result, "fields": FIELD_TITLES,
+            "rows_review": rows_review(b), "summary": _summary(b.rows), "rows": rows, "result": b.result, "fields": FIELD_TITLES,
             "totals": _totals(b.rows), "confirmed_at": b.confirmed_at.isoformat() if b.confirmed_at else None}
 
 
@@ -550,6 +563,17 @@ def _link_contracts(db: Session, user, account: FinanceAccount, pending: list) -
 
 def _clean_cp(name: str) -> str:
     return re.sub(r"\(?\s*ИНН[\s:№]*\d{10,12}\s*\)?", "", name).strip()
+
+
+def _summary(rows: list[dict]) -> dict:
+    """Сверка с файлом: число строк, приход и расход — всего и по каждому статусу."""
+    out = {k: {"count": 0, "in": Decimal(0), "out": Decimal(0)} for k in ("total", "valid", "duplicate", "review", "error")}
+    for r in rows:
+        for k in ("total", r["status"]):
+            out[k]["count"] += 1
+            if r["direction"] in ("in", "out") and r["amount"]:
+                out[k][r["direction"]] += Decimal(r["amount"])
+    return {k: {"count": v["count"], "in": s(v["in"]), "out": s(v["out"])} for k, v in out.items()}
 
 
 def _totals(rows: list[dict]) -> dict:

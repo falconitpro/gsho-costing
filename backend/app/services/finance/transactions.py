@@ -19,8 +19,9 @@ from sqlalchemy.orm import Session
 
 from ...models import FinanceAccount, FinanceAllocation, FinanceObligation, FinanceTransaction
 from ..deal_service import audit
+from . import dedup
 from .money import TOLERANCE, ZERO, dec, rate, s
-from ...core.clock import today as msk_today
+from ...core.clock import msk_date, today as msk_today
 
 ACTIVE_ALLOC = ("provisional", "confirmed")
 
@@ -79,7 +80,7 @@ def create(db: Session, user, *, account_id: Optional[str], direction: str, amou
     return tx, True
 
 
-def post(db: Session, user, tx_id: str, key: str) -> FinanceTransaction:
+def post(db: Session, user, tx_id: str, key: str, force: bool = False) -> FinanceTransaction:
     tx = _lock_tx(db, tx_id)
     if tx.status == "posted":
         return tx   # повтор проведения — тот же результат
@@ -94,13 +95,14 @@ def post(db: Session, user, tx_id: str, key: str) -> FinanceTransaction:
         raise HTTPException(409, "Счёт в архиве")
     if a.currency != tx.currency:
         raise HTTPException(422, f"Валюта операции ({tx.currency}) не совпадает с валютой счёта ({a.currency})")
-    if tx.external_ref and db.scalar(select(FinanceTransaction.id).where(FinanceTransaction.account_id == a.id, FinanceTransaction.external_ref == tx.external_ref,
-                                                                          FinanceTransaction.status.in_(("posted", "reversed")), FinanceTransaction.origin_type != "reversal",
-                                                                          FinanceTransaction.id != tx.id)):
-        raise HTTPException(409, f"По счёту уже проведена операция с банковским номером «{tx.external_ref}» — возможен дубль")
+    like = dedup.similar(db, a.id, tx.external_ref, tx.direction, tx.amount, (tx.id,))
+    if like is not None and not force:   # D-344: другая сумма — другая операция; та же — решает человек
+        raise HTTPException(409, {"code": "possible_duplicate", "message": f"По счёту уже проведена операция от {msk_date(like.booked_at):%d.%m.%Y} с номером "
+                                                                            f"«{like.external_ref}» и той же суммой {s(like.amount)} {like.currency} — возможен дубль"})
     before = _snap(tx)
     tx.status, tx.posted_by, tx.posted_at = "posted", user.id, _now()
-    audit(db, user.id, None, "finance_transaction", tx.id, "post", before=before, after={**_snap(tx), "idempotency_key": key})
+    audit(db, user.id, None, "finance_transaction", tx.id, "post", before=before,
+          after={**_snap(tx), "idempotency_key": key, **({"possible_duplicate_of": like.id} if like is not None else {})})
     return tx
 
 
