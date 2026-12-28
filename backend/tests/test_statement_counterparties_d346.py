@@ -49,10 +49,10 @@ def c():
 def stmt(acc, *docs):
     """docs: (направление, наименование, ИНН, назначение, сумма)."""
     s = f"1CClientBankExchange\nВерсияФормата=1.03\nДатаНачала=01.12.2026\nДатаКонца=03.12.2026\nРасчСчет={acc}\nСекцияРасчСчет\nРасчСчет={acc}\nКонецРасчСчет\n"
-    for n, (d, name, code, purpose, amount) in enumerate(docs, 1):
+    for d, name, code, purpose, amount in docs:   # счёт случайный: короткие номера других тестов бывают счетами компаний группы
         our, their = ("Получатель", "Плательщик") if d == "in" else ("Плательщик", "Получатель")
         s += (f"СекцияДокумент=Платежное поручение\nНомер={random.randint(1, 10**6)}\nДата=02.12.2026\nСумма={amount}\n{our}Счет={acc}\n{our}1=ООО Свои\n"
-              f"{their}Счет=407028109{n:011d}\n{their}1={name}\n{their}ИНН={code}\n{their}КПП=770101001\n{their}Банк1=АО Тест-Банк\n{their}БИК=044525999\n{their}Корсчет=30101810000000000999\n"
+              f"{their}Счет=407028109{random.randint(10**10, 10**11 - 1)}\n{their}1={name}\n{their}ИНН={code}\n{their}КПП=770101001\n{their}Банк1=АО Тест-Банк\n{their}БИК=044525999\n{their}Корсчет=30101810000000000999\n"
               f"Дата{'Поступило' if d == 'in' else 'Списано'}=02.12.2026\nНазначениеПлатежа={purpose}\nКонецДокумента\n")
     return (s + "КонецФайла\n").encode("cp1251")
 
@@ -87,7 +87,8 @@ def test_cards_after_confirm_only(c):
     assert len(r["result"]["counterparties_created"]) == 2
     x, y = card(a), card(buyer)
     assert (x.group, x.source, x.needs_review, x.suggested_kind, x.kpp) == ("carrier", "statement", True, "", "770101001")
-    assert x.bank_details == {"bank": "АО Тест-Банк", "bik": "044525999", "corr_account": "30101810000000000999", "account": "40702810900000000001"}
+    acc = x.bank_details["account"]
+    assert len(acc) == 20 and x.bank_details == {"bank": "АО Тест-Банк", "bik": "044525999", "corr_account": "30101810000000000999", "account": acc}
     assert y.name == f"АО Рудник {buyer}" and y.suggested_kind == "client" and y.group != "bank"
     assert card(person) is None and card("000000000000") is None
     _, again = load(c, *docs)
