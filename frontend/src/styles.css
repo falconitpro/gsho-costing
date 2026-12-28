@@ -3209,6 +3209,7 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .oc-dl dd { margin: 0; }
 .oc-tbl tr { cursor: pointer; }
 .oc-tbl tr.oc-on td { background: var(--accent-soft); }
+.oc-tag { margin-left: 6px; }
 .oc-empty { padding: 12px 0; }
 .sc-hint-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 

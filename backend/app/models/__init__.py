@@ -148,6 +148,26 @@ class Counterparty(TimestampMixin, Base):
     comment: Mapped[str] = mapped_column(Text, default="")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_by: Mapped[Optional[str]] = mapped_column(String(36))
+    source: Mapped[str] = mapped_column(String(16), default="", server_default="")                  # D-346: statement — из банковской выписки
+    needs_review: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")      # создана сама, человек ещё не проверил
+    is_foreign: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")        # валютная операция {VO…}: российского ИНН нет
+    tax_number: Mapped[str] = mapped_column(String(32), default="", server_default="")              # налоговый номер в своей стране
+    suggested_kind: Mapped[str] = mapped_column(String(16), default="", server_default="")          # client — платит нам, похоже на клиента
+
+
+class RegistryFill(TimestampMixin, Base):
+    """D-346: очередь заполнения карточек реквизитами по ИНН (DaData / ФНС) — фоном, только пустые поля."""
+    __tablename__ = "registry_fills"
+    __table_args__ = (UniqueConstraint("kind", "owner_id", name="uq_registry_fills_owner"), Index("ix_registry_fills_due", "status", "next_at"))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    kind: Mapped[str] = mapped_column(String(16))                    # counterparty | client | factory
+    owner_id: Mapped[str] = mapped_column(String(36))
+    inn: Mapped[str] = mapped_column(String(12))
+    status: Mapped[str] = mapped_column(String(16), default="pending")   # pending | done | not_found | skipped
+    source: Mapped[str] = mapped_column(String(16), default="")      # dadata | fns
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str] = mapped_column(String(300), default="")
 
 
 class Client(TimestampMixin, Base):

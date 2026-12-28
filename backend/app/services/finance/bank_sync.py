@@ -231,13 +231,12 @@ def clean_rows(db: Session, b: FinanceImportBatch) -> list[int]:
     """D-268: номера «исправных» строк пакета — их можно провести без человека (см. режим auto в шапке модуля)."""
     from . import contract_refs as crf
     from . import counterparties as cps
-    idx = cps.index(db, (r.get("counterparty_inn") or "" for r in b.rows))
     out = []
-    for r in b.rows:
+    for r, w in zip(b.rows, cps.resolve(db, b.rows)):
         if r.get("status") != "valid" or r.get("direction") not in ("in", "out") or not r.get("counterparty_inn"):
             continue
-        m = cps.pick(idx.get(r["counterparty_inn"]), r["direction"])
-        if not m or m.get("archived") or m.get("pending"):
+        m = w["match"]
+        if not m or m.get("archived") or m.get("pending") or m.get("review"):   # D-346: карточка из выписки ещё не проверена
             continue
         if r.get("contract_ref") and (crf.match(db, r["counterparty_inn"], r["contract_ref"]) or {}).get("status") != "found":
             continue
