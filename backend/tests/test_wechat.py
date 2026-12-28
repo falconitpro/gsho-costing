@@ -23,6 +23,7 @@ from sqlalchemy import select  # noqa: E402
 from app.adapters.messenger import ConsoleMessenger  # noqa: E402
 from app.api import wecom as wecom_api  # noqa: E402
 from app.core.config import get_settings  # noqa: E402
+from app.calc.calendar import DEFAULT_CALENDAR  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import NotificationLog, User  # noqa: E402
@@ -51,7 +52,8 @@ def _uid(c, email):
 
 
 def _workday(d: date) -> date:
-    while d.weekday() >= 5:
+    """По производственному календарю, как в приложении: иначе срок на праздник (31.12) сервер переносит, а тест ждёт исходный."""
+    while not DEFAULT_CALENDAR.is_workday(d):
         d += timedelta(days=1)
     return d
 

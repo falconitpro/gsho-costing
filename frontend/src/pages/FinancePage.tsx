@@ -7,6 +7,7 @@ import type { IcoName } from "../components/Ico";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError, fmtDate, fmtMoney, newKey } from "../api";
+import { numInput } from "../numberInput";
 import { can, type Me } from "../types";
 import FinanceEconomy from "../components/FinanceEconomy";
 import FinanceExposure from "../components/FinanceExposure";
@@ -481,8 +482,8 @@ function AllocateFromObligation({ ob, onDone }: { ob: ObCard; onDone: () => void
           </select></label>
         {tx && <>
           <div className="row" style={{ marginTop: 6 }}>
-            <label className="f">Сумма из операции, {tx.currency}<input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value.replace(",", "."))} /></label>
-            {cross && <><label className="f">Курс {ob.currency} за 1 {tx.currency}<input inputMode="decimal" value={fx.rate} onChange={(e) => setFx({ ...fx, rate: e.target.value.replace(",", ".") })} /></label>
+            <label className="f">Сумма из операции, {tx.currency}<input inputMode="decimal" value={amount} onChange={(e) => setAmount(numInput(e.target.value))} /></label>
+            {cross && <><label className="f">Курс {ob.currency} за 1 {tx.currency}<input inputMode="decimal" value={fx.rate} onChange={(e) => setFx({ ...fx, rate: numInput(e.target.value) })} /></label>
               <label className="f">Дата курса<input type="date" value={fx.on} onChange={(e) => setFx({ ...fx, on: e.target.value })} /></label>
               <label className="f">Источник курса<input value={fx.source} placeholder="ЦБ РФ / банк" onChange={(e) => setFx({ ...fx, source: e.target.value })} /></label></>}
           </div>
@@ -586,7 +587,7 @@ function SnapshotForm({ a, onDone }: { a: Account; onDone: () => void }) {
     <div className="row" style={{ alignItems: "flex-end" }}>
       {err && <div className="alert error" style={{ flexBasis: "100%" }}>{err}</div>}
       <label className="f">Остаток на момент (входящий — на начало дня)<input type="datetime-local" value={asOf} onChange={(e) => setAsOf(e.target.value)} /></label>
-      <label className="f">Сумма, {a.currency}<input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value.replace(",", "."))} /></label>
+      <label className="f">Сумма, {a.currency}<input inputMode="decimal" value={amount} onChange={(e) => setAmount(numInput(e.target.value))} /></label>
       <label className="f" style={{ flex: "1 1 200px" }}>Основание (выписка, документ)<input value={ref} onChange={(e) => setRef(e.target.value)} /></label>
       <button className="btn" disabled={busy || amount === ""} onClick={submit}>{busy ? "Сохраняю…" : "Подтвердить"}</button>
       <span className="muted" style={{ fontSize: 12, flexBasis: "100%" }}>В остаток входят операции, проведённые до указанного момента включительно; более поздние прибавляются к нему. Прошлый снимок не перезаписывается — сохраняется новый, история остаётся.</span>
@@ -667,7 +668,7 @@ function TxForm({ accounts, onDone }: { accounts: Account[]; onDone: (id: string
       key.current = newKey(); onDone(t.id);
     } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
   };
-  const set = (k: keyof typeof v) => (e: { target: { value: string } }) => setV({ ...v, [k]: k === "amount" ? e.target.value.replace(",", ".") : e.target.value });
+  const set = (k: keyof typeof v) => (e: { target: { value: string } }) => setV({ ...v, [k]: k === "amount" ? numInput(e.target.value) : e.target.value });
   return (
     <div className="card" style={{ background: "#fcfcfc" }}>
       <b>Новая банковская операция</b> <span className="muted">— сохраняется черновиком; проведение — отдельным действием</span>
@@ -795,9 +796,9 @@ function AllocateFromTx({ tx, onDone }: { tx: Tx; onDone: () => void }) {
         <tbody>{lines.map((l, i) => {
           const upd = (patch: Partial<typeof l>) => setLines(lines.map((x, j) => (j === i ? { ...x, ...patch } : x)));
           return <tr key={l.ob.id}><td>{l.ob.title}</td><td className="num">{fmtMoney(l.ob.remaining, l.ob.currency)}</td>
-            <td><input inputMode="decimal" value={l.amount} onChange={(e) => upd({ amount: e.target.value.replace(",", ".") })} style={{ width: 130 }} /></td>
+            <td><input inputMode="decimal" value={l.amount} onChange={(e) => upd({ amount: numInput(e.target.value) })} style={{ width: 130 }} /></td>
             <td>{l.ob.currency === tx.currency ? <span className="muted">—</span> : <div className="row">
-              <input placeholder={`${l.ob.currency} за 1 ${tx.currency}`} value={l.rate} onChange={(e) => upd({ rate: e.target.value.replace(",", ".") })} style={{ width: 110 }} />
+              <input placeholder={`${l.ob.currency} за 1 ${tx.currency}`} value={l.rate} onChange={(e) => upd({ rate: numInput(e.target.value) })} style={{ width: 110 }} />
               <input type="date" value={l.on} onChange={(e) => upd({ on: e.target.value })} /><input placeholder="источник" value={l.source} onChange={(e) => upd({ source: e.target.value })} style={{ width: 100 }} /></div>}</td>
             <td><button className="btn ghost" style={{ padding: "0 8px" }} onClick={() => setLines(lines.filter((_, j) => j !== i))} aria-label="Убрать строку">×</button></td></tr>;
         })}
@@ -881,8 +882,8 @@ function Forecast({ sp, go, stamp }: { sp: URLSearchParams; go: (p: Record<strin
             <input type="checkbox" checked={nointra} onChange={(e) => go({ nointra: e.target.checked ? "1" : null })} /> без внутригрупповых</label>
           <FinanceExportButton kind="liquidity" params={{ group_by: groupBy, horizon_days: horizon, ...(nointra ? { exclude_intragroup: "true" } : {}) }} />
           <select value={horizon} onChange={(e) => go({ horizon: e.target.value })} aria-label="Горизонт"><option value="30">30 дней</option><option value="90">90 дней</option><option value="180">180 дней</option><option value="365">год</option></select>
-          <form onSubmit={(e) => { e.preventDefault(); go({ min: threshold.replace(",", ".") || null }); }} className="row" style={{ gap: 4 }}>
-            <label className="muted" style={{ fontSize: 12 }}>порог разрыва</label><input value={threshold} onChange={(e) => setThreshold(e.target.value)} style={{ width: 110 }} inputMode="decimal" onBlur={() => go({ min: threshold.replace(",", ".") || null })} />
+          <form onSubmit={(e) => { e.preventDefault(); go({ min: numInput(threshold) || null }); }} className="row" style={{ gap: 4 }}>
+            <label className="muted" style={{ fontSize: 12 }}>порог разрыва</label><input value={threshold} onChange={(e) => setThreshold(e.target.value)} style={{ width: 110 }} inputMode="decimal" onBlur={() => go({ min: numInput(threshold) || null })} />
           </form>
         </div>
       </div>
@@ -1135,7 +1136,7 @@ function FxForm({ accounts, onDone }: { accounts: Account[]; onDone: () => void 
       .then(([s, b]) => setLegs({ sell: s.items, buy: b.items })).catch((e) => setErr(errText(e)));
   }, [link, sa?.id, ba?.id]);   // eslint-disable-line react-hooks/exhaustive-deps
   const autoRate = Number(v.sell_amount) && Number(v.buy_amount) ? (Number(v.sell_amount) / Number(v.buy_amount)).toFixed(6) : "";
-  const set = (k: keyof typeof v) => (e: { target: { value: string } }) => setV({ ...v, [k]: ["sell_amount", "buy_amount", "rate", "fee_amount"].includes(k) ? e.target.value.replace(",", ".") : e.target.value });
+  const set = (k: keyof typeof v) => (e: { target: { value: string } }) => setV({ ...v, [k]: ["sell_amount", "buy_amount", "rate", "fee_amount"].includes(k) ? numInput(e.target.value) : e.target.value });
   const pickLeg = (side: "sell" | "buy", id: string) => {
     setSel({ ...sel, [side]: id });
     const tx = legs[side].find((x) => x.id === id);

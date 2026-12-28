@@ -119,6 +119,13 @@ def test_finance_vertical_slice():
         again = c.post(f"/api/finance/accounts/{acct['id']}/balance-snapshots", headers=H(FD, f"snap-{RUN}"), json={"as_of": _iso(snap_at), "amount": "5000000.00"})
         assert again.json()["id"] == r.json()["id"]                                                   # идемпотентно
 
+        # сумма с разделителями тысяч (обычный и неразрывные пробелы) и запятой принимается; не число — 422 с указанием поля
+        for i, raw in enumerate(("5 000 000.00", "5 000 000,00", "5\u00a0000\u00a0000,00", "5\u202f000\u202f000,00")):
+            r = c.post(f"/api/finance/accounts/{acct['id']}/balance-snapshots", headers=H(FD, f"snap-sp{i}-{RUN}"), json={"as_of": _iso(snap_at), "amount": raw})
+            assert r.status_code == 201 and r.json()["amount"] == "5000000.00", (raw, r.text)
+        bad = c.post(f"/api/finance/accounts/{acct['id']}/balance-snapshots", headers=H(FD, f"snap-bad-{RUN}"), json={"as_of": _iso(snap_at), "amount": "5 млн"})
+        assert bad.status_code == 422 and bad.json()["detail"][0]["loc"][-1] == "amount"
+
         # --- первая операция: черновик → проведение (ключ обязателен, повтор — тот же результат)
         t1 = c.post("/api/finance/transactions", headers=H(FD, f"tx1-{RUN}"), json={"account_id": acct["id"], "direction": "in", "amount": "150000.00", "currency": "RUB",
                                                                                     "booked_at": _iso(datetime.now(timezone.utc)), "counterparty_name": "АО Рудник", "purpose": "аванс",

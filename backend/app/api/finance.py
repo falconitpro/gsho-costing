@@ -9,10 +9,10 @@ import re
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -24,10 +24,12 @@ from ..db import get_db
 from ..models import AuditLog, Contract, FinanceAccount, FinanceAllocation, FinanceBalanceSnapshot, FinanceObligation, FinanceTransaction, LegalEntity
 from ..services.finance import access, accounts as acc, obligations as obl, overview as ov, planfact as pf, transactions as txs
 from ..services.finance import imports as imp_fields
-from ..services.finance.money import ccy, dec, s
+from ..services.finance.money import ccy, clean, dec, s
 from ..core.clock import today as msk_today
 
 router = APIRouter(prefix="/api/finance", tags=["finance"])
+
+DecimalIn = Annotated[Decimal, BeforeValidator(clean)]   # суммы и курсы из форм: «562 197,66» принимается наравне с «562197.66»
 
 
 def _commit(db: Session) -> None:
@@ -198,7 +200,7 @@ def sync(dry_run: bool = True, db: Session = Depends(get_db), user: CurrentUser 
 
 @router.get("/liquidity")
 def liquidity(as_of: Optional[date] = None, horizon_days: int = Query(90, ge=7, le=730), group_by: str = Query("week", pattern="^(day|week)$"),
-              currency: Optional[str] = None, legal_entity_id: Optional[str] = None, account_id: Optional[str] = None, threshold: Decimal = Decimal(0),
+              currency: Optional[str] = None, legal_entity_id: Optional[str] = None, account_id: Optional[str] = None, threshold: DecimalIn = Decimal(0),
               exclude_intragroup: bool = False, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Прогноз остатков по валютам от подтверждённого остатка; неизвестный остаток — null, не ноль.
     exclude_intragroup — сводный прогноз группы без платежей между компаниями группы (D-163)."""
@@ -515,16 +517,16 @@ def bank_sber_callback(code: str = "", state: str = "", error: str = "", db: Ses
 class FxIn(BaseModel):
     sell_account_id: str
     buy_account_id: str
-    sell_amount: Decimal
-    buy_amount: Decimal
-    rate: Decimal                       # единиц проданной валюты за 1 единицу купленной
+    sell_amount: DecimalIn
+    buy_amount: DecimalIn
+    rate: DecimalIn                       # единиц проданной валюты за 1 единицу купленной
     rate_source: str = ""
     executed_at: datetime
     external_ref: str = ""
     comment: str = ""
     sell_transaction_id: Optional[str] = None   # связать с уже проведёнными операциями (например, из выписки)
     buy_transaction_id: Optional[str] = None
-    fee_amount: Optional[Decimal] = None        # комиссия банка — отдельное списание со счёта продажи
+    fee_amount: Optional[DecimalIn] = None      # комиссия банка — отдельное списание со счёта продажи
 
 
 @router.get("/fx-operations")
@@ -589,7 +591,7 @@ class ReasonIn(BaseModel):
 
 class SnapshotIn(BaseModel):
     as_of: datetime
-    amount: Decimal
+    amount: DecimalIn
     source: str = Field("manual", pattern="^(manual|statement_import|migration)$")
     external_ref: str = ""
     note: str = ""
@@ -669,7 +671,7 @@ def snapshot_add(aid: str, body: SnapshotIn, idem: Optional[str] = Header(None, 
 class TransactionIn(BaseModel):
     account_id: Optional[str] = None
     direction: str = Field(pattern="^(in|out)$")
-    amount: Decimal
+    amount: DecimalIn
     currency: str
     booked_at: datetime
     value_date: Optional[date] = None
@@ -686,9 +688,9 @@ class ReverseIn(BaseModel):
 
 class AllocItem(BaseModel):
     obligation_id: str
-    amount_tx: Decimal
-    amount_obligation: Optional[Decimal] = None
-    fx_rate: Optional[Decimal] = None
+    amount_tx: DecimalIn
+    amount_obligation: Optional[DecimalIn] = None
+    fx_rate: Optional[DecimalIn] = None
     fx_on: Optional[date] = None
     fx_source: Optional[str] = None
     note: str = ""
@@ -914,9 +916,9 @@ def deal_economy_explanation(deal_id: str, metric: str, scenario: str = "base", 
 
 class RecognitionIn(BaseModel):
     kind: str = Field(pattern="^(revenue|expense)$")
-    amount: Decimal
+    amount: DecimalIn
     currency: str = "RUB"
-    fx_rate: Optional[Decimal] = None
+    fx_rate: Optional[DecimalIn] = None
     fx_on: Optional[date] = None
     fx_source: str = ""
     recognized_on: Optional[date] = None
