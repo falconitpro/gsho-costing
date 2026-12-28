@@ -80,8 +80,8 @@ function Totals({ s, sp, go }: { s: Summary; sp: URLSearchParams; go: Go }) {
   const own = sp.get("own"), h = s.hidden.totals.find((t) => t.currency === s.currency) || s.hidden.totals[0];
   return (
     <div className="ops-kpis">
-      <div className="card ops-kpi"><div className="l">Приход</div><div className="v in">{sum(main.in, main.currency)}</div>{more("in")}<div className="s">{main.n_in} оп.</div></div>
-      <div className="card ops-kpi"><div className="l">Расход</div><div className="v">{sum(main.out, main.currency)}</div>{more("out")}<div className="s">{main.n_out} оп.</div></div>
+      <div className="card ops-kpi"><div className="l">Приход</div><div className="v in">{sum(main.in, main.currency)}</div>{more("in")}<div className="s">{s.totals.reduce((a, t) => a + t.n_in, 0)} оп.</div></div>
+      <div className="card ops-kpi"><div className="l">Расход</div><div className="v">{sum(main.out, main.currency)}</div>{more("out")}<div className="s">{s.totals.reduce((a, t) => a + t.n_out, 0)} оп.</div></div>
       <div className="card ops-kpi"><div className="l">Разница</div><div className="v">{sum(main.net, main.currency)}</div>{more("net")}<div className="s">приход минус расход{s.not_counted > 0 && ` · не учтены в суммах: ${s.not_counted}`}</div></div>
       <div className="card ops-kpi"><div className="l">Между своими счетами</div>
         {own ? <><div className="v">показаны</div><div className="s"><button className="ops-link" onClick={() => go({ own: null })}>Скрыть</button>{own !== "only" && <> · <button className="ops-link" onClick={() => go({ own: "only" })}>Только они</button></>}</div></>
