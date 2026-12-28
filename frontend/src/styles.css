@@ -3927,3 +3927,28 @@ a.wt-row-main { text-decoration: none; }
 .fa-opt input { flex: none; width: auto; margin: 0; }
 .fa-bank { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .fa-acc, .fa-cur { flex: none; }
+
+/* D-345: единое поле «Выписки» */
+.su-card { background: #fcfcfc; }
+.su-drop { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; justify-content: center; padding: 18px 14px; border: 2px dashed var(--line); border-radius: 8px; background: #fff; text-align: center; }
+.su-drop.over { border-color: var(--accent); background: var(--accent-soft); }
+.su-note { margin-top: 6px; font-size: 12px; }
+.su-wrap { overflow-x: auto; margin-top: 10px; }
+.su-tbl { font-size: 13px; }
+.su-tbl select { max-width: 230px; }
+.su-open { background: var(--accent-soft); }
+.su-file { font-size: 12px; overflow-wrap: anywhere; }
+.su-per { white-space: nowrap; }
+.su-st { display: flex; flex-wrap: wrap; gap: 4px; max-width: 280px; }
+.su-err { color: var(--bad); }
+.su-all { margin-top: 10px; }
+@media (max-width: 640px) {
+  .su-tbl thead { display: none; }
+  .su-tbl, .su-tbl tbody { display: block; }
+  .su-tbl tr { display: grid; grid-template-columns: auto 1fr 1fr; gap: 6px 14px; padding: 10px 4px; border-bottom: 1px solid var(--line); }
+  .su-tbl td, .su-tbl td.num { display: block; padding: 0; border: 0; text-align: left; }
+  .su-tbl td:not(.num) { grid-column: 1 / -1; }
+  .su-tbl td:empty { display: none; }
+  .su-tbl td[data-l]::before { content: attr(data-l); display: block; font-size: 11px; color: var(--muted); }
+  .su-tbl select { max-width: 100%; }
+}

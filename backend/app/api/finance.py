@@ -230,7 +230,7 @@ def intragroup(as_of: Optional[date] = None, currency: Optional[str] = None, db:
 # ------------------------------------------------------------------ импорт выписки
 
 @router.post("/imports/preview", status_code=201)
-async def import_preview(account_id: str = Form(...), file: UploadFile = File(...), mapping: str = Form(""),
+async def import_preview(account_id: str = Form(...), file: UploadFile = File(...), mapping: str = Form(""), number: str = Form(""),
                          db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Разбор CSV/XLSX: строки, ошибки, дубли, итоги. Ничего не проводит."""
     access.require_edit(user)
@@ -240,9 +240,19 @@ async def import_preview(account_id: str = Form(...), file: UploadFile = File(..
         m = json.loads(mapping) if mapping.strip() else None
     except ValueError:
         raise HTTPException(422, "Сопоставление колонок — JSON")
-    b = imp.preview(db, user, _account(db, account_id, user), file.filename or "", await file.read(), m)
+    b = imp.preview(db, user, _account(db, account_id, user), file.filename or "", await file.read(), m, number[:64])
     _commit(db)
     return imp.dto(b, db)
+
+
+@router.post("/imports/upload", status_code=201)
+async def import_upload(file: UploadFile = File(...), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """D-345: файл без выбора счёта — счета, банк и компания определяются по номеру в файле; по каждому — предпросмотр. Ничего не проводит."""
+    access.require_edit(user)
+    from ..services.finance import statement_upload as up
+    items = up.upload(db, user, access.Visibility(db, user), file.filename or "", await file.read())
+    _commit(db)
+    return {"file_name": file.filename or "", "items": items}
 
 
 class ImportConfirmIn(BaseModel):
