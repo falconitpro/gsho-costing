@@ -1,7 +1,8 @@
 import { Crumbs, EntryGrid, type Entry } from "../components/Levels";
 import NewCounterparty, { CpBadge, type CpMatch } from "../components/finance/StatementCounterparty";
-import StatementContract, { TxContract, type RowContract } from "../components/finance/StatementContract";
+import StatementContract, { type RowContract } from "../components/finance/StatementContract";
 import StatementUpload from "../components/finance/StatementUpload";
+import Operations from "../components/finance/Operations";
 import BankSync from "../components/finance/BankSync";
 import { askConfirm } from "../components/Dialogs";
 import { MeContext } from "../App";
@@ -23,7 +24,7 @@ import { useTableLabels } from "../components/useTableLabels";
 import FinancePlanFact from "../components/FinancePlanFact";
 
 // Раздел «Финансы», вариант Б (docs/finance/05_UI_UX_в_стилистике_CRM.md). Первый вертикальный срез:
-// «Обзор», «Платёжный календарь», «Ликвидность и валюта» (счета, остатки, операции, разнесение), «Экономика сделок», «Обеспечение и неустойки», «Сверка и уточнения».
+// «Обзор», «Платёжный календарь», «Ликвидность и валюта» (счета и остатки), «Операции» (банковские операции, выписки, разнесение), «Экономика сделок», «Обеспечение и неустойки», «Сверка и уточнения».
 // Остальные вкладки появятся по мере реализации — пустые вкладки-заглушки не показываем.
 
 type Meta = { can_edit: boolean; entities: { id: string; code: string; name: string; currency: string }[]; currencies: string[]; today: string; statuses: Record<string, string> };
@@ -51,8 +52,8 @@ type Tx = { id: string; account_id: string | null; account_title: string; direct
 type List<T> = { total: number; items: T[]; totals?: Record<string, Record<string, string>>; can_edit?: boolean };
 
 /** D-226: иконки входов «Финансов» в новом виде (двухцветный набор). */
-const FIN_ICONS: Record<string, IcoName> = { calendar: "clock", debt: "money", liquidity: "finance", intragroup: "clients", economy: "summary", exposure: "doc", reconciliation: "approve" };
-const TABS = [["overview", "Обзор"], ["calendar", "Платёжный календарь"], ["debt", "Дебиторка и кредиторка"], ["liquidity", "Ликвидность и валюта"], ["intragroup", "Внутригрупповые расчёты"], ["economy", "Экономика сделок"], ["exposure", "Обеспечение и неустойки"], ["reconciliation", "Сверка и уточнения"]] as const;
+const FIN_ICONS: Record<string, IcoName> = { operations: "money", calendar: "clock", debt: "summary", liquidity: "finance", intragroup: "clients", economy: "summary", exposure: "doc", reconciliation: "approve" };
+const TABS = [["overview", "Обзор"], ["operations", "Операции"], ["calendar", "Платёжный календарь"], ["debt", "Дебиторка и кредиторка"], ["liquidity", "Ликвидность и валюта"], ["intragroup", "Внутригрупповые расчёты"], ["economy", "Экономика сделок"], ["exposure", "Обеспечение и неустойки"], ["reconciliation", "Сверка и уточнения"]] as const;
 type Tab = (typeof TABS)[number][0];
 const STATUS_BADGE: Record<string, string> = { paid: "ok", partially_paid: "info", overdue: "bad", due_soon: "warn", forecast_overdue: "bad", due_today: "warn", no_date: "", planned: "", superseded: "", excluded: "" };
 const TX_STATUS: Record<Tx["status"], [string, string]> = { draft: ["черновик", ""], needs_reconciliation: ["требует сверки", "warn"], posted: ["проведена", "ok"], reversed: ["сторнирована", "bad"] };
@@ -84,7 +85,9 @@ export default function FinancePage({ me }: { me: Me }) {
   const [sp, setSp] = useSearchParams();
   const economy = can(me, "finance_analytics") && can(me, "cost");   // экономика — только с правом на себестоимость (04, FIN-SEC-005)
   const tabs = TABS.filter(([k]) => k !== "economy" || economy);
-  const tab = (tabs.some(([k]) => k === sp.get("tab")) ? sp.get("tab") : "overview") as Tab;
+  // D-347: операции — отдельная страница; прежние ссылки «Ликвидность» на операцию, выписку и отбор операций ведут на неё
+  const old = sp.get("tab") === "liquidity" && (["tx", "import", "unallocated", "tx_status", "origin", "withdrawn"].some((k) => sp.get(k)) || sp.get("view") === "tx");
+  const tab = (old ? "operations" : tabs.some(([k]) => k === sp.get("tab")) ? sp.get("tab") : "overview") as Tab;
   const [meta, setMeta] = useState<Meta | null>(null);
   const [err, setErr] = useState("");
   const [stamp, setStamp] = useState(0);   // «Обновить» и обновление зависимых блоков после действий
@@ -92,6 +95,7 @@ export default function FinancePage({ me }: { me: Me }) {
   useEffect(() => { if (allowed) api.get<Meta>("/api/finance/meta").then(setMeta).catch((e) => setErr(errText(e))); }, [allowed]);
   const go = (patch: Record<string, string | null>) => {
     const n = new URLSearchParams(sp);
+    if (old) { n.set("tab", "operations"); n.delete("view"); }
     Object.entries(patch).forEach(([k, v]) => (v == null || v === "" ? n.delete(k) : n.set(k, v)));
     setSp(n);
   };
@@ -105,9 +109,10 @@ export default function FinancePage({ me }: { me: Me }) {
         <div className="push"><button className="btn secondary" onClick={() => setStamp((x) => x + 1)}>Обновить</button></div>
       </div>
       {err && <div className="alert error">{err}</div>}
-      <div className="tabs">{tabs.map(([k, t]) => <button key={k} className={tab === k ? "active" : ""} onClick={() => go({ tab: k })}>{t}</button>)}</div>
+      <div className="tabs">{tabs.map(([k, t]) => <button key={k} className={tab === k ? "active" : ""} onClick={() => (tab === "operations" || k === "operations" ? setSp(new URLSearchParams({ tab: k })) : go({ tab: k }))}>{t}</button>)}</div>
       {!meta && !err && <Loading text="Загружаю…" />}
       {meta && tab === "overview" && <Overview stamp={stamp} go={go} tabs={tabs.map(([k, t]) => [k, t])} />}
+      {meta && tab === "operations" && <OperationsTab meta={meta} sp={sp} go={go} stamp={stamp} onChanged={() => setStamp((x) => x + 1)} />}
       {meta && tab === "debt" && <FinanceDebt sp={sp} go={go} stamp={stamp} />}
       {meta && tab === "calendar" && <Calendar meta={meta} sp={sp} go={go} stamp={stamp} onChanged={() => setStamp((x) => x + 1)} />}
       {meta && tab === "liquidity" && <Liquidity meta={meta} sp={sp} go={go} stamp={stamp} onChanged={() => setStamp((x) => x + 1)} />}
@@ -130,8 +135,9 @@ type OverviewData = { as_of: string; horizon_days: number; available: { currency
   data_quality: { unknown_balance: boolean; conflicts: boolean; unallocated: boolean } };
 
 // что внутри подраздела — видно на обзоре сразу (новый вид)
-const FIN_HINTS: Record<string, string> = { calendar: "все обязательства по датам, план и факт, статусы оплаты", debt: "дебиторская и кредиторская задолженность по контрагентам и срокам",
-  liquidity: "счета, остатки, операции, кривая денег по валютам", intragroup: "расчёты между компаниями группы", economy: "себестоимость и маржа по сделкам",
+const FIN_HINTS: Record<string, string> = { operations: "банковские операции с фильтрами, итогами и графиками, загрузка выписок",
+  calendar: "все обязательства по датам, план и факт, статусы оплаты", debt: "дебиторская и кредиторская задолженность по контрагентам и срокам",
+  liquidity: "счета, остатки, прогноз денег по валютам, конвертации", intragroup: "расчёты между компаниями группы", economy: "себестоимость и маржа по сделкам",
   exposure: "обеспечение, гарантии, неустойки по договорам", reconciliation: "сверка с источниками, уточнения и конфликты" };
 
 function Overview({ stamp, go, tabs }: { stamp: number; go: (p: Record<string, string | null>) => void; tabs: string[][] }) {
@@ -155,7 +161,7 @@ function Overview({ stamp, go, tabs }: { stamp: number; go: (p: Record<string, s
           {d.data_quality.conflicts && <> конфликтов с источником — {rec.obligation_conflicts};</>}
           {d.data_quality.unallocated && <> есть неразнесённые поступления/списания.</>}{" "}
           {d.data_quality.unknown_balance || d.data_quality.unallocated
-            ? <button className="btn ghost" style={{ padding: "2px 8px" }} onClick={() => go({ tab: "liquidity" })}>Перейти к счетам и операциям</button>
+            ? <button className="btn ghost" style={{ padding: "2px 8px" }} onClick={() => go(d.data_quality.unknown_balance ? { tab: "liquidity" } : { tab: "operations", unallocated: "1" })}>{d.data_quality.unknown_balance ? "Перейти к счетам" : "Перейти к операциям"}</button>
             : <button className="btn ghost fin-mini" style={{ padding: "2px 8px" }} onClick={() => go({ tab: "calendar", reconciliation: "1" })}>Показать строки на сверке</button>}
         </div>)}
       <div className="row" style={{ alignItems: "stretch", gap: 10, marginBottom: 14 }}>
@@ -173,7 +179,7 @@ function Overview({ stamp, go, tabs }: { stamp: number; go: (p: Record<string, s
         </Kpi>
         <Kpi label="требует сверки" bad={recCount > 0}>
           <div>{recCount}</div><div className="muted" style={{ fontSize: 12, fontWeight: 400 }}>записей на сверке {rec.transactions_needs_reconciliation} · временных разнесений {rec.provisional_allocations} · конфликтов {rec.obligation_conflicts}</div>
-          {rec.transactions_needs_reconciliation > 0 && <button className="btn ghost fin-mini" style={{ padding: "2px 8px", marginTop: 4, fontSize: 12 }} onClick={() => go({ tab: "liquidity", tx_status: "needs_reconciliation" })}>Открыть записи на сверке</button>}
+          {rec.transactions_needs_reconciliation > 0 && <button className="btn ghost fin-mini" style={{ padding: "2px 8px", marginTop: 4, fontSize: 12 }} onClick={() => go({ tab: "operations", tx_status: "needs_reconciliation" })}>Открыть записи на сверке</button>}
         </Kpi>
       </div>
       {<FinancePlanFact stamp={stamp} />}
@@ -182,8 +188,8 @@ function Overview({ stamp, go, tabs }: { stamp: number; go: (p: Record<string, s
         if (k === "calendar") stats.push({ value: d.upcoming.count, label: `платежей за ${d.horizon_days} дн.`, to: "/finance?tab=calendar&status=open" },
           { value: d.overdue.count, label: "просрочено", tone: d.overdue.count ? "bad" : "", to: "/finance?tab=calendar&status=overdue" },
           ...(d.no_date_count ? [{ value: d.no_date_count, label: "без даты", tone: "warn" as const, to: "/finance?tab=calendar&status=no_date" }] : []));
-        if (k === "liquidity") stats.push({ value: d.stale_accounts.length, label: "счетов без подтверждённого остатка", tone: d.stale_accounts.length ? "warn" : "" },
-          { value: d.unallocated.reduce((a, u) => a + u.count, 0), label: "неразнесённых операций", tone: d.unallocated.length ? "warn" : "", to: "/finance?tab=liquidity&unallocated=1" });
+        if (k === "liquidity") stats.push({ value: d.stale_accounts.length, label: "счетов без подтверждённого остатка", tone: d.stale_accounts.length ? "warn" : "" });
+        if (k === "operations") stats.push({ value: d.unallocated.reduce((a, u) => a + u.count, 0), label: "неразнесённых операций", tone: d.unallocated.length ? "warn" : "", to: "/finance?tab=operations&unallocated=1" });
         if (k === "reconciliation") stats.push({ value: recCount, label: "требует сверки", tone: recCount ? "bad" : "" });
         return { key: k, title: t, to: `/finance?tab=${k}`, hint: FIN_HINTS[k], stats, attention: k === "calendar" && d.overdue.count ? `${d.overdue.count} просрочено` : undefined,
           ...{ icon: FIN_ICONS[k] } };
@@ -209,7 +215,7 @@ function OverviewLists({ d, stamp, go }: { d: OverviewData; stamp: number; go: (
           <MiniTable rows={d.overdue.items} empty="Просроченных обязательств нет" />
         </div>
         <div className="card">
-          <div className="section-head"><h2>Неразнесённые операции</h2><button className="btn ghost" style={{ padding: "2px 10px" }} onClick={() => go({ tab: "liquidity", unallocated: "1" })}>Показать все</button></div>
+          <div className="section-head"><h2>Неразнесённые операции</h2><button className="btn ghost" style={{ padding: "2px 10px" }} onClick={() => go({ tab: "operations", unallocated: "1" })}>Показать все</button></div>
           {d.unallocated.length === 0 ? <div className="muted">Все проведённые операции разнесены</div>
             : <table><tbody>{d.unallocated.map((u) => <tr key={u.currency}><td>{u.currency}</td><td className="num">{u.count} опер.</td><td className="num"><b>{fmtMoney(u.amount, u.currency)}</b></td></tr>)}</tbody></table>}
         </div>
@@ -520,7 +526,7 @@ function Liquidity({ meta, sp, go, stamp, onChanged }: { meta: Meta; sp: URLSear
             <tbody>{accounts.map((a) => (
               <Fragment key={a.id}>
                 <tr>
-                  <td><b>{a.title}</b> <span className="muted">{a.currency}</span></td><td>{a.legal_entity}</td><td>{a.bank_name} <span className="muted">{a.account_masked}</span></td>
+                  <td><b>{a.title}</b> <span className="muted">{a.currency}</span><div><Link to={`/finance?tab=operations&account=${a.id}`}>Операции</Link></div></td><td>{a.legal_entity}</td><td>{a.bank_name} <span className="muted">{a.account_masked}</span></td>
                   <td className="num">{a.balance == null ? <span className="badge warn">остаток не подтверждён</span> : <b>{fmtMoney(a.balance, a.currency)}</b>}</td>
                   <td style={{ fontSize: 12 }}>{a.last_snapshot ? <>{dt(a.last_snapshot.as_of)}: {fmtMoney(a.last_snapshot.amount)}<div className="muted">движение после: +{fmtMoney(a.movements_in)} / −{fmtMoney(a.movements_out)}</div></> : "—"}</td>
                   <td>{meta.can_edit && <button className="btn ghost" style={{ padding: "2px 10px" }} onClick={() => setSnapFor(snapFor === a.id ? "" : a.id)}>Подтвердить остаток</button>}</td>
@@ -529,10 +535,9 @@ function Liquidity({ meta, sp, go, stamp, onChanged }: { meta: Meta; sp: URLSear
               </Fragment>))}</tbody>
           </table></div>)}
       </div>
-      <BankSync onImport={(id) => go({ import: id, tx: null })} />
+      <BankSync onImport={(id) => go({ tab: "operations", import: id, tx: null })} />
       <Forecast sp={sp} go={go} stamp={stamp} />
       <Conversions meta={meta} accounts={accounts || []} stamp={stamp} onChanged={onChanged} />
-      <Transactions meta={meta} accounts={accounts || []} sp={sp} go={go} stamp={stamp} onChanged={onChanged} />
     </>
   );
 }
@@ -605,65 +610,18 @@ function SnapshotForm({ a, onDone }: { a: Account; onDone: () => void }) {
   );
 }
 
-function Transactions({ meta, accounts, sp, go, stamp, onChanged }: { meta: Meta; accounts: Account[]; sp: URLSearchParams; go: (p: Record<string, string | null>) => void; stamp: number; onChanged: () => void }) {
-  const f = { account_id: sp.get("account") || "", status: sp.get("tx_status") || "", unallocated: sp.get("unallocated") === "1", origin: sp.get("origin") || "", withdrawn: sp.get("withdrawn") === "1" };
-  const open = sp.get("tx");
-  const [data, setData] = useState<List<Tx> | null>(null);
+/** D-347: страница «Операции»; карточка операции, форма ввода и импорт выписок — отсюда. */
+function OperationsTab({ meta, sp, go, stamp, onChanged }: { meta: Meta; sp: URLSearchParams; go: (p: Record<string, string | null>) => void; stamp: number; onChanged: () => void }) {
+  const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [err, setErr] = useState("");
-  const [creating, setCreating] = useState(false);
-  const importId = sp.get("import") || "";   // D-266: выписка из банка (ссылка из уведомления или «Последняя выписка»)
-  const [importing, setImporting] = useState(!!importId);
-  useEffect(() => { if (importId) { setImporting(true); setCreating(false); } }, [importId]);
-  useEffect(() => {
-    const p = new URLSearchParams({ limit: "500" });
-    if (f.account_id) p.set("account_id", f.account_id);
-    if (f.status) p.set("status", f.status);
-    if (f.unallocated) p.set("unallocated", "true");
-    if (f.origin) p.set("origin", f.origin);
-    if (f.withdrawn) p.set("include_withdrawn", "true");
-    setErr(""); api.get<List<Tx>>(`/api/finance/transactions?${p}`).then(setData).catch((e) => setErr(errText(e)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sp, stamp]);
-  return (
-    <div className="card">
-      <div className="section-head"><h2>Банковские операции</h2>
-        <div className="row">
-          <select value={f.account_id} onChange={(e) => go({ account: e.target.value })} aria-label="Счёт"><option value="">все счета</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.title} · {a.currency}</option>)}</select>
-          <select value={f.status} onChange={(e) => go({ tx_status: e.target.value })} aria-label="Статус операции"><option value="">все статусы</option>{Object.entries(TX_STATUS).map(([k, [t]]) => <option key={k} value={k}>{t}</option>)}</select>
-          <select value={f.origin} onChange={(e) => go({ origin: e.target.value })} aria-label="Источник записи"><option value="">все источники</option><option value="manual">введены вручную</option>
-            <option value="legacy">старые отметки оплаты</option><option value="reversal">сторно</option></select>
-          <label style={{ fontSize: 13 }}><input type="checkbox" checked={f.unallocated} onChange={(e) => go({ unallocated: e.target.checked ? "1" : null })} /> только неразнесённые</label>
-          <label style={{ fontSize: 13 }}><input type="checkbox" checked={f.withdrawn} onChange={(e) => go({ withdrawn: e.target.checked ? "1" : null })} /> показать отозванные</label>
-          {meta.can_edit && <button className="btn secondary" onClick={() => { setImporting((x) => !x); setCreating(false); }}>{importing ? "Закрыть импорт" : "Загрузить выписки"}</button>}
-          {meta.can_edit && <button className="btn add" onClick={() => { setCreating((x) => !x); setImporting(false); }}>Операция</button>}
-        </div>
-      </div>
-      {importing && (importId ? <ImportForm key={importId} accounts={accounts} importId={importId} onDone={onChanged} />
-        : <StatementUpload accounts={accounts} onDone={onChanged} openForm={(p) => <ImportForm accounts={accounts} {...p} />} />)}
-      {creating && <TxForm accounts={accounts} onDone={(id) => { setCreating(false); onChanged(); go({ tx: id }); }} />}
-      {err && <div className="alert error">{err}</div>}
-      {!data ? <Loading text="Загружаю…" /> : (
-        <div style={{ overflowX: "auto" }}><table style={{ minWidth: 900 }}>
-          <thead><tr><th>Дата</th><th>Счёт</th><th>Направление</th><th>Контрагент / назначение</th><th>Банковский №</th><th className="num">Сумма</th><th className="num">Не разнесено</th><th>Статус</th><th></th></tr></thead>
-          <tbody>{data.items.map((t) => (
-            <Fragment key={t.id}>
-              <tr style={{ cursor: "pointer", ...(t.status === "reversed" ? { color: "var(--muted)" } : {}) }} onClick={() => go({ tx: open === t.id ? null : t.id })}>
-                <td style={{ whiteSpace: "nowrap" }}>{dt(t.booked_at)}</td><td>{t.account_title || <span className="muted">без счёта</span>}</td>
-                <td>{t.origin_type === "reversal" ? <span className="badge">сторно</span> : t.direction === "in" ? <span className="badge ok">поступление</span> : <span className="badge bad">списание</span>}</td>
-                <td>{t.counterparty_name}<div className="muted" style={{ fontSize: 12 }}>{t.purpose}</div><TxContract c={t.contract} />{(t.counterparty || (meta.can_edit && (t.counterparty_name || t.counterparty_inn))) && <CpCell inn={t.counterparty_inn || ""} name={t.counterparty_name} direction={t.direction} m={t.counterparty ?? null} skip={t.cp_skip} payee={t.cp_payee} onCreated={() => onChanged()} groupHint={t.cp_group_hint}
-                  onSetInn={t.counterparty_inn ? undefined : (code) => api.post(`/api/finance/transactions/${t.id}/counterparty-inn`, { inn: code })} />}{t.origin_title && <span className="badge info" style={{ fontSize: 11 }}>{t.origin_title}</span>}</td><td>{t.external_ref || "—"}</td>
-                <td className="num"><b>{t.direction === "out" ? "−" : "+"}{fmtMoney(t.amount, t.currency)}</b></td>
-                <td className="num">{Number(t.unallocated) > 0 ? <b>{fmtMoney(t.unallocated)}</b> : "—"}</td>
-                <td>{t.withdrawn ? <span className="badge" title={t.withdrawn_reason}>отозвана</span> : <span className={`badge ${TX_STATUS[t.status][1]}`}>{TX_STATUS[t.status][0]}</span>}</td>
-                <td><button className="btn ghost" style={{ padding: "2px 10px" }} aria-expanded={open === t.id}>{open === t.id ? "Свернуть" : "Открыть"}</button></td>
-              </tr>
-              {open === t.id && <tr><td colSpan={9} style={{ background: "#fcfcfc", padding: 12 }}><TxCard id={t.id} canEdit={meta.can_edit} stamp={stamp} onChanged={onChanged} /></td></tr>}
-            </Fragment>))}
-            {data.items.length === 0 && <tr><td colSpan={9} className="muted" style={{ padding: 16 }}>{f.account_id || f.status || f.unallocated || f.origin ? "По выбранным фильтрам операций нет." : "Операций пока нет."}</td></tr>}
-          </tbody>
-        </table></div>)}
-    </div>
-  );
+  useEffect(() => { api.get<List<Account>>("/api/finance/accounts").then((r) => setAccounts(r.items)).catch((e) => setErr(errText(e))); }, [stamp]);
+  if (err) return <div className="alert error">{err}</div>;
+  if (!accounts) return <Loading text="Загружаю…" />;
+  return <Operations today={meta.today} accounts={accounts} canEdit={meta.can_edit} sp={sp} go={go} stamp={stamp} onChanged={onChanged}
+    renderCard={(id) => <TxCard key={id} id={id} canEdit={meta.can_edit} stamp={stamp} onChanged={onChanged} />}
+    renderImport={(id) => id ? <ImportForm key={id} accounts={accounts} importId={id} onDone={onChanged} />
+      : <StatementUpload accounts={accounts} onDone={onChanged} openForm={(p) => <ImportForm accounts={accounts} {...p} />} />}
+    renderForm={(done) => <TxForm accounts={accounts} onDone={done} />} />;
 }
 
 function TxForm({ accounts, onDone }: { accounts: Account[]; onDone: (id: string) => void }) {
@@ -741,13 +699,15 @@ function TxCard({ id, canEdit, stamp, onChanged }: { id: string; canEdit: boolea
       <div>
         {err && <div className="alert error">{err}</div>}
         <table style={{ fontSize: 13 }}><tbody>
-          <tr><td className="muted">Сумма</td><td className="num"><b>{fmtMoney(t.amount, t.currency)}</b></td></tr>
           <tr><td className="muted">Разнесено / свободно</td><td className="num">{fmtMoney(t.allocated)} / <b>{fmtMoney(t.unallocated)}</b></td></tr>
-          <tr><td className="muted">Счёт</td><td>{t.account_title || "не указан — операция требует сверки и не входит в остаток"}</td></tr>
+          {!t.account_title && <tr><td className="muted">Счёт</td><td>не указан — операция требует сверки и не входит в остаток</td></tr>}
           <tr><td className="muted">Статус</td><td>{t.withdrawn ? <><span className="badge">отозвана</span> <span className="muted">{t.withdrawn_reason}</span></> : <span className={`badge ${TX_STATUS[t.status][1]}`}>{TX_STATUS[t.status][0]}</span>}{t.reversal_of_id && <span className="muted"> · сторно операции</span>}</td></tr>
-          {t.origin_title && <tr><td className="muted">Источник</td><td>{t.origin_title} — {t.purpose}. Это не банковский факт: выберите счёт и проведите запись или отзовите её, если платёж уже есть в выписке.</td></tr>}
+          {t.origin_title && !pending && <tr><td className="muted">Источник</td><td>{t.origin_title}</td></tr>}
+          {t.origin_title && pending && <tr><td className="muted">Источник</td><td>{t.origin_title} — {t.purpose}. Это не банковский факт: выберите счёт и проведите запись или отзовите её, если платёж уже есть в выписке.</td></tr>}
           {t.note && <tr><td className="muted">Примечание</td><td>{t.note}</td></tr>}
         </tbody></table>
+        {!t.counterparty && canEdit && <CpCell inn={t.counterparty_inn || ""} name={t.counterparty_name} direction={t.direction} m={null} skip={t.cp_skip} payee={t.cp_payee} onCreated={changed} groupHint={t.cp_group_hint}
+          onSetInn={t.counterparty_inn ? undefined : (code) => api.post(`/api/finance/transactions/${t.id}/counterparty-inn`, { inn: code })} />}
         {canEdit && (
           <div className="row" style={{ marginTop: 8 }}>
             {pending && <button className="btn" disabled={busy || !t.account_id} title={t.account_id ? "" : "Без счёта провести нельзя"}

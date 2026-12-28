@@ -3193,6 +3193,7 @@ class CompetitorOffer(TimestampMixin, Base):
 # ------------------------------------------------------------------ раздел «Финансы» (вариант Б): docs/finance/
 from .finance import (  # noqa: E402,F401
     FinanceAccount, FinanceAllocation, FinanceBalanceSnapshot, FinanceFxOperation, FinanceImportBatch, FinanceObligation, FinanceQuestion, FinanceRecognitionEvent, FinanceTransaction,
+    FinanceCategoryRule, FinanceTxCategory, FinanceView,
     EntityDocument, FinBudgetItem, FinBudgetRule, FinPlanExplanation, FinPlanLine, FinPlanVersion, FinTxBudget,
 )
 

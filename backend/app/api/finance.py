@@ -21,8 +21,8 @@ from ..core.files import safe_filename
 from ..core.auth import CurrentUser, get_current_user
 from ..core.roles import Role
 from ..db import get_db
-from ..models import AuditLog, Contract, FinanceAccount, FinanceAllocation, FinanceBalanceSnapshot, FinanceObligation, FinanceTransaction, LegalEntity
-from ..services.finance import access, accounts as acc, obligations as obl, overview as ov, planfact as pf, transactions as txs
+from ..models import AuditLog, Contract, FinanceAccount, FinanceAllocation, FinanceBalanceSnapshot, FinanceObligation, FinanceTransaction, FinanceView, LegalEntity
+from ..services.finance import access, accounts as acc, obligations as obl, overview as ov, planfact as pf, transactions as txs, txview
 from ..services.finance import imports as imp_fields
 from ..services.finance.money import ccy, clean, dec, s
 from ..core.clock import today as msk_today
@@ -721,6 +721,12 @@ def _tx_out(db: Session, vis: access.Visibility, tx: FinanceTransaction) -> dict
     out["allocations"] = [txs.alloc_dto(x, ob=obs[x.obligation_id]) for x in shown]
     out["hidden_allocations"] = len(allocs) - len(shown)
     _with_counterparty(db, [out])
+    from ..services.finance.categories import Resolver, can_remember, cp_key
+    kinds = [obs[x.obligation_id].counterparty_kind or "other" for x in allocs if x.status in ("provisional", "confirmed") and x.obligation_id in obs]
+    key, rs = cp_key(tx, out["cp_payee"]), Resolver(db)
+    code, how = rs.of(tx, out["counterparty"], out["cp_skip"], key, kinds[0] if kinds else "")
+    out.update({"category": {"code": code, "title": rs.catalog[code]["title"], "how": how}, "cp_key": key, "on": pf.tx_date(tx).isoformat(),
+                "party": txview._party(tx, out["counterparty"], out["cp_payee"]), "can_remember": can_remember(tx)})
     return out
 
 
@@ -740,44 +746,118 @@ def _with_counterparty(db: Session, items: list[dict]) -> None:
                          "url": f"/legal?tab=contracts&open={c.id}"} if c else None
 
 
+def _can_categorize(user: CurrentUser) -> bool:
+    """Статью указывают те же, кто ведёт статьи расходов в БДР: бухгалтер, ФД, ЗГД."""
+    from ..core.roles import FINANCE_BOOKKEEPING
+    return user.can("fin_plan", 2) or user.has(*FINANCE_BOOKKEEPING)
+
+
 @router.get("/transactions")
-def transactions_list(account_id: Optional[str] = None, status: Optional[str] = None, direction: Optional[str] = Query(None, pattern="^(in|out)$"),
-                      currency: Optional[str] = None, unallocated: bool = False, date_from: Optional[date] = None, date_to: Optional[date] = None, search: str = "",
-                      include_withdrawn: bool = False, origin: Optional[str] = Query(None, pattern="^(manual|legacy|reversal)$"),
-                      limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0),
+def transactions_list(f: txview.Filters = Depends(), limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0),
                       db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     access.require_read(user)
-    stmt = select(FinanceTransaction)
-    for col, val in ((FinanceTransaction.account_id, account_id), (FinanceTransaction.status, status), (FinanceTransaction.direction, direction),
-                     (FinanceTransaction.currency, currency.upper() if currency else None)):
-        if val:
-            stmt = stmt.where(col == val)
-    if not include_withdrawn:
-        stmt = stmt.where(FinanceTransaction.withdrawn_at.is_(None))
-    if origin == "legacy":
-        stmt = stmt.where(FinanceTransaction.origin_type.like("%_legacy"))
-    elif origin:
-        stmt = stmt.where(FinanceTransaction.origin_type == origin)
-    if date_from:
-        stmt = stmt.where(FinanceTransaction.booked_at >= datetime.combine(date_from, datetime.min.time()).astimezone())
-    if date_to:
-        stmt = stmt.where(FinanceTransaction.booked_at <= datetime.combine(date_to, datetime.max.time()).astimezone())
-    rows = db.scalars(stmt.order_by(FinanceTransaction.booked_at.desc(), FinanceTransaction.created_at.desc())).all()
-    vis = access.Visibility(db, user)
-    if vis.entities is not None:
-        rows = [t for t in rows if vis.transaction(t)]   # D-246: только операции по счетам китайской компании
-    if search.strip():
-        q = search.strip().lower()
-        rows = [t for t in rows if q in " ".join([t.counterparty_name, t.counterparty_inn or "", t.purpose, t.external_ref, t.note]).lower()]
-    used = txs.allocated(db, [t.id for t in rows])
-    titles = {a.id: a.title for a in db.scalars(select(FinanceAccount)).all()}
-    from ..services.finance.fx import leg_ids
-    legs = leg_ids(db, [t.id for t in rows])
-    items = [txs.tx_dto(t, used[t.id], titles.get(t.account_id or "", ""), t.id in legs) for t in rows]
-    _with_counterparty(db, items)
-    if unallocated:
-        items = [x for x in items if Decimal(x["unallocated"]) > 0]
-    return {"total": len(items), "limit": limit, "offset": offset, "items": items[offset:offset + limit], "can_edit": access.can_edit(user)}
+    rows, _, catalog = txview.load(db, access.Visibility(db, user), f)
+    page = rows[offset:offset + limit]
+    out = {"total": len(rows), "limit": limit, "offset": offset, "items": txview.dtos(db, page, catalog), "days": txview.day_totals(rows, {r.on for r in page}),
+           "can_edit": access.can_edit(user), "can_categorize": _can_categorize(user)}
+    db.commit()   # справочник статей мог появиться при первом обращении
+    return out
+
+
+@router.get("/transactions/summary")
+def transactions_summary(f: txview.Filters = Depends(), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """D-347: итоги, движение по времени, статьи, контрагенты и счета — по тем же фильтрам, что и список."""
+    access.require_read(user)
+    rows, hidden, catalog = txview.load(db, access.Visibility(db, user), f)
+    out = txview.summary(db, rows, hidden, catalog, f)
+    out["catalog"] = [c for c in catalog.values() if not c.get("archived")]
+    db.commit()
+    return out
+
+
+@router.get("/transactions/export")
+def transactions_export(f: txview.Filters = Depends(), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from urllib.parse import quote
+    from fastapi.responses import Response
+    from ..core.download_audit import note
+    from ..services.deal_service import audit as _audit
+    access.require_read(user)
+    rows, _, catalog = txview.load(db, access.Visibility(db, user), f)
+    data = txview.workbook(db, user, rows, catalog, f)
+    filters = {k: v for k, v in f.as_dict().items() if k not in ("search", "cp_key")}   # в поиске могут быть имена и ИНН — в журнал не пишем
+    note(entity_type="finance_transactions", row_count=len(rows), filters=filters)
+    _audit(db, user.id, None, "finance_export", "transactions", "export", after={"kind": "transactions", "rows": len(rows), "filters": filters})
+    db.commit()
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(f'Операции_{msk_today().isoformat()}.xlsx')}"})
+
+
+class CategoryIn(BaseModel):
+    ids: list[str] = Field(default_factory=list, max_length=500)
+    all: bool = False                    # все операции по фильтрам запроса
+    expected: Optional[int] = None       # сколько операций видел человек: изменилось — не назначаем вслепую
+    code: str = Field("", max_length=24)  # пусто — вернуть автоматическую
+    remember: bool = False
+
+
+@router.post("/transactions/category")
+def transactions_category(body: CategoryIn, f: txview.Filters = Depends(), db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """D-347: статья одной или нескольким операциям; remember — и всем прочим операциям этих контрагентов, включая будущие."""
+    from ..services.finance import categories
+    access.require_read(user)
+    if not _can_categorize(user):
+        raise HTTPException(403, "Статьи операциям указывают бухгалтер, ФД и ЗГД")
+    if body.all:
+        rows, _, _ = txview.load(db, access.Visibility(db, user), f)
+        if body.expected is not None and body.expected != len(rows):
+            raise HTTPException(409, "Список операций изменился — обновите страницу и повторите")
+        chosen = [r.tx for r in rows]
+    else:
+        chosen = [_tx_scoped(db, user, i) for i in dict.fromkeys(body.ids)]
+    if not chosen:
+        raise HTTPException(422, "Выберите операции")
+    n = categories.assign(db, user, chosen, body.code, body.remember)
+    _commit(db)
+    return {"assigned": n}
+
+
+class ViewIn(BaseModel):
+    title: str = Field(..., max_length=80)
+    query: str = Field(..., max_length=1000)
+
+
+@router.get("/transactions/views")
+def tx_views(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    access.require_read(user)
+    return [{"id": v.id, "title": v.title, "query": v.query}
+            for v in db.scalars(select(FinanceView).where(FinanceView.user_id == user.id).order_by(FinanceView.created_at)).all()]
+
+
+@router.post("/transactions/views", status_code=201)
+def tx_view_save(body: ViewIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Личный набор фильтров; то же название — заменить."""
+    access.require_read(user)
+    title = " ".join(body.title.split())
+    if not title:
+        raise HTTPException(422, "Укажите название")
+    v = db.scalar(select(FinanceView).where(FinanceView.user_id == user.id, FinanceView.title == title))
+    if v is None:
+        v = FinanceView(user_id=user.id, title=title, query=body.query)
+        db.add(v)
+    else:
+        v.query = body.query
+    _commit(db)
+    return {"id": v.id, "title": v.title, "query": v.query}
+
+
+@router.delete("/transactions/views/{vid}", status_code=204)
+def tx_view_delete(vid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    access.require_read(user)
+    v = db.get(FinanceView, vid)
+    if v is None or v.user_id != user.id:
+        raise HTTPException(404, "Набор фильтров не найден")
+    db.delete(v)
+    db.commit()
 
 
 @router.get("/transactions/{tid}")
@@ -801,6 +881,46 @@ def transaction_create(body: TransactionIn, idem: Optional[str] = Header(None, a
                        external_ref=body.external_ref, note=body.note, key=_key(idem, required=False))
     _commit(db)
     return _tx_out(db, access.Visibility(db, user), tx)
+
+
+class TxContractIn(BaseModel):
+    contract_id: str = Field("", max_length=36)   # пусто — отвязать
+
+
+@router.get("/transactions/{tid}/contract-options")
+def transaction_contract_options(tid: str, search: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """D-347: договоры для привязки к операции: сначала этого контрагента, по поиску — любые видимые."""
+    access.require_edit(user)
+    tx = _tx_scoped(db, user, tid)
+    from ..services.finance import counterparties as cps
+    vis = access.Visibility(db, user)
+    w = cps.resolve(db, [{"counterparty_inn": tx.counterparty_inn, "counterparty_name": tx.counterparty_name, "purpose": tx.purpose, "direction": tx.direction}], "counterparty_name")[0]
+    cid = (w["match"] or {}).get("id") or ""
+    inn = "" if cps.is_fx(tx.purpose) else tx.counterparty_inn or ""
+    q = search.strip().lower()
+    out = []
+    for c in db.scalars(select(Contract).where(Contract.status != "cancelled", Contract.doc_type == "contract").order_by(Contract.signed_on.desc().nullslast())).all():
+        mine = bool((cid and c.cp_id == cid) or (inn and c.cp_inn == inn))
+        if (q in f"{c.number} {c.cp_number} {c.cp_name} {c.title}".lower() if q else mine) and vis.contract(c.id):
+            out.append((not mine, {"id": c.id, "number": c.number, "cp_number": c.cp_number, "cp_name": c.cp_name, "signed_on": c.signed_on.isoformat() if c.signed_on else None, "mine": mine}))
+    out.sort(key=lambda x: x[0])
+    return [x for _, x in out[:20]]
+
+
+@router.post("/transactions/{tid}/contract")
+def transaction_contract(tid: str, body: TxContractIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    access.require_edit(user)
+    from ..services.deal_service import audit
+    tx = _tx_scoped(db, user, tid)
+    vis = access.Visibility(db, user)
+    if tx.contract_id and not vis.contract(tx.contract_id):
+        raise HTTPException(403, "Договор операции закрыт для вашей роли")
+    if body.contract_id and (db.get(Contract, body.contract_id) is None or not vis.contract(body.contract_id)):
+        raise HTTPException(404, "Договор не найден")
+    before, tx.contract_id = tx.contract_id, body.contract_id or None
+    audit(db, user.id, None, "finance_transaction", tx.id, "contract", before={"contract_id": before}, after={"contract_id": tx.contract_id})
+    _commit(db)
+    return _tx_out(db, vis, tx)
 
 
 @router.post("/transactions/{tid}/post")

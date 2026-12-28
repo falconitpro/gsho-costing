@@ -501,7 +501,7 @@ def build(db: Session, user: CurrentUser, executive: bool = False) -> tuple[dict
     if role == "accountant":   # D-263: бухгалтер — свои задачи (договоры из выписок) и вход в «Финансы»
         kpis = [{"title": "Задачи на мне", "value": str(len(tasks)), "sub": "", "tone": "", "url": "/tasks"},
                 {"title": "Просрочено задач", "value": str(len(overdue_tasks)), "sub": "", "tone": "bad" if overdue_tasks else "ok", "url": "/tasks"},
-                {"title": "Финансы", "value": "→", "sub": "выписки и операции", "tone": "", "url": "/finance?tab=liquidity"}]
+                {"title": "Финансы", "value": "→", "sub": "выписки и операции", "tone": "", "url": "/finance?tab=operations"}]
     elif role == "payroll":   # D-205: персонал и свои задачи
         from ..models import HrEmployment
         on = today   # дата по Москве, посчитана выше

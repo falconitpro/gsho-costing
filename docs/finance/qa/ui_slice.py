@@ -67,12 +67,12 @@ with sync_playwright() as pw:
     p.screenshot(path=S+"08_contract_link.png", full_page=True)
     p.get_by_text("Оплаты в «Финансах»").first.click(); p.wait_for_url(re.compile("contract_id=")); p.get_by_text("отбор по договору").wait_for()
     # сторно в UI
-    p.get_by_role("button", name="Ликвидность и валюта").click(); p.locator("tbody tr").filter(has_text="п/п 4512").first.click()
-    p.get_by_role("button", name="Сторнировать").click(); p.locator("td .badge", has_text=re.compile("^сторно$")).first.wait_for()
-    p.locator("td .badge", has_text="сторнирована").first.wait_for(); p.screenshot(path=S+"09_reversed.png", full_page=True)
+    p.get_by_role("button", name="Операции", exact=True).click(); p.get_by_label("Поиск по операциям").fill("4512"); p.locator(".ops-row").first.click()
+    p.get_by_role("button", name="Сторнировать").click(); p.locator(".ops-st", has_text=re.compile("^сторно$")).first.wait_for()
+    p.locator(".ops-st", has_text="сторнирована").first.wait_for(); p.screenshot(path=S+"09_reversed.png", full_page=True)
     p.get_by_role("button", name="Обзор").click(); p.get_by_text("Ближайшие платежи").wait_for(); p.screenshot(path=S+"10_overview_after.png", full_page=True)
     # браузерное «назад» возвращает вкладку
-    p.go_back(); p.get_by_text("Банковские операции").wait_for()
+    p.go_back(); p.get_by_label("Поиск по операциям").wait_for()
     # старая отметка оплаты этапа → «требует сверки» → счёт → проведение → подтверждение (D-117)
     p.goto(U+f"/deals/{P['deal_id']}?tab=execution"); row=p.locator("tr").filter(has_text="Аванс от клиента").first; row.wait_for()
     expect(p.get_by_role("link", name="Платежи сделки в «Финансах» →")).to_be_visible()

@@ -73,7 +73,9 @@ def expense_txs(db: Session, year: int) -> list:
     from .planfact import tx_date
     y0, y1 = datetime(year, 1, 1, tzinfo=timezone.utc), datetime(year + 1, 1, 1, tzinfo=timezone.utc)
     allocated = set(db.scalars(select(FinanceAllocation.transaction_id).where(FinanceAllocation.status.in_(("provisional", "confirmed")))).all())
+    from .categories import not_expense
     own = _own_inns(db)
+    allocated |= not_expense(db)   # D-347: человек указал статью вне бюджета — возврат займа, поставщик, компания группы
     out = []
     for t in db.scalars(select(FinanceTransaction).where(FinanceTransaction.direction == "out", FinanceTransaction.status == "posted",
                                                          FinanceTransaction.booked_at >= y0 - timedelta(days=3),
