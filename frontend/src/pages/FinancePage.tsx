@@ -1,6 +1,7 @@
 import { Crumbs, EntryGrid, type Entry } from "../components/Levels";
 import NewCounterparty, { CpBadge, type CpMatch } from "../components/finance/StatementCounterparty";
 import StatementContract, { TxContract, type RowContract } from "../components/finance/StatementContract";
+import StatementUpload from "../components/finance/StatementUpload";
 import BankSync from "../components/finance/BankSync";
 import { askConfirm } from "../components/Dialogs";
 import { MeContext } from "../App";
@@ -633,11 +634,12 @@ function Transactions({ meta, accounts, sp, go, stamp, onChanged }: { meta: Meta
             <option value="legacy">старые отметки оплаты</option><option value="reversal">сторно</option></select>
           <label style={{ fontSize: 13 }}><input type="checkbox" checked={f.unallocated} onChange={(e) => go({ unallocated: e.target.checked ? "1" : null })} /> только неразнесённые</label>
           <label style={{ fontSize: 13 }}><input type="checkbox" checked={f.withdrawn} onChange={(e) => go({ withdrawn: e.target.checked ? "1" : null })} /> показать отозванные</label>
-          {meta.can_edit && <button className="btn secondary" onClick={() => { setImporting((x) => !x); setCreating(false); }}>{importing ? "Закрыть импорт" : "Импорт выписки"}</button>}
+          {meta.can_edit && <button className="btn secondary" onClick={() => { setImporting((x) => !x); setCreating(false); }}>{importing ? "Закрыть импорт" : "Загрузить выписки"}</button>}
           {meta.can_edit && <button className="btn add" onClick={() => { setCreating((x) => !x); setImporting(false); }}>Операция</button>}
         </div>
       </div>
-      {importing && <ImportForm key={importId} accounts={accounts} importId={importId} onDone={() => { onChanged(); }} />}
+      {importing && (importId ? <ImportForm key={importId} accounts={accounts} importId={importId} onDone={onChanged} />
+        : <StatementUpload accounts={accounts} onDone={onChanged} openForm={(p) => <ImportForm accounts={accounts} {...p} />} />)}
       {creating && <TxForm accounts={accounts} onDone={(id) => { setCreating(false); onChanged(); go({ tx: id }); }} />}
       {err && <div className="alert error">{err}</div>}
       {!data ? <Loading text="Загружаю…" /> : (
@@ -1006,9 +1008,9 @@ function CpCell({ inn, name, direction, m, onCreated, groupHint, onSetInn }: { i
     <NewCounterparty key={inn + name} inn={inn} name={name} direction={direction} canClient={canClient} groupHint={groupHint} onSetInn={onSetInn} onCreated={onCreated} /></>}</div>;
 }
 
-function ImportForm({ accounts, onDone, importId }: { accounts: Account[]; onDone: () => void; importId?: string }) {
-  const [acc, setAcc] = useState(accounts[0]?.id || "");
-  const [file, setFile] = useState<File | null>(null);
+/** Предпросмотр одной выписки: готовый пакет (importId) или файл, где счёт либо колонки указывает человек. */
+function ImportForm({ accounts, onDone, importId, file, accountId, number }: { accounts: Account[]; onDone: (i?: Imp) => void; importId?: string; file?: File; accountId?: string; number?: string }) {
+  const [acc, setAcc] = useState(accountId || "");
   const [imp, setImp] = useState<Imp | null>(null);
   const [pick, setPick] = useState<Set<number>>(new Set());
   useEffect(() => {   // D-266: готовый пакет (выписка из банка) — сразу предпросмотр
@@ -1025,7 +1027,7 @@ function ImportForm({ accounts, onDone, importId }: { accounts: Account[]; onDon
     setBusy(true); setErr(""); setImp(null);
     try {
       const fd = new FormData();
-      fd.append("file", file); fd.append("account_id", acc);
+      fd.append("file", file); fd.append("account_id", acc); fd.append("number", number || "");
       if (m) fd.append("mapping", JSON.stringify({ header_row: m.header_row, columns: m.columns }));
       const res = await fetch("/api/finance/imports/preview", { method: "POST", body: fd, credentials: "include" });
       const data = await res.json().catch(() => null);
@@ -1044,18 +1046,17 @@ function ImportForm({ accounts, onDone, importId }: { accounts: Account[]; onDon
   const confirm = async () => {
     if (!imp) return;
     setBusy(true); setErr("");
-    try { setImp(await api.postIdem<Imp>(`/api/finance/imports/${imp.id}/confirm`, { rows: [...pick] }, key.current)); onDone(); }
+    try { const b = await api.postIdem<Imp>(`/api/finance/imports/${imp.id}/confirm`, { rows: [...pick] }, key.current); setImp(b); onDone(b); }
     catch (e) { setErr(errText(e)); } finally { setBusy(false); }
   };
   return (
     <div className="card" style={{ background: "#fcfcfc" }}>
-      <b>Импорт банковской выписки</b> <span className="muted">— выгрузка «в 1С» (.txt) из СберБизнеса, ВТБ, Альфы, Т-Банка, Точки и других банков, Excel (.xlsx, .xls), CSV, MT940 (SWIFT), camt.053 (XML). Сначала предпросмотр: ничего не проводится до подтверждения.</span>
+      <b>Проверка выписки</b>{imp && <span className="muted"> — {imp.file_name}</span>}
       {err && <div className="alert error">{err}</div>}
-      {accounts.length === 0 ? <div className="muted">Сначала создайте финансовый счёт.</div> : (
+      {file && !importId && (
         <div className="row" style={{ marginTop: 8, alignItems: "flex-end" }}>
-          <label className="f">Счёт<select value={acc} onChange={(e) => { setAcc(e.target.value); setImp(null); }}>{accounts.map((a) => <option key={a.id} value={a.id}>{a.title} · {a.currency}</option>)}</select></label>
-          <label className="f">Файл выписки<input type="file" accept=".txt,.csv,.xlsx,.xls,.xml,.sta,.940,.mt940" onChange={(e) => { setFile(e.target.files?.[0] || null); setImp(null); setMapping(null); }} /></label>
-          <button className="btn secondary" disabled={!file || busy} onClick={() => doPreview()}>{busy && !imp ? "Разбираю…" : "Предпросмотр"}</button>
+          <label className="f">Счёт<select value={acc} onChange={(e) => { setAcc(e.target.value); setImp(null); }}><option value="">— выберите —</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.title} · {a.currency}</option>)}</select></label>
+          <button className="btn secondary" disabled={!acc || busy} onClick={() => doPreview()}>{busy && !imp ? "Разбираю…" : "Предпросмотр"}</button>
         </div>)}
       {mapping && <div className="card" style={{ marginTop: 8 }}>
         <b>Сопоставление колонок</b> <span className="muted">— заголовки не распознаны автоматически</span>

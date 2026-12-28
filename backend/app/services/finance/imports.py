@@ -247,10 +247,14 @@ def _row_key(account_id: str, r: dict) -> str:
     return hashlib.sha256(sig.encode()).hexdigest()[:40]
 
 
-def _account_number(db: Session, account: FinanceAccount) -> str:
+def _account_raw(db: Session, account: FinanceAccount) -> str:
     from ...models import BankProfile
     bp = db.get(BankProfile, account.bank_profile_id) if account.bank_profile_id else None
-    return re.sub(r"\D", "", bp.account if bp else "")
+    return (bp.account or "").strip() if bp else ""
+
+
+def _account_number(db: Session, account: FinanceAccount) -> str:
+    return re.sub(r"\D", "", _account_raw(db, account))
 
 
 def _table_rows(table: list[list[str]], mapping: Optional[dict], account: FinanceAccount, our_number: str) -> tuple[list[dict], dict]:
@@ -321,18 +325,20 @@ def _table_rows(table: list[list[str]], mapping: Optional[dict], account: Financ
     return out, {"header_row": hdr, "columns": cols, "headers": headers, "format": "таблица"}
 
 
-def preview(db: Session, user, account: FinanceAccount, file_name: str, content: bytes, mapping: Optional[dict] = None) -> FinanceImportBatch:
+def preview(db: Session, user, account: FinanceAccount, file_name: str, content: bytes, mapping: Optional[dict] = None,
+            number: str = "") -> FinanceImportBatch:
+    """number — номер счёта из файла: только если в реквизитах CRM он не указан (счёт выбран вручную)."""
     from . import statement_formats as sf
     if account.status != "active":
         raise HTTPException(409, "Счёт в архиве")
     if not content:
         raise HTTPException(422, "Файл пустой")
     sha = hashlib.sha256(content).hexdigest()
-    our_number = _account_number(db, account)
+    our_number = _account_number(db, account) or number
     kind = None if (mapping and mapping.get("columns")) else sf.detect(content, file_name)
     warnings: list[str] = []
     if kind:
-        res = sf.parse(kind, content, our_number)
+        res = sf.parse(kind, content, _account_raw(db, account) or number)   # с буквами: IBAN и зарубежные счета
         warnings = res["warnings"]
         raw = [{**r, "n": i} for i, r in enumerate(res["rows"], start=1)]
         meta = {"format": res["format"], "header_row": None, "columns": {}, "headers": [], "bank_totals_ok": res.get("bank_totals_ok")}

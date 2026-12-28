@@ -65,6 +65,86 @@ def _row(booked: Optional[date], direction: str, amount: Optional[Decimal], coun
             "external_ref": (ref or "").strip()[:128], "currency": (currency or "").upper(), "counterparty_inn": re.sub(r"\D", "", inn or "")[:12], "errors": errs}
 
 
+def _alnum(v: str) -> str:
+    return re.sub(r"[^0-9A-Z]", "", (v or "").upper())
+
+
+def same_account(raw: str, known: str) -> bool:
+    """Тот же счёт: номер целиком; вокруг него допускаются БИК / SWIFT и валюта («044525225/40702…», «40702…RUB» в MT940)."""
+    k = _alnum(known)
+    if len(k) < 6:
+        return False
+    parts = [_alnum(x) for x in re.split(r"[/\s]", raw or "")] + [_alnum(raw)]
+    return any(x == k or re.sub(r"[A-Z]{3}$", "", x) == k for x in parts)
+
+
+def _several(numbers: list[str]) -> bool:
+    return len({_alnum(x) for x in numbers if _alnum(x)}) > 1
+
+
+NOT_IN_FILE = "в файле несколько счетов, выбранного среди них нет"
+
+
+RU_CURRENCY = {"810": "RUB", "643": "RUB", "156": "CNY", "840": "USD", "978": "EUR", "344": "HKD", "784": "AED", "398": "KZT", "933": "BYN"}
+
+
+def currency_of(number: str) -> str:
+    """Валюта российского счёта — знаки 6–8 номера из 20 цифр."""
+    n = _acc(number)
+    return RU_CURRENCY.get(n[5:8], "") if len(n) == 20 and n == _alnum(number) else ""
+
+
+def accounts_in(kind: str, content: bytes) -> list[dict]:
+    """D-345: счета, по которым составлен файл: номер, валюта, банк, период — только то, что записано в самом файле."""
+    out: dict[str, dict] = {}
+
+    def add(number: str, currency: str = "", bank: str = "", start: str = "", end: str = "") -> None:
+        if not _alnum(number):
+            return
+        x = out.setdefault(_alnum(number), {"number": number.strip(), "currency": "", "bank": "", "from": "", "to": ""})
+        for k, v in (("currency", currency or currency_of(number)), ("bank", bank), ("from", start), ("to", end)):
+            x[k] = x[k] or v
+    iso = lambda v: d.isoformat() if (d := _d(v)) else ""  # noqa: E731
+    text = _text(content).replace("\r", "")
+    if kind == "1c":
+        head = dict(ln.split("=", 1) for ln in text.split("СекцияДокумент", 1)[0].split("СекцияРасчСчет", 1)[0].split("\n") if "=" in ln)
+        for n in re.findall(r"^РасчСчет=(.+)$", text, re.M):
+            add(n, start=iso(head.get("ДатаНачала", "")), end=iso(head.get("ДатаКонца", "")))
+        for doc in re.findall(r"СекцияДокумент=(.*?)КонецДокумента", text, re.S):   # банк счёта — из реквизитов документа
+            if all(x["bank"] for x in out.values()):
+                break
+            d = {k.strip(): v.strip() for k, _, v in (ln.partition("=") for ln in doc.split("\n"))}
+            for n, side in zip(_doc_accounts(d), ("Плательщик", "Получатель")):
+                if n in out:
+                    add(n, bank=d.get(f"{side}Банк1", ""))
+    elif kind == "mt940":
+        cur = ""
+        for tag, val in re.findall(r"^:(25|60F):(.*)$", text, re.M):
+            if tag == "25":
+                cur = val
+                add(cur)
+            elif len(val) >= 10:
+                add(cur, currency=val[7:10])
+    else:
+        import xml.etree.ElementTree as ET
+        try:
+            root = ET.fromstring(content)
+        except ET.ParseError:
+            return []
+        ln = lambda x: x.tag.split("}", 1)[-1]  # noqa: E731
+        for st in (x for x in root.iter() if ln(x) == "Stmt"):
+            a = next((x for x in st if ln(x) == "Acct"), None)
+            if a is None:
+                continue
+            g = lambda el, *names: next((x.text.strip() for x in el.iter() if ln(x) in names and x.text and x.text.strip()), "")  # noqa: E731
+            ident = next((x for x in a if ln(x) == "Id"), a)
+            svcr = next((x for x in a if ln(x) == "Svcr"), None)
+            per = next((x for x in st if ln(x) == "FrToDt"), None)
+            add(g(ident, "IBAN") or g(ident, "Id"), g(a, "Ccy"), g(svcr, "Nm") if svcr is not None else "",
+                iso(g(per, "FrDtTm", "FrDt")) if per is not None else "", iso(g(per, "ToDtTm", "ToDt")) if per is not None else "")
+    return list(out.values())
+
+
 # ------------------------------------------------------------------ 1С: 1CClientBankExchange
 
 def _doc_accounts(d: dict[str, str]) -> tuple[str, str]:
@@ -181,7 +261,7 @@ def parse_1c(content: bytes, our_account: str) -> dict:
 _61 = re.compile(r"^(\d{6})(\d{4})?(R?[CD])([A-Z])?([\d,]+)([A-Z]\w{3})?([^/]*)(//.*)?$")
 
 
-def parse_mt940(content: bytes) -> dict:
+def parse_mt940(content: bytes, our_account: str = "") -> dict:
     text = _text(content).replace("\r", "")
     tags: list[tuple[str, str]] = []
     for ln in text.split("\n"):
@@ -191,8 +271,14 @@ def parse_mt940(content: bytes) -> dict:
         elif tags and not ln.startswith("-}") and ln.strip() not in ("-", ""):
             tags[-1] = (tags[-1][0], tags[-1][1] + "\n" + ln)
     currency, rows, last = "", [], None
+    several = _several([v.split("\n")[0] for t, v in tags if t == "25"])
+    skip = False
     for tag, val in tags:
-        if tag in ("60F", "60M") and len(val) >= 10:
+        if tag == "25":   # D-345: в файле выписки по нескольким счетам — берём свою
+            skip, last = several and not same_account(val.split("\n")[0], our_account), None
+        elif skip:
+            continue
+        elif tag in ("60F", "60M") and len(val) >= 10:
             currency = val[7:10]
         elif tag == "61":
             first = val.split("\n")[0]
@@ -223,12 +309,12 @@ def parse_mt940(content: bytes) -> dict:
                 if m:
                     last["counterparty"] = m.group(1).strip()[:255]
                 last["purpose"] = re.sub(r"\s+", " ", details).strip()[:1000]
-    return {"format": "MT940 (SWIFT)", "rows": rows, "warnings": []}
+    return {"format": "MT940 (SWIFT)", "rows": rows, "warnings": [NOT_IN_FILE] if several and not rows else []}
 
 
 # ------------------------------------------------------------------ ISO 20022 camt.053
 
-def parse_camt053(content: bytes) -> dict:
+def parse_camt053(content: bytes, our_account: str = "") -> dict:
     import xml.etree.ElementTree as ET
     try:
         root = ET.fromstring(content)
@@ -251,7 +337,12 @@ def parse_camt053(content: bytes) -> dict:
         return (x.text or "").strip() if x is not None and x.text else ""
 
     rows = []
-    for ntry in root.iter():
+    stmts = [x for x in root.iter() if strip(x.tag) == "Stmt"] or [root]
+    num = {id(x): txt(x, "Acct/Id/IBAN") or txt(x, "Acct/Id/Othr/Id") for x in stmts}
+    several = _several(list(num.values()))
+    if several:   # D-345: берём только выбранный счёт
+        stmts = [x for x in stmts if same_account(num[id(x)], our_account)]
+    for ntry in (y for x in stmts for y in x.iter()):
         if strip(ntry.tag) != "Ntry":
             continue
         amt_el = find(ntry, "Amt")
@@ -264,7 +355,7 @@ def parse_camt053(content: bytes) -> dict:
         cp = txt(ntry, f"NtryDtls/TxDtls/RltdPties/{party}/Nm") or txt(ntry, f"NtryDtls/TxDtls/RltdPties/{party}/Pty/Nm")
         purpose = " ".join(x.text.strip() for x in ntry.iter() if strip(x.tag) == "Ustrd" and x.text) or txt(ntry, "AddtlNtryInf")
         rows.append(_row(booked, direction, amount, cp, purpose, ref, cur))
-    return {"format": "camt.053 (ISO 20022)", "rows": rows, "warnings": []}
+    return {"format": "camt.053 (ISO 20022)", "rows": rows, "warnings": [NOT_IN_FILE] if several and not rows else []}
 
 
 # ------------------------------------------------------------------ определение формата
@@ -291,5 +382,5 @@ def parse(kind: str, content: bytes, our_account: str) -> dict:
     if kind == "1c":
         return parse_1c(content, our_account)
     if kind == "mt940":
-        return parse_mt940(content)
-    return parse_camt053(content)
+        return parse_mt940(content, our_account)
+    return parse_camt053(content, our_account)
