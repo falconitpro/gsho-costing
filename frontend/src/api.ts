@@ -1,5 +1,7 @@
 // Клиент API. На тестовом стенде переключение учётной записи — заголовком X-Dev-User на один запрос (переключатель в шапке); сессию дальше несёт cookie.
 
+import { errorMessage } from "./apiError";
+
 const DEV_USER_KEY = "gsho.devUser";
 
 export function getDevUser(): string {
@@ -13,7 +15,7 @@ export class ApiError extends Error {
   status: number;
   detail: unknown;
   constructor(status: number, detail: unknown) {
-    super(typeof detail === "string" ? detail : (detail as { message?: string })?.message || `HTTP ${status}`);
+    super(errorMessage(status, detail));
     this.status = status;
     this.detail = detail;
   }

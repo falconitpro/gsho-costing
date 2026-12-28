@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, fmtRub } from "../api";
+import { numInput } from "../numberInput";
 import { askConfirm } from "../components/Dialogs";
 import { Crumbs } from "../components/Levels";
 import SecurityModal from "../components/SecurityModal";
@@ -272,14 +273,14 @@ function InputView({ year, onSaved }: { year: number; onSaved: () => void }) {
               <tr key={ln}><td>{meta.lines[ln]}</td>
                 {meta.months.map((mo, i) => <td key={mo}>
                   <input inputMode="decimal" aria-label={`${meta.metrics[m]}, ${meta.lines[ln]}, ${mo}`} value={val(m, ln, i)} disabled={!ver?.can_edit}
-                    onChange={(e) => setDirty((d) => ({ ...d, [`${m}|${ln}|${i + 1}`]: e.target.value.replace(/\s/g, "").replace(",", ".") }))} /></td>)}
+                    onChange={(e) => setDirty((d) => ({ ...d, [`${m}|${ln}|${i + 1}`]: numInput(e.target.value) }))} /></td>)}
                 <td className="fp-yr">{fmtRub(totals[`${m}|${ln}`] || 0, 1)}</td></tr>))}
             </tbody></table></div>
         </section>))}
       {grid && !ient && <section className="fp-sec"><h3>Бюджетный курс</h3>
         <p className="muted">Курс, по которому пересчитаны валютные планы. Утверждают ФД и ЗГД; подсказка — курс ЦБ сегодня и средний за 90 дней.</p>
         <div className="fp-fx">{["USD", "EUR", "CNY"].map((c) => <label key={c}>{c}<input inputMode="decimal" value={fx[c] || ""} disabled={!ver?.can_edit || !meta.can_fx}
-          onChange={(e) => setFx((x) => ({ ...x, [c]: e.target.value.replace(",", ".") }))} />
+          onChange={(e) => setFx((x) => ({ ...x, [c]: numInput(e.target.value) }))} />
           {meta.fx_hint[c] && <small className="muted">ЦБ {meta.fx_hint[c].cbr} · ср. 90 дн. {meta.fx_hint[c].avg90}
             {ver?.can_edit && meta.can_fx && <> · <button type="button" className="linkbtn" onClick={() => setFx((x) => ({ ...x, [c]: meta.fx_hint[c].avg90 }))}>подставить среднее</button></>}</small>}</label>)}</div>
         {!meta.can_fx && <p className="muted fp-note">Курс задают ФД и ЗГД.</p>}
@@ -387,7 +388,7 @@ function ExplCard({ e, reasons, open, onDone }: { e: Expl; reasons: Record<strin
     setErr(""); setBusy(true);
     try {
       await api.post(`/api/finance/plan/explanations/${e.id}/answer`, { reason_code: reason, comment, expected_on: expOn || null,
-        expected_amount: expAmt ? (Math.round(Number(expAmt.replace(",", ".")) * 1e8) / 100).toFixed(2) : null, measure });
+        expected_amount: expAmt ? (Math.round(Number(numInput(expAmt)) * 1e8) / 100).toFixed(2) : null, measure });
       toast("Объяснение отправлено ЗГД"); onDone();
     } catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
   }
@@ -577,7 +578,7 @@ function DocsView({ year, onChanged }: { year: number; onChanged: () => void }) 
   if (!d) return <Loading card />;
   async function add() {
     setErr(""); setBusy(true);
-    try { await api.post("/api/finance/plan/documents", { ...form, amount_net: form.amount_net.replace(/\s/g, "").replace(",", ".") }); toast("Документ внесён"); setForm((f) => ({ ...f, number: "", amount_net: "", comment: "" })); load(); onChanged(); }
+    try { await api.post("/api/finance/plan/documents", { ...form, amount_net: numInput(form.amount_net) }); toast("Документ внесён"); setForm((f) => ({ ...f, number: "", amount_net: "", comment: "" })); load(); onChanged(); }
     catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
   async function reverse(x: Doc) {

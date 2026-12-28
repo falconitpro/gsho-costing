@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError, fmtDate, fmtMoney, fmtPct, fmtRub, newKey } from "../api";
+import { numInput } from "../numberInput";
 import FinanceExportButton from "./FinanceExportButton";
 import { askPrompt } from "./Dialogs";
 import { Loading } from "./States";
@@ -235,8 +236,8 @@ function Recognition({ e, onChanged }: { e: Economy; onChanged: () => void }) {
   async function save() {
     setBusy(true); setMsg("");
     try {
-      const body = { ...f, amount: f.amount.replace(/\s/g, "").replace(",", "."), cost_item_code: f.kind === "expense" ? f.cost_item_code : null,
-        fx_rate: f.currency === "RUB" ? null : f.fx_rate.replace(",", "."), fx_on: f.currency === "RUB" ? null : f.fx_on, fx_source: f.currency === "RUB" ? "" : f.fx_source,
+      const body = { ...f, amount: numInput(f.amount), cost_item_code: f.kind === "expense" ? f.cost_item_code : null,
+        fx_rate: f.currency === "RUB" ? null : numInput(f.fx_rate), fx_on: f.currency === "RUB" ? null : f.fx_on, fx_source: f.currency === "RUB" ? "" : f.fx_source,
         document_date: f.basis_type === "primary_document" ? f.document_date : null };
       await api.postIdem(`/api/deals/${e.deal.id}/finance/recognition-events`, body, key);
       setF({ ...blank, kind: f.kind }); setKey(newKey()); setMsg("Признание записано"); load(); onChanged();

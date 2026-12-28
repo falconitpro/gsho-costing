@@ -1,6 +1,7 @@
 """Деньги раздела «Финансы»: только Decimal, без двоичного float. Старые Float-поля читаются через Decimal(str(x))."""
 from __future__ import annotations
 
+import re
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Optional
 
@@ -9,12 +10,17 @@ ZERO = Decimal("0.00")
 TOLERANCE = Decimal("0.01")   # допустимое расхождение пересчёта по курсу (копейка)
 
 
+def clean(v: Any) -> Any:
+    """Ввод «562 197,66» → «562197.66»: пробелы (в том числе неразрывные из выписок и Excel) убираются, запятая → точка. Не строки — как есть."""
+    return re.sub(r"\s", "", v).replace(",", ".") if isinstance(v, str) else v
+
+
 def dec(v: Any) -> Optional[Decimal]:
     """Значение → Decimal с точностью 2 знака. None/'' → None. float читается через str, чтобы не тащить двоичную погрешность."""
     if v is None or v == "":
         return None
     try:
-        d = v if isinstance(v, Decimal) else Decimal(str(v).replace(" ", "").replace(",", "."))
+        d = v if isinstance(v, Decimal) else Decimal(clean(str(v)))
     except (InvalidOperation, ValueError):
         raise ValueError(f"Некорректная сумма: {v!r}")
     if not d.is_finite():
@@ -26,7 +32,7 @@ def rate(v: Any) -> Optional[Decimal]:
     if v is None or v == "":
         return None
     try:
-        d = Decimal(str(v).replace(",", "."))
+        d = Decimal(clean(str(v)))
     except (InvalidOperation, ValueError):
         raise ValueError(f"Некорректный курс: {v!r}")
     if not d.is_finite() or d <= 0:
