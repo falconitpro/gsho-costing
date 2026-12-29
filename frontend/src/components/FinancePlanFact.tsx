@@ -45,7 +45,7 @@ export default function FinancePlanFact({ stamp }: { stamp: number }) {
   return (
     <section className="card pf" aria-labelledby="pf-h">
       <div className="pf-head">
-        <h2 id="pf-h">План / факт по месяцам</h2>
+        <h2 id="pf-h">Оплаты по обязательствам</h2>
         <div className="pf-ctl">
           <div className="dc-groups" role="group" aria-label="Направление">
             {(["in", "out"] as const).map((k) => <button key={k} type="button" className={dir === k ? "on" : ""} aria-pressed={dir === k} onClick={() => { setDir(k); setCell(null); }}>{k === "in" ? "Поступления" : "Платежи"}</button>)}
@@ -61,7 +61,7 @@ export default function FinancePlanFact({ stamp }: { stamp: number }) {
           const dl = n(x.compare.delta);
           return (
             <div key={k} className="pf-cmp-card">
-              <span className="pf-cmp-l">{k === "in" ? "Поступило" : "Оплачено"} с {fmtDate(w.from)} по {fmtDate(w.to)}</span>
+              <span className="pf-cmp-l">{k === "in" ? "Подтверждено от клиентов и контрагентов" : "Подтверждено к списанию по банку"} с {fmtDate(w.from)} по {fmtDate(w.to)}</span>
               <b>{fmtMoney(x.compare.current, cur)}</b>
               <span className="pf-cmp-prev">за {fmtDate(w.prev_from)}–{fmtDate(w.prev_to)}: {fmtMoney(x.compare.previous, cur)}</span>
               <span className={"pf-delta " + (dl > 0 ? "up" : dl < 0 ? "down" : "")}>{dl === 0 ? "без изменений" : `${dl > 0 ? "▲ больше на" : "▼ меньше на"} ${fmtMoney(String(Math.abs(dl)), cur)}`}
@@ -81,7 +81,7 @@ export default function FinancePlanFact({ stamp }: { stamp: number }) {
                     style={hgt(((plan + fc) / max) * 100)} onClick={() => pick(r.period, "plan")} disabled={!r.plan_count}>
                     {fc > 0 && <i className="pf-fc" style={hgt((fc / (plan + fc)) * 100)} />}</button>
                   {p.state === "future" ? <span className="pf-bar nofact" title="факта ещё нет" /> :
-                    <button type="button" className="pf-bar fact" title={`факт ${fmtMoney(String(fact + prov), cur)}${prov ? `, из них временно ${fmtMoney(r.fact_provisional, cur)}` : ""} — показать оплаты`}
+                    <button type="button" className="pf-bar fact" title={`разнесено ${fmtMoney(String(fact + prov), cur)}${prov ? `, из них временно ${fmtMoney(r.fact_provisional, cur)}` : ""} — показать оплаты`}
                       style={hgt(((fact + prov) / max) * 100)} onClick={() => pick(r.period, "fact")} disabled={!r.fact_count}>
                       {prov > 0 && <i className="pf-prov" style={hgt((prov / (fact + prov)) * 100)} />}</button>}
                 </div>
@@ -89,10 +89,10 @@ export default function FinancePlanFact({ stamp }: { stamp: number }) {
               </div>);
           })}
         </div>
-        <div className="pf-legend"><span><i className="plan" />план</span><span><i className="fc" />прогноз по расчёту</span><span><i className="fact" />факт</span><span><i className="prov" />временно разнесено</span><span className="muted">• — текущий месяц, факт по {fmtDate(d.as_of)}; столбик открывает расшифровку</span></div>
+        <div className="pf-legend"><span><i className="plan" />план</span><span><i className="fc" />прогноз по расчёту</span><span><i className="fact" />подтверждено</span><span><i className="prov" />временно разнесено</span><span className="muted">• — текущий месяц, факт по {fmtDate(d.as_of)}; столбик открывает расшифровку</span></div>
         <div className="pf-tbl-wrap">
           <table className="pf-tbl">
-            <thead><tr><th>Месяц</th><th className="num">План</th><th className="num">Прогноз</th><th className="num">Факт</th><th className="num">в т. ч. временно</th><th className="num">Отклонение</th></tr></thead>
+            <thead><tr><th>Месяц</th><th className="num">План</th><th className="num">Прогноз</th><th className="num">Подтверждено</th><th className="num">Временно</th><th className="num">Отклонение</th></tr></thead>
             <tbody>{s.rows.map((r) => {
               const p = per(r.period);
               return (
@@ -100,7 +100,7 @@ export default function FinancePlanFact({ stamp }: { stamp: number }) {
                   <td>{p.title}{p.state === "current" && <span className="badge info">идёт</span>}</td>
                   <td className="num">{r.plan_count ? <button type="button" className="pf-link" aria-expanded={cell?.period === r.period && cell.kind === "plan"} onClick={() => pick(r.period, "plan")}>{fmtMoney(r.plan, cur)}</button> : <span className="muted">—</span>}</td>
                   <td className="num">{n(r.forecast) ? fmtMoney(r.forecast, cur) : <span className="muted">—</span>}</td>
-                  <td className="num">{r.fact == null ? <span className="muted" title="месяц ещё не наступил">нет факта</span> : r.fact_count ? <button type="button" className="pf-link" aria-expanded={cell?.period === r.period && cell.kind === "fact"} onClick={() => pick(r.period, "fact")}>{fmtMoney(String(n(r.fact) + n(r.fact_provisional)), cur)}</button> : fmtMoney("0", cur)}</td>
+                  <td className="num">{r.fact == null ? <span className="muted" title="месяц ещё не наступил">нет факта</span> : r.fact_count ? <button type="button" className="pf-link" aria-expanded={cell?.period === r.period && cell.kind === "fact"} onClick={() => pick(r.period, "fact")}>{fmtMoney(r.fact, cur)}</button> : fmtMoney("0", cur)}</td>
                   <td className="num">{r.fact_provisional == null ? "—" : n(r.fact_provisional) ? fmtMoney(r.fact_provisional, cur) : <span className="muted">—</span>}</td>
                   <td className={"num " + (r.deviation == null ? "" : n(r.deviation) < 0 ? "bad" : n(r.deviation) > 0 ? "ok" : "")}>{signed(r.deviation, cur)}</td>
                 </tr>);
@@ -109,7 +109,7 @@ export default function FinancePlanFact({ stamp }: { stamp: number }) {
         </div>
         {cell && (
           <div className="pf-items" aria-live="polite">
-            <div className="pf-items-h"><b>{cell.kind === "plan" ? "Обязательства плана" : "Оплаты (разнесения)"} · {per(cell.period).title} · {cur}</b>
+            <div className="pf-items-h"><b>{cell.kind === "plan" ? "Обязательства плана" : "Все разнесения, включая временные"} · {per(cell.period).title} · {cur}</b>
               <button type="button" className="btn ghost" onClick={() => setCell(null)}>Скрыть</button></div>
             {!items ? <Loading /> : items.items.length === 0 ? <p className="muted">Нет записей.</p> : (
               <table className="pf-tbl"><thead><tr><th>{cell.kind === "plan" ? "Срок" : "Дата оплаты"}</th><th>Контрагент</th><th>Обязательство</th><th>Сделка</th><th className="num">Сумма</th></tr></thead>

@@ -173,8 +173,8 @@ def _receipts(db: Session, year: int) -> list[dict]:
     q = (select(FinanceAllocation, FinanceObligation, FinanceTransaction)
          .join(FinanceObligation, FinanceObligation.id == FinanceAllocation.obligation_id)
          .join(FinanceTransaction, FinanceTransaction.id == FinanceAllocation.transaction_id)
-         .where(FinanceAllocation.status.in_(("provisional", "confirmed")), FinanceObligation.direction == "in",
-                FinanceObligation.counterparty_kind == "client", FinanceTransaction.status.in_(("posted", "needs_reconciliation"))))
+         .where(FinanceAllocation.status == "confirmed", FinanceObligation.direction == "in",
+                FinanceObligation.counterparty_kind == "client", FinanceTransaction.status == "posted", FinanceTransaction.reversed_by_id.is_(None)))
     out = []
     for al, ob, tx in db.execute(q).all():
         if tx.withdrawn_at is not None:
@@ -398,7 +398,7 @@ DEFINITIONS = {
     "contracting": "Цена подписанных договоров без НДС: сделки ГШО — по дате контракта (действующая цена, как в «Выиграно за квартал»); заявки на запчасти — по дате выигрыша.",
     "revenue": "Отгрузка клиенту без НДС: ГШО — по УПД или акту, если внесены, иначе оперативно по факту «Доставка клиенту» (цена сделки поровну на доставки); "
                "запчасти — отгрузки по цене строк заявки; сервис — закрытые наряды за счёт клиента по утверждённой смете.",
-    "receipts": "Оплаты клиентов по дате операции, с НДС: подтверждённые и временные разнесения на входящие обязательства клиентов.",
+    "receipts": "Оплаты клиентов по дате операции, с НДС: только подтверждённые разнесения проведённых операций.",
     "plan": "Утверждённая версия плана года; если её нет — последний черновик с отметкой «план не утверждён». Пустая ячейка — «план не задан», не ноль.",
 }
 
@@ -651,18 +651,20 @@ def contract_payments(db: Session, today: date, entity_id: Optional[str] = None)
     """Клиентские обязательства (строятся из условий оплаты договора/сделки) со сроком в текущем квартале: к оплате, получено, просрочено.
     Источник — существующий реестр обязательств; суммы в рублях по курсу ЦБ на сегодня, с НДС."""
     from ...models import FinanceAllocation, FinanceObligation
-    from .obligations import effective_on
     q = (today.month - 1) // 3
     q0, q1 = date(today.year, q * 3 + 1, 1), date(today.year, q * 3 + 3, [31, 30, 30, 31][q])
     paid = defaultdict(lambda: ZERO)
-    for al in db.scalars(select(FinanceAllocation).where(FinanceAllocation.status.in_(("provisional", "confirmed")))).all():
+    from ...models import FinanceTransaction
+    for al in db.scalars(select(FinanceAllocation).join(FinanceTransaction, FinanceTransaction.id == FinanceAllocation.transaction_id)
+                         .where(FinanceAllocation.status == "confirmed", FinanceTransaction.status == "posted",
+                                FinanceTransaction.withdrawn_at.is_(None), FinanceTransaction.reversed_by_id.is_(None))).all():
         paid[al.obligation_id] += dec(al.amount_obligation) or ZERO
     default = default_entity_id(db)
     due = got = overdue = ZERO
     rows = []
     for o in db.scalars(select(FinanceObligation).where(FinanceObligation.direction == "in", FinanceObligation.counterparty_kind == "client",
                                                         FinanceObligation.is_active.is_(True), FinanceObligation.superseded_by_id.is_(None))).all():
-        on = effective_on(o)
+        on = o.legal_due_on
         if on is None or not (q0 <= on <= q1):
             continue
         if entity_id and (o.legal_entity_id or default) != entity_id:
@@ -681,7 +683,7 @@ def contract_payments(db: Session, today: date, entity_id: Optional[str] = None)
     rows.sort(key=lambda x: (not x["overdue"], x["on"]))
     return {"quarter_from": q0.isoformat(), "quarter_to": q1.isoformat(), "due": s(due), "paid": s(got), "rest": s(due - got), "overdue": s(overdue),
             "pct": float(round(got / due * 100, 1)) if due else None, "rows": rows[:30],
-            "method": "Оплаты клиентов со сроком в текущем квартале по условиям договора (график платежей сделки и договора), с НДС; получено — разнесённые оплаты."}
+            "method": "Оплаты клиентов со сроком в текущем квартале по условиям договора (график платежей сделки и договора), с НДС; получено — только подтверждённые разнесения проведённых операций."}
 
 
 def fx_hint(db: Session, today: date) -> dict:

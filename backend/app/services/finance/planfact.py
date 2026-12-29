@@ -7,7 +7,7 @@
 - **Факт периода** — сумма разнесений оплат на эти обязательства (в валюте обязательства) по дате операции:
   дата валютирования, а если её нет — дата проводки по Москве. Подтверждённые и временные разнесения — раздельно.
   Неразнесённые поступления в факт не входят (они видны в «Ликвидности»).
-- **Отклонение** = факт (подтверждённый + временный) − план. Считается здесь; интерфейс ничего не пересчитывает.
+- **Отклонение** = подтверждённый факт − план. Временные суммы показаны справочно.
 - Разные валюты не суммируются: всё — по валюте и направлению.
 - **Сравнение с прошлым периодом** — факт с 1-го числа текущего месяца по дату расчёта против того же числа дней
   прошлого месяца (сопоставимые отрезки, одна методика).
@@ -107,6 +107,8 @@ def build(db: Session, vis, as_of: date, back: int = 5, forward: int = 2, curren
             r = agg[(o.currency, o.direction, _key(d))]
             r["fact" if al.status == "confirmed" else "fact_provisional"] += al.amount_obligation
             r["fact_count"] += 1
+        if al.status != "confirmed":
+            continue
         if cur_from <= d <= as_of:
             cmp[(o.currency, o.direction)]["current"] += al.amount_obligation
         elif prev_from <= d <= prev_to:
@@ -117,7 +119,7 @@ def build(db: Session, vis, as_of: date, back: int = 5, forward: int = 2, curren
         for p in periods:
             r = agg.get((c, dr, p["key"])) or z()
             has_fact = p["state"] != "future"
-            fact_total = r["fact"] + r["fact_provisional"]
+            fact_total = r["fact"]
             rows.append({"period": p["key"], "plan": s(r["plan"]), "forecast": s(r["forecast"]),
                          "fact": s(r["fact"]) if has_fact else None, "fact_provisional": s(r["fact_provisional"]) if has_fact else None,
                          "deviation": s(fact_total - r["plan"]) if has_fact else None, "plan_count": r["plan_count"], "fact_count": r["fact_count"]})
@@ -131,7 +133,7 @@ def build(db: Session, vis, as_of: date, back: int = 5, forward: int = 2, curren
             "definitions": {
                 "plan": "Сумма обязательств со сроком в месяце (срок по договору, а если его нет — ожидаемая дата); прогнозы по расчёту — отдельно.",
                 "fact": "Оплаты по видимым обязательствам, включая замещённые строки, по дате операции; временные разнесения — отдельно. Неразнесённые поступления не входят.",
-                "deviation": "Факт (с временными) минус план.",
+                "deviation": "Подтверждённые оплаты минус план.",
                 "compare": "Факт с 1-го числа по дату расчёта против того же числа дней прошлого месяца."}}
 
 
@@ -165,4 +167,3 @@ def items(db: Session, vis, as_of: date, period: str, currency: str, direction: 
         r["deal_number"] = deals.get(r["deal_id"] or "")
     total = sum((Decimal(r["amount"]) for r in out), ZERO)
     return {"period": period, "currency": currency, "direction": direction, "kind": kind, "items": out[:500], "count": len(out), "total": s(total)}
-

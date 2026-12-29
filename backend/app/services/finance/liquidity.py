@@ -103,6 +103,7 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 90, group_by: str =
     flows: dict[str, dict[date, dict]] = defaultdict(lambda: defaultdict(lambda: {"in": ZERO, "out": ZERO, "items": []}))
     undated: dict[str, dict] = defaultdict(lambda: {"in": ZERO, "out": ZERO, "count": 0})
     beyond: dict[str, dict] = defaultdict(lambda: {"in": ZERO, "out": ZERO, "count": 0})
+    expired = defaultdict(lambda: {"in": ZERO, "out": ZERO, "count": 0})
     for o in obs:
         rem = o.amount - paid[o.id]
         if rem <= 0 or o.currency == "XXX":
@@ -119,6 +120,10 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 90, group_by: str =
             bz["count"] += 1
             continue
         late = on < as_of
+        if late and not o.legal_due_on:
+            expired[o.currency][o.direction] += rem
+            expired[o.currency]["count"] += 1
+            continue
         key = _bucket(as_of if late else on, group_by)
         f = flows[o.currency][key]
         f[o.direction] += rem
@@ -139,17 +144,19 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 90, group_by: str =
     from .fx import leg_ids
     legs = leg_ids(db, [t.id for t in txs])
     txs = [t for t in txs if t.id not in legs]
+    from .categories import classify, needs_work
+    _, codes = classify(db, txs)
     for t in txs:
         if t.status in ("needs_reconciliation", "draft"):
             p = pending[t.currency]
             p[t.direction] += t.amount
             p["count"] += 1
-        elif t.amount - used[t.id] > 0:
+        elif not t.reversed_by_id and needs_work(*codes[t.id], used[t.id], t.amount):
             u = unalloc[t.currency]
             u[t.direction] += t.amount - used[t.id]
             u["count"] += 1
     # --- кривые
-    currencies = sorted((set(opening) | set(flows) | set(undated) | set(beyond) | set(pending) | set(unalloc)) - {"XXX"})
+    currencies = sorted((set(opening) | set(flows) | set(undated) | set(beyond) | set(pending) | set(unalloc) | set(expired)) - {"XXX"})
     if currency:
         currencies = [c for c in currencies if c == currency.upper()]
     out_cur = []
@@ -192,6 +199,7 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 90, group_by: str =
         rate = fx_rate(db, c, as_of)
         out_cur.append({
             "currency": c, "opening_balance": s(op["value"]) if op and (known or partial) else None, "balance_status": status,
+            "expired_forecast": {"count": expired[c]["count"], "in": s(expired[c]["in"]), "out": s(expired[c]["out"])},
             "accounts": op["accounts"] if op else [], "points": points, "minimum": s(minimum), "minimum_on": min_on.isoformat() if min_on else None,
             "threshold": s(threshold), "cash_gaps": [{**g, "min": s(g["min"])} for g in gaps],
             "undated": {k: (s(v) if k != "count" else v) for k, v in undated[c].items()},
@@ -222,7 +230,7 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 90, group_by: str =
             "intragroup_excluded": intra["excluded"],
             "account_scope_note": "Обязательства компании в валюте счёта; распределение по конкретному счёту не задано" if account_id else None,
             "formula": "остаток на конец периода = подтверждённый входящий остаток + прогнозные поступления − прогнозные списания; "
-                       "просроченное и ожидаемое сегодня — в первой точке; без даты, «требует сверки» и неразнесённое — вне кривой"}
+                       "договорная просрочка и платежи сегодня — в первой точке; истёкшие коммерческие прогнозы исключены; без даты, «требует сверки» и неразнесённое — вне кривой"}
 
 
 def _intragroup_filter(db: Session, obs: list, exclude: bool) -> dict:
@@ -259,7 +267,7 @@ def explain_point(db: Session, vis, as_of: date, currency: str, on: date, group_
     for o in obs:
         rem = o.amount - paid[o.id]
         d = effective_on(o)
-        if rem <= 0 or d is None or d > as_of + timedelta(days=horizon_days):
+        if rem <= 0 or d is None or d > as_of + timedelta(days=horizon_days) or (d < as_of and not o.legal_due_on):
             continue
         if _bucket(as_of if d < as_of else d, group_by) == key:
             items.append({"id": o.id, "title": o.title, "direction": o.direction, "amount": s(rem), "on": d.isoformat(), "late": d < as_of,

@@ -252,7 +252,7 @@ def test_cash_budget_rights_and_rows(c):
         d = c.get("/api/finance/plan/cash", headers=H(FD)).json()
         keys = [r["key"] for r in d["rows"]]
         assert keys[0] == "in" and "out_opex" in keys and keys[-1] == "net"
-        other = next(r for r in d["rows"] if r["key"] == "in_other")
+        other = next(r for r in d["rows"] if r["key"] == "in_unknown")  # нет подтверждённой статьи
         assert Decimal(other["fact"][today.month - 1]) >= Decimal("777000")
         v = c.post("/api/finance/plan/versions", headers=H(FD), json={"year": YEAR + 2, "title": "тест D-288"}).json()
         assert c.put(f"/api/finance/plan/versions/{v['id']}", headers=H(FD), json={"cells": [{"metric": "cash", "line": "out_factory", "month": 2, "amount": "1"}]}).json()["changed"] == 1

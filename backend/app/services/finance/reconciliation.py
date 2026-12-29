@@ -31,14 +31,14 @@ from ...core.clock import msk_date, today as msk_today
 
 QUEUES = {"unallocated": "Операции без разнесения", "manual_marks": "Отметки без банка", "provisional": "Временные разнесения",
           "source_conflict": "Источник изменился", "duplicates": "Возможные дубли", "no_date": "Без даты", "stale_balance": "Устаревшие остатки",
-          "pnl_vs_cash": "Признание и деньги", "questions": "Уточнения"}
+          "pnl_vs_cash": "Признание и деньги", "questions": "Уточнения", "expired": "Уточнить прогноз"}
 SEVERITY = {"high": "важно", "medium": "проверить", "info": "для сведения"}
 STALE_DAYS = 7
 ORIGIN = {"contract_legacy": "в договоре", "execution_legacy": "в этапе исполнения", "planfact_legacy": "в план/факте"}
 
 
 def _tx_ref(t: FinanceTransaction) -> dict:
-    return {"type": "transaction", "id": t.id, "url": f"/finance?tab=liquidity&tx={t.id}", "title": f"{'поступление' if t.direction == 'in' else 'списание'} {msk_date(t.booked_at):%d.%m.%Y}"
+    return {"type": "transaction", "id": t.id, "url": f"/finance?tab=operations&tx={t.id}", "title": f"{'поступление' if t.direction == 'in' else 'списание'} {msk_date(t.booked_at):%d.%m.%Y}"
             + (f" · {t.external_ref}" if t.external_ref else "")}
 
 
@@ -88,27 +88,42 @@ def build(db: Session, user, vis, today: Optional[date] = None, queue: Optional[
         return None
 
     posted_refs = {(t.account_id, t.external_ref, t.direction, t.amount) for t in txs if t.status == "posted" and t.external_ref}
+    from .categories import classify, needs_work, LINK_REQUIRED
+    rs, codes = classify(db, txs)
+    bank = defaultdict(lambda: {"in": ZERO, "out": ZERO})
+    from .planfact import tx_date
     for t in txs:
         if deal_id and tx_deal(t) != deal_id:
             continue
         left = t.amount - used[t.id]
-        if t.status == "posted" and left > 0 and want("unallocated"):
+        code, how = codes[t.id]
+        if (t.status == "posted" and not t.reversed_by_id and code not in ("own", "deposit", "fx")
+                and today.replace(day=1) <= tx_date(t) <= today):
+            bank[t.currency][t.direction] += t.amount
+        if t.status == "posted" and not t.reversed_by_id and needs_work(code, how, used[t.id], t.amount) and want("unallocated"):
             part = used[t.id] > 0
+            proposal = None
+            if not part and how == "auto" and code != "none" and not rs.catalog[code].get("archived"):
+                proposal = {"code": code, "title": rs.catalog[code]["title"], "budget": rs.catalog[code]["budget"]}
+            link = part or code in LINK_REQUIRED and how != "auto"
             items.append({"queue": "unallocated", "severity": "medium", "object": _tx_ref(t), "deal": deal_ref(tx_deal(t)),
-                          "problem": ("частично разнесена: " if part else "не разнесена: ") + f"остаток {ru(left, t.currency)} не привязан к обязательству",
-                          "amount": s(left), "currency": t.currency, "on": msk_date(t.booked_at).isoformat(), "counterparty": t.counterparty_name,
-                          "action": {"title": "Разнести", "url": f"/finance?tab=liquidity&tx={t.id}"}})
+                          "problem": (("частично разнесена: " if part else "") + f"остаток {ru(left, t.currency)} не привязан к обязательству") if link else
+                                     ("Предложение: " + proposal["title"] if proposal else "Не определена статья движения денег"),
+                          "proposal": proposal, "work": "link" if link else "suggest" if proposal else "classify",
+                          "direction": t.direction, "purpose": t.purpose or "",
+                          "amount": s(left), "currency": t.currency, "on": tx_date(t).isoformat(), "counterparty": t.counterparty_name,
+                          "action": {"title": "Разнести" if link else "Статья", "url": f"/finance?tab=operations&tx={t.id}"}})
         if t.status == "needs_reconciliation":
             if want("manual_marks"):
                 items.append({"queue": "manual_marks", "severity": "high", "object": _tx_ref(t), "deal": deal_ref(tx_deal(t)),
                               "problem": f"отметка «оплачено» ({ORIGIN.get(t.origin_type, t.origin_type)}) без банковского подтверждения — в остатки и оплату не входит",
                               "amount": s(t.amount), "currency": t.currency, "on": msk_date(t.booked_at).isoformat(), "counterparty": t.counterparty_name,
-                              "action": {"title": "Подтвердить по банку", "url": f"/finance?tab=liquidity&tx={t.id}"}})
+                              "action": {"title": "Подтвердить по банку", "url": f"/finance?tab=operations&tx={t.id}"}})
             if want("duplicates") and t.external_ref and (t.account_id, t.external_ref, t.direction, t.amount) in posted_refs:
                 items.append({"queue": "duplicates", "severity": "high", "object": _tx_ref(t), "deal": deal_ref(tx_deal(t)),
                               "problem": f"номер документа {t.external_ref} и сумма уже есть у проведённой операции этого счёта — вероятно, это та же оплата",
                               "amount": s(t.amount), "currency": t.currency, "on": msk_date(t.booked_at).isoformat(), "counterparty": t.counterparty_name,
-                              "action": {"title": "Отозвать отметку или связать", "url": f"/finance?tab=liquidity&tx={t.id}"}})
+                              "action": {"title": "Отозвать отметку или связать", "url": f"/finance?tab=operations&tx={t.id}"}})
 
     # --- обязательства
     if any(want(q) for q in ("provisional", "source_conflict", "no_date")):
@@ -121,7 +136,15 @@ def build(db: Session, user, vis, today: Optional[date] = None, queue: Optional[
             for oid, total in db.execute(select(FinanceAllocation.obligation_id, func.sum(FinanceAllocation.amount_obligation)).where(
                     FinanceAllocation.obligation_id.in_([o.id for o in obs]), FinanceAllocation.status == "provisional").group_by(FinanceAllocation.obligation_id)).all():
                 prov[oid] = Decimal(total)
+        from .obligations import paid_map
+        settled = paid_map(db, [o.id for o in obs])
         for o in obs:
+            if (o.is_active and not o.superseded_by_id and not o.legal_due_on and o.forecast_on and o.forecast_on < today
+                    and o.amount > settled[o.id]["confirmed"]):
+                items.append({"queue": "expired", "severity": "medium", "object": _ob_ref(o), "deal": deal_ref(o.deal_id),
+                              "problem": "Дата прогноза прошла. Не считается долгом. Уточните дату у ответственного.",
+                              "amount": s(o.amount - settled[o.id]["confirmed"]), "currency": o.currency, "on": o.forecast_on.isoformat(),
+                              "counterparty": o.counterparty_name_snapshot, "action": {"title": "Открыть", "url": _ob_ref(o)["url"]}})
             if want("provisional") and prov[o.id] > 0:
                 items.append({"queue": "provisional", "severity": "medium", "object": _ob_ref(o), "deal": deal_ref(o.deal_id),
                               "problem": f"временно разнесено {ru(prov[o.id], o.currency)} — в оплату не входит до подтверждения",
@@ -205,4 +228,5 @@ def build(db: Session, user, vis, today: Optional[date] = None, queue: Optional[
         counts[it["queue"]] += 1
     shown = [it for it in items if not queue or it["queue"] == queue]
     return {"as_of": today.isoformat(), "queues": [{"code": k, "title": t, "count": counts.get(k, 0)} for k, t in QUEUES.items()],
-            "items": shown, "total": len(shown), "severity_titles": SEVERITY}
+            "items": shown, "total": len(shown), "severity_titles": SEVERITY,
+            "bank": {c: {k: s(v) for k, v in row.items()} for c, row in bank.items()} if not deal_id else {}}

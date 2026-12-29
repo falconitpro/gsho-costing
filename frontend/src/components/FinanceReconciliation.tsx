@@ -10,8 +10,9 @@ import { Loading } from "./States";
 type Obj = { type: string; id: string; url: string; title: string };
 type Item = { queue: string; severity: "high" | "medium" | "info"; object: Obj; deal: { id: string; number: string; url: string } | null; problem: string;
   amount: string | null; currency: string; on: string | null; counterparty: string; responsible: string; action: { title: string; url: string };
+  direction?: string; work?: string; purpose?: string; proposal?: {code: string; title: string; budget: boolean} | null;
   open_questions: number; can_ask: boolean };
-type Data = { queues: { code: string; title: string; count: number }[]; items: Item[]; total: number; severity_titles: Record<string, string> };
+type Data = { as_of: string; can_review: boolean; queues: { code: string; title: string; count: number }[]; items: Item[]; total: number; severity_titles: Record<string, string> };
 type Q = { id: string; question: string; context: { title: string; fields: Record<string, string> }; status: string; status_title: string; answer: string; answered_at: string | null;
   due_on: string | null; asked_by: string; assignee: { id: string; name: string }; review_comment: string; reviewed_by: string; source_update_ref: string; source_updated_at: string | null;
   subject_url: string | null; deal: { id: string; number: string } | null; files: { id: string; name: string; size: number }[];
@@ -27,14 +28,49 @@ export default function FinanceReconciliation({ sp, go, stamp, canEdit }: { sp: 
   const [err, setErr] = useState("");
   const [ask, setAsk] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
+  const [scope, setScope] = useState("recent");
+  const [kind, setKind] = useState("");
+  const [page, setPage] = useState(0);
+  const [selected, setSelected] = useState<Item[]>([]);
+  const [preview, setPreview] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [batch, setBatch] = useState("");
+  const [message, setMessage] = useState("");
   const queue = sp.get("queue") || "";
   const qid = sp.get("question");
   useEffect(() => {
-    api.get<Data>(`/api/finance/reconciliation${queue ? `?queue=${queue}` : ""}`).then((x) => { setD(x); setErr(""); }).catch((e) => setErr(errText(e)));
+    let alive = true;
+    setD(null); setSelected([]); setPreview(false); setPage(0); setKind("");
+    api.get<Data>(`/api/finance/reconciliation${queue ? `?queue=${queue}` : ""}`).then((x) => { if (alive) { setD(x); setErr(""); } }).catch((e) => { if (alive) setErr(errText(e)); });
+    return () => { alive = false; };
   }, [queue, stamp, reload]);
   if (err) return <div className="alert error">{err}</div>;
   if (!d) return <Loading text="Загружаю…" />;
   const key = (i: Item) => `${i.queue}:${i.object.type}:${i.object.id}`;
+  const cutoff = new Date(Date.parse(d.as_of) - 29 * 86400000).toISOString().slice(0, 10);
+  const bank = queue === "unallocated";
+  const filtered = d.items.filter(i => !bank || ((!kind || kind === i.work) &&
+    (scope === "all" || (scope === "recent") === ((i.on || "") >= cutoff))));
+  const visible = filtered.slice(page * 100, page * 100 + 100);
+  const reset = () => { setPage(0); setSelected([]); setPreview(false); };
+  const run = async (undo: boolean) => {
+    if (busy) return;
+    setBusy(true); setMessage("");
+    try {
+      if (undo) {
+        await api.post(`/api/finance/review/${batch}/undo`, {});
+        setBatch(""); setMessage("Назначение статей отменено.");
+      } else {
+        const result = await api.post<{batch: string; count: number}>("/api/finance/review/apply", selected.map(i => ({
+          id: i.object.id, code: i.proposal!.code, budget: i.proposal!.budget, amount: i.amount, currency: i.currency,
+          direction: i.direction, on: i.on, party: i.counterparty || "", purpose: i.purpose || "",
+        })));
+        setBatch(result.batch); setMessage(`Подтверждено статей: ${result.count}. Банковские суммы не изменены.`);
+      }
+      setReload(v => v + 1);
+    } catch (e) { setMessage(errText(e)); setPreview(false); }
+    finally { setBusy(false); }
+  };
   return (
     <>
       {qid && <QuestionCard id={qid} canEdit={canEdit} onClose={() => go({ question: null })} onChanged={() => setReload((x) => x + 1)} />}
@@ -44,14 +80,44 @@ export default function FinanceReconciliation({ sp, go, stamp, canEdit }: { sp: 
           style={!q.count ? { opacity: 0.5 } : undefined}>{q.title} · {q.count}</button>)}
         <span style={{ marginLeft: "auto" }}><FinanceExportButton kind="reconciliation" params={{ queue }} /></span>
       </div>
-      {d.items.length === 0 ? <div className="card muted">{queue ? "В этой очереди проблем нет." : "Расхождений нет: всё разнесено, подтверждено и с датами."}</div> : (
+      {(message || batch) && <div className="card" role="status">{message} {batch && <button className="btn ghost" disabled={busy} onClick={() => run(true)}>Отменить последний пакет</button>}</div>}
+      {bank && <div className="card">
+        <div className="row">
+          <select aria-label="Период обработки" value={scope} onChange={e => { setScope(e.target.value); reset(); }}>
+            <option value="recent">Последние 30 дней</option><option value="history">Архив до {fmtDate(cutoff)}</option><option value="all">Вся история</option>
+          </select>
+          <select aria-label="Задача бухгалтера" value={kind} onChange={e => { setKind(e.target.value); reset(); }}>
+            <option value="">Все операции</option><option value="suggest">Проверить подсказки</option><option value="classify">Выбрать статью</option><option value="link">Привязать к обязательству</option>
+          </select>
+          {d.can_review && <><button className="btn ghost" disabled={busy || preview} onClick={() => setSelected(visible.filter(i => i.proposal))}>Выбрать подсказки страницы</button>
+            <button className="btn" disabled={busy || !selected.length} onClick={() => setPreview(true)}>Проверить пакет ({selected.length})</button>
+            <button className="btn ghost" disabled={busy} onClick={() => { setSelected([]); setPreview(false); }}>Снять выбор</button></>}
+        </div>
+        <p className="muted">Статья объясняет назначение. Оплаты клиентов, поставщиков и логистики после классификации требуют привязки. Архив не обрабатывается автоматически.</p>
+        {preview && <section><h3>Проверка перед подтверждением</h3>
+          <p>Изменятся только выбранные статьи. Расходы с пометкой «БДР» попадут в бюджет. Правила для других платежей не создаются.</p>
+          <table><thead><tr><th>Дата</th><th>Контрагент и назначение</th><th>Сумма</th><th>Статья</th></tr></thead>
+            <tbody>{selected.map(i => <tr key={key(i)}><td>{fmtDate(i.on)}</td><td>{i.counterparty}<div className="muted">{i.purpose}</div></td>
+              <td className="num">{i.direction === "in" ? "+" : "−"}{fmtMoney(i.amount || "0", i.currency)}</td><td>{i.proposal?.title} {i.proposal?.budget && <b>БДР</b>}</td></tr>)}</tbody></table>
+          <button className="btn" disabled={busy} onClick={() => run(false)}>Подтвердить статьи ({selected.length})</button>
+          <button className="btn ghost" disabled={busy} onClick={() => setPreview(false)}>Вернуться к выбору</button>
+        </section>}
+      </div>}
+      <div className="row"><span>По отбору: {filtered.length} из {d.total}</span>
+        {filtered.length > 100 && <><button className="btn ghost" disabled={!page || preview || busy} onClick={() => { setPage(page - 1); setSelected([]); }}>Назад</button>
+          {page + 1} / {Math.ceil(filtered.length / 100)}
+          <button className="btn ghost" disabled={(page + 1) * 100 >= filtered.length || preview || busy} onClick={() => { setPage(page + 1); setSelected([]); }}>Далее</button></>}
+      </div>
+      {visible.length === 0 ? <div className="card muted">{queue ? "Нет записей по выбранным условиям." : "Расхождений нет."}</div> : (
         <div className="card" style={{ padding: 0, overflowX: "auto" }}>
           <table style={{ minWidth: 1000 }}>
             <thead><tr><th>Важность</th><th>Объект</th><th>Что не так</th><th className="num">Сумма</th><th>Дата</th><th>Ответственный</th><th /></tr></thead>
-            <tbody>{d.items.map((i) => (
+            <tbody>{visible.map((i) => (
               <Fragment key={key(i)}>
                 <tr>
-                  <td><span className={`badge ${SEV[i.severity]}`}>{d.severity_titles[i.severity]}</span></td>
+                  <td>{bank && d.can_review && i.proposal && <input type="checkbox" aria-label={i.object.title} disabled={busy || preview} checked={selected.includes(i)}
+                    onChange={e => setSelected(e.target.checked ? [...selected, i] : selected.filter(x => x !== i))} />}
+                    <span className={`badge ${SEV[i.severity]}`}>{d.severity_titles[i.severity]}</span></td>
                   <td><Link to={i.object.url}>{i.object.title}</Link><div className="muted" style={{ fontSize: 11 }}>{i.counterparty}{i.deal ? <> · <Link to={i.deal.url}>{i.deal.number}</Link></> : null}</div></td>
                   <td style={{ fontSize: 13 }}>{i.problem}{i.open_questions > 0 && <div><span className="badge info">открытых уточнений: {i.open_questions}</span></div>}</td>
                   <td className="num">{i.amount ? fmtMoney(i.amount, i.currency) : "—"}</td><td>{fmtDate(i.on)}</td><td>{i.responsible || <span className="muted">—</span>}</td>

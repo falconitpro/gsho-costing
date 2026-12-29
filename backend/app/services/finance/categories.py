@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from typing import Optional
 
 from fastapi import HTTPException
@@ -119,6 +120,22 @@ def guess(tx, match: Optional[dict], allocated_kind: str = "") -> str:
     return "supplier" if kind == "factory" else NONE
 
 
+LINK_REQUIRED = {"clients", "supplier", "logistics"}
+
+
+def needs_work(code: str, how: str, used: Decimal, amount: Decimal) -> bool:
+    """Остаток частичного разнесения нельзя скрыть статьёй. Догадка не закрывает очередь."""
+    return used < amount and (used > 0 or code in LINK_REQUIRED or code == NONE or how == "auto")
+
+
+def classify(db, txs):
+    """Одинаковые подсказки в выписке, сверке и БДДС. Правила не записываем при чтении."""
+    rs = Resolver(db)
+    matches = cps.resolve(db, [{"counterparty_inn": t.counterparty_inn, "counterparty_name": t.counterparty_name,
+                                "purpose": t.purpose, "direction": t.direction} for t in txs], "counterparty_name")
+    return rs, {t.id: rs.of(t, w["match"], w["skip"], cp_key(t, w["payee"])) for t, w in zip(txs, matches)}
+
+
 class Resolver:
     """Статьи для набора операций: справочники читаются один раз."""
 
@@ -197,6 +214,8 @@ def assign(db: Session, user, txs: list[FinanceTransaction], code: str, remember
                 db.add(FinanceTxCategory(transaction_id=t.id, code=code, assigned_by=user.id))
             else:
                 row.code, row.assigned_by = code, user.id
+                from datetime import datetime, timezone
+                row.assigned_at = datetime.now(timezone.utc)
     if remember and code:
         for t in txs:
             if not can_remember(t):

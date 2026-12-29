@@ -173,6 +173,50 @@ def _turnover(lines: list[str], ours: str) -> Optional[dict[str, Decimal]]:
     return out if found else None
 
 
+def _check_balance(result, opening, closing):
+    """Проверяем исходный файл целиком, до исключения повторных строк и ручного выбора."""
+    if opening is None or closing is None:
+        return result
+    rows = result["rows"]
+    if any(r["errors"] for r in rows):
+        result["warnings"].append("Остатки не проверены: есть ошибки в строках выписки.")
+        return result
+    expected = opening + sum((r["amount"] if r["direction"] == "in" else -r["amount"] for r in rows), Decimal(0))
+    delta = expected - closing
+    result["balance_check"] = {"opening": str(opening), "closing": str(closing), "expected": str(expected), "delta": str(delta), "ok": delta == 0}
+    if delta:
+        result["warnings"].append(f"Остатки не сходятся: рассчитано {_ru(expected)}, в выписке {_ru(closing)}, разница {_ru(delta)}. Проведение заблокировано.")
+    return result
+
+
+def _check_1c(result, text, ours, head):
+    parts = []
+    for block in re.findall(r"(?ms)^СекцияРасчСчет\s*$(.*?)^КонецРасчСчет\s*$", text.replace("\r", "")):
+        sec = {k.strip(): v.strip() for k, _, v in (line.partition("=") for line in block.splitlines())}
+        if ours and _acc(sec.get("РасчСчет")) == ours:
+            parts.append(sec)
+    if not parts:
+        return result
+    if len(parts) > 1:
+        if not all(_d(p.get("ДатаНачала", "")) for p in parts):
+            return result
+        parts.sort(key=lambda p: _d(p["ДатаНачала"]))
+        for a, b in zip(parts, parts[1:]):
+            end_a = _d(a.get("ДатаКонца", ""))
+            if (not end_a or end_a < _d(a["ДатаНачала"]) or (_d(b["ДатаНачала"]) - end_a).days != 1
+                    or _dec(a.get("КонечныйОстаток")) is None
+                    or _dec(a.get("КонечныйОстаток")) != _dec(b.get("НачальныйОстаток"))):
+                result["warnings"].append("Разрыв между секциями выписки. Проверьте последовательность остатков.")
+                return result
+    _check_balance(result, _dec(parts[0].get("НачальныйОстаток")), _dec(parts[-1].get("КонечныйОстаток")))
+    start = _d(parts[0].get("ДатаНачала") or head.get("ДатаНачала", ""))
+    end = _d(parts[-1].get("ДатаКонца") or head.get("ДатаКонца", ""))
+    if (start and end and start <= end and result.get("balance_check", {}).get("ok") and not result["warnings"]
+            and all(start.isoformat() <= r["booked_on"] <= end.isoformat() for r in result["rows"])):
+        result["balance_check"].update(start=start.isoformat(), end=end.isoformat())
+    return result
+
+
 def parse_1c(content: bytes, our_account: str) -> dict:
     text = _text(content)
     lines = [ln.rstrip("\r") for ln in text.split("\n")]
@@ -256,8 +300,8 @@ def parse_1c(content: bytes, our_account: str) -> dict:
         diff = [f"{t}: в строках {_ru(got[k])}, по данным банка {_ru(bank[k])}" for k, t in (("in", "поступления"), ("out", "списания")) if got[k] != bank[k]]
         if diff:
             warnings.append("Обороты не сходятся с итогами банка в файле — " + "; ".join(diff) + ". Проверьте строки до загрузки.")
-        return {"format": "1С (1CClientBankExchange)", "rows": rows, "warnings": warnings, "bank_totals_ok": not diff}
-    return {"format": "1С (1CClientBankExchange)", "rows": rows, "warnings": warnings}
+        return _check_1c({"format": "1С (1CClientBankExchange)", "rows": rows, "warnings": warnings, "bank_totals_ok": not diff}, text, ours, head)
+    return _check_1c({"format": "1С (1CClientBankExchange)", "rows": rows, "warnings": warnings}, text, ours, head)
 
 
 # ------------------------------------------------------------------ MT940 (SWIFT)
@@ -275,6 +319,7 @@ def parse_mt940(content: bytes, our_account: str = "") -> dict:
         elif tags and not ln.startswith("-}") and ln.strip() not in ("-", ""):
             tags[-1] = (tags[-1][0], tags[-1][1] + "\n" + ln)
     currency, rows, last = "", [], None
+    balances = []
     several = _several([v.split("\n")[0] for t, v in tags if t == "25"])
     skip = False
     for tag, val in tags:
@@ -282,8 +327,12 @@ def parse_mt940(content: bytes, our_account: str = "") -> dict:
             skip, last = several and not same_account(val.split("\n")[0], our_account), None
         elif skip:
             continue
-        elif tag in ("60F", "60M") and len(val) >= 10:
-            currency = val[7:10]
+        elif tag in ("60F", "60M", "62F", "62M") and len(val) >= 10:
+            if tag.startswith("60"):
+                currency = val[7:10]
+            value = _dec(val[10:].split("\n")[0])
+            if val[0] in "CD" and value is not None:
+                balances.append((tag[:2], val[7:10], value if val[0] == "C" else -value))
         elif tag == "61":
             first = val.split("\n")[0]
             m = _61.match(first.strip())
@@ -313,7 +362,10 @@ def parse_mt940(content: bytes, our_account: str = "") -> dict:
                 if m:
                     last["counterparty"] = m.group(1).strip()[:255]
                 last["purpose"] = re.sub(r"\s+", " ", details).strip()[:1000]
-    return {"format": "MT940 (SWIFT)", "rows": rows, "warnings": [NOT_IN_FILE] if several and not rows else []}
+    result = {"format": "MT940 (SWIFT)", "rows": rows, "warnings": [NOT_IN_FILE] if several and not rows else []}
+    if [b[0] for b in balances] == ["60", "62"] and balances[0][1] == balances[1][1]:
+        _check_balance(result, balances[0][2], balances[1][2])
+    return result
 
 
 # ------------------------------------------------------------------ ISO 20022 camt.053
@@ -359,7 +411,19 @@ def parse_camt053(content: bytes, our_account: str = "") -> dict:
         cp = txt(ntry, f"NtryDtls/TxDtls/RltdPties/{party}/Nm") or txt(ntry, f"NtryDtls/TxDtls/RltdPties/{party}/Pty/Nm")
         purpose = " ".join(x.text.strip() for x in ntry.iter() if strip(x.tag) == "Ustrd" and x.text) or txt(ntry, "AddtlNtryInf")
         rows.append(_row(booked, direction, amount, cp, purpose, ref, cur))
-    return {"format": "camt.053 (ISO 20022)", "rows": rows, "warnings": [NOT_IN_FILE] if several and not rows else []}
+    result = {"format": "camt.053 (ISO 20022)", "rows": rows, "warnings": [NOT_IN_FILE] if several and not rows else []}
+    if len(stmts) == 1:
+        balances = {}
+        for el in stmts[0]:
+            if strip(el.tag) != "Bal":
+                continue
+            code, sign, amt = txt(el, "Tp/CdOrPrtry/Cd"), txt(el, "CdtDbtInd"), _dec(txt(el, "Amt"))
+            if code in ("OPBD", "CLBD") and amt is not None and sign in ("DBIT", "CRDT"):
+                if code in balances or any(r["currency"] != find(el, "Amt").get("Ccy") for r in rows):
+                    return result
+                balances[code] = amt if sign == "CRDT" else -amt
+        _check_balance(result, balances.get("OPBD"), balances.get("CLBD"))
+    return result
 
 
 # ------------------------------------------------------------------ определение формата

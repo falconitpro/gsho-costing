@@ -136,7 +136,8 @@ type OverviewData = { as_of: string; horizon_days: number; available: { currency
   upcoming: { by_currency: Record<string, { in: string; out: string }>; items: Obligation[]; count: number };
   overdue: { by_currency: Record<string, { in: string; out: string }>; items: Obligation[]; count: number };
   no_date_count: number; unallocated: { currency: string; count: number; amount: string }[];
-  reconciliation: { transactions_needs_reconciliation: number; obligation_conflicts: number; provisional_allocations: number };
+  bank: Record<string, { in: string; out: string }>;
+  reconciliation: { total: number; queues: { code: string; count: number }[]; transactions_needs_reconciliation: number; obligation_conflicts: number; provisional_allocations: number };
   data_quality: { unknown_balance: boolean; conflicts: boolean; unallocated: boolean } };
 
 // что внутри подраздела — видно на обзоре сразу (новый вид)
@@ -153,7 +154,8 @@ function Overview({ stamp, go, tabs }: { stamp: number; go: (p: Record<string, s
   if (err) return <div className="alert error">{err}</div>;
   if (!d) return <Loading text="Загружаю…" />;
   const rec = d.reconciliation;
-  const recCount = rec.transactions_needs_reconciliation + rec.obligation_conflicts + rec.provisional_allocations;
+  const recCount = rec.total;
+  const expired = rec.queues.find(q => q.code === "expired")?.count || 0;
   const byCcy = (m: Record<string, { in: string; out: string }>, k: "in" | "out") => {
     const rows = Object.entries(m).filter(([, v]) => Number(v[k]) > 0);
     return rows.length ? rows.map(([c, v]) => <div key={c}>{fmtMoney(v[k], c)}</div>) : <span className="muted">нет</span>;
@@ -170,24 +172,31 @@ function Overview({ stamp, go, tabs }: { stamp: number; go: (p: Record<string, s
             : <button className="btn ghost fin-mini" style={{ padding: "2px 8px" }} onClick={() => go({ tab: "calendar", reconciliation: "1" })}>Показать строки на сверке</button>}
         </div>)}
       <div className="row" style={{ alignItems: "stretch", gap: 10, marginBottom: 14 }}>
-        <Kpi label="доступно сейчас, по валютам">
+        <Kpi label="известный остаток по счетам">
           {d.available.length === 0 ? <span className="muted" style={{ fontSize: 14 }}>счета не заведены</span> : d.available.map((a) => (
             <div key={a.currency}>{a.value == null ? <span className="muted" style={{ fontSize: 14 }}>{a.currency}: остаток не подтверждён</span> : fmtMoney(a.value, a.currency)}
-              {a.status === "partial" && <span className="badge warn" style={{ marginLeft: 6, fontSize: 11 }}>без {a.unknown} сч.</span>}</div>))}
+              {a.status === "partial" && <span className="badge warn" style={{ marginLeft: 6, fontSize: 11 }}>учтено {a.accounts - a.unknown} из {a.accounts} сч.</span>}</div>))}
         </Kpi>
-        <Kpi label={`поступления, ${d.horizon_days} дней`}>{byCcy(d.upcoming.by_currency, "in")}</Kpi>
-        <Kpi label={`платежи, ${d.horizon_days} дней`}>{byCcy(d.upcoming.by_currency, "out")}</Kpi>
+        <Kpi label={`ожидаем поступления, ${d.horizon_days} дней`}>{byCcy(d.upcoming.by_currency, "in")}</Kpi>
+        <Kpi label={`планируем платежи, ${d.horizon_days} дней`}>{byCcy(d.upcoming.by_currency, "out")}</Kpi>
         <Kpi label="просрочено" bad={d.overdue.count > 0}>
           {d.overdue.count === 0 ? <span className="muted">нет</span> : <>
             <div className="fin-kpi-line"><span className="muted">нам должны</span> {byCcy(d.overdue.by_currency, "in")}</div>
             <div className="fin-kpi-line"><span className="muted">мы должны</span> {byCcy(d.overdue.by_currency, "out")}</div></>}
         </Kpi>
         <Kpi label="требует сверки" bad={recCount > 0}>
-          <div>{recCount}</div><div className="muted" style={{ fontSize: 12, fontWeight: 400 }}>записей на сверке {rec.transactions_needs_reconciliation} · временных разнесений {rec.provisional_allocations} · конфликтов {rec.obligation_conflicts}</div>
-          {rec.transactions_needs_reconciliation > 0 && <button className="btn ghost fin-mini" style={{ padding: "2px 8px", marginTop: 4, fontSize: 12 }} onClick={() => go({ tab: "operations", tx_status: "needs_reconciliation" })}>Открыть записи на сверке</button>}
+          <div>{recCount}</div><div className="muted" style={{ fontSize: 12, fontWeight: 400 }}>все очереди · из них временных {rec.provisional_allocations}, истёкших прогнозов {expired}</div>
+          {recCount > 0 && <button className="btn ghost fin-mini" style={{ padding: "2px 8px", marginTop: 4, fontSize: 12 }} onClick={() => go({ tab: "reconciliation" })}>Открыть записи на сверке</button>}
         </Kpi>
       </div>
-      {<FinancePlanFact stamp={stamp} />}
+      <div className="card">
+        <div className="section-head"><h2>По банку с начала месяца</h2>
+          <button className="btn ghost" onClick={() => go({tab: "operations", per: "range", since: d.as_of.slice(0, 8) + "01", till: d.as_of})}>Операции</button></div>
+        {Object.entries(d.bank).map(([ccy, b]) => <p key={ccy}>Поступило <b>{fmtMoney(b.in, ccy)}</b> · списано <b>{fmtMoney(b.out, ccy)}</b></p>)}
+        {!Object.keys(d.bank).length && <p>Нет проведённых внешних операций за период.</p>}
+        <div className="muted">Без переводов между своими счетами, депозитов и конвертации. Оплаты по обязательствам ниже учитывают только подтверждённые привязки.</div>
+      </div>
+      <FinancePlanFact stamp={stamp} />
       {<EntryGrid entries={tabs.filter(([k]) => k !== "overview").map(([k, t]): Entry => {
         const stats: NonNullable<Entry["stats"]> = [];
         if (k === "calendar") stats.push({ value: d.upcoming.count, label: `платежей за ${d.horizon_days} дн.`, to: "/finance?tab=calendar&status=open" },
@@ -593,6 +602,7 @@ const toIso = (local: string) => new Date(local).toISOString();   // datetime-lo
 
 function SnapshotForm({ a, onDone }: { a: Account; onDone: () => void }) {
   const [asOf, setAsOf] = useState(localDayStart());
+  const [boundary, setBoundary] = useState("start");
   const [amount, setAmount] = useState("");
   const [ref, setRef] = useState("");
   const [busy, setBusy] = useState(false);
@@ -600,17 +610,20 @@ function SnapshotForm({ a, onDone }: { a: Account; onDone: () => void }) {
   const key = useRef(newKey());
   const submit = async () => {
     setBusy(true); setErr("");
-    try { await api.postIdem(`/api/finance/accounts/${a.id}/balance-snapshots`, { as_of: toIso(asOf), amount, external_ref: ref }, key.current); key.current = newKey(); onDone(); }
+    try { await api.postIdem(`/api/finance/accounts/${a.id}/balance-snapshots`, { as_of: boundary === "instant" ? toIso(asOf) : asOf.slice(0, 10) + "T00:00:00+03:00", boundary, amount, external_ref: ref }, key.current); key.current = newKey(); onDone(); }
     catch (e) { setErr(errText(e)); } finally { setBusy(false); }
   };
   return (
     <div className="row" style={{ alignItems: "flex-end" }}>
       {err && <div className="alert error" style={{ flexBasis: "100%" }}>{err}</div>}
-      <label className="f">Остаток на момент (входящий — на начало дня)<input type="datetime-local" value={asOf} onChange={(e) => setAsOf(e.target.value)} /></label>
+      <label className="f">Остаток<select value={boundary} onChange={e => setBoundary(e.target.value)}>
+        <option value="start">На начало дня (МСК)</option><option value="end">На конец дня (МСК)</option><option value="instant">На момент (местное время)</option>
+      </select></label>
+      <label className="f">Дата<input type={boundary === "instant" ? "datetime-local" : "date"} value={boundary === "instant" ? asOf : asOf.slice(0, 10)} onChange={e => setAsOf(e.target.value && boundary !== "instant" ? e.target.value + "T00:00" : e.target.value)} /></label>
       <label className="f">Сумма, {a.currency}<input inputMode="decimal" value={amount} onChange={(e) => setAmount(numInput(e.target.value))} /></label>
       <label className="f" style={{ flex: "1 1 200px" }}>Основание (выписка, документ)<input value={ref} onChange={(e) => setRef(e.target.value)} /></label>
-      <button className="btn" disabled={busy || amount === ""} onClick={submit}>{busy ? "Сохраняю…" : "Подтвердить"}</button>
-      <span className="muted" style={{ fontSize: 12, flexBasis: "100%" }}>В остаток входят операции, проведённые до указанного момента включительно; более поздние прибавляются к нему. Прошлый снимок не перезаписывается — сохраняется новый, история остаётся.</span>
+      <button className="btn" disabled={busy || !asOf || amount === ""} onClick={submit}>{busy ? "Сохраняю…" : "Подтвердить"}</button>
+      <span className="muted" style={{ fontSize: 12, flexBasis: "100%" }}>Начало дня: учитываем движение с 00:00. Конец дня: движение этого дня уже в остатке. Точное время: учитываем только более поздние операции. Прошлый снимок не перезаписывается — сохраняется новый, история остаётся.</span>
     </div>
   );
 }
@@ -836,7 +849,7 @@ type Bucket = { in: string; out: string; count: number };
 type LiqCur = { currency: string; opening_balance: string | null; balance_status: "confirmed" | "partial" | "unknown";
   accounts: { id: string; title: string; balance: string | null; balance_status: string; snapshot_as_of: string | null; stale: boolean }[];
   points: LiqPoint[]; minimum: string | null; minimum_on: string | null; threshold: string; cash_gaps: { from: string; to: string; min: string; min_on: string }[];
-  undated: Bucket; beyond_horizon: Bucket; needs_reconciliation: Bucket; unallocated: Bucket; fx: { rate: string; on: string; source: string } | null };
+  expired_forecast: Bucket; undated: Bucket; beyond_horizon: Bucket; needs_reconciliation: Bucket; unallocated: Bucket; fx: { rate: string; on: string; source: string } | null };
 type Liq = { as_of: string; group_by: "day" | "week"; horizon_days: number; currencies: LiqCur[]; formula: string;
   intragroup_excluded: Record<string, { in: string; out: string; count: number }> | null;
   rub: { included: string[]; excluded: { currency: string; reason: string }[]; fx: { currency: string; rate: string; on: string; source: string }[]; points: { on: string; balance: string }[]; note: string } };
@@ -881,6 +894,7 @@ function Forecast({ sp, go, stamp }: { sp: URLSearchParams; go: (p: Record<strin
       {nointra && data.intragroup_excluded && <div className="alert info" style={{ fontSize: 13 }}>Без внутригрупповых: исключено обязательств между компаниями группы —
         {" "}{Object.entries(data.intragroup_excluded).map(([c, x]) => `${c}: ${x.count} (−${fmtMoney(x.out)} / +${fmtMoney(x.in)})`).join("; ") || "нет"}. Подробно — вкладка «Внутригрупповые расчёты».</div>}
       {!cur ? <div className="muted">Нет счетов и обязательств для прогноза.</div> : <>
+        {cur.expired_forecast.count > 0 && <div className="alert warn">За пределами кривой: {cur.expired_forecast.count} истёкших прогнозов (+{fmtMoney(cur.expired_forecast.in, cur.currency)} / −{fmtMoney(cur.expired_forecast.out, cur.currency)}). Уточните даты в сверке.</div>}
         {cur.balance_status !== "confirmed" && <div className="alert warn" style={{ fontSize: 13 }}>
           {cur.balance_status === "unknown" ? `Входящий остаток в ${cur.currency} не подтверждён — кривая не строится от нуля. Подтвердите остаток счёта в блоке «Счета и остатки».`
             : `Остаток подтверждён не по всем счетам в ${cur.currency}: кривая — по подтверждённым счетам, без ${cur.accounts.filter((a) => a.balance == null).map((a) => a.title).join(", ")}.`}</div>}
@@ -888,7 +902,7 @@ function Forecast({ sp, go, stamp }: { sp: URLSearchParams; go: (p: Record<strin
         <div className="row" style={{ gap: 10, alignItems: "stretch", marginBottom: 10 }}>
           <Kpi label={`входящий остаток, ${cur.currency}`}>{cur.opening_balance == null ? <span className="muted" style={{ fontSize: 14 }}>не подтверждён</span> : fmtMoney(cur.opening_balance, cur.currency)}</Kpi>
           <Kpi label={cur.minimum_on ? `минимальный остаток · ${fmtDate(cur.minimum_on)}` : "минимальный остаток"} bad={cur.minimum != null && Number(cur.minimum) < Number(cur.threshold)}>{cur.minimum == null ? <span className="muted" style={{ fontSize: 14 }}>нет данных</span> : fmtMoney(cur.minimum, cur.currency)}</Kpi>
-          <Kpi label="кассовые разрывы" bad={cur.cash_gaps.length > 0}>{cur.cash_gaps.length === 0 ? (cur.minimum == null ? <span className="muted" style={{ fontSize: 14 }}>нет данных</span> : "нет") :
+          <Kpi label="кассовые разрывы" bad={cur.cash_gaps.length > 0}>{cur.cash_gaps.length === 0 ? (cur.minimum == null ? <span className="muted" style={{ fontSize: 14 }}>нет данных</span> : cur.balance_status !== "confirmed" || cur.accounts.some(a => a.stale) ? "оценка неполная" : "нет по прогнозу") :
             cur.cash_gaps.map((g, i) => <div key={i} style={{ fontSize: 13 }}>{fmtDate(g.from)} — {fmtDate(g.to)}: <b>{fmtMoney(g.min, cur.currency)}</b></div>)}</Kpi>
         </div>
         <LiqChart cur={cur} onPick={explain} />
@@ -967,7 +981,7 @@ function LiqChart({ cur, onPick }: { cur: LiqCur; onPick: (on: string) => void }
 type ImpRow = { n: number; status: "valid" | "duplicate" | "review" | "error"; reason?: string; booked_on: string; direction: string; amount: string; counterparty: string; counterparty_inn?: string; cp_match?: CpMatch; cp_skip?: string; cp_payee?: string; cp_group_hint?: string; contract?: RowContract; purpose: string; external_ref: string; errors: string[] };
 type Imp = { id: string; file_name: string; status: string; rows: ImpRow[]; rows_valid: number; rows_duplicates: number; rows_errors: number; rows_review: number; totals: { in: string; out: string };
   summary: Record<"total" | ImpRow["status"], { count: number; in: string; out: string }>;
-  result: { created?: number; skipped_duplicates?: number; errors?: number; undecided?: number; same_file_confirmed_at?: string | null; contracts_registered?: { id: string; number: string }[]; counterparties_created?: { id: string; name: string }[] }; mapping: { header_row: number | null; columns: Record<string, number>; headers: string[]; format?: string; warnings?: string[]; bank_totals_ok?: boolean | null }; fields: Record<string, string> };
+  result: { created?: number; skipped_duplicates?: number; errors?: number; undecided?: number; same_file_confirmed_at?: string | null; contracts_registered?: { id: string; number: string }[]; counterparties_created?: { id: string; name: string }[] }; mapping: { header_row: number | null; columns: Record<string, number>; headers: string[]; format?: string; warnings?: string[]; bank_totals_ok?: boolean | null; balance_check?: { opening: string; closing: string; expected: string; ok: boolean; start?: string; can_open?: boolean } | null }; fields: Record<string, string> };
 const IMP_STATUS: Record<ImpRow["status"], [string, string]> = { valid: ["к загрузке", "ok"], duplicate: ["уже есть", ""], review: ["возможный дубль", "warn"], error: ["ошибка", "bad"] };
 
 /** D-262: контрагент строки по ИНН — ссылка на карточку или «+ Новый контрагент»; клик не раскрывает строку таблицы. */
@@ -989,6 +1003,7 @@ function CpCell({ inn, name, direction, m, skip, payee, auto, onCreated, groupHi
 function ImportForm({ accounts, onDone, importId, file, accountId, number }: { accounts: Account[]; onDone: (i?: Imp) => void; importId?: string; file?: File; accountId?: string; number?: string }) {
   const [acc, setAcc] = useState(accountId || "");
   const [imp, setImp] = useState<Imp | null>(null);
+  const [openingId, setOpeningId] = useState("");
   const [pick, setPick] = useState<Set<number>>(new Set());
   useEffect(() => {   // D-266: готовый пакет (выписка из банка) — сразу предпросмотр
     if (!importId) return;
@@ -1023,7 +1038,7 @@ function ImportForm({ accounts, onDone, importId, file, accountId, number }: { a
   const confirm = async () => {
     if (!imp) return;
     setBusy(true); setErr("");
-    try { const b = await api.postIdem<Imp>(`/api/finance/imports/${imp.id}/confirm`, { rows: [...pick] }, key.current); setImp(b); onDone(b); }
+    try { const b = await api.postIdem<Imp>(`/api/finance/imports/${imp.id}/confirm`, { rows: [...pick], use_opening: openingId === imp.id }, key.current); setImp(b); onDone(b); }
     catch (e) { setErr(errText(e)); } finally { setBusy(false); }
   };
   return (
@@ -1052,8 +1067,14 @@ function ImportForm({ accounts, onDone, importId, file, accountId, number }: { a
         {cpMsg && <div className="alert ok" role="status">{cpMsg}</div>}
         {imp.status === "preview" && (() => { const rows = imp.rows.filter((r) => r.status !== "error" && !r.cp_match), auto = new Set(rows.filter((r) => !r.cp_skip).map((r) => r.cp_payee || r.counterparty_inn)).size, noInn = rows.filter((r) => r.cp_skip === "no_inn" && r.counterparty.trim()).length;
           return auto + noInn > 0 ? <div className="muted sc-note">{auto > 0 && `Новых контрагентов: ${auto} — карточки создадутся после загрузки. `}{noInn > 0 && `Операций без ИНН: ${noInn} — контрагента можно завести из строки.`}</div> : null; })()}
+        {imp.mapping.balance_check ? <div className={imp.mapping.balance_check.ok ? "alert ok" : "alert error"}>
+          Входящий остаток {fmtMoney(imp.mapping.balance_check.opening)} · расчётный исходящий {fmtMoney(imp.mapping.balance_check.expected)} · по выписке {fmtMoney(imp.mapping.balance_check.closing)}
+          {imp.mapping.balance_check.can_open && imp.status === "preview" && !imp.rows_errors && !imp.rows_review && <div>
+            <label><input type="checkbox" checked={openingId === imp.id} onChange={e => setOpeningId(e.target.checked ? imp.id : "")} />
+            Подтвердить первый остаток на начало {fmtDate(imp.mapping.balance_check.start || "")} (МСК) вместе со всеми операциями</label></div>}
+        </div> : <div className="muted">Нет однозначной пары остатков для проверки. Сверьте с банком вручную.</div>}
         {(imp.mapping.warnings || []).map((w) => <div key={w} className="alert warn fi-warn">{w}</div>)}
-        {imp.status === "confirmed" && <div className="alert ok">Загружено операций: {imp.result.created}; пропущено как дубли: {imp.result.skipped_duplicates}; {imp.result.undecided ? `не загружены как возможные дубли: ${imp.result.undecided}; ` : ""}с ошибками: {imp.result.errors}. Операции проведены — разнесите их на обязательства.</div>}
+        {imp.status === "confirmed" && <div className="alert ok">Загружено операций: {imp.result.created}; пропущено как дубли: {imp.result.skipped_duplicates}; {imp.result.undecided ? `не загружены как возможные дубли: ${imp.result.undecided}; ` : ""}с ошибками: {imp.result.errors}. Проверьте статьи и привяжите оплаты к обязательствам в сверке.</div>}
         {imp.status === "confirmed" && (imp.result.counterparties_created || []).length > 0 && <div className="alert ok">Созданы карточки контрагентов: {(imp.result.counterparties_created || []).map((x, i) => <Fragment key={x.id}>{i > 0 && ", "}<Link to={`/legal?tab=counterparties&type=other&cp=${x.id}`}>{x.name}</Link></Fragment>)}. Реквизиты заполнятся по ИНН, проверьте карточки.</div>}
         {imp.status === "confirmed" && (imp.result.contracts_registered || []).length > 0 && <div className="alert warn">Внесены в реестр договоров с отметкой «не подтверждён»: {(imp.result.contracts_registered || []).map((x) => x.number).join(", ")}. Ответственным отправлено напоминание заполнить реквизиты и приложить скан (срок — 3 рабочих дня).</div>}
         {imp.status === "preview" && (() => { const und = imp.rows.filter((r) => r.contract?.status !== "found" && r.contract && !r.contract.choice).length; return und > 0 ? <div className="muted sc-note">Ссылки на договоры, которых нет в реестре или которые нужно подтвердить: {und}. Без решения такие договоры внесутся при проведении с отметкой «не подтверждён».</div> : null; })()}
@@ -1071,7 +1092,7 @@ function ImportForm({ accounts, onDone, importId, file, accountId, number }: { a
               onSetInn={(code) => api.post<Imp>(`/api/finance/imports/${imp.id}/rows/${r.n}/inn`, { inn: code }).then(setImp)} />{r.contract && <StatementContract importId={imp.id} n={r.n} direction={r.direction} c={r.contract} preview={imp.status === "preview"} onChanged={(x, m) => { setImp(x as Imp); if (m) setCpMsg(m); }} />}</td><td>{r.external_ref || "—"}</td>
             <td><span className={`badge ${IMP_STATUS[r.status][1]}`}>{IMP_STATUS[r.status][0]}</span>{r.errors.length > 0 && <div style={{ fontSize: 11, color: "var(--bad)" }}>{r.errors.join("; ")}</div>}{r.status === "review" && r.reason && <div className="fi-why">{r.reason}</div>}</td></tr>)}</tbody>
         </table></div>
-        {imp.status === "preview" && <button className="btn" style={{ marginTop: 8 }} disabled={busy || pick.size === 0} onClick={confirm}>{busy ? "Загружаю…" : `Загрузить и провести (${pick.size})`}</button>}
+        {imp.status === "preview" && <button className="btn" style={{ marginTop: 8 }} disabled={busy || pick.size === 0 || imp.mapping.balance_check?.ok === false || (openingId === imp.id && pick.size !== imp.rows_valid)} onClick={confirm}>{busy ? "Загружаю…" : `Загрузить и провести (${pick.size})`}</button>}
       </>}
     </div>
   );

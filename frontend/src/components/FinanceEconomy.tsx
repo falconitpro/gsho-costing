@@ -9,7 +9,7 @@ import { Loading } from "./States";
 // «Финансы → Экономика сделок» (docs/finance/05, раздел 11). План — утверждённая версия расчёта (без второго калькулятора),
 // текущий прогноз, факт P&L (признание) и факт денег — разными блоками. Признание вводится здесь и в карточке сделки.
 
-type Kpi = { revenue: number | null; cost: number | null; profit: number | null; margin_pct: number | null; markup_pct: number | null; money_cost: number | null } | null;
+type Kpi = { client_fx_diff: number | null; revenue: number | null; cost: number | null; profit: number | null; margin_pct: number | null; markup_pct: number | null; money_cost: number | null } | null;
 type Gap = { amount_rub: string; starts_on: string | null; days: number; low_on?: string | null } | null;
 type Item = { no: number; code: string; title: string; plan: Record<string, number | null>; forecast: number; fact: number | null; deviation_rub: number | null; deviation_pct: number | null };
 type DataGap = { code: string; text: string; rows?: (Record<string, string> | string)[] };
@@ -105,6 +105,7 @@ function EconomyView({ e, onChanged }: { e: Economy; onChanged: () => void }) {
             <tbody>
               <tr><td>Выручка, ₽</td><td className="num">{fmtRub(p?.revenue)}</td><td className="num">{fmtRub(e.forecast.revenue)}<I m="forecast_revenue" />{e.forecast.revenue_source === "plan" && <div className="muted" style={{ fontSize: 11 }}>по плану</div>}</td><td className="num"><b>{fmtRub(e.pnl_fact.revenue)}</b><I m="revenue_fact" /></td></tr>
               <tr><td>Себестоимость, ₽</td><td className="num">{fmtRub(p?.cost)}<I m="plan" /></td><td className="num">{fmtRub(e.forecast.cost)}</td><td className="num"><b>{fmtRub(e.pnl_fact.cost)}</b><I m="cost_fact" /></td></tr>
+              {p?.client_fx_diff != null && p.client_fx_diff !== 0 && <tr><td>Курсовая корректировка клиента, ₽</td><td className="num">{fmtRub(p.client_fx_diff)}</td><td colSpan={2}>В плане прибавляется к выручке до вычета затрат</td></tr>}
               <tr><td>Прибыль, ₽</td><td className="num">{fmtRub(p?.profit)}</td><td className="num">{fmtRub(e.forecast.profit)}</td><td className="num"><b>{fmtRub(e.pnl_fact.profit)}</b></td></tr>
               <tr><td>Маржа</td><td className="num">{fmtPct(p?.margin_pct)}</td><td className="num">{fmtPct(e.forecast.margin_pct)}</td><td className="num"><b>{fmtPct(e.pnl_fact.margin_pct)}</b></td></tr>
               <tr><td>Стоимость денег, ₽</td><td className="num">{fmtRub(p?.money_cost)}</td><td /><td /></tr>

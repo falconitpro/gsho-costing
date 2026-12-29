@@ -257,6 +257,7 @@ async def import_upload(file: UploadFile = File(...), db: Session = Depends(get_
 
 
 class ImportConfirmIn(BaseModel):
+    use_opening: bool = False
     rows: Optional[list[int]] = None   # номера строк файла; пусто — все валидные
 
 
@@ -280,7 +281,7 @@ def import_confirm(iid: str, body: ImportConfirmIn, idem: Optional[str] = Header
                    db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     access.require_edit(user)
     from ..services.finance import imports as imp
-    b = imp.confirm(db, user, _import(db, iid, user), body.rows, _key(idem))
+    b = imp.confirm(db, user, _import(db, iid, user), body.rows, _key(idem), use_opening=body.use_opening)
     _commit(db)
     return imp.dto(b, db)
 
@@ -602,6 +603,7 @@ class ReasonIn(BaseModel):
 
 class SnapshotIn(BaseModel):
     as_of: datetime
+    boundary: str = Field("instant", pattern="^(instant|start|end)$")
     amount: DecimalIn
     source: str = Field("manual", pattern="^(manual|statement_import|migration)$")
     external_ref: str = ""
@@ -672,7 +674,14 @@ def snapshot_add(aid: str, body: SnapshotIn, idem: Optional[str] = Header(None, 
                  db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     access.require_edit(user)
     a = _account(db, aid, user)
-    snap = acc.add_snapshot(db, user, a, body.as_of, _money(body.amount), body.source, body.external_ref, body.note, _key(idem))
+    moment = body.as_of
+    if body.boundary != "instant":
+        from datetime import time, timedelta
+        from zoneinfo import ZoneInfo
+        # Снимок включительный: в 00:00:00 операция уже принадлежит новому дню.
+        day = moment.date() + timedelta(days=int(body.boundary == "end"))
+        moment = datetime.combine(day, time.min, tzinfo=ZoneInfo("Europe/Moscow")) - timedelta(microseconds=1)
+    snap = acc.add_snapshot(db, user, a, moment, _money(body.amount), body.source, body.external_ref, body.note, _key(idem))
     _commit(db)
     return {**acc.snapshot_dto(snap), "account": acc.dto(db, a)}
 
@@ -791,6 +800,43 @@ def transactions_export(f: txview.Filters = Depends(), db: Session = Depends(get
     db.commit()
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(f'Операции_{msk_today().isoformat()}.xlsx')}"})
+
+
+class ReviewRow(BaseModel):
+    id: str
+    code: str
+    amount: str
+    currency: str
+    direction: str
+    on: str
+    party: str
+    purpose: str
+    budget: bool
+
+
+def _review_access(user):
+    access.require_edit(user)
+    if not _can_categorize(user):
+        raise HTTPException(403, "Нет права на обработку статей")
+
+
+@router.post("/review/apply")
+def review_apply(rows: Annotated[list[ReviewRow], Field(min_length=1, max_length=100)],
+                 db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..services.finance import review
+    _review_access(user)
+    result = review.apply(db, user, rows)
+    _commit(db)
+    return result
+
+
+@router.post("/review/{key}/undo")
+def review_undo(key: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..services.finance import review
+    _review_access(user)
+    result = review.undo(db, user, key)
+    _commit(db)
+    return result
 
 
 class CategoryIn(BaseModel):
@@ -1146,7 +1192,9 @@ def reconciliation(queue: Optional[str] = None, deal_id: Optional[str] = None, d
     vis = access.Visibility(db, user)
     if deal_id and not vis.deal(deal_id):
         raise HTTPException(404, "Сделка не найдена")
-    return rec.build(db, user, vis, msk_today(), queue, deal_id)
+    data = rec.build(db, user, vis, msk_today(), queue, deal_id)
+    data["can_review"] = access.can_edit(user) and _can_categorize(user)
+    return data
 
 
 class QuestionIn(BaseModel):

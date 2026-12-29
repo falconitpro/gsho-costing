@@ -9,11 +9,10 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ...models import FinanceAccount, FinanceObligation, FinanceTransaction
+from ...models import FinanceAccount
 from . import accounts as acc
 from .money import ZERO, s
 from .obligations import ObligationFilter, query
-from .transactions import allocated
 
 
 def build(db: Session, vis, as_of: date, horizon_days: int = 30) -> dict:
@@ -46,37 +45,28 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 30) -> dict:
             late.append(r)
         elif r["status"] == "no_date":
             no_date += 1
-        elif on and on <= horizon.isoformat():
+        elif on and as_of.isoformat() <= on <= horizon.isoformat():
             soon[r["currency"]][r["direction"]] += rem
             upcoming.append(r)
-    txs = db.scalars(select(FinanceTransaction).where(FinanceTransaction.status.in_(("posted", "draft", "needs_reconciliation")),
-                                                      FinanceTransaction.origin_type != "reversal", FinanceTransaction.withdrawn_at.is_(None))).all()
-    if vis.entities is not None:
-        txs = [t for t in txs if vis.transaction(t)]
-    used = allocated(db, [t.id for t in txs])
-    from .fx import leg_ids
-    legs = leg_ids(db, [t.id for t in txs])
-    txs = [t for t in txs if t.id not in legs]   # ноги конвертации на обязательства не разносятся
-    unalloc: dict[str, dict] = {}
-    needs_rec = 0
-    for t in txs:
-        if t.status == "needs_reconciliation":
-            needs_rec += 1
-        left = t.amount - used[t.id]
-        if t.status == "posted" and left > 0:
-            u = unalloc.setdefault(t.currency, {"currency": t.currency, "count": 0, "amount": ZERO})
+    from . import reconciliation
+    review = reconciliation.build(db, vis.user, vis, as_of)
+    queues = review["queues"]
+    counts = {q["code"]: q["count"] for q in queues}
+    conflicts, needs_rec, provisional = (counts[k] for k in ("source_conflict", "manual_marks", "provisional"))
+    unalloc = {}
+    for row in review["items"]:
+        if row["queue"] == "unallocated":
+            u = unalloc.setdefault(row["currency"], {"currency": row["currency"], "count": 0, "amount": ZERO})
             u["count"] += 1
-            u["amount"] += left
-    conflicts = sum(1 for o in db.query(FinanceObligation).filter(FinanceObligation.sync_status == "conflict").all() if vis.obligation(o)) \
-        if vis.entities is not None else db.query(FinanceObligation).filter(FinanceObligation.sync_status == "conflict").count()
-    provisional = sum(1 for r in reg["items"] if "needs_reconciliation" in r["flags"])
+            u["amount"] += Decimal(row["amount"])
     return {
         "as_of": as_of.isoformat(), "horizon_days": horizon_days,
-        "available": avail, "stale_accounts": stale,
+        "available": avail, "stale_accounts": stale, "bank": review["bank"],
         "upcoming": {"by_currency": {c: {k: s(v) for k, v in t.items()} for c, t in sorted(soon.items())}, "items": upcoming[:10], "count": len(upcoming)},
         "overdue": {"by_currency": {c: {k: s(v) for k, v in t.items()} for c, t in sorted(overdue.items())}, "items": late[:10], "count": len(late)},
         "no_date_count": no_date,
         "unallocated": [{**u, "amount": s(u["amount"])} for _, u in sorted(unalloc.items())],
-        "reconciliation": {"transactions_needs_reconciliation": needs_rec, "obligation_conflicts": conflicts, "provisional_allocations": provisional},
+        "reconciliation": {"total": sum(q["count"] for q in queues), "queues": queues,
+                           "transactions_needs_reconciliation": needs_rec, "obligation_conflicts": conflicts, "provisional_allocations": provisional},
         "data_quality": {"unknown_balance": bool(stale), "conflicts": conflicts > 0, "unallocated": bool(unalloc)},
     }

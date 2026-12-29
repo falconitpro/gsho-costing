@@ -13,7 +13,7 @@ type Row = { id: string; direction: "in" | "out"; title: string; counterparty: {
 type Group = { direction: "in" | "out"; title: string; count: number; max_days_overdue: number; by_currency: Record<string, { remaining: string; overdue: string }>;
   rub: string; rub_complete: boolean; share_pct: number | null; rows: Row[] };
 type Data = { buckets: { code: string; title: string }[]; totals: Record<"in" | "out", Record<string, Record<string, string | number>>>; groups: Group[];
-  undated: Row[]; parts_undated: { id: string; number: string; client: string; amount: string; currency: string; url: string }[]; rates_missing: string[]; notes: string[] };
+  forecasts: Row[]; undated: Row[]; parts_undated: { id: string; number: string; client: string; amount: string; currency: string; url: string }[]; rates_missing: string[]; notes: string[] };
 
 const errText = (e: unknown) => (e instanceof ApiError ? (typeof e.detail === "string" ? e.detail : e.message) : (e as Error).message);
 const DIR = [["", "Все"], ["in", "Нам должны"], ["out", "Мы должны"]] as const;
@@ -86,7 +86,12 @@ export default function FinanceDebt({ sp, go, stamp }: { sp: URLSearchParams; go
       </div>
 
       <div className="card" style={{ marginTop: 12 }}>
-        <h3 style={{ marginTop: 0 }}>Ожидаемые суммы без согласованной даты</h3>
+        {d.forecasts.length > 0 && <details><summary>Прогнозы вне задолженности · {d.forecasts.length}</summary>
+          <p className="muted">Договорный срок не установлен. Эти суммы не увеличивают долг и просрочку.</p>
+          <table><thead><tr><th>Дата</th><th>Основание</th><th>Статус</th><th className="num">Ожидается</th></tr></thead>
+          <tbody>{d.forecasts.map(r => <tr key={r.id}><td>{fmtDate(r.forecast_on)}</td><td><Link to={`/finance?tab=calendar&open=${r.id}`}>{r.counterparty.name} · {r.title}</Link></td><td>{r.status_title}</td><td className="num">{r.direction === "in" ? "+" : "−"}{fmtMoney(r.remaining, r.currency)}</td></tr>)}</tbody></table>
+        </details>}
+        <h3>Ожидаемые суммы без согласованной даты</h3>
         <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>В задолженность и просрочку не входят: срок ещё не определён договором или событием.</div>
         {d.undated.length === 0 && d.parts_undated.length === 0 ? <div className="muted">Нет.</div> : (
           <table style={{ fontSize: 13 }}><tbody>

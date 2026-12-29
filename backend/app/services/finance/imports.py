@@ -342,6 +342,11 @@ def preview(db: Session, user, account: FinanceAccount, file_name: str, content:
         warnings = res["warnings"]
         raw = [{**r, "n": i} for i, r in enumerate(res["rows"], start=1)]
         meta = {"format": res["format"], "header_row": None, "columns": {}, "headers": [], "bank_totals_ok": res.get("bank_totals_ok")}
+        meta["balance_check"] = res.get("balance_check")
+        if meta["balance_check"] and "start" in meta["balance_check"]:
+            from ...models import FinanceBalanceSnapshot
+            meta["balance_check"]["can_open"] = bool(_account_number(db, account)) and not db.scalar(
+                select(FinanceBalanceSnapshot.id).where(FinanceBalanceSnapshot.account_id == account.id).limit(1))
         if not raw:
             raise HTTPException(422, f"В файле формата {res['format']} не найдено операций" + (f": {warnings[0]}" if warnings else ""))
     else:
@@ -406,7 +411,8 @@ def rows_review(b: FinanceImportBatch) -> int:
     return sum(1 for r in b.rows if r["status"] == "review")
 
 
-def confirm(db: Session, user, b: FinanceImportBatch, rows: Optional[list[int]], key: str, checked: bool = False) -> FinanceImportBatch:
+def confirm(db: Session, user, b: FinanceImportBatch, rows: Optional[list[int]], key: str, checked: bool = False,
+            use_opening: bool = False) -> FinanceImportBatch:
     """Проводит выбранные строки; rows=None — все «к загрузке». «Возможный дубль» проводится, только если выбран явно.
     checked — сверка уже сделана в этой же транзакции под блокировкой счёта (автозагрузка)."""
     a = dedup.lock_account(db, b.account_id)   # параллельная загрузка по счёту ждёт: сверка и запись — вместе
@@ -415,12 +421,25 @@ def confirm(db: Session, user, b: FinanceImportBatch, rows: Optional[list[int]],
         return b   # повтор подтверждения — тот же результат
     if b.status != "preview":
         raise HTTPException(409, "Пакет импорта отменён")
+    if (b.mapping.get("balance_check") or {}).get("ok") is False:
+        raise HTTPException(409, "Остатки не сходятся. Получите полную выписку и загрузите её заново.")
     other = db.scalar(select(FinanceImportBatch).where(FinanceImportBatch.idempotency_key == key))
     if other is not None and other.id != b.id:
         raise HTTPException(409, "Ключ идемпотентности уже использован другим импортом")
     if a is None or a.status != "active":
         raise HTTPException(409, "Счёт в архиве")
     chosen = set(rows) if rows is not None else None
+    check = b.mapping.get("balance_check") or {}
+    if use_opening:
+        from ...models import FinanceBalanceSnapshot
+        from .accounts import add_snapshot, balance
+        if (not check.get("can_open") or not check.get("ok") or b.rows_errors or rows_review(b)
+                or any(r["status"] == "valid" and chosen is not None and r["n"] not in chosen for r in b.rows)
+                or db.scalar(select(FinanceBalanceSnapshot.id).where(FinanceBalanceSnapshot.account_id == a.id).limit(1))):
+            raise HTTPException(409, "Для первого остатка нужна полная проверенная выписка и счёт без снимков.")
+        start = datetime.combine(date.fromisoformat(check["start"]), time.min, tzinfo=MSK) - timedelta(microseconds=1)
+        add_snapshot(db, user, a, start, Decimal(check["opening"]), "statement_import", b.id,
+                     "На начало дня по выписке " + check["start"], "statement-open:" + b.id)
     created, skipped, errors, undecided, approved = [], 0, 0, 0, []
     fresh = {} if checked else dedup.classify(db, a.id, [r for r in b.rows if r["status"] != "error"])
     pending: list[tuple[FinanceTransaction, dict]] = []
@@ -459,6 +478,11 @@ def confirm(db: Session, user, b: FinanceImportBatch, rows: Optional[list[int]],
             pending.append((tx, r))
     from ..counterparty_autofill import create_from_rows
     taken = [r for r in b.rows if r["status"] in ("valid", "duplicate") or r["n"] in approved]
+    if use_opening:
+        db.flush()
+        end = datetime.combine(date.fromisoformat(check["end"]), time.max, tzinfo=MSK)
+        if balance(db, a, end)["value"] != Decimal(check["closing"]):
+            raise HTTPException(409, "После загрузки остаток CRM не совпадает с банком. Операции и остаток не сохранены.")
     cards = create_from_rows(db, user.id, [r for r in taken if chosen is None or r["n"] in chosen or r["status"] == "duplicate"])   # D-346
     registered = _link_contracts(db, user, a, pending)
     b.status, b.confirmed_at, b.idempotency_key = "confirmed", now, key

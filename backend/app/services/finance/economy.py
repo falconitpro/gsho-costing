@@ -263,6 +263,7 @@ def build(db: Session, vis, deal, today: Optional[date] = None) -> dict:
         if not p:
             return None
         return {"revenue": p.get("price_rub"), "cost": p.get("cost_total_rub"), "profit": p.get("profit_rub"), "margin_pct": p.get("margin_pct"),
+                "client_fx_diff": p.get("client_fx_diff_rub"),
                 "markup_pct": p.get("markup_pct"), "money_cost": (p.get("finance_breakdown") or {}).get("money_cost", (p.get("items_rub") or {}).get("finance")),
                 "cash_gap": p.get("cash_gap")}
 
