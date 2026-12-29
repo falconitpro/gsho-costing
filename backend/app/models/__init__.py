@@ -3231,9 +3231,59 @@ class OfficeCounter(Base):
     seq: Mapped[int] = mapped_column(Integer, default=0)
 
 
+class OfficeDocType(Base):
+    __tablename__ = "office_doc_types"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    code: Mapped[str] = mapped_column(String(16), unique=True)
+    name: Mapped[str] = mapped_column(String(160))
+    group_name: Mapped[str] = mapped_column(String(80))
+    base_kind: Mapped[str] = mapped_column(String(16))
+    journal: Mapped[str] = mapped_column(String(16))
+    template_body: Mapped[str] = mapped_column(Text, default="")
+    required_fields: Mapped[list] = mapped_column(JSONType, default=list)
+    default_route_id: Mapped[Optional[str]] = mapped_column(ForeignKey("office_routes.id"))
+    default_visibility: Mapped[str] = mapped_column(String(16), default="members")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    editors_only: Mapped[bool] = mapped_column(Boolean, default=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class OfficeDocLink(Base):
+    __tablename__ = "office_doc_links"
+    __table_args__ = (UniqueConstraint("doc_id", "object_type", "object_id", name="uq_work_link"),
+                      Index("ix_work_object", "object_type", "object_id"))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    doc_id: Mapped[str] = mapped_column(ForeignKey("office_docs.id", ondelete="CASCADE"))
+    object_type: Mapped[str] = mapped_column(String(16))
+    object_id: Mapped[str] = mapped_column(String(36))
+    is_primary: Mapped[bool] = mapped_column(Boolean)
+    created_by: Mapped[str] = mapped_column(String(36))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class OfficeDocRevision(Base):
+    __tablename__ = "office_doc_revisions"
+    __table_args__ = (UniqueConstraint("doc_id", "revision_no", name="uq_work_revision"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    doc_id: Mapped[str] = mapped_column(ForeignKey("office_docs.id"))
+    revision_no: Mapped[int] = mapped_column(Integer)
+    snapshot: Mapped[dict] = mapped_column(JSONType)
+    created_by: Mapped[str] = mapped_column(String(36))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    reason: Mapped[str] = mapped_column(Text)
+
+
 class OfficeDoc(TimestampMixin, Base):
     """Документ Канцелярии: входящее и исходящее письмо, приказ, распоряжение, служебная записка, другой внутренний документ."""
     __tablename__ = "office_docs"
+    doc_type_id: Mapped[Optional[str]] = mapped_column(ForeignKey("office_doc_types.id"))
+    recipient_id: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    department: Mapped[str] = mapped_column(String(255), default="")
+    visibility: Mapped[str] = mapped_column(String(16), default="")
+    amount: Mapped[Optional[Any]] = mapped_column(_Numeric(20, 2))
+    currency: Mapped[str] = mapped_column(String(3), default="RUB")
+    financial_details: Mapped[dict] = mapped_column(JSONType, default=dict)
+    revision_no: Mapped[int] = mapped_column(Integer, default=0)
     __table_args__ = (
         Index("ix_office_docs_kind_status", "kind", "status"),
         # D-339: версии документа делят номер (seq) — уникальность с учётом версии
