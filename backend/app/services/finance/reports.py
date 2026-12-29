@@ -129,6 +129,7 @@ class Reports:
         b = max(p.b, date(p.b.year, 12, 31)) if self.year_table else p.b
         f = txview.Filters(direction=None, origin=None, cp_kind=None, contract=None, internal="hide", date_from=a, date_to=b)
         self.rows, self.hidden, self.catalog = txview.load(db, vis, f)
+        self.narrow = False
         self._years: dict = {}
         self._balances: Optional[list] = None
 
@@ -146,7 +147,8 @@ class Reports:
             sl = _slices(date(p.b.year, 1, 1), date(p.b.year, 12, 31), 3)
             whole, total_title, title = (date(p.b.year, 1, 1), date(p.b.year, 12, 31)), "Год", f"Движение денег по кварталам {p.b.year} года"
         else:
-            step = 1 if len(p.months) <= 12 else 3 if len(p.months) <= 24 else 12
+            m, q = (6, 18) if self.narrow else (12, 24)   # на листе PDF помещается меньше колонок, чем на экране и в Excel
+            step = 1 if len(p.months) <= m else 3 if len(p.months) <= q else 12
             sl = _slices(p.a, p.b, step)
             whole, total_title, title = (p.a, p.b), "Итого", f"Движение денег: {p.title}"
         single = len(sl) == 1
@@ -465,6 +467,7 @@ class Reports:
                     return "—"
                 return f"{Decimal(str(x)).quantize(Decimal(1)):,}".replace(",", "\u00a0").replace("-", "−")
             return e(str(x).replace(".", ",") if c["type"] == "pct" else str(x))
+        self.narrow = True
         body, warn = [], self.warnings()
         for i, v in enumerate(self._pack(kinds)):
             body.append(f"<h2{' class=\"brk\"' if i else ''}>{e(v['title'])}</h2>")

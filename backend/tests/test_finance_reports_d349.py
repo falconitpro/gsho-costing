@@ -119,6 +119,16 @@ def test_export_files_and_journal(w):   # noqa: F811
         assert db.query(AuditLog).filter(AuditLog.action == "export", AuditLog.entity_id == "reports").count() >= 2
 
 
+@pytest.mark.parametrize("a,b", [("2024-01-01", "2024-06-30"), ("2024-01-01", "2024-12-31"), ("2023-02-01", "2024-07-31"), ("2021-01-01", "2025-12-31")])
+def test_pdf_columns_fit_the_page(w, a, b):   # noqa: F811
+    import pymupdf
+    d = pymupdf.open("pdf", w["c"].get(f"{U}/export", headers=H(FD), params={"date_from": a, "date_to": b, "format": "pdf"}).content)
+    text = "".join(p.get_text() for p in d)
+    assert "Изменение" in text and "Итого" in text
+    for p in d:
+        assert all(x[2] <= p.rect.width - 30 for x in p.get_text("words")), p.number + 1
+
+
 def test_only_fd_and_gd(w):   # noqa: F811
     for path in ("", "/view/cash", "/export"):
         assert w["c"].get(U + path, headers=H(MGR), params=Q).status_code == 403, path
