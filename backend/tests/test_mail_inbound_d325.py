@@ -252,3 +252,20 @@ def _clean_box():
         for mb in db.scalars(select(MailMailbox).where(MailMailbox.address == BOX)).all():
             mb.enabled, mb.subscription_id = False, None
         db.commit()
+
+
+def test_carrier_letter_goes_to_logistics(c):
+    """D-351: письмо того, кому писали запрос на перевозку, — раздел «Логистика», иначе логист его не видит."""
+    d = _deal(c)
+    g = FakeGraph()
+    with SessionLocal() as db:
+        mb = _mb(db)
+        gid = g.put({"subject": f"Граница {d['number']}"})
+        frm = g.msgs[gid]["from"]["emailAddress"]["address"].lower()
+        deal = db.get(Deal, d["id"])
+        deal.logistics_info = {**(deal.logistics_info or {}), "requests": [{"id": "r1", "sent_to": [frm.upper()]}]}
+        db.flush()
+        assert svc.ingest(db, mb, g, gid)
+        db.commit()
+        f = _feed(db, d["id"])[0]
+        assert f.section == "logistics" and f.tags == ["a_carrier"]

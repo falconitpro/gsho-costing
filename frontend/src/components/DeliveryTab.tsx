@@ -1,5 +1,6 @@
 import { useEffect, useState, type ChangeEvent, type ReactNode } from "react";
 import { api, fmtDate } from "../api";
+import DeliveryMail, { type MailList } from "./DeliveryMail";
 import { askConfirm } from "./Dialogs";
 import { Loading } from "./States";
 
@@ -7,7 +8,7 @@ import { Loading } from "./States";
 
 type FileRow = { id: string; name: string; url: string; links: string[]; comment: string; generated: boolean; at: string };
 type Milestone = { key: string; title: string; who: string; plan: string | null; forecast: string | null; fact: string | null; late: boolean;
-  shift_days: number | null; linked: boolean; note: string; need: string; files: FileRow[] };
+  shift_days: number | null; linked: boolean; note: string; source: string; need: string; files: FileRow[] };
 type Doc = { code: string; no: number; title: string; who: string; mode: "gen" | "check"; group: string; status: string; status_title: string;
   na_reason: string; number: string; date: string | null; comment: string; version: number; files: FileRow[]; action: string; todo: boolean };
 type Machine = Record<string, string | number | boolean | string[] | null> & { position_id: string; unit_no: number; designation: string; machine_type: string;
@@ -57,9 +58,13 @@ export default function DeliveryTab({ dealId }: { dealId: string }) {
   const [msg, setMsg] = useState("");
   const [panel, setPanel] = useState<Panel>(null);
   const [all, setAll] = useState(false);
+  const [mail, setMail] = useState<MailList | null>(null);
+  const [mailAt, setMailAt] = useState("");       // открытая панель сообщений: list | new | id сообщения-источника
   const fail = (e: unknown) => setMsg((e as Error).message);
   const load = () => api.get<Data>(base).then((d) => { setData(d); setCur((c) => c || d.trips[0]?.id || ""); }).catch(fail);
   useEffect(() => { load(); }, [dealId]);
+  const canMail = !!data?.can_edit && data.trips.length > 0;
+  useEffect(() => { setMail(null); setMailAt(""); if (canMail) api.get<MailList>(`${base}/mail`).then(setMail).catch(fail); }, [dealId, canMail]);
   if (!data) return <Loading card msg={msg} />;
   if (!data.trips.length) return <div className="card"><h2>Поставка</h2><p className="muted">Рейсов пока нет: партии формирует логист во вкладке «Логистика и таможня».</p></div>;
   const t = data.trips.find((b) => b.id === cur) || data.trips[0];
@@ -73,6 +78,7 @@ export default function DeliveryTab({ dealId }: { dealId: string }) {
     run(api.uploadMany<Trip>(`${url}/files`, fs, { milestone, doc }), `Приложено файлов: ${fs.length}`);
   const delFile = async (f: FileRow) => { if (await askConfirm(`Убрать файл «${f.name}» из рейса? В хранилище и журнале он останется.`)) run(api.del<Trip>(`${url}/files/${f.id}`)); };
   const ed = data.can_edit;
+  const openPanel = (p: Panel) => { setMailAt(""); setPanel(p); };
 
   return (
     <div className="card dlv">
@@ -91,7 +97,7 @@ export default function DeliveryTab({ dealId }: { dealId: string }) {
       {msg && <div className="alert info dlv-msg">{msg}<button className="dlv-x" onClick={() => setMsg("")}>×</button></div>}
       {sub === "ms" && (
         <div className="dlv-grid">
-          <Milestones t={t} url={url} ed={ed} run={run} upload={upload} delFile={delFile} />
+          <Milestones t={t} url={url} ed={ed} run={run} upload={upload} delFile={delFile} mail={mail?.open || 0} onMail={(at) => { setPanel(null); setMailAt(at); }} />
           <div className="dlv-docs">
             <div className="dlv-head">
               <h3>Документы рейса</h3>
@@ -104,12 +110,12 @@ export default function DeliveryTab({ dealId }: { dealId: string }) {
               return (<div key={g.key}><div className="dlv-group">{g.title}</div>
                 {rows.map((d) => (
                   <div key={d.code} className="dlv-doc">
-                    <div className="dlv-doc-t"><button className="dlv-name" onClick={() => setPanel({ kind: "doc", code: d.code })}>{d.title}</button>
+                    <div className="dlv-doc-t"><button className="dlv-name" onClick={() => openPanel({ kind: "doc", code: d.code })}>{d.title}</button>
                       <span className="muted">{d.who}{d.number ? ` · № ${d.number}` : ""}{d.files.length ? ` · файлов: ${d.files.length}` : ""}</span></div>
                     <span className={`dlv-st ${DOT[d.status] || ""}`} title={d.na_reason || d.comment}>{d.status_title}{d.version ? `, v${d.version}` : ""}</span>
-                    {ed && ["generate", "regenerate"].includes(d.action) && <button className="btn ghost" onClick={() => setPanel({ kind: "gen", code: d.code })}>{d.action === "generate" ? "Сформировать" : "Обновить"}</button>}
-                    {ed && d.action === "open" && <button className="btn ghost" onClick={() => setPanel({ kind: "doc", code: d.code })}>Открыть</button>}
-                    {ed && d.action === "check" && <button className="btn ghost" onClick={() => setPanel({ kind: "check", code: d.code })}>Сверить</button>}
+                    {ed && ["generate", "regenerate"].includes(d.action) && <button className="btn ghost" onClick={() => openPanel({ kind: "gen", code: d.code })}>{d.action === "generate" ? "Сформировать" : "Обновить"}</button>}
+                    {ed && d.action === "open" && <button className="btn ghost" onClick={() => openPanel({ kind: "doc", code: d.code })}>Открыть</button>}
+                    {ed && d.action === "check" && <button className="btn ghost" onClick={() => openPanel({ kind: "check", code: d.code })}>Сверить</button>}
                     {ed && d.action === "attach" && <label className="btn ghost">Приложить<input type="file" multiple hidden onChange={(e) => {
                       const fs = Array.from(e.target.files || []); e.target.value = ""; if (fs.length) upload(fs, "", d.code); }} /></label>}
                     {(!ed || !d.action) && <span />}
@@ -121,6 +127,8 @@ export default function DeliveryTab({ dealId }: { dealId: string }) {
         </div>)}
       {sub === "trip" && <TripData t={t} url={url} batchUrl={`${base}/${t.batch_id}`} ed={ed} run={run} runTrips={runTrips} />}
       {sub === "inv" && <Invoices t={t} url={url} ed={ed} run={run} />}
+      {mailAt && mail && <DeliveryMail key={mailAt} base={base} at={mailAt} mail={mail} setMail={setMail} onClose={() => setMailAt("")}
+        onTrips={(trips, ok) => setTrips({ trips: trips as Trip[] }, ok)} />}
       {panel && (() => {
         const d = t.docs.find((x) => x.code === panel.code);
         if (!d) return null;
@@ -132,14 +140,14 @@ export default function DeliveryTab({ dealId }: { dealId: string }) {
           {ed && panel.kind === "doc" && d.mode === "gen" && AI_MS[d.code] && <AiPanel d={d} t={t} url={url} keep={run} fail={fail} />}
           <DocMeta d={d} ed={ed} statuses={data.statuses} save={(b) => run(api.put<Trip>(`${url}/docs/${d.code}`, b), "Сохранено")}
             upload={(fs) => upload(fs, "", d.code)} delFile={delFile} />
-          {ed && panel.kind === "doc" && d.mode === "gen" && <button className="btn" onClick={() => setPanel({ kind: "gen", code: d.code })}>Сформировать проект</button>}
-          {ed && panel.kind === "doc" && d.mode === "check" && <button className="btn ghost" onClick={() => setPanel({ kind: "check", code: d.code })}>Сверить</button>}
+          {ed && panel.kind === "doc" && d.mode === "gen" && <button className="btn" onClick={() => openPanel({ kind: "gen", code: d.code })}>Сформировать проект</button>}
+          {ed && panel.kind === "doc" && d.mode === "check" && <button className="btn ghost" onClick={() => openPanel({ kind: "check", code: d.code })}>Сверить</button>}
         </div>);
       })()}
     </div>);
 }
 
-function Milestones({ t, url, ed, run, upload, delFile }: { t: Trip; url: string; ed: boolean; run: (p: Promise<Trip>, ok?: string) => Promise<void>;
+function Milestones({ t, url, ed, run, upload, delFile, mail, onMail }: { mail: number; onMail: (at: string) => void; t: Trip; url: string; ed: boolean; run: (p: Promise<Trip>, ok?: string) => Promise<void>;
   upload: (fs: File[], m: string, d: string) => void; delFile: (f: FileRow) => void }) {
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [edit, setEdit] = useState<{ key: string; forecast: string; fact: string; note: string } | null>(null);
@@ -151,7 +159,8 @@ function Milestones({ t, url, ed, run, upload, delFile }: { t: Trip; url: string
   };
   return (
     <div className="dlv-ms">
-      <h3>Вехи рейса</h3>
+      <div className="dlv-head"><h3>Вехи рейса</h3>{ed && <button className="dlv-link" onClick={() => onMail("new")}>Вставить сообщение</button>}</div>
+      {ed && mail > 0 && <button className="dlv-mail-in" onClick={() => onMail("list")}><b>Из писем: {mail}</b><span className="muted">посмотреть даты вех</span></button>}
       {t.milestones.map((m) => {
         const st = m.fact ? "ok" : m.late ? "bad" : "";
         return (<div key={m.key} className="dlv-m">
@@ -161,7 +170,7 @@ function Milestones({ t, url, ed, run, upload, delFile }: { t: Trip; url: string
               <span className={m.fact ? "" : m.late ? "dlv-late" : ""}>{m.fact ? <b>{short(m.fact)}</b> : m.forecast ? `прогноз ${short(m.forecast)}` : ""}</span></div>
             <div className="dlv-m-r muted"><span title={m.linked ? (t.multi ? "Этап партии во вкладке «Контракт, этапы и даты» отмечается, когда веху прошли все рейсы партии"
               : "Факт этой вехи — это факт этапа во вкладке «Контракт, этапы и даты»") : ""}>{m.who}{m.linked ? " · этап" : ""}</span><span className="dlv-nw">{m.plan ? `план ${short(m.plan)}` : ""}</span></div>
-            {m.note && <div className="muted">{m.note}</div>}
+            {m.note && <div className="muted">{m.note}{ed && m.source && <> <button className="dlv-link" onClick={() => onMail(m.source)}>открыть</button></>}</div>}
             <div className="dlv-m-a">
               {m.files.length > 0 && <button className="dlv-link" onClick={() => setOpen({ ...open, [m.key]: !open[m.key] })}>Файлы: {m.files.length}</button>}
               {ed && <Attach onFiles={(fs) => upload(fs, m.key, "")} />}
