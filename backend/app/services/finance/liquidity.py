@@ -44,6 +44,20 @@ def _bucket(d: date, group_by: str) -> date:
     return d - timedelta(days=d.weekday()) if group_by == "week" else d
 
 
+def cutoff(day):
+    return min(datetime.now(timezone.utc), datetime.combine(day, time.max, tzinfo=ZoneInfo("Europe/Moscow")))
+
+
+def risk_reason(o, day):
+    if o.direction != "in":
+        return ""
+    if o.sync_status != "ok":
+        return "Нужна сверка источника"
+    if not o.legal_due_on or o.nature == "forecast" or o.source_type == "calculation":
+        return "Прогноз без подтверждённого срока"
+    return "Договорный срок прошёл" if o.legal_due_on < day else ""
+
+
 def _paid_in_balance(db: Session, ids: list[str], at: Optional[datetime] = None) -> dict[str, Decimal]:
     """Сумма активных разнесений по ПРОВЕДЁННЫМ операциям: эти деньги уже в остатке счёта и прогнозом не повторяются."""
     out: dict[str, Decimal] = defaultdict(lambda: ZERO)
@@ -52,7 +66,7 @@ def _paid_in_balance(db: Session, ids: list[str], at: Optional[datetime] = None)
     q = (select(FinanceAllocation.obligation_id, func.sum(FinanceAllocation.amount_obligation))
          .join(FinanceTransaction, FinanceTransaction.id == FinanceAllocation.transaction_id)
          .where(FinanceAllocation.obligation_id.in_(ids), FinanceAllocation.status.in_(("provisional", "confirmed")),
-                FinanceTransaction.status == "posted", FinanceTransaction.withdrawn_at.is_(None))
+                FinanceTransaction.status == "posted", FinanceTransaction.withdrawn_at.is_(None), FinanceTransaction.reversed_by_id.is_(None))
          .group_by(FinanceAllocation.obligation_id))
     if at is not None:
         q = q.where(FinanceTransaction.booked_at <= at)
@@ -65,8 +79,7 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 90, group_by: str =
           legal_entity_id: Optional[str] = None, account_id: Optional[str] = None, threshold: Decimal = ZERO,
           exclude_intragroup: bool = False) -> dict:
     horizon = as_of + timedelta(days=horizon_days)
-    now = datetime.now(timezone.utc)
-    at = min(now, datetime.combine(as_of, time.max, tzinfo=ZoneInfo("Europe/Moscow")))
+    at = cutoff(as_of)
     # --- входящий остаток по валютам
     accounts = [a for a in db.scalars(select(FinanceAccount).where(FinanceAccount.status == "active")).all() if vis.account(a)]   # D-246
     if legal_entity_id:
@@ -78,7 +91,7 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 90, group_by: str =
         b = acc.balance(db, a, at)
         o = opening.setdefault(a.currency, {"value": ZERO, "accounts": [], "unknown": 0})
         snap = b["snapshot"]
-        stale = bool(snap) and (now - datetime.fromisoformat(snap["as_of"])).days > STALE_DAYS
+        stale = bool(snap) and (at - datetime.fromisoformat(snap["as_of"])).days > STALE_DAYS
         o["accounts"].append({"id": a.id, "title": a.title, "balance": s(b["value"]), "balance_status": b["status"],
                               "snapshot_as_of": snap["as_of"] if snap else None, "stale": stale})
         if b["value"] is None:
@@ -86,7 +99,7 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 90, group_by: str =
         else:
             o["value"] += b["value"]
     # --- прогнозные движения: остатки активных обязательств
-    stmt = select(FinanceObligation).where(FinanceObligation.is_active.is_(True))
+    stmt = select(FinanceObligation).where(FinanceObligation.is_active.is_(True), FinanceObligation.superseded_by_id.is_(None))
     if legal_entity_id:
         stmt = stmt.where(FinanceObligation.legal_entity_id == legal_entity_id)
     if account_id:
@@ -128,7 +141,7 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 90, group_by: str =
         f = flows[o.currency][key]
         f[o.direction] += rem
         f["items"].append({"id": o.id, "title": o.title, "direction": o.direction, "amount": s(rem), "on": on.isoformat(), "late": late,
-                           "nature": o.nature, "source": o.source_type})
+                           "nature": o.nature, "source": o.source_type, "risk": risk_reason(o, as_of)})
     # --- вне кривой: «требует сверки» (не банковский факт) и неразнесённые проведённые
     pending = defaultdict(lambda: {"in": ZERO, "out": ZERO, "count": 0})
     unalloc = defaultdict(lambda: {"in": ZERO, "out": ZERO, "count": 0})
@@ -178,10 +191,15 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 90, group_by: str =
             minimum, min_on = bal, as_of
             if bal < threshold:
                 gap = {"from": as_of.isoformat(), "to": as_of.isoformat(), "min": bal, "min_on": as_of.isoformat()}
+        excluded, cautious_min, cautious_on = ZERO, bal, as_of if bal is not None else None
         for k in keys:
             f = flows[c].get(k, {"in": ZERO, "out": ZERO, "items": []})
+            risk = sum((Decimal(i["amount"]) for i in f["items"] if i["risk"]), ZERO)
+            excluded += risk
             if bal is not None:
                 bal = bal + f["in"] - f["out"]
+                if bal - excluded < cautious_min:
+                    cautious_min, cautious_on = bal - excluded, max(k, as_of)
                 if minimum is None or bal < minimum:
                     minimum, min_on = bal, k
                 if bal < threshold:
@@ -193,11 +211,13 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 90, group_by: str =
                     gaps.append(gap)
                     gap = None
             points.append({"on": k.isoformat(), "inflow": s(f["in"]), "outflow": s(f["out"]), "balance": s(bal),
+                           "risk_in": s(risk), "cautious": s(bal - excluded) if bal is not None else None,
                            "late_in_point": any(i["late"] for i in f["items"]), "count": len(f["items"])})
         if gap:
             gaps.append(gap)
         rate = fx_rate(db, c, as_of)
         out_cur.append({
+            "risk_in": s(excluded), "cautious_min": s(cautious_min), "cautious_on": cautious_on.isoformat() if cautious_on else None,
             "currency": c, "opening_balance": s(op["value"]) if op and (known or partial) else None, "balance_status": status,
             "expired_forecast": {"count": expired[c]["count"], "in": s(expired[c]["in"]), "out": s(expired[c]["out"])},
             "accounts": op["accounts"] if op else [], "points": points, "minimum": s(minimum), "minimum_on": min_on.isoformat() if min_on else None,
@@ -259,9 +279,9 @@ def explain_point(db: Session, vis, as_of: date, currency: str, on: date, group_
     if cur is None:
         return {"currency": currency.upper(), "items": [], "opening": None}
     key = _bucket(on, group_by)
-    stmt = select(FinanceObligation).where(FinanceObligation.is_active.is_(True), FinanceObligation.currency == currency.upper())
+    stmt = select(FinanceObligation).where(FinanceObligation.is_active.is_(True), FinanceObligation.superseded_by_id.is_(None), FinanceObligation.currency == currency.upper())
     obs = _intragroup_filter(db, [o for o in db.scalars(stmt).all() if vis.obligation(o)], exclude_intragroup)["kept"]
-    at = min(datetime.now(timezone.utc), datetime.combine(as_of, time.max, tzinfo=ZoneInfo("Europe/Moscow")))
+    at = cutoff(as_of)
     paid = _paid_in_balance(db, [o.id for o in obs], at)
     items = []
     for o in obs:
@@ -271,7 +291,7 @@ def explain_point(db: Session, vis, as_of: date, currency: str, on: date, group_
             continue
         if _bucket(as_of if d < as_of else d, group_by) == key:
             items.append({"id": o.id, "title": o.title, "direction": o.direction, "amount": s(rem), "on": d.isoformat(), "late": d < as_of,
-                          "nature": o.nature, "source": o.source_type, "counterparty": o.counterparty_name_snapshot})
+                          "nature": o.nature, "source": o.source_type, "counterparty": o.counterparty_name_snapshot, "risk": risk_reason(o, as_of)})
     point = next((p for p in cur["points"] if p["on"] == key.isoformat()), None)
     return {"currency": cur["currency"], "on": key.isoformat(), "point": point, "opening_balance": cur["opening_balance"],
             "balance_status": cur["balance_status"], "accounts": cur["accounts"], "items": sorted(items, key=lambda x: (x["on"], x["direction"]))}

@@ -33,7 +33,7 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 30) -> dict:
     avail = [{"currency": c, "value": s(v["value"]) if v["unknown"] < v["accounts"] else None, "accounts": v["accounts"], "unknown": v["unknown"],
               "status": "confirmed" if v["unknown"] == 0 else ("unknown" if v["unknown"] == v["accounts"] else "partial")} for c, v in sorted(available.items())]
 
-    reg = query(db, vis, ObligationFilter(as_of=as_of, status="open", limit=10_000))
+    reg = query(db, vis, ObligationFilter(as_of=as_of, status="open", limit=None))
     soon, overdue = defaultdict(lambda: {"in": ZERO, "out": ZERO}), defaultdict(lambda: {"in": ZERO, "out": ZERO})
     upcoming, late, no_date = [], [], 0
     horizon = as_of + timedelta(days=horizon_days)
@@ -43,7 +43,7 @@ def build(db: Session, vis, as_of: date, horizon_days: int = 30) -> dict:
         if r["status"] == "overdue":
             overdue[r["currency"]][r["direction"]] += rem
             late.append(r)
-        elif r["status"] == "no_date":
+        elif not on:
             no_date += 1
         elif on and as_of.isoformat() <= on <= horizon.isoformat():
             soon[r["currency"]][r["direction"]] += rem

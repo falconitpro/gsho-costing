@@ -352,6 +352,7 @@ def dto(o: FinanceObligation, st: dict, deals: dict[str, Deal], contracts: dict[
         "counterparty": {"kind": o.counterparty_kind, "id": o.counterparty_id, "name": o.counterparty_name_snapshot},
         "amount": s(o.amount), "currency": o.currency,
         "confirmed_paid": s(st["confirmed_paid"]), "provisional_paid": s(st["provisional_paid"]), "remaining": s(st["remaining"]),
+        "available": s(max(ZERO, st["remaining"] - st["provisional_paid"])),
         "legal_due_on": o.legal_due_on.isoformat() if o.legal_due_on else None, "legal_due_text": o.legal_due_text,
         "forecast_on": o.forecast_on.isoformat() if o.forecast_on else None,
         "event": {"code": o.event_code, "on": o.event_on.isoformat() if o.event_on else None, "is_fact": o.event_is_fact},
@@ -384,7 +385,7 @@ class ObligationFilter:
     include_inactive: bool = False
     reconciliation: bool = False
     ids: Optional[list[str]] = None
-    limit: int = 100
+    limit: Optional[int] = 100
     offset: int = 0
 
 
@@ -407,7 +408,11 @@ def query(db: Session, vis, f: ObligationFilter) -> dict:
         on = effective_on(o)
         if f.status == "open" and st["remaining"] <= 0:
             continue
-        if f.status and f.status != "open" and st["status"] != f.status:
+        if f.status in ("dated", "expected", "undated", "reserved"):
+            section = "dated" if o.legal_due_on else ("expected" if o.forecast_on else "undated")
+            if not o.is_active or st["remaining"] <= 0 or (st["provisional_paid"] <= 0 if f.status == "reserved" else section != f.status):
+                continue
+        elif f.status and f.status != "open" and st["status"] != f.status:
             continue
         if f.reconciliation and not st["flags"]:
             continue
@@ -429,7 +434,9 @@ def query(db: Session, vis, f: ObligationFilter) -> dict:
             t = totals[o.currency]
             t[o.direction] += o.amount
             t[f"{o.direction}_remaining"] += st["remaining"]
-    page = items[f.offset:f.offset + f.limit]
+            key = f"{o.direction}_reserved"
+            t[key] = t.get(key, ZERO) + st["provisional_paid"]
+    page = items[f.offset:None if f.limit is None else f.offset + f.limit]
     return {"total": len(items), "limit": f.limit, "offset": f.offset, "as_of": f.as_of.isoformat(),
             "items": [dto(o, st, deals, contracts) for _, o, st in page],
             "totals": {c: {k: s(v) for k, v in t.items()} for c, t in sorted(totals.items())}}

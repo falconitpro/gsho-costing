@@ -516,6 +516,7 @@ function AssignPanel({ year, onDone }: { year: number; onDone: () => void }) {
 /** D-288: бюджет движения денег — план, факт по банку и платёжный календарь по месяцам. */
 type CashRow = { key: string; title: string; kind: string; level: number; plan: (string | null)[]; fact: (string | null)[]; calendar: (string | null)[]; year_plan: string | null; ytd_fact: string | null };
 type Cash = { year: number; months: string[]; current_month: number; rows: CashRow[]; no_rate: number; plan_state: string; method: string;
+  missing_calendar: Record<string, number>; control: { fact: string; calendar_net: string; vat: string; base: string; risk: string; cautious: string; delta: string | null }[];
   vat: { months: string[]; next12: { month: string; amount: string }[]; rows: { title: string; on: string; amount: string; url: string; note: string }[]; method: string } };
 
 function CashView({ year, stamp }: { year: number; stamp: number }) {
@@ -529,6 +530,15 @@ function CashView({ year, stamp }: { year: number; stamp: number }) {
     <div className="card fp-card">
       <p className="muted fp-def">{d.method}</p>
       {d.no_rate > 0 && <div className="alert warn">Операций без курса ЦБ: {d.no_rate} — в итоги не вошли.</div>}
+      {Object.keys(d.missing_calendar || {}).length > 0 && <div className="alert warn">Не вошли в календарь БДДС из-за отсутствия курса: {Object.entries(d.missing_calendar).map(([k, n]) => k + ": " + n).join(", ")}. Итоги неполные.</div>}
+      <details>
+        <summary>Контроль чистого потока · {d.plan_state === "approved" ? "утверждённый план" : d.plan_state === "draft" ? "черновик" : "план не задан"}</summary>
+        <p>База = факт + чистый поток календаря − прогноз НДС. Осторожный сценарий исключает просроченные и прогнозные поступления и притоки с конфликтами. Отклонение = база минус план. Без курсов или плана по обоим направлениям отклонение не рассчитывается.</p>
+        <div className="fp-wrap"><table className="tbl fp-tbl"><thead><tr><th>Млн ₽</th><th>Факт</th><th>Календарь</th><th>НДС</th><th>База</th><th>Под риском</th><th>Осторожный</th><th>Отклонение</th></tr></thead>
+          <tbody>{d.control?.map((r, i) => <tr key={i}><td>{d.months[i]}</td>
+            {([r.fact, r.calendar_net, r.vat, r.base, r.risk, r.cautious, r.delta]).map((v, j) => <td key={j} className="fp-cell">{v == null ? "—" : mln(v)}</td>)}
+          </tr>)}</tbody></table></div>
+      </details>
       <p className="muted fp-note">В каждой ячейке: прошедшие месяцы — факт по банку; текущий — отдельно факт и остаток календаря; будущие — по календарю. Ниже серым — план.</p>
       <div className="fp-wrap"><table className="tbl fp-tbl fp-pnl">
         <thead><tr><th>Статья, млн ₽</th>{d.months.map((m, i) => <th key={m} className={i + 1 === cm ? "fp-cur" : ""}>{m}</th>)}<th>Факт с начала года</th><th>План года</th></tr></thead>

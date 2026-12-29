@@ -166,10 +166,11 @@ def build(db: Session, user, vis, today: Optional[date] = None, queue: Optional[
                               + (f": {o.excluded_reason}" if o.excluded_reason else ""),
                               "amount": s(o.amount), "currency": o.currency, "on": None, "counterparty": o.counterparty_name_snapshot,
                               "action": {"title": "Перенести разнесения", "url": f"/finance?tab=calendar&open={o.id}"}})
-            if want("no_date") and o.is_active and not o.legal_due_on and not o.forecast_on:
+            if (want("no_date") and o.is_active and not o.superseded_by_id and not o.legal_due_on
+                    and not o.forecast_on and o.amount > settled[o.id]["confirmed"]):
                 items.append({"queue": "no_date", "severity": "medium", "object": _ob_ref(o), "deal": deal_ref(o.deal_id),
                               "problem": "нет ни срока по договору, ни ожидаемой даты — не попадает в прогноз остатков" + (f" ({o.legal_due_text})" if o.legal_due_text else ""),
-                              "amount": s(o.amount), "currency": o.currency, "on": None, "counterparty": o.counterparty_name_snapshot,
+                              "amount": s(o.amount - settled[o.id]["confirmed"]), "currency": o.currency, "on": None, "counterparty": o.counterparty_name_snapshot,
                               "action": {"title": "Открыть источник", "url": f"/finance?tab=calendar&open={o.id}"}})
 
     # --- счета
