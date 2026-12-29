@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { askAlert } from "./Dialogs";
 import { useUnsaved } from "../unsaved";
 import type { Doc, Meta } from "../pages/OfficePage";
 
@@ -67,7 +68,7 @@ export function WorkForm({meta,d,onDone,cancel}:Props) {
         saved=await api.upload<Doc>("/api/office/docs/"+saved.id+"/files",file,{kind:file===main?"original":"attachment"});
       mark(false);onDone(saved);
     } catch(e) {
-      if(saved){mark(false);onDone(saved);window.alert("Черновик сохранён. Проверьте вложения: "+String(e));}
+      if(saved){mark(false);onDone(saved);void askAlert("Черновик сохранён. Проверьте вложения: "+String(e));}
       else error(String(e));
     } finally {wait(false);}
   }
