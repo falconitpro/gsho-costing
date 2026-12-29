@@ -937,6 +937,13 @@ class TxContractIn(BaseModel):
     contract_id: str = Field("", max_length=36)   # пусто — отвязать
 
 
+@router.get("/transactions/{tid}/matches")
+def transaction_matches(tid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..services.finance.matching import candidates
+    access.require_edit(user)
+    return candidates(db, access.Visibility(db, user), _tx_scoped(db, user, tid))
+
+
 @router.get("/transactions/{tid}/contract-options")
 def transaction_contract_options(tid: str, search: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """D-347: договоры для привязки к операции: сначала этого контрагента, по поиску — любые видимые."""

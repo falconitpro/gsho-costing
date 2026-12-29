@@ -84,6 +84,8 @@ def test_liquidity_starts_from_confirmed_balance_not_zero():
         assert rub["balance_status"] == "confirmed" and rub["opening_balance"] == "1000000.00"
         assert pts[TODAY.isoformat()]["inflow"] == "100000.00" and pts[TODAY.isoformat()]["late_in_point"] is True
         assert pts[TODAY.isoformat()]["balance"] == "1100000.00"
+        assert pts[TODAY.isoformat()]["cautious"] == "1000000.00"
+        assert pts[TODAY.isoformat()]["risk_in"] == "100000.00"
         assert pts[(TODAY + timedelta(days=10)).isoformat()]["balance"] == "1600000.00"
         assert pts[(TODAY + timedelta(days=20)).isoformat()]["balance"] == "-400000.00"
         assert rub["minimum"] == "-400000.00" and rub["minimum_on"] == (TODAY + timedelta(days=20)).isoformat()

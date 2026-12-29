@@ -30,7 +30,7 @@ def bucket_of(days_overdue: int) -> str:
 def build(db, user, vis, as_of: Optional[date] = None, direction: Optional[str] = None, group_by: str = "counterparty", currency: Optional[str] = None,
           legal_entity_id: Optional[str] = None) -> dict:
     as_of = as_of or msk_today()
-    reg = query(db, vis, ObligationFilter(as_of=as_of, direction=direction, currency=currency, legal_entity_id=legal_entity_id, status="open", limit=10_000))
+    reg = query(db, vis, ObligationFilter(as_of=as_of, direction=direction, currency=currency, legal_entity_id=legal_entity_id, status="open", limit=None))
     from .liquidity import fx_rate
     rates: dict[str, Optional[dict]] = {}
 
@@ -46,7 +46,7 @@ def build(db, user, vis, as_of: Optional[date] = None, direction: Optional[str] 
             continue
         if not r["legal_due_on"] and r["forecast_on"]:
             forecasts.append(r)
-        elif r["status"] == "no_date":
+        elif not r["legal_due_on"]:
             undated.append(r)
         else:
             r = {**r, "bucket": bucket_of(int(r["days_overdue"] or 0))}
@@ -99,7 +99,20 @@ def build(db, user, vis, as_of: Optional[date] = None, direction: Optional[str] 
                            "rows": sorted(g["rows"], key=lambda r: (-(r["days_overdue"] or 0), r["legal_due_on"] or r["forecast_on"] or "9999"))})
     from .sources import parts_undated
     parts = parts_undated(db, user)["items"] if direction in (None, "in") else []
-    return {"as_of": as_of.isoformat(), "direction": direction, "group_by": group_by, "buckets": [{"code": c, "title": t} for c, t, _, _ in BUCKETS],
+    control = []
+    for cur, amounts in reg["totals"].items():
+        for side in ("in", "out"):
+            full = Decimal(amounts[side + "_remaining"])
+            if not full:
+                continue
+            def subtotal(rows):
+                return sum((Decimal(r["remaining"]) for r in rows if r["currency"] == cur and r["direction"] == side), ZERO)
+            dated_sum = tot[side].get(cur, {}).get("remaining", ZERO)
+            expected, unknown = subtotal(forecasts), subtotal(undated)
+            control.append({"currency": cur, "direction": side, "open": s(full), "dated": s(dated_sum),
+                            "expected": s(expected), "undated": s(unknown), "reserved": amounts.get(side + "_reserved", "0"),
+                            "difference": s(full - dated_sum - expected - unknown)})
+    return {"control": control, "as_of": as_of.isoformat(), "direction": direction, "group_by": group_by, "buckets": [{"code": c, "title": t} for c, t, _, _ in BUCKETS],
             "totals": totals, "groups": out_groups, "undated": undated, "forecasts": forecasts, "parts_undated": parts,
             "rates": {c: r for c, r in sorted(rates.items()) if c != "RUB"}, "rates_missing": sorted(c for c, r in rates.items() if r is None),
             "notes": ["Остаток уменьшается только подтверждёнными разнесениями; временные показаны отдельно.",

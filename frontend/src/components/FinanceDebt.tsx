@@ -12,8 +12,9 @@ type Row = { id: string; direction: "in" | "out"; title: string; counterparty: {
   legal_due_on: string | null; legal_due_text: string; forecast_on: string | null; status: string; status_title: string; days_overdue: number; bucket: string; flags: string[] };
 type Group = { direction: "in" | "out"; title: string; count: number; max_days_overdue: number; by_currency: Record<string, { remaining: string; overdue: string }>;
   rub: string; rub_complete: boolean; share_pct: number | null; rows: Row[] };
+type Check = Record<"direction" | "currency" | "open" | "dated" | "expected" | "undated" | "reserved" | "difference", string>;
 type Data = { buckets: { code: string; title: string }[]; totals: Record<"in" | "out", Record<string, Record<string, string | number>>>; groups: Group[];
-  forecasts: Row[]; undated: Row[]; parts_undated: { id: string; number: string; client: string; amount: string; currency: string; url: string }[]; rates_missing: string[]; notes: string[] };
+  control: Check[]; forecasts: Row[]; undated: Row[]; parts_undated: { id: string; number: string; client: string; amount: string; currency: string; url: string }[]; rates_missing: string[]; notes: string[] };
 
 const errText = (e: unknown) => (e instanceof ApiError ? (typeof e.detail === "string" ? e.detail : e.message) : (e as Error).message);
 const DIR = [["", "Все"], ["in", "Нам должны"], ["out", "Мы должны"]] as const;
@@ -39,6 +40,17 @@ export default function FinanceDebt({ sp, go, stamp }: { sp: URLSearchParams; go
         <div className="push"><FinanceExportButton kind="debt" params={{ direction, group_by: group }} /></div>
       </div>
 
+      {d.control?.length > 0 && <details className="card" open={d.control.some(r => Number(r.difference))}>
+        <summary>Сверка с календарём · {d.control.some(r => Number(r.difference)) ? "есть расхождения" : "суммы совпадают"}</summary>
+        <p>Открытый остаток = долг со сроком + строки только с прогнозной датой + строки без даты. Временные привязки входят в остаток.</p>
+        {d.control.map(r => <div className="row" key={r.direction + r.currency}>
+          <b>{r.direction === "in" ? "Нам" : "Мы"} · {r.currency}</b>
+          {(["open", "dated", "expected", "undated", "reserved"] as const).map((k, i) =>
+            <Link key={k} to={`/finance?tab=calendar&direction=${r.direction}&currency=${r.currency}&status=${k}`}>
+              {["Всего", "Со сроком", "Прогноз", "Без даты", "Из них временно"][i]}: {fmtMoney(r[k])}</Link>)}
+          {Number(r.difference) !== 0 && <span className="badge bad">Разница {fmtMoney(r.difference)}</span>}
+        </div>)}
+      </details>}
       {sides.map((side) => {
         const cur = d.totals[side] || {};
         return (

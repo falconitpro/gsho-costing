@@ -46,7 +46,7 @@ def _parts(rub, original, shares):
         prev = current
 
 
-def _fact(db: Session, year: int) -> tuple[dict, int]:
+def _fact(db: Session, year: int, at=None, vis=None) -> tuple[dict, int]:
     from ...models import FinanceAllocation, FinanceObligation, FinanceTransaction, FinBudgetItem
     from .plan_pnl import _own_inns
     from .planfact import tx_date
@@ -59,7 +59,8 @@ def _fact(db: Session, year: int) -> tuple[dict, int]:
                              .where(FinanceAllocation.status == "confirmed")).all():
         allocs[al.transaction_id].append((al, ob))
     from .categories import classify, INTERNAL
-    txs = [t for t in db.scalars(select(FinanceTransaction).where(FinanceTransaction.status == "posted")).all() if tx_date(t).year == year]
+    txs = [t for t in db.scalars(select(FinanceTransaction).where(FinanceTransaction.status == "posted"))
+           if tx_date(t).year == year and (at is None or t.booked_at <= at) and (vis is None or vis.transaction(t))]
     rs, codes = classify(db, txs)
     for t in txs:
         code, how = codes[t.id]
@@ -99,17 +100,16 @@ def _fact(db: Session, year: int) -> tuple[dict, int]:
     return fact, no_rate
 
 
-def _calendar(db: Session, year: int, today: date) -> dict:
+def _calendar(db: Session, year: int, today: date, *, at=None, vis=None, missing=None, risk=None) -> dict:
     """Неоплаченные остатки активных обязательств по месяцам срока; просроченные — в текущем месяце."""
-    from ...models import FinanceAllocation, FinanceObligation, FinanceTransaction
+    from ...models import FinanceObligation
+    from .liquidity import cutoff, _paid_in_balance, risk_reason
     from .obligations import effective_on
-    paid = defaultdict(lambda: ZERO)
-    for al in db.scalars(select(FinanceAllocation).join(FinanceTransaction, FinanceTransaction.id == FinanceAllocation.transaction_id)
-                         .where(FinanceAllocation.status.in_(("provisional", "confirmed")), FinanceTransaction.status == "posted",
-                                FinanceTransaction.withdrawn_at.is_(None), FinanceTransaction.reversed_by_id.is_(None))).all():
-        paid[al.obligation_id] += dec(al.amount_obligation) or ZERO
+    obs = [o for o in db.scalars(select(FinanceObligation).where(FinanceObligation.is_active.is_(True),
+           FinanceObligation.superseded_by_id.is_(None))) if vis is None or vis.obligation(o)]
+    paid = _paid_in_balance(db, [o.id for o in obs], at or cutoff(today))
     cal = defaultdict(lambda: [ZERO] * 12)
-    for o in db.scalars(select(FinanceObligation).where(FinanceObligation.is_active.is_(True), FinanceObligation.superseded_by_id.is_(None))).all():
+    for o in obs:
         rest = (dec(o.amount) or ZERO) - paid[o.id]
         if rest <= 0:
             continue
@@ -124,7 +124,11 @@ def _calendar(db: Session, year: int, today: date) -> dict:
             continue
         amt = fp._rub(db, rest, o.currency, today)
         if amt is None:
+            if missing is not None:
+                missing[o.currency] += 1
             continue
+        if risk is not None and risk_reason(o, today):
+            risk[on.month - 1] += amt
         if o.direction == "in":
             key = "in_clients" if o.counterparty_kind == "client" else "in_other"
         else:
@@ -140,8 +144,12 @@ def report(db: Session, user, year: int, today: date) -> dict:
         for pl in db.scalars(select(FinPlanLine).where(FinPlanLine.version_id == v.id, FinPlanLine.metric == "cash",
                                                        FinPlanLine.entity_key == "", FinPlanLine.manager_key == "")).all():
             plan[pl.line][pl.month - 1] = dec(pl.amount)
-    fact, no_rate = _fact(db, year)
-    cal = _calendar(db, year, today) if year >= today.year else defaultdict(lambda: [ZERO] * 12)
+    from .access import Visibility
+    from .liquidity import cutoff
+    vis, at = Visibility(db, user), cutoff(today)
+    missing, risk = defaultdict(int), [ZERO] * 12
+    fact, no_rate = _fact(db, year, at, vis)
+    cal = _calendar(db, year, today, at=at, vis=vis, missing=missing, risk=risk) if year >= today.year else defaultdict(lambda: [ZERO] * 12)
     vat = vat_forecast(db, user, year, today) if year >= today.year else {"months": [ZERO] * 12, "rows": [], "parts_service": ZERO, "next12": []}
     cal["out_tax"] = [cal["out_tax"][i] + vat["months"][i] for i in range(12)]
     cur_m = today.month if today.year == year else (13 if today.year > year else 0)
@@ -172,7 +180,16 @@ def report(db: Session, user, year: int, today: date) -> dict:
     cin, cout = total(INS, cal), total(OUTS, cal)
     net_p = [(a - b) if a is not None and b is not None else None for a, b in zip(pin, pout)]
     row("net", "Чистый денежный поток", "net", net_p, [a - b for a, b in zip(fin, fout)], [a - b for a, b in zip(cin, cout)], 0)
-    return {"year": year, "months": fp.MONTHS, "current_month": cur_m, "rows": rows, "items": ITEMS, "no_rate": no_rate,
+    control = []
+    for i in range(12):
+        actual = fin[i] - fout[i] if i < cur_m else ZERO
+        tax = vat["months"][i] if i >= cur_m - 1 else ZERO
+        calendar = cin[i] - cout[i] + tax if i >= cur_m - 1 else ZERO
+        base = actual + calendar - tax
+        control.append({"fact": s(actual), "calendar_net": s(calendar), "vat": s(tax), "base": s(base),
+                        "risk": s(risk[i]), "cautious": s(base - risk[i]),
+                        "delta": s(base - net_p[i]) if net_p[i] is not None and not (missing or no_rate) else None})
+    return {"control": control, "missing_calendar": missing, "year": year, "months": fp.MONTHS, "current_month": cur_m, "rows": rows, "items": ITEMS, "no_rate": no_rate,
             "vat": {"months": [s(x) for x in vat["months"]], "next12": vat["next12"], "method": VAT_METHOD,
                     "rows": sorted(vat["rows"], key=lambda r: -float(r["amount"] or 0))[:20]},
             "plan_state": "approved" if v is not None and v.status == "approved" else ("draft" if v is not None else "none"), "method": METHOD}

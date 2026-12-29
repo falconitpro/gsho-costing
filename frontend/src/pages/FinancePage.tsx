@@ -35,7 +35,7 @@ type Obligation = {
   id: string; direction: "in" | "out"; nature: string; title: string;
   source: { type: string; type_title: string; id: string; line_key: string; line_no: number | null; number: string; url: string | null };
   deal: Ref; contract: (Ref & { status?: string }) | null; legal_entity_id: string | null; counterparty: { kind: string; id: string | null; name: string };
-  amount: string; currency: string; confirmed_paid: string; provisional_paid: string; remaining: string;
+  amount: string; currency: string; confirmed_paid: string; provisional_paid: string; remaining: string; available: string;
   legal_due_on: string | null; legal_due_text: string; forecast_on: string | null; event: { code: string; on: string | null; is_fact: boolean };
   status: string; status_title: string; days_overdue: number; forecast_overdue_days?: number; is_active: boolean; excluded_reason: string; sync_status: string; flags: string[];
 };
@@ -313,6 +313,7 @@ function Calendar({ meta, sp, go, stamp, onChanged }: { meta: Meta; sp: URLSearc
             <option value="">все направления</option><option value="in">нам платят</option><option value="out">мы платим</option></select>
           <select value={f.status} onChange={(e) => go({ status: e.target.value })} aria-label="Статус">
             <option value="">все статусы</option><option value="open">не оплачено</option>
+            <option value="dated">Долг со сроком</option><option value="expected">Только прогнозная дата</option><option value="undated">Открытые без даты</option><option value="reserved">Есть временная привязка</option>
             {Object.entries(meta.statuses).filter(([k]) => !["superseded", "excluded"].includes(k)).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select>
           <select value={f.currency} onChange={(e) => go({ currency: e.target.value })} aria-label="Валюта">
             <option value="">все валюты</option>{meta.currencies.map((c) => <option key={c}>{c}</option>)}</select>
@@ -338,7 +339,7 @@ function Calendar({ meta, sp, go, stamp, onChanged }: { meta: Meta; sp: URLSearc
       {!data && !err && <Loading text="Загружаю…" />}
       {data && data.totals && Object.keys(data.totals).length > 0 && (
         <div className="row" style={{ gap: 10, marginBottom: 10 }}>{Object.entries(data.totals).map(([c, t]) => (
-          <div key={c} className="card" style={{ margin: 0, padding: "8px 12px", fontSize: 13 }}><b>{c}</b> · к получению <b>{fmtMoney(t.in_remaining, c)}</b> из {fmtMoney(t.in)} · к оплате <b>{fmtMoney(t.out_remaining, c)}</b> из {fmtMoney(t.out)}</div>))}</div>)}
+          <div key={c} className="card" style={{ margin: 0, padding: "8px 12px", fontSize: 13 }}><b>{c}</b> · к получению <b>{fmtMoney(t.in_remaining, c)}</b> из {fmtMoney(t.in)} · к оплате <b>{fmtMoney(t.out_remaining, c)}</b> из {fmtMoney(t.out)}{(Number(t.in_reserved) > 0 || Number(t.out_reserved) > 0) && <div>Временно: приход {fmtMoney(t.in_reserved || "0")} · расход {fmtMoney(t.out_reserved || "0")}</div>}</div>))}</div>)}
       {data && (
         <div className="card fin-cal-wrap" style={{ padding: 0, overflowX: "auto" }}>
           <table className="fin-cal" ref={calRef}>
@@ -498,7 +499,7 @@ function AllocateFromObligation({ ob, onDone }: { ob: ObCard; onDone: () => void
       {err && <div className="alert error">{err}</div>}
       {!list ? <div className="muted">Загружаю операции…</div> : list.length === 0 ? <div className="muted">Нет операций ({ob.direction === "in" ? "поступлений" : "списаний"}) с неразнесённым остатком. Внесите операцию во вкладке «Ликвидность и валюта».</div> : <>
         <label className="f" style={{ marginTop: 6 }}>Операция
-          <select value={txId} onChange={(e) => { setTxId(e.target.value); const t = list.find((x) => x.id === e.target.value); if (t) setAmount(Math.min(Number(t.unallocated), t.currency === ob.currency ? Number(ob.remaining) : Number(t.unallocated)).toFixed(2)); }}>
+          <select value={txId} onChange={(e) => { setTxId(e.target.value); const t = list.find((x) => x.id === e.target.value); if (t) setAmount(Math.min(Number(t.unallocated), t.currency === ob.currency ? Number(ob.available) : Number(t.unallocated)).toFixed(2)); }}>
             <option value="">— выберите —</option>
             {list.map((t) => <option key={t.id} value={t.id}>{dt(t.booked_at)} · {fmtMoney(t.unallocated, t.currency)} свободно · {t.counterparty_name || t.external_ref || "без контрагента"} · {TX_STATUS[t.status][0]}</option>)}
           </select></label>
@@ -509,11 +510,11 @@ function AllocateFromObligation({ ob, onDone }: { ob: ObCard; onDone: () => void
               <label className="f">Дата курса<input type="date" value={fx.on} onChange={(e) => setFx({ ...fx, on: e.target.value })} /></label>
               <label className="f">Источник курса<input value={fx.source} placeholder="ЦБ РФ / банк" onChange={(e) => setFx({ ...fx, source: e.target.value })} /></label></>}
           </div>
-          <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>Свободно в операции {fmtMoney(tx.unallocated, tx.currency)} · остаток строки {fmtMoney(ob.remaining, ob.currency)} · погашение {fmtMoney(obAmount || "0", ob.currency)}
-            {Number(obAmount) > Number(ob.remaining) && <b style={{ color: "var(--bad)" }}> — больше остатка строки</b>}
+          <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>Свободно в операции {fmtMoney(tx.unallocated, tx.currency)} · доступно по строке {fmtMoney(ob.available, ob.currency)} · погашение {fmtMoney(obAmount || "0", ob.currency)}
+            {Number(obAmount) > Number(ob.available) && <b style={{ color: "var(--bad)" }}> — больше остатка строки</b>}
             {Number(amount) > Number(tx.unallocated) && <b style={{ color: "var(--bad)" }}> — больше свободного остатка операции</b>}
             {" · разнесение сохранится временным; подтвердите его отдельно"}{tx.status !== "posted" && " после проведения операции"}</div>
-          <button className="btn" style={{ marginTop: 8 }} disabled={busy || !Number(amount) || (cross && (!fx.rate || !fx.on || !fx.source))} onClick={submit}>{busy ? "Сохраняю…" : "Разнести"}</button>
+          <button className="btn" style={{ marginTop: 8 }} disabled={busy || !(Number(amount) > 0 && Number(amount) <= Number(tx.unallocated) && Number(obAmount) > 0 && Number(obAmount) <= Number(ob.available)) || (cross && (!fx.rate || !fx.on || !fx.source))} onClick={submit}>{busy ? "Сохраняю…" : "Разнести"}</button>
         </>}
       </>}
     </div>
@@ -762,6 +763,14 @@ function TxCard({ id, canEdit, stamp, onChanged }: { id: string; canEdit: boolea
 function AllocateFromTx({ tx, onDone }: { tx: Tx; onDone: () => void }) {
   const [q, setQ] = useState("");
   const [found, setFound] = useState<Obligation[] | null>(null);
+  type Match = Obligation & { match_reason: string; suggested: string };
+  const [matches, setMatches] = useState<{ items: Match[]; advance: boolean; total: number } | null>(null);
+  useEffect(() => {
+    let current = true;
+    api.get<NonNullable<typeof matches>>(`/api/finance/transactions/${tx.id}/matches`)
+      .then(r => { if (current) setMatches(r); }).catch(e => { if (current) setErr(errText(e)); });
+    return () => { current = false; };
+  }, [tx.id, tx.unallocated, tx.contract?.id]);
   const [lines, setLines] = useState<{ ob: Obligation; amount: string; rate: string; on: string; source: string }[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -769,15 +778,15 @@ function AllocateFromTx({ tx, onDone }: { tx: Tx; onDone: () => void }) {
   useEffect(() => {
     const p = new URLSearchParams({ direction: tx.direction, status: "open", limit: "50" });
     if (q.trim()) p.set("search", q.trim());
-    const h = setTimeout(() => api.get<List<Obligation>>(`/api/finance/obligations?${p}`).then((r) => setFound(r.items.filter((o) => o.sync_status === "ok"))).catch((e) => setErr(errText(e))), 250);
+    const h = setTimeout(() => api.get<List<Obligation>>(`/api/finance/obligations?${p}`).then((r) => setFound(r.items.filter((o) => o.sync_status === "ok" && Number(o.available) > 0))).catch((e) => setErr(errText(e))), 250);
     return () => clearTimeout(h);
   }, [q, tx.direction]);
-  const total = lines.reduce((s, l) => s + (Number(l.amount) || 0), 0);
+  const total = lines.reduce((s, l) => s + Math.round((Number(l.amount) || 0) * 100), 0) / 100;
   const free = Number(tx.unallocated);
   const add = (o: Obligation) => {
     if (lines.some((l) => l.ob.id === o.id)) return;
     const left = Math.max(0, free - total);
-    setLines([...lines, { ob: o, amount: (o.currency === tx.currency ? Math.min(left, Number(o.remaining)) : left).toFixed(2), rate: "", on: "", source: "" }]);
+    setLines([...lines, { ob: o, amount: (o.currency === tx.currency ? Math.min(left, Number(o.available)) : left).toFixed(2), rate: "", on: "", source: "" }]);
   };
   const submit = async () => {
     setBusy(true); setErr("");
@@ -788,23 +797,36 @@ function AllocateFromTx({ tx, onDone }: { tx: Tx; onDone: () => void }) {
       key.current = newKey(); onDone();
     } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
   };
-  const bad = lines.some((l) => !Number(l.amount) || (l.ob.currency !== tx.currency && (!l.rate || !l.on || !l.source)) || (l.ob.currency === tx.currency && Number(l.amount) > Number(l.ob.remaining)));
+  const bad = lines.some((l) => {
+    const cross = l.ob.currency !== tx.currency;
+    const applied = cross ? Number((Number(l.amount) * Number(l.rate)).toFixed(2)) : Number(l.amount);
+    return !(Number(l.amount) > 0 && applied > 0 && applied <= Number(l.ob.available)) || (cross && (!l.on || !l.source.trim()));
+  });
   return (
     <div className="card" style={{ marginTop: 10 }}>
       <b>Разнесение операции</b> <span className="muted">свободно {fmtMoney(tx.unallocated, tx.currency)}{" · сохраняется временным, подтверждение — отдельной кнопкой"}{tx.status !== "posted" && " после проведения"}</span>
       {err && <div className="alert error">{err}</div>}
+      {matches && <div>
+        {matches.advance && <p className="alert warn">В назначении указан аванс. Проверьте этап договора, остаток можно оставить без привязки.</p>}
+        <b>{matches.total ? `Варианты для проверки: ${matches.items.length} из ${matches.total}` : "Надёжных совпадений нет. Выберите строку вручную."}</b>
+        {matches.items.map(o => <div className="row" key={o.id}>
+          <span>{o.contract?.number} · {o.title} · {fmtDate(o.legal_due_on || o.forecast_on)} · {o.match_reason}</span>
+          <button className="btn ghost" disabled={total >= free || lines.some(l => l.ob.id === o.id)} onClick={() => add(o)}>Добавить {fmtMoney(Math.min(Number(o.suggested), Math.max(0, free - total)).toFixed(2), tx.currency)}</button>
+        </div>)}
+      </div>}
+      <div className="muted">Ручной выбор. Доступная сумма уже уменьшена на временные привязки.</div>
       <input placeholder="🔍 найти строку: договор, сделка, контрагент" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: "100%", marginTop: 8 }} />
       <div style={{ maxHeight: 180, overflowY: "auto", marginTop: 6, border: "1px solid var(--line)", borderRadius: 6 }}>
         {!found ? <div className="muted" style={{ padding: 8 }}>Ищу…</div> : found.length === 0 ? <div className="muted" style={{ padding: 8 }}>Неоплаченных строк того же направления не найдено</div>
           : found.map((o) => <div key={o.id} className="row" style={{ padding: "4px 8px", borderBottom: "1px solid var(--line)", fontSize: 13 }}>
             <span style={{ flex: 1 }}>{o.contract?.number || o.source.type_title} · {o.counterparty.name} · {o.title.replace(/^[^:]+:\s*/, "")} · срок {fmtDate(o.legal_due_on || o.forecast_on)}</span>
-            <b>{fmtMoney(o.remaining, o.currency)}</b><button className="btn ghost" style={{ padding: "0 8px" }} disabled={lines.some((l) => l.ob.id === o.id)} onClick={() => add(o)}>Добавить</button></div>)}
+            <b>{fmtMoney(o.available, o.currency)}</b><button className="btn ghost" style={{ padding: "0 8px" }} disabled={lines.some((l) => l.ob.id === o.id)} onClick={() => add(o)}>Добавить</button></div>)}
       </div>
       {lines.length > 0 && <table style={{ marginTop: 8, fontSize: 13 }}>
-        <thead><tr><th>Строка</th><th className="num">Остаток строки</th><th>Сумма из операции, {tx.currency}</th><th>Курс (если валюта другая)</th><th></th></tr></thead>
+        <thead><tr><th>Строка</th><th className="num">Доступно</th><th>Сумма из операции, {tx.currency}</th><th>Курс (если валюта другая)</th><th></th></tr></thead>
         <tbody>{lines.map((l, i) => {
           const upd = (patch: Partial<typeof l>) => setLines(lines.map((x, j) => (j === i ? { ...x, ...patch } : x)));
-          return <tr key={l.ob.id}><td>{l.ob.title}</td><td className="num">{fmtMoney(l.ob.remaining, l.ob.currency)}</td>
+          return <tr key={l.ob.id}><td>{l.ob.title}</td><td className="num">{fmtMoney(l.ob.available, l.ob.currency)}</td>
             <td><input inputMode="decimal" value={l.amount} onChange={(e) => upd({ amount: numInput(e.target.value) })} style={{ width: 130 }} /></td>
             <td>{l.ob.currency === tx.currency ? <span className="muted">—</span> : <div className="row">
               <input placeholder={`${l.ob.currency} за 1 ${tx.currency}`} value={l.rate} onChange={(e) => upd({ rate: numInput(e.target.value) })} style={{ width: 110 }} />
@@ -812,7 +834,7 @@ function AllocateFromTx({ tx, onDone }: { tx: Tx; onDone: () => void }) {
             <td><button className="btn ghost" style={{ padding: "0 8px" }} onClick={() => setLines(lines.filter((_, j) => j !== i))} aria-label="Убрать строку">×</button></td></tr>;
         })}
           <tr className="total"><td colSpan={2}>Итого разносится</td><td className="num" colSpan={3} style={{ textAlign: "left", color: total > free ? "var(--bad)" : undefined }}>
-            {fmtMoney(total.toFixed(2), tx.currency)}{total > free ? ` — больше свободного остатка (${fmtMoney(tx.unallocated)})` : ` · останется ${fmtMoney((free - total).toFixed(2))}`}</td></tr>
+            {fmtMoney(total.toFixed(2), tx.currency)}{total > free ? ` — больше свободного остатка (${fmtMoney(tx.unallocated)})` : ` · без привязки ${fmtMoney((free - total).toFixed(2))}`}{total < free && " · проверьте, не аванс ли это"}</td></tr>
         </tbody></table>}
       <button className="btn" style={{ marginTop: 8 }} disabled={busy || !lines.length || bad || total > free} onClick={submit}>{busy ? "Сохраняю…" : "Разнести"}</button>
     </div>
@@ -849,16 +871,17 @@ function AssignAccount({ tx, onDone }: { tx: Tx; onDone: () => void }) {
 
 // ------------------------------------------------------------------ прогноз ликвидности
 
-type LiqPoint = { on: string; inflow: string; outflow: string; balance: string | null; late_in_point: boolean; count: number };
+type LiqPoint = { on: string; inflow: string; outflow: string; balance: string | null; cautious: string | null; risk_in: string; late_in_point: boolean; count: number };
 type Bucket = { in: string; out: string; count: number };
 type LiqCur = { currency: string; opening_balance: string | null; balance_status: "confirmed" | "partial" | "unknown";
+  cautious_min: string | null; cautious_on: string | null; risk_in: string;
   accounts: { id: string; title: string; balance: string | null; balance_status: string; snapshot_as_of: string | null; stale: boolean }[];
   points: LiqPoint[]; minimum: string | null; minimum_on: string | null; threshold: string; cash_gaps: { from: string; to: string; min: string; min_on: string }[];
   expired_forecast: Bucket; undated: Bucket; beyond_horizon: Bucket; needs_reconciliation: Bucket; unallocated: Bucket; fx: { rate: string; on: string; source: string } | null };
 type Liq = { as_of: string; group_by: "day" | "week"; horizon_days: number; currencies: LiqCur[]; formula: string;
   intragroup_excluded: Record<string, { in: string; out: string; count: number }> | null;
   rub: { included: string[]; excluded: { currency: string; reason: string }[]; fx: { currency: string; rate: string; on: string; source: string }[]; points: { on: string; balance: string }[]; note: string } };
-type LiqExpl = { on: string; items: { id: string; title: string; direction: "in" | "out"; amount: string; on: string; late: boolean; nature: string; counterparty: string }[] };
+type LiqExpl = { on: string; items: { id: string; title: string; direction: "in" | "out"; amount: string; on: string; late: boolean; nature: string; counterparty: string; risk: string }[] };
 
 function Forecast({ sp, go, stamp }: { sp: URLSearchParams; go: (p: Record<string, string | null>) => void; stamp: number }) {
   const groupBy = sp.get("group") === "day" ? "day" : "week";
@@ -910,21 +933,28 @@ function Forecast({ sp, go, stamp }: { sp: URLSearchParams; go: (p: Record<strin
           <Kpi label="кассовые разрывы" bad={cur.cash_gaps.length > 0}>{cur.cash_gaps.length === 0 ? (cur.minimum == null ? <span className="muted" style={{ fontSize: 14 }}>нет данных</span> : cur.balance_status !== "confirmed" || cur.accounts.some(a => a.stale) ? "оценка неполная" : "нет по прогнозу") :
             cur.cash_gaps.map((g, i) => <div key={i} style={{ fontSize: 13 }}>{fmtDate(g.from)} — {fmtDate(g.to)}: <b>{fmtMoney(g.min, cur.currency)}</b></div>)}</Kpi>
         </div>
+        <div className={cur.cautious_min != null && Number(cur.cautious_min) < Number(cur.threshold) ? "alert warn" : "card"}>
+          <b>Осторожный минимум: {cur.cautious_min == null ? "нет данных" : `${fmtMoney(cur.cautious_min, cur.currency)} · ${fmtDate(cur.cautious_on)}`}</b>
+          {cur.balance_status === "partial" && " · только по известным остаткам"}
+          <div>Исключено поступлений на {fmtMoney(cur.risk_in, cur.currency)}: просроченные, прогнозные и с расхождениями источника. Выплаты не меняются. График показывает базовый сценарий.</div>
+          {groupBy === "week" && <div>Для проверки разрывов внутри недели выберите дни.</div>}
+        </div>
         <LiqChart cur={cur} onPick={explain} />
         <div style={{ overflowX: "auto", marginTop: 10 }}><table style={{ fontSize: 13 }}>
-          <thead><tr><th>{groupBy === "week" ? "Неделя с" : "Дата"}</th><th className="num">Поступления</th><th className="num">Списания</th><th className="num">Остаток на конец</th><th></th></tr></thead>
+          <thead><tr><th>{groupBy === "week" ? "Неделя с" : "Дата"}</th><th className="num">Поступления</th><th className="num">Списания</th><th className="num">Базовый остаток</th><th className="num">Осторожный</th><th></th></tr></thead>
           <tbody>{cur.points.filter((p, i) => i === 0 || Number(p.inflow) || Number(p.outflow)).map((p) => (
             <tr key={p.on} style={p.balance != null && Number(p.balance) < Number(cur.threshold) ? { background: "var(--late-bg)" } : undefined}>
               <td style={{ whiteSpace: "nowrap" }}>{fmtDate(p.on)}{p.late_in_point && <span className="badge bad" style={{ marginLeft: 4, fontSize: 10 }} title="Срок уже прошёл — ожидается сейчас">просрочено</span>}</td>
               <td className="num">{Number(p.inflow) ? `+${fmtMoney(p.inflow)}` : "—"}</td><td className="num">{Number(p.outflow) ? `−${fmtMoney(p.outflow)}` : "—"}</td>
               <td className="num"><b>{p.balance == null ? "—" : fmtMoney(p.balance)}</b>{p.balance != null && Number(p.balance) < 0 && <span className="muted" style={{ fontSize: 11 }}> минус</span>}</td>
+              <td className="num">{p.cautious == null ? "—" : fmtMoney(p.cautious)}{Number(p.risk_in) > 0 && <div className="muted">без {fmtMoney(p.risk_in)}</div>}</td>
               <td>{p.count > 0 && <button className="btn ghost" style={{ padding: "0 8px", fontSize: 12 }} onClick={() => explain(p.on)}>состав ({p.count})</button>}</td></tr>))}</tbody>
         </table></div>
         {expl && <div className="card" style={{ marginTop: 10, background: "#fcfcfc", fontSize: 13 }}>
           <div className="row" style={{ justifyContent: "space-between" }}><b>Состав точки {fmtDate(expl.on)}</b><button className="btn ghost" style={{ padding: "0 8px" }} onClick={() => setExpl(null)} aria-label="Закрыть">×</button></div>
           <div className="muted">{data.formula}</div>
           <table style={{ marginTop: 6 }}><tbody>{expl.items.map((i) => <tr key={i.id}><td>{fmtDate(i.on)}{i.late && <span className="muted"> (срок прошёл)</span>}</td><td>{i.title}{i.nature === "forecast" && <span className="badge info" style={{ marginLeft: 4, fontSize: 10 }}>прогноз</span>}</td><td>{i.counterparty}</td>
-            <td className="num">{i.direction === "in" ? "+" : "−"}{fmtMoney(i.amount, cur.currency)}</td></tr>)}</tbody></table>
+            <td className="num">{i.direction === "in" ? "+" : "−"}{fmtMoney(i.amount, cur.currency)}{i.risk && <div className="muted">Исключено: {i.risk}</div>}</td></tr>)}</tbody></table>
         </div>}
         <details style={{ marginTop: 10 }} open={[cur.undated, cur.beyond_horizon, cur.needs_reconciliation, cur.unallocated].some((b) => b.count > 0)}>
           <summary><b>Не вошло в кривую</b></summary>
