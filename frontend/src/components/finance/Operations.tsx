@@ -94,13 +94,13 @@ function Totals({ s, sp, go }: { s: Summary; sp: URLSearchParams; go: Go }) {
 
 const nice = (v: number) => { const p = 10 ** Math.floor(Math.log10(v || 1)); return [1, 2, 2.5, 5, 10].map((k) => k * p).find((x) => x >= v) || v; };
 
-function Series({ s, go }: { s: Summary; go: Go }) {
+export function Series({ s, go, plain }: { s: Pick<Summary, "series">; go: Go; plain?: boolean }) {
   const pts = s.series.points, step = s.series.step;
   const top = nice(Math.max(1, ...pts.map((p) => Math.max(Number(p.in), Number(p.out)))));
   const every = Math.ceil(pts.length / 13);
   const lab = (p: { from: string }) => step === "month" ? MONTHS_SHORT[Number(p.from.slice(5, 7)) - 1] + (pts.length > 12 ? ` ${p.from.slice(2, 4)}` : "") : `${p.from.slice(8, 10)}.${p.from.slice(5, 7)}`;
   return (
-    <div className="card ops-chart">
+    <div className={plain ? "to-chart" : "card ops-chart"}>
       <div className="ops-chart-head"><h2>Движение {step === "month" ? "по месяцам" : step === "week" ? "по неделям" : "по дням"}</h2><span className="ops-leg in">приход</span><span className="ops-leg out">расход</span></div>
       <div className="ops-plot">
         {[1, 0.5].map((k) => <div key={k} className="ops-grid" style={{ bottom: `${k * 100}%` }}><span>{short(top * k)}</span></div>)}

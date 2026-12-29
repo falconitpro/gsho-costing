@@ -1,3 +1,4 @@
+import { TurnoverLink } from "../components/finance/Turnover";
 import { useEffect, useState } from "react";
 import { lbl, CATALOG_STATUS, PRICE_SOURCE } from "../labels";
 import { UndoButton, useUndoHistory } from "../undo";
@@ -219,6 +220,7 @@ export default function FactoriesPage({ me, embedded = false }: { me: Me; embedd
             <>
               <div className="card">
                 <h2 style={{ marginTop: 0 }}>{cur.id ? cur.name : "Новый поставщик"} {!cur.is_active && <span className="badge bad">не работаем</span>}</h2>
+                {cur.id && <TurnoverLink me={me} card={`factory:${cur.id}`} />}
                 {cur.id && cur.approval_status === "pending" && (
                   <div className="alert info">Новый поставщик{cur.created_by_name && ` (завёл ${cur.created_by_name})`} — ждёт утверждения КД или ЗГД. Пока правки сохраняются сразу; заказ у него оформить нельзя.
                     {approver && <div className="row" style={{ marginTop: 6 }}><button className="btn" onClick={() => api.post(`/api/refs/factories/${cur.id}/approve`, {}).then(() => { open(cur.id!); load(); setMsg("Поставщик утверждён"); }).catch((e) => setMsg((e as Error).message))}>Утвердить</button>

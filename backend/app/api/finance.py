@@ -25,6 +25,7 @@ from ..models import AuditLog, Contract, FinanceAccount, FinanceAllocation, Fina
 from ..services.finance import access, accounts as acc, obligations as obl, overview as ov, planfact as pf, transactions as txs, txview
 from ..services.finance import imports as imp_fields
 from ..services.finance.money import ccy, clean, dec, s
+from ..services.finance.turnover import can_view as can_turnover
 from ..core.clock import today as msk_today
 
 router = APIRouter(prefix="/api/finance", tags=["finance"])
@@ -76,7 +77,7 @@ def meta(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_
     access.require_read(user)
     ents = [{"id": e.id, "code": e.code, "name": e.name, "currency": e.currency} for e in db.scalars(select(LegalEntity).order_by(LegalEntity.name)).all()]
     currencies = sorted({c for (c,) in db.execute(select(FinanceObligation.currency).distinct()).all()} | {a.currency for a in db.scalars(select(FinanceAccount)).all()})
-    return {"can_edit": access.can_edit(user), "entities": ents, "currencies": currencies, "today": msk_today().isoformat(),
+    return {"can_edit": access.can_edit(user), "can_manage": can_turnover(user), "entities": ents, "currencies": currencies, "today": msk_today().isoformat(),
             "tabs": ["overview", "calendar", "debt", "liquidity"] + (["economy"] if (user.can("finance_analytics", 1) and user.can("cost", 1)) else []) + ["exposure", "reconciliation"], "import_fields": imp_fields.FIELD_TITLES, "statuses": obl.STATUS_TITLES}
 
 
@@ -726,7 +727,7 @@ def _tx_out(db: Session, vis: access.Visibility, tx: FinanceTransaction) -> dict
     key, rs = cp_key(tx, out["cp_payee"]), Resolver(db)
     code, how = rs.of(tx, out["counterparty"], out["cp_skip"], key, kinds[0] if kinds else "")
     out.update({"category": {"code": code, "title": rs.catalog[code]["title"], "how": how}, "cp_key": key, "on": pf.tx_date(tx).isoformat(),
-                "party": txview._party(tx, out["counterparty"], out["cp_payee"]), "can_remember": can_remember(tx)})
+                "party": txview._party(tx, out["counterparty"], out["cp_payee"]), "party_inn": txview.inn_of(key, tx), "can_remember": can_remember(tx)})
     return out
 
 
@@ -759,7 +760,7 @@ def transactions_list(f: txview.Filters = Depends(), limit: int = Query(100, ge=
     rows, _, catalog = txview.load(db, access.Visibility(db, user), f)
     page = rows[offset:offset + limit]
     out = {"total": len(rows), "limit": limit, "offset": offset, "items": txview.dtos(db, page, catalog), "days": txview.day_totals(rows, {r.on for r in page}),
-           "can_edit": access.can_edit(user), "can_categorize": _can_categorize(user)}
+           "can_edit": access.can_edit(user), "can_categorize": _can_categorize(user), "can_turnover": can_turnover(user)}
     db.commit()   # справочник статей мог появиться при первом обращении
     return out
 

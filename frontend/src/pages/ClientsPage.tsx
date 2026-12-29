@@ -1,3 +1,4 @@
+import { TurnoverLink } from "../components/finance/Turnover";
 import { useAllColumns } from "../components/Levels";
 import { Fragment, useEffect, useState } from "react";
 import { lbl, OUTCOME } from "../labels";
@@ -243,6 +244,7 @@ export default function ClientsPage({ me, embedded = false }: { me: Me; embedded
           <div className="card">
             <div className="row" style={{ justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 8 }}>
               <h2 style={{ margin: 0 }}>{card.name}{card.is_active === false && <span className="badge" style={{ marginLeft: 8, fontSize: 12 }}>в архиве</span>}</h2>
+              <TurnoverLink me={me} card={`client:${card.id}`} />
               {canDelete && (card.is_active === false
                 ? <button className="btn ghost" onClick={() => api.post(`/api/refs/clients/${card.id}/restore`).then(() => { setErr("Клиент возвращён из архива"); load(); api.get<Card>(`/api/refs/clients/${card.id}`).then(setCard); }).catch((e) => setErr((e as Error).message))}>Вернуть из архива</button>
                 : <button className="btn ghost" style={{ color: "var(--bad)" }} title="ФД, КД, ЗГД; если по клиенту есть сделки или заявки — переносится в архив" onClick={removeClient}>{confirmDel ? "Подтвердить удаление" : "Удалить клиента"}</button>)}

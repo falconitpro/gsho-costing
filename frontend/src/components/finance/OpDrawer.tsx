@@ -26,6 +26,7 @@ export function OpDrawer({ id, stamp, canEdit, catalog, go, onChanged, children 
   const [t, setT] = useState<Op | null>(null);
   const [other, setOther] = useState<{ total: number; items: Op[] } | null>(null);
   const [canCat, setCanCat] = useState(false);
+  const [canTurn, setCanTurn] = useState(false);
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -44,7 +45,7 @@ export function OpDrawer({ id, stamp, canEdit, catalog, go, onChanged, children 
       if (!live) return;
       setT(x);
       const r = await loadOps(new URLSearchParams({ cp_key: x.cp_key, internal: "show" }), 0, 7);
-      if (live) { setOther({ total: r.total, items: r.items.filter((o) => o.id !== x.id).slice(0, 6) }); setCanCat(r.can_categorize); }
+      if (live) { setOther({ total: r.total, items: r.items.filter((o) => o.id !== x.id).slice(0, 6) }); setCanCat(r.can_categorize); setCanTurn(r.can_turnover); }
     }).catch((e) => { if (live) setErr((e as Error).message); });
     return () => { live = false; };
   }, [id, stamp]);
@@ -62,7 +63,7 @@ export function OpDrawer({ id, stamp, canEdit, catalog, go, onChanged, children 
       {!t ? !err && <Loading text="Загружаю…" /> : <>
         <div className={`ops-dr-sum ${t.direction}`}>{t.direction === "out" ? "−" : "+"}{fmtMoney(t.amount)} {cur(t.currency)}</div>
         <dl className="ops-dl">
-          <dt>Контрагент</dt><dd>{t.counterparty?.url ? <Link to={t.counterparty.url}><b>{t.party}</b></Link> : <b>{t.party || "не указан"}</b>}{t.counterparty_inn && <span className="muted"> ИНН {t.counterparty_inn}</span>}</dd>
+          <dt>Контрагент</dt><dd>{t.counterparty?.url ? <Link to={t.counterparty.url}><b>{t.party}</b></Link> : <b>{t.party || "не указан"}</b>}{t.party_inn && <span className="muted"> ИНН {t.party_inn}</span>}{canTurn && <> · <Link to={`/finance?tab=turnover&per=all&who=${encodeURIComponent(t.cp_key)}${t.internal ? "&own=1" : ""}`}>Обороты</Link></>}</dd>
           <dt>Счёт</dt><dd>{t.account_title || "не указан"}</dd>
           {t.external_ref && <><dt>Документ</dt><dd>{t.external_ref}</dd></>}
           <dt>Назначение</dt><dd>{t.purpose || "—"}</dd>

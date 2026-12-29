@@ -1,3 +1,5 @@
+import { TurnoverLink } from "./finance/Turnover";
+import type { Me } from "../types";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
 import { askConfirm } from "./Dialogs";
@@ -80,7 +82,7 @@ function Form({ init, groups, onSaved, onCancel }: { init: typeof EMPTY & { id?:
     </div>);
 }
 
-export default function OtherCounterparties() {
+export default function OtherCounterparties({ me }: { me: Me }) {
   const qs = new URLSearchParams(window.location.search);
   const [data, setData] = useState<{ items: Cp[]; groups: Group[]; review_count: number; can_edit: boolean } | null>(null);
   const [group, setGroup] = useState("");
@@ -128,6 +130,7 @@ export default function OtherCounterparties() {
         <div className="oc-card-head"><b>{cur.name}</b> <span className="badge">{cur.group_title}</span>{cur.is_foreign && <span className="badge info">иностранный контрагент</span>}{cur.needs_review && <span className="badge warn">из выписки, проверить</span>}{!cur.is_active && <span className="badge">в архиве</span>}
           <span className="oc-acts">
             {cur.needs_review && data.can_edit && <button className="btn primary" disabled={busy} onClick={() => act("reviewed", {}, (r) => `Проверено: ${r.name}`)}>Проверено</button>}
+            <TurnoverLink me={me} card={`other:${cur.id}`} />
             <button className="btn ghost" onClick={() => setEdit({ ...EMPTY, ...cur, registry: {} })}>Изменить</button>
             {data.can_edit && <button className="btn ghost" onClick={async () => { if (await askConfirm(`Перенести «${cur.name}» в архив?`)) api.post(`/api/refs/counterparties/${cur.id}/archive`).then(() => { setOpen(""); load(); }).catch((e) => setMsg((e as Error).message)); }}>В архив</button>}
             <button className="btn ghost" onClick={() => setOpen("")}>Закрыть</button></span></div>
