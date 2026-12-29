@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import MachineTypeSelect, { type MType } from "./MachineTypeSelect";
+import NewMachineType from "./NewMachineType";
 import { UndoButton, useUndoHistory } from "../undo";
 import { api, designation } from "../api";
 import { TERM_UNITS } from "../types";
@@ -18,7 +20,8 @@ export default function CatalogAdd({ editor, onAdded }: { editor: boolean; onAdd
   const [form, setForm] = useState({ ...EMPTY });
   const [rows, setRows] = useState<Row[]>([]);
   const [factories, setFactories] = useState<Factory[]>([]);
-  const [types, setTypes] = useState<{ id: string; name: string }[]>([]);
+  const [types, setTypes] = useState<MType[]>([]);
+  const [newType, setNewType] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [list, setList] = useState<ListPreview | null>(null);
   const [sheet, setSheet] = useState(0);
@@ -134,11 +137,13 @@ export default function CatalogAdd({ editor, onAdded }: { editor: boolean; onAdd
 
       <div className="card">
         <b>Вручную</b> <span className="muted">— {editor ? "запись появится в каталоге сразу" : "запись уйдёт на подтверждение КД или ЗГД"}; одинаковое исполнение (тот же набор параметров) не дублируется</span>
+        {newType && <NewMachineType onCancel={() => setNewType(false)} onPick={(n) => { set({ machine_type: n }); setNewType(false); }}
+          onDone={(r) => { setNewType(false); api.get<MType[]>("/api/refs/machine-types").then((t) => { setTypes(t); set({ machine_type: r.name }); }).catch((e) => setErr((e as Error).message)); }} />}
         <div className="grid cols-3" style={{ marginTop: 6 }}>
           <label className="f">Завод<select value={form.factory_id} onChange={(e) => set({ factory_id: e.target.value, trademark: factories.find((f) => f.id === e.target.value)?.trademarks?.[0] || "" })}><option value="">— новый завод —</option>{factories.map((f) => <option key={f.id} value={f.id}>{f.name}{f.trademarks?.length ? ` (${f.trademarks.join(", ")})` : ""}</option>)}</select></label>
           {!form.factory_id && <label className="f">Новый завод: полное наименование<input value={form.factory_name} onChange={(e) => set({ factory_name: e.target.value })} /></label>}
-          <label className="f">Тип машины<input list="mt-list" value={form.machine_type} onChange={(e) => { set({ machine_type: e.target.value }); const t = types.find((x) => x.name === e.target.value); if (t && rows.every((r) => !r.value_ru)) loadTemplate(t.id); }} placeholder="выберите или введите новый" />
-            <datalist id="mt-list">{types.map((t) => <option key={t.id} value={t.name} />)}</datalist></label>
+          <label className="f">Тип машины<MachineTypeSelect types={types} value={form.machine_type} onChange={(n) => { set({ machine_type: n }); const t = types.find((x) => x.name === n); if (t && rows.every((r) => !r.value_ru)) loadTemplate(t.id); }} />
+            <button type="button" className="link-btn" onClick={() => setNewType(true)}>Предложить новый тип</button></label>
           <label className="f">Торговая марка<input list="ca-marks" value={form.trademark} placeholder="по заводу, напр. SHILI" onChange={(e) => set({ trademark: e.target.value })} />
             <datalist id="ca-marks">{(factories.find((f) => f.id === form.factory_id)?.trademarks || []).map((m) => <option key={m} value={m} />)}</datalist></label>
           <label className="f">Модель *<input value={form.model} onChange={(e) => set({ model: e.target.value })} />

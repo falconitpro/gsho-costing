@@ -62,7 +62,8 @@ def duplicate_deal(db: Session, deal: Deal, user_id: str, offer_id: Optional[str
     source_positions = [p for p in deal.positions if not offer or offer.source_position_id in (None, p.id)]
     for p in source_positions:
         np_ = Position(deal_id=new.id)
-        _copy_columns(p, np_, {"id", "deal_id", "created_at", "updated_at", "batch_id", "rfq_import_id", "actual_events", "logistics", "service_calc"})
+        _copy_columns(p, np_, {"id", "deal_id", "created_at", "updated_at", "batch_id", "rfq_import_id", "actual_events", "logistics", "service_calc",
+                               "type_from_catalog"})      # D-352: копия — новая позиция, тип вне каталога нужно выбрать
         np_.batch_id = batch_map.get(p.batch_id) if copy_calcs else None
         np_.logistics = {**(p.logistics or {}), "copied_from": deal.number, "verify": True} if copy_calcs and p.logistics else {}
         np_.service_calc = {**(p.service_calc or {}), "copied_from": deal.number, "verify": True} if copy_calcs and p.service_calc else {}

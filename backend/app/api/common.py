@@ -147,7 +147,9 @@ def lock_outcome_group(db: Session, deal_id: str, user: CurrentUser) -> tuple[De
 
 
 def position_payload(p) -> dict[str, Any]:
+    from ..services import machine_binding as mb
     d = serialize(p)
+    d["type_block"] = mb.block(p)                                                   # D-352: почему тип не пускает дальше
     d["tech_param_rows"] = [serialize(r) for r in (p.tech_param_rows or [])]        # задача 4
     d["local_options"] = [serialize(o) for o in (p.local_option_rows or [])]        # задача 6
     if d["local_options"]:   # D-312: действующая ставка НДС — опции или договора поставщика; None — «НДС не указан»

@@ -19,7 +19,7 @@ from ..models.finance import FinanceObligation
 from .deal_service import audit, lock_deal_numbers
 
 OWNED = """
-kp_dispatches deal_participants factory_price_history client_price_history logistics_history
+machine_type_requests kp_dispatches deal_participants factory_price_history client_price_history logistics_history
 position_images local_options execution_stages factory_offers technical_releases
 kp_revisions quote_links offer_prices file_download_requests negotiation_steps
 deal_plan_baselines plan_deviation_notes deal_lost_lines legal_remarks client_requests

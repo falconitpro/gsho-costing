@@ -154,6 +154,8 @@ def manager_checks(deal: dict[str, Any]) -> list[str]:
     from ..services import request_fields as rf
     req = deal.get("required_calc") or rf.DEFAULT["calc"]   # «Настройки → Заявка» (D-069)
     for i, p in enumerate(positions, 1):
+        if p.get("type_block"):      # D-352
+            errors.append(f"Позиция {i}: {p['type_block']}.")
         for title in rf.missing(req, p):
             errors.append(f"Позиция {i}: не заполнено поле «{title.lower()}».")
         # задача 4: обязательные технические характеристики должны быть заполнены (значение завода)

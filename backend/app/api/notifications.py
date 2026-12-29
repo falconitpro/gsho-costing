@@ -18,7 +18,7 @@ from ..services import wechat
 from ..services.notification_kinds import INFO_EVENTS, is_action, level
 
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
-EVENT_TITLES = {"assignment": "Поручение", "deputy": "Замещение", "office_ack": "Канцелярия: ознакомиться", "office_due": "Канцелярия: срок", "office_review": "Канцелярия: на рассмотрение", "office_approval": "Канцелярия: на согласование", "office_approval_result": "Канцелярия: итог согласования", "office_assigned": "Канцелярия: назначено", "feed_mention": "Упоминание в обсуждении", "feed_answer": "Ответ на вопрос", "visa_escalated": "Виза передана ЗГД", "logistics_quote": "Ответ логистической компании", "task_overdue_team": "Просрочка в команде", "legal_review": "Юридическая проверка", "legal_doc": "Юридический документ",
+EVENT_TITLES = {"machine_type": "Тип машины", "assignment": "Поручение", "deputy": "Замещение", "office_ack": "Канцелярия: ознакомиться", "office_due": "Канцелярия: срок", "office_review": "Канцелярия: на рассмотрение", "office_approval": "Канцелярия: на согласование", "office_approval_result": "Канцелярия: итог согласования", "office_assigned": "Канцелярия: назначено", "feed_mention": "Упоминание в обсуждении", "feed_answer": "Ответ на вопрос", "visa_escalated": "Виза передана ЗГД", "logistics_quote": "Ответ логистической компании", "task_overdue_team": "Просрочка в команде", "legal_review": "Юридическая проверка", "legal_doc": "Юридический документ",
                 "factory_approval": "Поставщик на утверждение", "client_address": "Адрес клиента на утверждение", "offers_selected": "Заводы отобраны",
                 "approved": "Утверждено", "contract": "Договор", "claim": "Платёж или претензия", "poa": "Доверенность", "finance_question": "Вопрос по финансам",
                 "file_download_request": "Запрос на скачивание", "file_download_decision": "Скачивание файла", "waiting": "Ожидание клиента",
@@ -35,7 +35,7 @@ EVENT_TITLES = {"assignment": "Поручение", "deputy": "Замещени�
                 "support_reopened": "Поддержка", "support_unassigned_offboard": "Поддержка"}
 # куда ведёт уведомление без сделки (события эксплуатации)
 EVENT_ROUTES = {"backup": "/settings?s=backup", "security": "/settings?s=security_admin", "access_review": "/settings?s=access_review",
-                "security_alert": "/settings?s=security_audit"}
+                "security_alert": "/settings?s=security_audit", "machine_type": "/catalog?s=equipment"}
 
 
 def _base(db: Session, user: CurrentUser):

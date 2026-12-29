@@ -71,7 +71,9 @@ class PositionIn(BaseModel):
     factory_id: Optional[str] = None
     trademark: str = ""                                    # торговая марка; пусто — по сопоставлению «завод → марки»
     model: str = ""
-    machine_type: str = ""
+    machine_type: str = ""                                # D-352: только название типа из каталога
+    machine_type_id: Optional[str] = None
+    client_type_text: str = ""                            # как машина названа у клиента
     qty: int = 1
     unit_price: Optional[float] = None                    # пусто или 0 — цена ещё неизвестна
     currency: str = "CNY"
@@ -391,9 +393,10 @@ def _now_block(db: Session, deal: Deal, user: CurrentUser) -> dict:
 def _deal_dict(deal: Deal) -> dict:
     from sqlalchemy.orm import object_session
     from ..services import request_fields as rf
+    from ..services import machine_binding as mb
     db = object_session(deal)
     return {"client_id": deal.client_id, "required_calc": rf.get(db)["calc"] if db is not None else rf.DEFAULT["calc"],
-            "positions": [{**serialize(p), "factory": p.factory_id, "tech_param_rows": [serialize(r) for r in (p.tech_param_rows or [])],
+            "positions": [{**serialize(p), "type_block": mb.block(p), "factory": p.factory_id, "tech_param_rows": [serialize(r) for r in (p.tech_param_rows or [])],
                            "local_options": [serialize(o) for o in (p.local_option_rows or [])]} for p in deal.positions],
             "client_payments": deal.client_payments, "variants": [serialize(v) for v in deal.variants], "has_alternatives": deal.has_alternatives,
             "service_flag": deal.service_flag, "target_hours": deal.target_hours,
@@ -560,9 +563,16 @@ def add_position(deal_id: str, body: PositionIn, db: Session = Depends(get_db), 
             data["machine_type"] = data.get("machine_type") or em.machine_type or ""
             data["model"] = data.get("model") or em.model
             data["factory_id"] = data.get("factory_id") or em.factory_id
+    # D-352: тип — только из каталога, для каждой позиции; у исполнения каталога — тип его модели
+    from ..services import machine_binding as mb
+    mt = mb.choose(db, data.get("machine_type"), data.get("machine_type_id")) if data.get("machine_type_id") or mb.clean(data.get("machine_type")) else None
+    if mt is not None:
+        data["machine_type"], data["machine_type_id"] = mt.name, mt.id
     miss = rf.missing(rf.get(db)["create"], {**data, "production_term": data.get("production_term")})
     if miss:
         raise HTTPException(422, {"message": "Заполните обязательные поля: " + ", ".join(miss), "missing": miss})
+    if mt is None:   # даже если «Тип техники» снят с обязательных полей
+        mb.choose(db, "")
     comment = data.pop("price_comment")
     form_rows = data.pop("form_rows") or []
     custom_rows, row_order = data.pop("custom_rows") or [], data.pop("row_order") or []
@@ -648,7 +658,8 @@ def update_position(deal_id: str, pos_id: str, body: dict, db: Session = Depends
     pos = db.get(Position, pos_id)
     if pos is None or pos.deal_id != deal.id:
         raise HTTPException(404)
-    allowed = set(PositionIn.model_fields) - {"price_comment", "tech_params", "logistics_params", "factory_payments", "form_rows", "custom_rows", "row_order"}
+    allowed = set(PositionIn.model_fields) - {"price_comment", "tech_params", "logistics_params", "factory_payments", "form_rows", "custom_rows", "row_order",
+                                             "machine_type", "machine_type_id"}
     if body.get("factory_id") and body["factory_id"] != pos.factory_id:
         from ..services.suppliers import require_approved
         fac = db.get(Factory, body["factory_id"])
@@ -656,6 +667,14 @@ def update_position(deal_id: str, pos_id: str, body: dict, db: Session = Depends
             raise HTTPException(400, "Завод не найден")
         require_approved(fac, "выбрать его в сделке")
     before = serialize(pos)
+    from ..services import machine_binding as mb
+    new_type = mb.clean(body.get("machine_type"))
+    if body.get("machine_type_id") or new_type.lower() != mb.clean(pos.machine_type).lower() and "machine_type" in body:   # D-352: сменить тип можно только на тип каталога
+        mt = mb.choose(db, new_type, body.get("machine_type_id"))
+        if mt.id != pos.machine_type_id:
+            if pos.machine_type and mb.started(db, pos):
+                raise HTTPException(409, "Тип машины после начала техпроработки меняет ЗГД: кнопка «Сменить тип» в позиции")
+            mb.change(db, pos, mt, user)
     if "unit_price" in body and body["unit_price"] is None:
         body["unit_price"] = 0.0          # цена ещё неизвестна (D-069)
     if "factory_id" in body and not body["factory_id"]:
@@ -828,7 +847,7 @@ async def rfq_preview(deal_id: str, file: UploadFile = File(...), db: Session = 
 
 
 @router.post("/{deal_id}/rfq/import", status_code=201)
-async def rfq_import(deal_id: str, file: UploadFile = File(...), price_comment: str = Form(""), db: Session = Depends(get_db),
+async def rfq_import(deal_id: str, file: UploadFile = File(...), price_comment: str = Form(""), machine_type_id: str = Form(""), db: Session = Depends(get_db),
                      user: CurrentUser = Depends(get_current_user)):
     """Разбирает файл, создаёт позицию, пополняет каталог и историю цен, кладёт файл в 01 Запрос и RFQ."""
     deal = get_deal_or_404(db, deal_id, user)
@@ -866,8 +885,13 @@ async def rfq_import(deal_id: str, file: UploadFile = File(...), price_comment: 
     imp.factory_id = factory.id if factory else None
     from ..services.catalog_service import resolve_trademark
     pos_data = parsed.position
+    # D-352: тип — выбранный менеджером, иначе точное совпадение с каталогом; иной текст файла остаётся словами клиента
+    from ..services import machine_binding as mb
+    said = str(pos_data.get("machine_type") or "").strip()
+    mt = mb.choose(db, None, machine_type_id) if machine_type_id else mb.by_name(db, said)
     pos = Position(
-        deal_id=deal.id, factory_id=factory.id if factory else None, machine_type=pos_data.get("machine_type") or "", model=str(pos_data.get("model") or ""),
+        deal_id=deal.id, factory_id=factory.id if factory else None, machine_type=mt.name if mt else "", machine_type_id=mt.id if mt else None,
+        client_type_text=said, model=str(pos_data.get("model") or ""),
         qty=int(pos_data.get("qty") or 1), unit_price=float(pos_data.get("unit_price") or 0), currency=pos_data.get("currency") or "CNY",
         options=parsed.options, options_price=pos_data.get("options_price") or 0.0, basis=pos_data.get("basis") or "FCA",
         delivery_point=pos_data.get("delivery_point") or "", production_days=int(pos_data.get("production_days") or 90),
@@ -914,7 +938,7 @@ async def rfq_import(deal_id: str, file: UploadFile = File(...), price_comment: 
     cat = find_model(db, factory.id, pos.model, pos.machine_type) if factory and pos.model else None   # D-269: и по наименованию машины
     catalog_diff = {}
     if cat is None and factory and pos.model and norm_name(pos.machine_type):
-        cat_new = EquipmentModel(factory_id=factory.id, machine_type=pos.machine_type.strip(), model=pos.model, trademark=pos.trademark, tech_params=parsed.tech_params,
+        cat_new = EquipmentModel(factory_id=factory.id, machine_type=pos.machine_type.strip(), machine_type_id=pos.machine_type_id, model=pos.model, trademark=pos.trademark, tech_params=parsed.tech_params,
                                  logistics_params=parsed.logistics_params)
         db.add(cat_new)
         db.flush()
@@ -934,9 +958,14 @@ async def rfq_import(deal_id: str, file: UploadFile = File(...), price_comment: 
     except Exception as e:
         audit(db, user.id, deal.id, "rfq", imp.id, "storage_failed", comment=str(e)[:300])
     audit(db, user.id, deal.id, "position", pos.id, "import_rfq", after={"file": file.filename, "attempt": attempt})
+    type_note = []
+    if not mt:
+        type_note = [{"code": "1.1", "severity": "warning", "message": f"В файле тип «{said}» — его нет в каталоге. Выберите тип в позиции" if said else "Выберите тип машины в позиции"}]
+    elif said and said.lower() != mt.name.lower():
+        type_note = [{"code": "1.1", "severity": "warning", "message": f"В файле «{said}», в сделке остаётся выбранный тип «{mt.name}»"}]
     db.commit()
     return {"position": serialize(pos), "price_reference": pos.price_reference, "catalog_diff": catalog_diff,
-            "warnings": [e for e in imp.errors if e["severity"] == "warning"], "template_version": parsed.template_version}
+            "warnings": [e for e in imp.errors if e["severity"] == "warning"] + type_note, "template_version": parsed.template_version}
 
 
 @router.post("/{deal_id}/positions/{pos_id}/catalog-update")
@@ -973,6 +1002,8 @@ def send_to_calc_ep(deal_id: str, body: Optional[SendToCalcIn] = None, db: Sessi
     deal = lock_active_deal(db, deal_id, user)
     if not user.has(Role.CD, Role.GD):      # КД и ЗГД отправляют на расчёт и не свою сделку
         _editable_by_manager(deal, user)
+    from ..services import machine_binding as mb
+    mb.require(deal.positions)      # D-352: без утверждённого типа дальше нельзя, в том числе «без полных данных»
     errors = manager_checks(_deal_dict(deal))
     if errors and not (body.force and user.has(Role.CD, Role.GD)):
         raise HTTPException(422, {"message": "Проверки не пройдены", "errors": errors, "can_force": user.has(Role.CD, Role.GD)})

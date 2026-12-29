@@ -29,9 +29,10 @@ def test_header_default_and_edit(client):
 
 
 def test_new_machine_type_approval_flow(client):
-    t = _ok(client.post("/api/refs/machine-types", headers=H(MGR), json={"name": "  Буровой   станок "}), 201)
+    sec = _ok(client.get("/api/refs/machine-sections", headers=H(MGR)))[0]["id"]
+    t = _ok(client.post("/api/refs/machine-types", headers=H(MGR), json={"name": "  Буровой   станок ", "section_id": sec}), 201)
     assert t["status"] == "pending" and t["name"] == "Буровой станок"
-    assert client.post("/api/refs/machine-types", headers=H(MGR), json={"name": "буровой станок"}).status_code == 409
+    assert client.post("/api/refs/machine-types", headers=H(MGR), json={"name": "буровой станок", "section_id": sec}).status_code == 409
     from app.db import SessionLocal
     from app.models import NotificationLog
     from sqlalchemy import select
@@ -44,13 +45,14 @@ def test_new_machine_type_approval_flow(client):
     tpl = _ok(client.get(f"/api/refs/tech-param-templates?machine_type_id={t['id']}", headers=H(MGR)))
     assert tpl["inherited"] and len(tpl["rows"]) > 50
     assert client.post(f"/api/refs/machine-types/{t['id']}/approve", headers=H(MGR), json={"name": "x"}).status_code == 403
+    assert client.post(f"/api/refs/machine-types/{t['id']}/approve", headers=H(CD), json={"name": "x"}).status_code == 403   # D-352: только ЗГД
     # утверждение с исправленным названием — позиции получают новое
-    ok = _ok(client.post(f"/api/refs/machine-types/{t['id']}/approve", headers=H(CD), json={"name": "Буровая установка"}))
+    ok = _ok(client.post(f"/api/refs/machine-types/{t['id']}/approve", headers=H(GD), json={"name": "Буровая установка"}))
     assert ok["status"] == "approved"
     d = _ok(client.get(f"/api/deals/{did}", headers=H(MGR)))
     assert next(p for p in d["positions"] if p["id"] == pos["id"])["machine_type"] == "Буровая установка"
     # отклонение: позиции переводятся на выбранный тип
-    t2 = _ok(client.post("/api/refs/machine-types", headers=H(MGR), json={"name": "Самосвал-дубль"}), 201)
+    t2 = _ok(client.post("/api/refs/machine-types", headers=H(MGR), json={"name": "Самосвал-дубль", "section_id": sec}), 201)
     p2 = _ok(client.post(f"/api/deals/{did}/positions", headers=H(MGR), json={"machine_type": "Самосвал-дубль", "qty": 1}), 201)
     assert client.post(f"/api/refs/machine-types/{t2['id']}/reject", headers=H(GD), json={}).status_code == 422
     _ok(client.post(f"/api/refs/machine-types/{t2['id']}/reject", headers=H(GD), json={"replace_with": t["id"]}))
@@ -60,7 +62,8 @@ def test_new_machine_type_approval_flow(client):
 
 
 def test_template_rows_not_duplicated(client):
-    mt = _ok(client.post("/api/refs/machine-types", headers=H(CD), json={"name": "Погрузчик шахтный (тест)"}), 201)
+    sec = _ok(client.get("/api/refs/machine-sections", headers=H(GD)))[0]["id"]
+    mt = _ok(client.post("/api/refs/machine-types", headers=H(GD), json={"name": "Погрузчик шахтный (тест)", "section_id": sec}), 201)
     _ok(client.put(f"/api/refs/tech-param-templates?machine_type_id={mt['id']}", headers=H(CD),
                    json=[{"no": 1, "name_ru": "Грузоподъёмность ковша", "unit": "т", "section": "Рабочее оборудование"}]))
     clients = _ok(client.get("/api/refs/clients", headers=H(MGR)))

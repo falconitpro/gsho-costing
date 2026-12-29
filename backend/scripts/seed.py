@@ -84,6 +84,7 @@ def run() -> None:
         for code, desc, duty, vat, util, cert in HS:
             if not db.scalar(select(HsCode).where(HsCode.code == code, HsCode.valid_to.is_(None))):
                 db.add(HsCode(code=code, description=desc, duty_pct=duty, vat_pct=vat, util_fee=util, certification=cert, valid_from=date(2026, 1, 1)))
+        machine_types(db)
         payment_schemes(db)
         seed_parts_setup(db)
         from app.services.service_refs import load_drafts
@@ -106,6 +107,27 @@ def run() -> None:
             db.add(FxRate(on=date.today(), currency="EUR", rate=98.0, source="cbr"))
         db.commit()
     print("seed: ok")
+
+
+DEMO_TYPES = {"ПДМ": ("ПДМ", "ПДМ на АКБ", "Погрузчик", "Погрузчик подземный"), "ШАС": ("Самосвал", "Шахтный самосвал", "Самосвал карьерный")}
+
+
+def machine_types(db) -> None:
+    """D-352: тип в сделке — только из каталога; короткие названия демо-сделок и тестов — утверждённые типы стенда."""
+    from sqlalchemy import func
+    from app.models import MachineSection, MachineType
+    from app.services.machine_catalog import next_no, type_code
+    for code, names in DEMO_TYPES.items():
+        sec = db.scalar(select(MachineSection).where(MachineSection.code == code))
+        for name in names if sec else ():
+            t = db.scalar(select(MachineType).where(func.lower(MachineType.name) == name.lower()))
+            if t is None:
+                t = MachineType(name=name)
+                db.add(t)
+            if t.section_id is None:
+                t.no = next_no(db, sec)
+                t.status, t.section_id, t.code = "approved", sec.id, type_code(sec.code, t.no)
+                db.flush()
 
 
 def mark_supplies(db) -> int:

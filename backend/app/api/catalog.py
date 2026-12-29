@@ -17,6 +17,7 @@ from ..models import Position, EquipmentExecution, EquipmentModel, Factory, Fact
 from ..services import catalog_service as cs, machine_catalog, tech_params_service as tps
 from ..services.deal_service import audit
 from .common import get_deal_or_404, serialize
+from .machine_type_requests import gd_only
 from ..core.clock import today as msk_today
 
 router = APIRouter(prefix="/api", tags=["catalog"])
@@ -199,12 +200,9 @@ def model_patch(model_id: str, body: ModelPatch, db: Session = Depends(get_db), 
             data["machine_type"] = mt.name
     elif "machine_type" in data and data["machine_type"].strip():
         name = data["machine_type"].strip()
-        mt = db.scalar(select(MachineType).where(MachineType.name == name))
-        if mt is None:
-            mt = MachineType(name=name, status="approved", proposed_by=user.id)
-            db.add(mt)
-            db.flush()
-        data["machine_type"], data["machine_type_id"] = name, mt.id
+        from ..services.machine_binding import ensure_type
+        mt = ensure_type(db, name, user.id)      # D-352: новый тип — на утверждение ЗГД
+        data["machine_type"], data["machine_type_id"] = mt.name, mt.id
     if "model" in data or "machine_type" in data:   # D-269: одна машина = завод + наименование + модель
         from ..services.catalog_service import norm_name
         new_model, new_type = data.get("model", m.model), data.get("machine_type", m.machine_type)
@@ -517,32 +515,9 @@ def machine_types(db: Session = Depends(get_db), user: CurrentUser = Depends(get
 
 @router.post("/refs/machine-types", status_code=201)
 def create_machine_type(body: MachineTypeIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    """Тип заводится по ходу работы: КД/ЗГД — сразу подтверждённый, менеджер — на подтверждение.
-    D-313: новый вид — в разделе классификатора, получает следующий номер в разделе (ПДМ-05)."""
-    if db.scalar(select(MachineType).where(MachineType.name == body.name)):
-        raise HTTPException(409, "Такой тип уже есть")
-    name = " ".join(body.name.split())
-    if not name:
-        raise HTTPException(422, "Укажите название типа")
-    if db.scalar(select(MachineType).where(func.lower(MachineType.name) == name.lower())):
-        raise HTTPException(409, "Такой тип уже есть")
-    sec = db.get(MachineSection, body.section_id) if body.section_id else None
-    if body.section_id and sec is None:
-        raise HTTPException(422, "Раздел не найден")
-    t = MachineType(name=name, name_zh=body.name_zh.strip(),
-                    status="approved" if user.can("catalog", 2) else "pending", proposed_by=user.id)
-    if sec is not None:
-        t.section_id = sec.id
-        t.no = machine_catalog.next_no(db, sec)
-        t.code = machine_catalog.type_code(sec.code, t.no)
-    db.add(t)
-    db.flush()
-    if t.status == "pending":   # D-071: новый тип утверждают КД или ЗГД — уведомление; до утверждения позиция заполняется по типовому шаблону
-        from ..services.deal_service import notify
-        from ..services.legal_contracts import role_users
-        for u in role_users(db, "cd", "gd"):
-            notify(db, None, u.id, "machine_type", None, f"Новый тип техники «{name}» на утверждение ({user.display_name}): Каталог → На подтверждение")
-    audit(db, user.id, None, "machine_type", t.id, "create", after=serialize(t))
+    """D-352: новый тип предлагает любой, кто работает с каталогом; утверждает только ЗГД (свой тип — сразу, код — при утверждении)."""
+    from ..services import machine_binding as mb
+    t, _ = mb.propose(db, user, body.name, body.section_id, name_zh=body.name_zh, justification="предложен в каталоге")
     db.commit()
     return _type_out(t, _sections(db))
 
@@ -563,6 +538,8 @@ def patch_machine_type(type_id: str, body: MachineTypePatch, db: Session = Depen
     if body.name_zh is not None:
         t.name_zh = body.name_zh.strip()
     if body.section_id is not None and body.section_id != t.section_id:
+        if t.section_id is None and not user.has(Role.GD):   # D-352: тип попадает в каталог заявок только решением ЗГД
+            raise HTTPException(403, "Включить прежний тип в классификатор может только ЗГД")
         sec = db.get(MachineSection, body.section_id)
         if sec is None:
             raise HTTPException(422, "Раздел не найден")
@@ -637,53 +614,53 @@ def patch_machine_section(section_id: str, body: MachineSectionPatch, db: Sessio
     return serialize(sec)
 
 
+def _type_request(db: Session, t: MachineType, user: CurrentUser):
+    """Открытая заявка типа; у типа, заведённого до D-352, — создаётся."""
+    from ..models import MachineTypeRequest
+    r = db.scalars(select(MachineTypeRequest).where(MachineTypeRequest.type_id == t.id, MachineTypeRequest.kind == "new",
+                                                    MachineTypeRequest.status.in_(("pending", "returned"))).with_for_update()).first()
+    if r is None:
+        if t.status != "pending":
+            raise HTTPException(409, "Тип уже утверждён")
+        r = MachineTypeRequest(kind="new", type_id=t.id, name=t.name, section_id=t.section_id, requested_by=t.proposed_by)
+        db.add(r)
+        db.flush()
+    return r
+
+
 @router.post("/refs/machine-types/{type_id}/approve")
-def approve_machine_type(type_id: str, body: Optional[MachineTypeIn] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(_catalog_editor)):
-    """Утвердить тип (КД / ЗГД), при необходимости исправив название; позиции с прежним названием получают новое (D-071)."""
+def approve_machine_type(type_id: str, body: Optional[MachineTypeIn] = None, db: Session = Depends(get_db), user: CurrentUser = Depends(gd_only)):
+    """Утвердить тип (только ЗГД), при необходимости исправив название и раздел."""
+    from ..services import machine_binding as mb
     t = db.get(MachineType, type_id)
     if t is None:
         raise HTTPException(404)
-    new = (body.name.strip() if body and body.name else "") or t.name
-    if new != t.name:
-        if db.scalar(select(MachineType).where(MachineType.name == new, MachineType.id != t.id)):
-            raise HTTPException(409, "Такой тип уже есть — отклоните этот с заменой на существующий")
-        _rename_positions(db, t.name, new)
-        t.name = new
-    if body and body.name_zh:
-        t.name_zh = body.name_zh
-    t.status = "approved"
-    audit(db, user.id, None, "machine_type", t.id, "approve", after=serialize(t))
+    mb.approve(db, _type_request(db, t, user), user, body.name if body else "", body.section_id if body else None, body.name_zh if body else "")
     db.commit()
     return serialize(t)
 
 
 class MachineTypeReject(BaseModel):
     replace_with: Optional[str] = None     # id существующего типа: позиции с отклонённым типом получают его
+    comment: str = ""
 
 
 @router.post("/refs/machine-types/{type_id}/reject")
-def reject_machine_type(type_id: str, body: MachineTypeReject, db: Session = Depends(get_db), user: CurrentUser = Depends(_catalog_editor)):
+def reject_machine_type(type_id: str, body: MachineTypeReject, db: Session = Depends(get_db), user: CurrentUser = Depends(gd_only)):
+    from ..services import machine_binding as mb
     t = db.get(MachineType, type_id)
     if t is None:
         raise HTTPException(404)
     if t.status != "pending":
         raise HTTPException(409, "Отклонить можно только тип на утверждении")
-    target = db.get(MachineType, body.replace_with) if body.replace_with else None
-    used = db.scalar(select(func.count()).select_from(Position).where(Position.machine_type == t.name)) or 0
-    if used and target is None:
-        raise HTTPException(422, f"Тип используется в позициях ({used}) — выберите, на какой тип их перевести")
-    if target is not None:
-        _rename_positions(db, t.name, target.name)
-    db.execute(TechParamTemplate.__table__.delete().where(TechParamTemplate.machine_type_id == t.id))
-    audit(db, user.id, None, "machine_type", t.id, "reject", before=serialize(t), after={"replace_with": target.name if target else None})
-    db.delete(t)
+    used = db.scalar(select(func.count()).select_from(Position).where((Position.machine_type_id == t.id) | (Position.machine_type == t.name))) or 0
+    r = _type_request(db, t, user)
+    if body.replace_with:
+        mb.replace(db, r, user, body.replace_with, body.comment)
+    else:
+        mb.reject(db, r, user, body.comment)
     db.commit()
     return {"ok": True, "replaced": used}
-
-
-def _rename_positions(db: Session, old: str, new: str) -> None:
-    for p in db.scalars(select(Position).where(Position.machine_type == old)).all():
-        p.machine_type = new
 
 
 # ------------------------------------------------------------------ шапка заявки (D-071): общая для всех сделок, правят КД и ЗГД
@@ -946,7 +923,9 @@ def create_deal_from_catalog(exec_id: str, body: DealFromCatalogIn, db: Session 
                                                      cs.same_type(FactoryPriceHistory.machine_type, model.machine_type))
                    .order_by(FactoryPriceHistory.on.desc())).first()
     term = (h.production_term if h and h.production_term else {}) or {}
-    pos = Position(deal_id=deal.id, factory_id=model.factory_id, model=model.model, machine_type=model.machine_type or "", trademark=model.trademark or "",
+    from ..services.machine_binding import by_name
+    mt = by_name(db, model.machine_type)      # у модели нет типа каталога — его выбирают в позиции
+    pos = Position(deal_id=deal.id, factory_id=model.factory_id, model=model.model, machine_type=model.machine_type or "", machine_type_id=mt.id if mt else None, trademark=model.trademark or "",
                    qty=max(body.qty, 1), unit_price=h.unit_price if h else 0.0, currency=h.currency if h else "CNY", basis=(h.basis if h and h.basis else "FCA"),
                    production_term=({**term, "source": "catalog", "set_by": user.id, "set_at": msk_today().isoformat(), "comment": "", "fixed": False} if term else {}),
                    production_days=_production_days(term, 90) if term else 90, execution_id=ex.id,

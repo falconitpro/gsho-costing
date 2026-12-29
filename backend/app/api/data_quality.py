@@ -110,6 +110,13 @@ def _machine_types_pending(db: Session) -> dict:
     return {"count": len(rows), "sample": _names(rows)}
 
 
+def _deal_types_outside_catalog(db: Session) -> dict:
+    """D-352: прежние сделки, где тип позиции не совпадает с каталогом. Проверка ничего не меняет."""
+    from ..services.machine_binding import legacy_report
+    rows = legacy_report(db)
+    return {"count": len(rows), "sample": [f"{r['deal']}: {r['machine_type'] or 'без типа'} — {r['issue']}" for r in rows[:5]]}
+
+
 def _catalog_unclassified_models(db: Session) -> dict:
     """Approved models must point to an approved classifier type within a section; never rewrite historical links."""
     from ..models import EquipmentModel, MachineType
@@ -177,7 +184,9 @@ CHECKS: list[tuple[str, str, str, str, str, str, str, Callable[[Session], dict]]
     ("factories_pending", "refs", "Заводы ждут утверждения", "Утвердите или отклоните новых поставщиков", "КД", "/factories", "warn", _factories_pending),
     ("clients_no_manager", "refs", "Клиенты без ответственного менеджера", "Назначьте менеджера в карточке клиента", "КД", "/counterparties?type=clients", "warn", _clients_no_manager),
     ("clients_not_checked", "refs", "Клиенты не сверены с реестром ФНС", "Откройте карточку и нажмите «Проверить по ИНН»", "Менеджер клиента", "/counterparties?type=clients", "warn", _clients_not_checked),
-    ("machine_types_pending", "refs", "Типы техники ждут утверждения", "Утвердите или объедините предложенные менеджерами типы", "КД", "/catalog?s=equipment", "warn", _machine_types_pending),
+    ("machine_types_pending", "refs", "Типы техники ждут утверждения", "Утвердите или объедините предложенные менеджерами типы", "ЗГД", "/catalog?s=equipment&t=pending", "warn", _machine_types_pending),
+    ("deal_types_outside_catalog", "refs", "Прежние сделки с типом не из каталога", "Проверьте список. Тип меняет менеджер в позиции или ЗГД, если работа уже идёт", "Менеджер, ЗГД",
+     "/catalog?s=equipment&t=pending", "warn", _deal_types_outside_catalog),
     ("catalog_unclassified_models", "refs", "Утверждённые модели без утверждённого вида классификатора",
      "Сопоставьте модель с утверждённым видом в разделе классификатора; не заменяйте исторические записи", "КД", "/catalog?s=equipment", "warn", _catalog_unclassified_models),
     ("applicability_unverified", "refs", "Неподтверждённые связи применимости ЗИП",

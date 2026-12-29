@@ -16,7 +16,7 @@ from ..core.auth import CurrentUser, get_current_user, require_roles
 from ..core.files import safe_filename
 from ..core.roles import Role
 from ..db import get_db
-from ..models import Attachment, MachineType
+from ..models import Attachment
 from ..services import deal_spec as ds
 from ..services.deal_service import audit
 from .common import get_deal_or_404
@@ -60,8 +60,8 @@ async def prefill(file: UploadFile = File(...), db: Session = Depends(get_db), u
         text, pages = _run(lambda: ds.read_text(db, user.id, path))
         if len(text.strip()) < 40:
             raise HTTPException(422, "Текст файла не прочитан — заполните поля вручную")
-        types = [t.name for t in db.scalars(select(MachineType).where(MachineType.status != "rejected")).all()] \
-            if hasattr(MachineType, "status") else [t.name for t in db.scalars(select(MachineType)).all()]
+        from ..services.machine_binding import names
+        types = names(db)      # D-352: только утверждённые типы каталога
         res = _run(lambda: ds.prefill(db, user.id, text, types))
     finally:
         shutil.rmtree(d, ignore_errors=True)

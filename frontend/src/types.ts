@@ -88,6 +88,7 @@ export interface Position {
   logistics_params?: Record<string, { name: string; value: unknown; unit: string }>;
   tech_params?: Record<string, { name: string; value: unknown; unit: string }>;
   rfq_import_id?: string | null;
+  machine_type_id?: string | null; client_type_text?: string; type_from_catalog?: boolean; type_block?: string;   // D-352
   tech_param_rows?: TechParamRow[]; local_options?: LocalOption[]; images?: PositionImage[];
 }
 export interface Variant {

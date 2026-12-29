@@ -7,7 +7,7 @@ def _deal(client, qty=4, freight=50000, cur="CNY"):
     factories = _ok(client.get("/api/refs/factories", headers=H(MGR)))
     did = _ok(client.post("/api/deals", headers=H(MGR), json={"client_id": clients[0]["id"], "site": "История"}), 201)["id"]
     pos = _ok(client.post(f"/api/deals/{did}/positions", headers=H(MGR), json={"factory_id": factories[0]["id"], "model": "LH-1",
-              "machine_type": "ПДМ-история", "qty": qty, "unit_price": 1500000, "currency": "CNY"}), 201)
+              "machine_type": "ПДМ", "qty": qty, "unit_price": 1500000, "currency": "CNY"}), 201)
     _ok(client.post(f"/api/deals/{did}/send-to-calc", headers=H(MGR)))
     items = {"intl_freight": {"amount": freight, "currency": cur}, "broker_rub": 100000, "comments": {"intl_freight": "x", "broker_rub": "x"}}
     r = client.post(f"/api/deals/{did}/logistics/batches", headers=H(LOG), json={"route": "Маршрут-история", "items": items, "position_ids": [pos["id"]]})

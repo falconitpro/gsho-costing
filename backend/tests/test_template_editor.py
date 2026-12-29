@@ -62,7 +62,8 @@ def test_template_api_and_position_custom_rows():
     from tests.test_api_flow import _ok, H, MGR, CD
     seed()
     with TestClient(app) as c:
-        r = c.post("/api/refs/machine-types", headers=H(CD), json={"name": "Буровая установка (тест)"})
+        sec = _ok(c.get("/api/refs/machine-sections", headers=H(CD)))[0]["id"]
+        r = c.post("/api/refs/machine-types", headers=H("evgeniy@dobrov.pro"), json={"name": "Буровая установка (тест)", "section_id": sec})
         assert r.status_code in (200, 201), r.text
         mt = next(t for t in _ok(c.get("/api/refs/machine-types", headers=H(CD))) if t["name"] == "Буровая установка (тест)")
         url = f"/api/refs/tech-param-templates?machine_type_id={mt['id']}"

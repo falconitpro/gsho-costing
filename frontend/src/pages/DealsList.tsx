@@ -11,6 +11,7 @@ import { COLUMNS, ColumnPicker, Timeline, daysTo, onDay, PRIO_ORDER, STAGE_TITLE
 import ColleaguesDeals from "../components/ColleaguesDeals";
 import PartsCreateForm from "../components/PartsRequestCreate";
 import { askAlert, askPrompt } from "../components/Dialogs";
+import NewMachineType from "../components/NewMachineType";
 import MachineTypeSelect, { matchType, type MType } from "../components/MachineTypeSelect";
 
 // Заявка на запчасти в списке сделок (единый раздел «Сделки»: ГШО и запчасти)
@@ -240,7 +241,7 @@ export default function DealsList({ me }: { me: Me }) {
       if (r.region && !form.region) { patch.region = r.region; filled.push("регион"); }
       if (r.kp_due && !form.kp_due) { patch.kp_due = r.kp_due; filled.push("срок КП"); }
       if (Object.keys(patch).length) setForm((s) => ({ ...s, ...patch }));
-      const miss = !r.machine_type && r.machine_type_text ? ` Тип «${r.machine_type_text}» в списке не найден — выберите или добавьте.` : "";
+      const miss = !r.machine_type && r.machine_type_text ? ` Тип «${r.machine_type_text}» нет в каталоге: выберите тип или предложите новый.` : "";
       setPre({ busy: false, filled, summary: r.summary, msg: (filled.length ? `ИИ заполнил: ${filled.join(", ")}${r.recognized_pages ? ` (скан, ${r.recognized_pages} стр.)` : ""} — проверьте.` : "ИИ не нашёл в файле новых данных для заявки.") + miss });
     } catch (e) { setPre({ busy: false, filled: [], summary: "", msg: `ИИ: ${(e as Error).message}` }); }
   };
@@ -250,6 +251,7 @@ export default function DealsList({ me }: { me: Me }) {
     const first = add.find((x) => x.category === "client_spec") || (docs.length === 0 && add.length === 1 && add[0].category !== "contract_form" ? add[0] : undefined);
     if (first && SPEC.test(first.file.name) && !/\.doc$/i.test(first.file.name) && newKind === "gsho") void recognize(first.file);
   };
+  const [newType, setNewType] = useState(false);
   const aiMark = (k: string) => (pre.filled.includes(k) ? " office-ai-filled" : "");
   async function create() {
     try {
@@ -335,6 +337,7 @@ export default function DealsList({ me }: { me: Me }) {
             <label className="f">№ закупки<input value={form.tender_number} onChange={(e) => setForm({ ...form, tender_number: e.target.value })} /></label>
             <label className={"f" + aiMark("тип техники")}>Тип техники
               <MachineTypeSelect types={mtypes} value={eq.type} onChange={(n) => setEq({ ...eq, type: n })} placeholder="— выберите (откроется заявка по шаблону вида) —" />
+              <button type="button" className="link-btn" onClick={() => setNewType(true)}>Предложить новый тип</button>
             </label>
             <label className={"f" + aiMark("количество")}>Количество, шт.<input type="number" min="1" value={eq.qty} onChange={(e) => setEq({ ...eq, qty: e.target.value })} /></label>
             <label className="f">Приоритет
@@ -347,6 +350,8 @@ export default function DealsList({ me }: { me: Me }) {
                 <input type="number" value={form.target_hours} placeholder="10000" disabled={!form.service_flag} onChange={(e) => setForm({ ...form, target_hours: e.target.value })} /></div>
             </label>
           </div>
+          {newType && <NewMachineType onCancel={() => setNewType(false)} onPick={(n) => { setEq({ ...eq, type: n }); setNewType(false); }}
+            onDone={(r) => { setNewType(false); api.get<typeof mtypes>("/api/refs/machine-types").then((t) => { setMtypes(t); setEq((s) => ({ ...s, type: r.name })); }).catch((e) => setErr((e as Error).message)); }} />}
           {err && <div className="alert error">{err}</div>}
           <div className="row" style={{ marginTop: 10 }}><button className="btn" onClick={create} disabled={!form.client_id}>Создать</button></div>
         </div>

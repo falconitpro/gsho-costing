@@ -4,6 +4,7 @@ import { DELIVERY_START, PRODUCTION_START, TERM_UNITS, type Position } from "../
 import { collectFields, cmpCode, type RfqFieldData } from "../components/Questionnaire";
 import { UndoButton, useUndoHistory } from "../undo";
 import { askPrompt } from "../components/Dialogs";
+import NewMachineType from "../components/NewMachineType";
 import MachineTypeSelect, { type MType } from "../components/MachineTypeSelect";
 import SpecAi, { type SpecRow } from "../components/SpecAi";
 import FactoryAi, { type FactoryRow } from "../components/FactoryAi";
@@ -94,7 +95,8 @@ export default function PositionForm({ dealId, position, initial, onDone, onCanc
       if (f.value != null && f.value !== "") v[f.code] = String(f.value); if (f.section_no === 12 && f.name) names[f.code] = f.name;
       if (f.requirement != null && f.requirement !== "") rq[f.code] = String(f.requirement); if (f.comment != null && f.comment !== "") cm[f.code] = String(f.comment);
     }
-    v["1.1"] ??= position.machine_type; v["1.2"] ??= position.model; v["13.4"] ??= String(position.qty); if (position.unit_price) v["13.5"] ??= String(position.unit_price);
+    v["1.1"] = position.machine_type;   // D-352: тип — из позиции, не из таблицы
+     v["1.2"] ??= position.model; v["13.4"] ??= String(position.qty); if (position.unit_price) v["13.5"] ??= String(position.unit_price);
     v["13.1"] ??= position.currency; v["13.2"] ??= position.basis; if (position.production_term?.value) v["14.1"] ??= String(position.production_days); v["14.2"] ??= String(position.delivery_days);
     setVals(v); setOptNames(names); setReqs(rq); setComms(cm);
     const withData = new Set(collectFields(position).filter((f) => (f.value != null && f.value !== "") || (f.requirement != null && f.requirement !== "")).map((f) => f.section_no ?? 0));
@@ -105,7 +107,7 @@ export default function PositionForm({ dealId, position, initial, onDone, onCanc
         history.accept();
         setTechOrder(r.rows);
         const byCode = r.rows.filter((x) => x.code);
-        setVals((s) => { const n = { ...s }; for (const x of byCode) if (x.value_ru) n[x.code] = x.value_ru; return n; });
+        setVals((s) => { const n = { ...s }; for (const x of byCode) if (x.value_ru && x.code !== "1.1") n[x.code] = x.value_ru; return n; });
         setReqs((s) => { const n = { ...s }; for (const x of byCode) if (x.customer_requirement_ru) n[x.code] = x.customer_requirement_ru; return n; });
         setComms((s) => { const n = { ...s }; for (const x of byCode) if (x.comment_ru) n[x.code] = x.comment_ru; return n; });
       }).catch(() => undefined);
@@ -216,6 +218,7 @@ export default function PositionForm({ dealId, position, initial, onDone, onCanc
     setOpen((o) => ({ ...o, [id]: true })); setFocusKey(k);
   };
   const updX = (k: string, patch: Partial<Extra>) => setExtras((e) => ({ ...e, [k]: { ...e[k], ...patch } }));
+  const [newType, setNewType] = useState(false);
   const [focusKey, setFocusKey] = useState<string | null>(null);
   useEffect(() => { if (focusKey) { (document.querySelector(`[data-x="${focusKey}"]`) as HTMLInputElement | null)?.focus(); setFocusKey(null); } }, [focusKey, blocks]);
   // обязательные поля — «Настройки → Заявка» (D-069): при создании и перед расчётом
@@ -324,6 +327,7 @@ export default function PositionForm({ dealId, position, initial, onDone, onCanc
   const applyFactory = (items: { key: string; value: string; comment: string }[]) => {
     const v: Record<string, string> = {}, c: Record<string, string> = {};
     for (const it of items) {
+      if (it.key === "c:1.1" || it.key.slice(2) === "1.1") continue;   // D-352: ответ завода тип не меняет
       if (it.key.startsWith("x:")) updX(it.key.slice(2), { val: it.value, comm: it.comment });
       else { v[it.key.slice(2)] = it.value; c[it.key.slice(2)] = it.comment; }
     }
@@ -417,8 +421,9 @@ export default function PositionForm({ dealId, position, initial, onDone, onCanc
         <div className="pf-grid">
           <PfField {...fp("machine_type")} title="Тип техники">
             <MachineTypeSelect types={types} value={typeName} onChange={(n) => set("1.1", n)} />
-            {!typeObj?.section_id && <span className="muted pf-sub">нужного вида нет — Каталог → Классификатор</span>}
-            {typeObj?.status === "pending" && <span className="muted pf-sub">тип на утверждении КД / ЗГД</span>}
+            {typeObj?.status === "pending" ? <span className="muted pf-sub">ждёт утверждения ЗГД</span>
+              : <button type="button" className="link-btn pf-sub" onClick={() => setNewType(true)}>Предложить новый тип</button>}
+            {position?.client_type_text && <span className="muted pf-sub">В ТЗ клиента: «{position.client_type_text}»</span>}
           </PfField>
           <PfField {...fp("qty")} title="Количество, шт."><input type="number" min="1" value={vals["13.4"] || ""} onChange={(e) => set("13.4", e.target.value)} /></PfField>
           <PfField {...fp("delivery_point")} title="Пункт поставки"><input value={vals["13.3"] || ""} placeholder="город, объект" onChange={(e) => set("13.3", e.target.value)} /></PfField>
@@ -429,6 +434,8 @@ export default function PositionForm({ dealId, position, initial, onDone, onCanc
               {tree.map((f) => f.types.map((t) => t.models.map((m) => m.executions.map((x) => <option key={x.id} value={x.id}>{f.factory} › {t.machine_type} › {designation(m)} › {x.name} ({x.params} парам.)</option>))))}
             </select></PfField>
         </div>
+        {newType && <NewMachineType dealId={dealId} positionId={position?.id} onCancel={() => setNewType(false)} onPick={(n) => { set("1.1", n); setNewType(false); }}
+          onDone={(r) => { setNewType(false); api.get<MType[]>("/api/refs/machine-types").then((t) => { setTypes(t); set("1.1", r.name); }).catch((e) => setErr((e as Error).message)); }} />}
         {hBlocks.length > 0 && <div style={{ marginTop: 12 }}>{table(hBlocks, false)}</div>}
       </section>
 

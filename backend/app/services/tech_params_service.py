@@ -310,8 +310,14 @@ def sync_position(db: Session, pos: Position) -> dict:
         code, val = (r.code or "").strip(), (r.value_ru or "").strip()
         if not code or not val:
             continue
-        if code == "1.1" and val != (pos.machine_type or ""):
-            pos.machine_type = changed["machine_type"] = val
+        if code == "1.1" and val != (pos.machine_type or ""):   # D-352: таблица тип не меняет — строка возвращается к типу позиции
+            if pos.machine_type or pos.type_from_catalog:
+                r.value_ru = val = pos.machine_type or ""
+            else:                                                 # прежняя позиция без типа — только точное совпадение с каталогом
+                from .machine_binding import by_name
+                t = by_name(db, val)
+                if t is not None:
+                    pos.machine_type = changed["machine_type"] = val = t.name
         if code == "1.2" and val != (pos.model or ""):
             pos.model = changed["model"] = val
         value = _field_value(code, val)
@@ -327,12 +333,6 @@ def sync_position(db: Session, pos: Position) -> dict:
         pos.tech_params = tp
     if lp != (pos.logistics_params or {}):
         pos.logistics_params = lp
-    if "machine_type" in changed:   # исправленный тип машины — и в модель каталога, созданную автоматически при импорте RFQ
-        from ..models import EquipmentModel
-        from .catalog_service import position_catalog_model, sync_model_from_position
-        cat = position_catalog_model(db, pos, linked=True)
-        if cat is not None:
-            sync_model_from_position(db, cat, pos, None)
     return changed
 
 
@@ -609,6 +609,8 @@ def build_request_xlsx(db: Session, pos: Position, factory: Optional[Factory], d
                        request_images: bool = True) -> tuple[str, list[dict]]:
     """Двуязычный файл запроса: № / параметр RU / 参数 / ед. / требования RU / 要求 / 数值 (пусто) / 备注. Строки «реализуется в России» не включаются.
     Возвращает путь и список строк с машинным переводом (на проверку)."""
+    from .machine_binding import require
+    require([pos])      # D-352: заводу уходит только позиция с утверждённым типом
     rows = [r for r in sorted(pos.tech_param_rows or [], key=lambda r: r.no) if not r.local_ru]
     names = translate(db, [r.name_ru for r in rows], "ru", "zh", "param", user_id)
     reqs = translate(db, [r.customer_requirement_ru for r in rows], "ru", "zh", "value", user_id)

@@ -497,14 +497,16 @@ def apply_to_positions(db: Session, deal: Deal, req: ClientRequest, user_id: Opt
                 removed.append(pos)
             continue
         if pos is None:
-            pos = Position(deal_id=deal.id, machine_type=it.machine_type, model=it.proposed_model or "", qty=it.qty or 1, unit_price=0.0,
+            pos = Position(deal_id=deal.id, machine_type=it.machine_type, client_type_text=it.client_text or "", model=it.proposed_model or "", qty=it.qty or 1, unit_price=0.0,
                            tech_params={"_source_file": f"запрос клиента v{req.version}", **({"_profile": it.profile} if it.profile else {})})
             db.add(pos)
             db.flush()
             init_position_rows(db, pos, user_id)
             it.position_id = pos.id
             created.append(pos)
-        else:
+        else:      # D-352: тип созданной позиции новая версия ТЗ не меняет; слова клиента сохраняются рядом
+            pos.client_type_text = it.client_text or pos.client_type_text
+            it.machine_type = pos.machine_type or it.machine_type
             if it.qty and pos.qty != it.qty:
                 pos.qty = it.qty
             if it.proposed_model and not pos.model:
@@ -533,4 +535,6 @@ def apply_to_positions(db: Session, deal: Deal, req: ClientRequest, user_id: Opt
 
 
 def machine_types(db: Session) -> list[str]:
-    return [t.name for t in db.scalars(select(MachineType).where(MachineType.status == "approved")).all()]
+    """Утверждённые типы классификатора: их выбирает менеджер, из них же предлагает ИИ (D-352)."""
+    from .machine_binding import names
+    return names(db)

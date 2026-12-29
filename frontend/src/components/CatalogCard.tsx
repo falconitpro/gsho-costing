@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import MachineTypeSelect, { type MType } from "./MachineTypeSelect";
 import { ModelPartsBlock } from "./CatalogExtra";
 import { useNavigate } from "react-router-dom";
 import { MeContext } from "../App";
@@ -84,6 +85,9 @@ export default function CatalogCard({ modelId, execId, onExec, models = [], onCh
   const [editing, setEditing] = useState<"" | "tech" | "more" | "photo">("");
   const [newDeal, setNewDeal] = useState<null | { client_id: string; qty: string; site: string; kp_due: string; comment: string }>(null);
   const [clients, setClients] = useState<{ id: string; name: string; sites?: { name: string }[] }[]>([]);
+  const [types, setTypes] = useState<MType[]>([]);
+  const editingModel = !!edit;
+  useEffect(() => { if (editingModel) api.get<MType[]>("/api/refs/machine-types").then(setTypes).catch(() => undefined); }, [editingModel]);
   const nav = useNavigate();
   const me = MeContext.current;
   const has = (...r: string[]) => !!me && me.roles.some((x) => r.includes(x.code));
@@ -151,7 +155,7 @@ export default function CatalogCard({ modelId, execId, onExec, models = [], onCh
         <div className="card" style={{ background: "#fafbfc" }}>
           <b>Изменить модель</b> <span className="muted" style={{ fontSize: 12 }}>— после проверки КД / ЗГД данные модели больше не меняются автоматически из сделок</span>
           <div className="grid cols-2" style={{ marginTop: 6 }}>
-            <label className="f">Тип машины<input value={edit.machine_type} onChange={(x) => setEdit({ ...edit, machine_type: x.target.value })} placeholder="напр. Шахтная пассажиро-грузовая машина" /></label>
+            <label className="f">Тип машины<MachineTypeSelect types={types} value={edit.machine_type} onChange={(n) => setEdit({ ...edit, machine_type: n })} /></label>
             <label className="f">Модель<input value={edit.model} onChange={(x) => setEdit({ ...edit, model: x.target.value })} /></label>
             <label className="f">Торговая марка завода<input value={edit.trademark} onChange={(x) => setEdit({ ...edit, trademark: x.target.value })} placeholder="напр. SHILI" /></label>
             <label className="f">Наименование под брендом компании<input value={edit.brand_name} onChange={(x) => setEdit({ ...edit, brand_name: x.target.value })} /></label>

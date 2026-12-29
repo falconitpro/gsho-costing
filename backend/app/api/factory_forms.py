@@ -75,6 +75,8 @@ def change(deal_id: str, pid: str, body: Action, db=Depends(api.get_db), user=De
         if body.action == "issue":
             tc.check(not status(form)["expires"], "Сначала отзовите действующую ссылку", 409)
             tc.rfq(snap, pid, False)
+            from ..services.machine_binding import require
+            require([pos])
             token = token_urlsafe(32)
             form.digest = sha256(token.encode()).hexdigest()
             form.expires = now() + timedelta(days=body.days)

@@ -313,14 +313,14 @@ def test_common_site_conditions_spread_in_one_decision(client, monkeypatch):  # 
 def test_model_fit_and_unconfirmed_prefill(client):  # noqa: F811
     """Подбор модели показывает соответствие требованиям; известные значения переносятся только как подсказка заводу."""
     from app.db import SessionLocal
-    from app.models import Deal, EquipmentExecution, EquipmentModel, Factory, MachineType, Position
+    from app.models import Deal, EquipmentExecution, EquipmentModel, Factory, MachineType, MachineSection, Position
     from app.services import settings_service, tech_assembly, technical_case
     import uuid
     A, B = f"BH-14E-{uuid.uuid4().hex[:6]}", f"BH-10E-{uuid.uuid4().hex[:6]}"
     with SessionLocal() as db:
         settings_service.set_value(db, "client_request_cd_approval", False, None, "тест")
         kind = f"Учебная ПДМ на АКБ {uuid.uuid4().hex[:8]}"
-        db.add(MachineType(name=kind, status="approved"))
+        db.add(MachineType(name=kind, status="approved", section_id=db.scalar(select(MachineSection.id).limit(1))))
         fac = db.scalars(select(Factory)).first()
         good = EquipmentModel(factory_id=fac.id, machine_type=kind, model=A, trademark="DEMO", status="approved")
         weak = EquipmentModel(factory_id=fac.id, machine_type=kind, model=B, status="approved")
@@ -480,7 +480,7 @@ def test_past_model_requires_visible_deal(client):
     deal = _ok(client.post("/api/deals", headers=H(MGR), json={"client_id": cl["id"], "site": "стенд"}), 201)
     with SessionLocal() as db:
         kind = "Тест " + uuid_tail()
-        pos = Position(deal_id=deal["id"], factory_id=db.scalar(select(Factory.id)), machine_type=kind, model="Тест", unit_price=0)
+        pos = Position(deal_id=deal["id"], factory_id=db.scalar(select(Factory.id)), machine_type=kind, model="Тест", unit_price=0, type_from_catalog=False)
         db.add(pos)
         db.flush()
         ref = "p:" + pos.id

@@ -18,7 +18,7 @@ from ..core.files import safe_filename
 from ..core.roles import Role
 from ..core.workflow import add_business_days
 from ..db import get_db
-from ..models import Attachment, ClientRequest, ClientRequestItem, Deal, Task, User
+from ..models import Attachment, ClientRequest, ClientRequestItem, Deal, Position, Task, User
 from ..services import client_intake as ci
 from ..services import client_request as cr
 from ..services import deal_spec as ds
@@ -74,8 +74,9 @@ def _approval_on(db: Session) -> bool:
 def list_requests(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     deal = get_deal_or_404(db, deal_id, user)
     rows = db.scalars(select(ClientRequest).where(ClientRequest.deal_id == deal.id).order_by(ClientRequest.version.desc())).all()
+    from ..services.machine_binding import names
     from ..services.tech_profiles import PROFILES
-    return {"versions": [_out(db, r, user) for r in rows], "approval_required": _approval_on(db), "machine_types": cr.machine_types(db),
+    return {"versions": [_out(db, r, user) for r in rows], "approval_required": _approval_on(db), "machine_types": names(db, pending=True),
             "can_edit": _editable(user, deal), "profiles": {k: v[0] for k, v in PROFILES.items()}}
 
 
@@ -231,8 +232,12 @@ def _apply_item(db: Session, it: ClientRequestItem, body: ItemIn, deal_id: str, 
     previous_type = it.machine_type
     if body.machine_type is not None:
         mt = body.machine_type.strip()
-        if mt and mt not in cr.machine_types(db):
-            raise HTTPException(422, "Вид техники выбирается из каталога")
+        from ..services import machine_binding as mb
+        if mt:      # D-352: утверждённый тип или уже предложенный ЗГД
+            mt = mb.choose(db, mt).name
+        pos = db.get(Position, it.position_id) if it.position_id else None
+        if pos is not None and pos.machine_type and mt != pos.machine_type:
+            raise HTTPException(409, f"Позиция уже ведётся как «{pos.machine_type}» — тип меняется в самой позиции")
         it.machine_type = mt
         it.flags = [f for f in (it.flags or []) if f != cr.FLAG_TYPE] + ([] if mt else [cr.FLAG_TYPE])
     if body.qty is not None:
