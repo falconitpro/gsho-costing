@@ -63,6 +63,8 @@ class OfficeRouteHandler(APIRoute):
 
 
 router = APIRouter(prefix="/api/office", tags=["office"], route_class=OfficeRouteHandler)
+from . import work_docs
+router.include_router(work_docs.router)
 
 
 def _files_dir(did: str) -> str:
@@ -885,7 +887,8 @@ class VersionIn(BaseModel):
 _VERSION_COPY = ("entity_id", "kind", "category", "subject", "summary", "body", "letter_type", "channel", "counterparty", "contact",
                  "address", "deal_section", "contract_id", "claim_id", "reply_to_id", "client_id", "contact_id", "ref_number", "ref_date",
                  "signer_id", "to_position", "to_name", "letter_executor_id", "urgent", "confidential", "needs_reply", "pages",
-                 "attachments_count", "pay_restricted", "executor_id", "reviewer_id")
+                 "attachments_count", "pay_restricted", "executor_id", "reviewer_id",
+                 "doc_type_id", "recipient_id", "department", "visibility", "amount", "currency", "financial_details")
 
 
 @router.post("/docs/{did}/version", status_code=201)
@@ -921,7 +924,7 @@ def new_version(did: str, body: VersionIn, db: Session = Depends(get_db), user: 
     src, dst = _files_dir(doc.id), _files_dir(new.id)
     files = []
     for f in doc.files or []:   # приложения переходят в новую версию; сканы и подписанные PDF остаются у своей версии
-        if f.get("kind") != "attachment":
+        if f.get("kind") != "attachment" and not (doc.doc_type_id and f.get("kind") == "original"):
             continue
         old = os.path.join(src, f"{f['id']}__{f['name']}")
         if os.path.isfile(old):

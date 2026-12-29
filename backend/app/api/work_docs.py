@@ -1,0 +1,156 @@
+"""Внутренние документы: автор работает со своим проектом, не получая прав на журналы."""
+from datetime import date
+from decimal import Decimal
+from typing import Literal
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field, ConfigDict
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
+
+from ..core.auth import CurrentUser, get_current_user
+from ..db import get_db
+from ..models import OfficeDoc, OfficeDocType, OfficeRoute, User, LegalEntity, OfficeSigner
+from ..services import office as svc
+
+router = APIRouter(prefix="/work")
+Visibility = Literal["members", "extended", "secret"]
+
+
+class WorkType(BaseModel):
+    code: str = Field(pattern=r"^[А-ЯЁA-Z0-9-]{1,16}$")
+    name: str = Field(min_length=1, max_length=160)
+    group_name: str = Field(min_length=1, max_length=80)
+    base_kind: Literal["memo", "internal"]
+    journal: str = Field(pattern=r"^[А-ЯЁA-Z0-9-]{1,16}$")
+    template_body: str = ""
+    required_fields: list[Literal["recipient", "contract", "client", "amount", "file"]] = []
+    default_route_id: str | None = None
+    default_visibility: Visibility = "members"
+    is_active: bool = True
+    editors_only: bool = False
+    sort_order: int = 0
+
+
+@router.get("/types")
+def types(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    return [dict(id=t.id, **WorkType.model_validate(t, from_attributes=True).model_dump())
+            for t in db.scalars(select(OfficeDocType).order_by(OfficeDocType.sort_order, OfficeDocType.name))
+            if user.can("office_signers", 2) or (t.is_active and (not t.editors_only or user.can("office", 2)))]
+
+
+@router.put("/types/{tid}")
+def save_type(tid: str, body: WorkType, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    if not user.can("office_signers", 2):
+        raise HTTPException(403, "Нет прав на справочник")
+    t = OfficeDocType() if tid == "new" else db.get(OfficeDocType, tid, with_for_update=True)
+    if not t:
+        raise HTTPException(404, "Вид не найден")
+    if body.default_route_id:
+        route = db.get(OfficeRoute, body.default_route_id)
+        if not route or not route.is_active or (route.kinds and body.base_kind not in route.kinds):
+            raise HTTPException(422, "Выберите действующий маршрут для этого вида")
+    if not body.name.strip() or not body.group_name.strip() or body.journal in ("ВХ", "ИСХ", "РП") or body.journal.startswith("ПР-"):
+        raise HTTPException(422, "Проверьте название, группу и журнал")
+    if t.id and (body.base_kind, body.journal, body.code) != (t.base_kind, t.journal, t.code) and db.scalar(
+            select(OfficeDoc.id).where(OfficeDoc.doc_type_id == tid).limit(1)):
+        raise HTTPException(409, "У используемого вида код, журнал и группа нумерации не меняются")
+    for k, v in body.model_dump().items():
+        setattr(t, k, v)
+    db.add(t)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Код уже занят")
+    return types(db, user)
+
+
+class Finance(BaseModel):
+    vat: Decimal | None = Field(None, ge=0, max_digits=20, decimal_places=2)
+    article: str = ""
+    planned: date | None = None
+    reason: str = ""
+    deal: str = ""
+
+
+class Draft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    doc_type_id: str
+    entity_id: str
+    recipient_id: str | None = None
+    signer_id: str | None = None
+    subject: str = Field("", max_length=512)
+    body: str = ""
+    urgent: bool = False
+    visibility: Visibility = "members"
+    viewer_ids: list[str] = []
+    amount: Decimal | None = Field(None, ge=0, max_digits=20, decimal_places=2)
+    currency: str = Field("RUB", pattern="^[A-Z]{3}$")
+    financial_details: Finance = Finance()
+    stamp: str = ""
+
+
+def editable(db, did, user):
+    doc = db.get(OfficeDoc, did, with_for_update=True)
+    if not doc or not doc.doc_type_id or not svc.can_see(user, doc):
+        raise HTTPException(404, "Документ не найден")
+    if doc.status != "draft":
+        raise HTTPException(409, "Изменять можно только черновик")
+    if doc.created_by != user.id and not svc.is_editor(user, doc):
+        raise HTTPException(403, "Править может автор или делопроизводитель")
+    return doc
+
+
+@router.put("/draft/{did}")
+def save_draft(did: str, body: Draft, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    fresh = did == "new"
+    if fresh and not user.can("work_create", 2):
+        raise HTTPException(403, "Нет права создания")
+    doc = OfficeDoc(created_by=user.id, status="draft") if fresh else editable(db, did, user)
+    if not fresh and body.stamp != doc.updated_at.isoformat():
+        raise HTTPException(409, "Документ изменён. Откройте его заново")
+    t = db.get(OfficeDocType, body.doc_type_id)
+    if not t or not t.is_active or (t.editors_only and not user.can("office", 2)):
+        raise HTTPException(422, "Вид недоступен")
+    if not fresh and (doc.doc_type_id != t.id or doc.entity_id != body.entity_id):
+        raise HTTPException(409, "Нельзя изменить организацию или вид сохранённого проекта")
+    entity = db.get(LegalEntity, body.entity_id)
+    if not entity or not entity.is_active:
+        raise HTTPException(422, "Выберите организацию")
+    if body.signer_id:
+        signer = db.get(OfficeSigner, body.signer_id)
+        if not signer or not signer.is_active or signer.entity_id != entity.id:
+            raise HTTPException(422, "Проверьте подписанта")
+    viewers = [] if body.visibility == "members" else list(dict.fromkeys(body.viewer_ids))
+    ids = set(viewers + ([body.recipient_id] if body.recipient_id else []))
+    if ids and set(db.scalars(select(User.id).where(User.id.in_(ids), User.is_active.is_(True)))) != ids:
+        raise HTTPException(422, "Проверьте адресата и участников")
+    if fresh:
+        doc.department = str((db.get(User, user.id).contacts or {}).get("department") or "")[:255]
+        doc.kind = t.base_kind
+        doc.category = {"work-11": "protocol", "work-12": "act", "work-13": "regulation", "work-14": "instruction"}.get(t.id, "")
+        db.add(doc)
+    if not fresh and (doc.visibility != body.visibility or doc.viewer_ids != viewers or doc.recipient_id != body.recipient_id):
+        svc.hist(doc, user.id, "access_changed", body.visibility + ": " + ", ".join([body.recipient_id or "", *viewers]))
+    for key in ("entity_id", "doc_type_id", "recipient_id", "signer_id", "body", "urgent", "visibility", "amount", "currency"):
+        setattr(doc, key, getattr(body, key))
+    doc.subject = body.subject.strip()
+    doc.viewer_ids, doc.confidential = viewers, body.visibility == "secret"
+    doc.financial_details = body.financial_details.model_dump(mode="json")
+    svc.hist(doc, user.id, "created" if fresh else "edited", t.name)
+    db.flush()
+    db.commit()
+    return svc.serialize(db, doc, user, full=True)
+
+
+@router.delete("/draft/{did}/files/{fid}")
+def exclude(did: str, fid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    doc = editable(db, did, user)
+    item = next((f for f in doc.files if f["id"] == fid), None)
+    if not item:
+        raise HTTPException(404, "Файл не найден")
+    doc.files = [f for f in doc.files if f["id"] != fid]
+    svc.hist(doc, user.id, "file_removed", item["name"])
+    db.commit()  # физическая копия остаётся у предыдущих редакций
+    return svc.serialize(db, doc, user, full=True)

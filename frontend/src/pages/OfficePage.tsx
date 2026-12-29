@@ -1,3 +1,4 @@
+import { WorkForm, WorkInfo, WorkTypes, type Work } from "../components/WorkForm";
 import PeoplePick from "../components/PeoplePick";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -16,7 +17,7 @@ import { confirmLeave, useFormGuard, useUnsaved } from "../unsaved";
 
 type Signer = { id: string; entity_id: string; full_name: string; position: string; basis: string; valid_from: string | null; valid_to: string | null; methods: string[]; is_active: boolean; valid_today: boolean;
   user_id?: string | null; has_facsimile?: boolean; facsimile_at?: string | null; can_facsimile?: boolean };
-type Meta = {
+export type Meta = {
   entities: { id: string; code: string; name: string; prefix: string }[];
   kinds: Record<string, string>; order_categories: Record<string, string>; internal_categories: Record<string, string>;
   letter_types: Record<string, string>; channels: Record<string, string>; statuses: Record<string, string>; sign_methods: Record<string, string>;
@@ -29,7 +30,7 @@ type Route = { id: string; name: string; kinds: string[]; categories: string[]; 
 type Approval = { name: string; mode: string; round: number; my_step: string | null; steps: Step[];
   bypassed?: { by: string; at: string; reason: string; skipped: number } | null };
 type Resolution = { id: string; at: string; kind: string; kind_title: string; text: string; author: string; executor: string; co_names: string[]; due_on: string | null };
-type Doc = {
+export type Doc = Work & {
   id: string; entity_id: string; entity: string; entity_prefix: string; kind: string; kind_title: string; category: string; number: string; reg_date: string | null;
   status: string; status_title: string; subject: string; summary: string; letter_type: string; channel: string; counterparty: string; contact: string;
   sender_number: string; sender_date: string | null; ref_number?: string; ref_date?: string | null;
@@ -76,7 +77,7 @@ const TABS: { key: string; label: string; kinds: string }[] = [
   { key: "in", label: "Входящие", kinds: "in" },
   { key: "out", label: "Исходящие", kinds: "out" },
   { key: "orders", label: "Приказы и распоряжения", kinds: "order,directive" },
-  { key: "internal", label: "Служебные и внутренние", kinds: "memo,internal" },
+  { key: "internal", label: "Внутренние документы", kinds: "memo,internal" },
 ];
 const CREATE_LABEL: Record<string, string> = {
   in: "Зарегистрировать входящее",
@@ -147,8 +148,8 @@ export default function OfficePage({ me }: { me: Me }) {
           <button className={tab === "guide" ? "active" : ""} onClick={async () => { if (!(await confirmLeave())) return; setTab("guide"); setCreating(null); }}>Как работать</button>
           {meta.can_signers && <button className={tab === "signers" ? "active" : ""} onClick={async () => { if (!(await confirmLeave())) return; setTab("signers"); setCreating(null); }}>Подписанты и схемы согласования</button>}
         </div>
-      ) : <div className="muted">Документы, где вы исполнитель или автор. Журналы ведёт делопроизводитель. <a href="#" onClick={(e) => { e.preventDefault(); setTab(tab === "guide" ? "in" : "guide"); }}>{tab === "guide" ? "К документам" : "Как работать"}</a></div>}
-      {tab === "guide" ? <OfficeGuide /> : tab === "control" && journal ? <>{docId && <DocCard key={docId} id={docId} meta={meta} me={me} onClose={() => openDoc("")} onChanged={load} onOpen={openDoc} />}<Control onOpen={(id) => openDoc(id)} /></> : tab === "signers" && meta.can_signers ? <><Signers meta={meta} onChange={setMeta} /><Routes meta={meta} onChange={setMeta} /></> : (
+      ) : <div className="tabs"><button onClick={()=>setTab("in")}>Мои поручения</button><button onClick={()=>setTab("internal")}>Внутренние документы</button><button onClick={()=>setTab("guide")}>Как работать</button></div>}
+      {tab === "guide" ? <OfficeGuide /> : tab === "control" && journal ? <>{docId && <DocCard key={docId} id={docId} meta={meta} me={me} onClose={() => openDoc("")} onChanged={load} onOpen={openDoc} />}<Control onOpen={(id) => openDoc(id)} /></> : tab === "signers" && meta.can_signers ? <><WorkTypes meta={meta}/><Signers meta={meta} onChange={setMeta} /><Routes meta={meta} onChange={setMeta} /></> : (
         <>
           <div className="office-bar">
             <input placeholder="№, тема, контрагент" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && load()} />
@@ -159,7 +160,8 @@ export default function OfficePage({ me }: { me: Me }) {
                 <button className="btn ghost" onClick={() => api.download(exportUrl, `office-${cur.key}.xlsx`).catch((e) => setErr(errMsg(e)))}>В Excel</button>
               </span>}
             </MobileFilters>
-            {journal && (meta.can_edit || meta.can_hr) && !creating && (
+            {tab==="internal" && (me.perms?.work_create??0)>=2 && !creating && <button className="btn" onClick={()=>{setCreating("work");openDoc("");}}>Создать документ</button>}
+            {tab!=="internal" && journal && (meta.can_edit || meta.can_hr) && !creating && (
               <span className="push row">
                 {cur.key === "out" && <button className="btn ghost" onClick={() => api.download("/api/office/letterhead.docx", "blank.docx").catch((e) => setErr(errMsg(e)))}>Бланк письма (.docx)</button>}
                 {cur.key === "out" && meta.can_signers && <a className="btn ghost" href="/settings?s=letterhead">Настроить бланк</a>}
@@ -168,7 +170,7 @@ export default function OfficePage({ me }: { me: Me }) {
               </span>
             )}
           </div>
-          {creating && <NewDoc meta={meta} kind={creating} onCancel={() => setCreating(null)} onDone={(d) => { setCreating(null); openDoc(d.id); load(); }} />}
+          {creating==="work" ? <WorkForm meta={meta} cancel={()=>setCreating(null)} onDone={d=>{setCreating(null);openDoc(d.id);load();}}/> : creating && <NewDoc meta={meta} kind={creating} onCancel={() => setCreating(null)} onDone={(d) => { setCreating(null); openDoc(d.id); load(); }} />}
           {docId && <DocCard key={docId} id={docId} meta={meta} me={me} onClose={() => openDoc("")} onChanged={load} onOpen={openDoc} />}
           <div className="office-journal-wrap"><table className="office-table office-journal">
             <thead><tr><th>№</th><th>Дата</th><th>Вид</th><th>Тема</th><th>Контрагент</th><th>Исполнитель / подписант</th><th>Срок</th><th>Статус</th></tr></thead>
@@ -435,7 +437,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
   const isIn = d.kind === "in";
   const isOut = d.kind === "out";
   const needRoute = !isIn && routesFor(meta, d).some((r) => r.required);
-  const canSignNonOut = !isIn && !isOut && (d.status === "approved" || (d.status === "draft" && !needRoute)) && (ed || d.can_edit);
+  const canSignNonOut = !isIn && !isOut && (d.status === "approved" || (d.status === "draft" && !needRoute)) && (ed || (d.doc_type_id ? d.can_sign : d.can_edit));
   const canRegisterOut = isOut && (d.status === "approved" || (d.status === "draft" && !needRoute)) && ed;
   const canSignRegisteredOut = isOut && d.status === "registered" && (ed || d.can_edit);
   const canEditOut = isOut && d.status === "draft" && (ed || d.can_edit);
@@ -513,6 +515,8 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
         <a href="#" className="push" onClick={(e) => { e.preventDefault(); onClose(); }}>Закрыть</a>
       </div>
       {err && <div className="alert error" role="alert">{err}</div>}
+      {d.doc_type_id && <><WorkInfo d={d} meta={meta}/>
+        {d.status==="draft" && d.can_edit && (editing ? <WorkForm meta={meta} d={d} onDone={x=>{setEditing(false);upd(x);}} cancel={()=>setEditing(false)}/> : <button className="btn ghost" onClick={()=>setEditing(true)}>Изменить черновик</button>)}</>}
       {(d.version_line || d.status === "superseded" || (d.versions || []).length > 0) && <Versions d={d} onOpen={onOpen} />}
       {(myRes || myAppr || myAck) && <div className="office-brief"><b>{d.subject}</b>{d.counterparty ? ` · ${d.counterparty}` : ""}{d.due_on ? ` · срок ${fmtDate(d.due_on)}` : ""}
         {d.files.filter((f) => ["scan", "original", "draft"].includes(f.kind)).slice(0, 2).map((f) => <a key={f.id} href={`/api/office/docs/${d.id}/files/${f.id}`} target="_blank" rel="noreferrer"> файл: {f.name}</a>)}</div>}
@@ -587,6 +591,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
         {isIn && !d.has_scan && <span className="badge warn">нет скана — без него письмо не уйдёт на рассмотрение и исполнителю</span>}
         {isOut && d.status === "signed" && !d.files.some((f) => f.kind === "scan") && <span className="badge warn">приложите скан подписанного письма</span>}
         {d.files.map((f) => <a key={f.id} href={`/api/office/docs/${d.id}/files/${f.id}`} target="_blank" rel="noreferrer">{f.name} <span className="muted">({FILE_KIND[f.kind] || f.kind})</span></a>)}
+        {d.doc_type_id && d.status==="draft" && d.can_edit && d.files.map(f=><button key={f.id} className="btn ghost" disabled={busy} onClick={()=>run(()=>api.del<Doc>("/api/office/work/draft/"+d.id+"/files/"+f.id))}>Исключить: {f.name}</button>)}
         {isRuOut && (
           <>
             <button className="btn ghost" disabled={!!dlBusy} onClick={() => downloadLetter("docx")}>
@@ -597,7 +602,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
             </button>
           </>
         )}
-        {(ed || d.is_executor || d.can_edit) && (
+        {(!d.doc_type_id || ["draft","signed","in_force"].includes(d.status)) && (ed || d.is_executor || d.can_edit) && (
           <>
             <label className="btn ghost">+ скан<input type="file" hidden onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ""; if (x) run(() => api.upload<Doc>(`/api/office/docs/${d.id}/files`, x, { kind: "scan" })); }} /></label>
             <label className="btn ghost">+ {d.status === "draft" ? "проект / приложение" : "приложение"}<input type="file" hidden onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ""; if (x) run(() => api.upload<Doc>(`/api/office/docs/${d.id}/files`, x, { kind: d.status === "draft" ? "draft" : "attachment" })); }} /></label>
@@ -1061,7 +1066,7 @@ function ApprovalView({ d, onDone, onErr }: { d: Doc; onDone: (d: Doc) => void; 
       </ol>
       <div className="row">
         {a.my_step && <><button className="btn" disabled={busy} onClick={() => decide("approve")}>Согласовать</button><button className="btn ghost" disabled={busy} onClick={() => decide("reject")}>Отклонить — на доработку</button></>}
-        {["approval", "approved"].includes(d.status) && d.can_edit && <button className="btn ghost" disabled={busy} onClick={() => {
+        {["approval", "approved"].includes(d.status) && (d.can_edit || d.own) && <button className="btn ghost" disabled={busy} onClick={() => {
           setBusy(true);
           api.post<Doc>(`/api/office/docs/${d.id}/approval/recall`, {}).then(onDone).catch((e) => onErr(errMsg(e))).finally(() => setBusy(false));
         }}>Отозвать для правки</button>}
@@ -1095,7 +1100,7 @@ function StepsEditor({ meta, steps, onChange }: { meta: Meta; steps: Step[]; onC
 function ApprovalStart({ d, meta, onDone, onErr }: { d: Doc; meta: Meta; onDone: (d: Doc) => void; onErr: (m: string) => void }) {
   const routes = routesFor(meta, d);
   const [open, setOpen] = useState(false);
-  const [rid, setRid] = useState(routes.find((r) => r.required)?.id || routes[0]?.id || "");
+  const [rid, setRid] = useState(routes.find((r) => r.required)?.id || routes.find(r=>r.id===d.default_route_id)?.id || routes[0]?.id || "");
   const [mode, setMode] = useState("seq");
   const [steps, setSteps] = useState<Step[]>([]);
   const [busy, setBusy] = useState(false);

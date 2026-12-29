@@ -97,6 +97,9 @@ def allocate_number(db: Session, doc: OfficeDoc, on: Optional[date] = None) -> N
         return
     ent = db.get(LegalEntity, doc.entity_id)
     journal = journal_of(doc.kind, doc.category)
+    if doc.doc_type_id:
+        from ..models import OfficeDocType
+        journal = db.get(OfficeDocType, doc.doc_type_id).journal
     stmt = select(OfficeCounter).where(OfficeCounter.entity_id == doc.entity_id, OfficeCounter.journal == journal, OfficeCounter.year == on.year)
     if db.get_bind().dialect.name == "postgresql":
         # Даже два первых документа года должны дождаться одного и того же счётчика.
@@ -289,6 +292,16 @@ def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[di
         "version": doc.version or 1, "version_mode": doc.version_mode or "", "version_reason": doc.version_reason or "",
         "prev_version_id": doc.prev_version_id, "superseded_by_id": doc.superseded_by_id,
     }
+    if doc.doc_type_id:
+        from ..models import OfficeDocType
+        t = db.get(OfficeDocType, doc.doc_type_id)
+        out.update(doc_type_id=t.id, kind_title=t.name, recipient_id=doc.recipient_id,
+                   department=doc.department, visibility=doc.visibility, created_by=doc.created_by,
+                   created_at=doc.created_at.isoformat(), stamp=doc.updated_at.isoformat(),
+                   amount=str(doc.amount) if doc.amount is not None else None, currency=doc.currency,
+                   financial_details=doc.financial_details, revision_no=doc.revision_no,
+                   default_route_id=t.default_route_id, own=user.id == doc.created_by,
+                   can_sign=bool(sg and sg.user_id == user.id))
     if full:
         deals = [db.get(Deal, d) for d in doc.deal_ids or []]
         out["deals"] = [{"id": d.id, "number": d.number} for d in deals if d is not None]
