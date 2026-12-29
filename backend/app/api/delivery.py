@@ -20,9 +20,10 @@ from ..core.files import safe_filename
 from ..core.roles import Role
 from ..core.workflow import DealStatus
 from ..db import get_db
-from ..models import Attachment, Batch, Deal, ExecutionStage
+from ..models import Attachment, Batch, Deal, ExecutionStage, FeedEntry
 from ..services import delivery as dv
 from ..services import delivery_docs as dd
+from ..services import delivery_mail as dm
 from ..services import execution_service as ex
 from ..services.deal_service import audit, ensure_folders
 from .common import get_deal_or_404, lock_active_deal
@@ -258,6 +259,7 @@ class MilestoneIn(BaseModel):
     note: str = ""
     set_fact: bool = False          # явно менять факт (в т. ч. снять)
     set_forecast: bool = False
+    source: str = Field("", max_length=36)     # сообщение ленты, из которого взята дата (6б)
 
 
 LINKED = [m["key"] for m in dv.MILESTONES if m["stage"]]
@@ -293,6 +295,10 @@ def set_milestone(deal_id: str, batch_id: str, trip_id: str, key: str, body: Mil
         own["forecast"] = body.forecast.isoformat() if body.forecast else None
     if body.note:
         own["note"] = body.note.strip()[:500]
+    if body.source:
+        own["source"] = body.source
+    elif body.set_fact or body.set_forecast:
+        own.pop("source", None)          # дату поставили вручную или по документу — письмо больше не источник
     m = dv.MS[key]
     st: Optional[ExecutionStage] = dv._stages(db, deal, b).get(m["stage"]) if m["stage"] else None
     live = st is not None and deal.status in (DealStatus.CONTRACT, DealStatus.EXECUTION)
@@ -825,3 +831,207 @@ def apply_ai(deal_id: str, batch_id: str, trip_id: str, body: ApplyIn, db: Sessi
             errors.append(f"{dv.MS.get(x.key, {}).get('title', x.key)}: {e.detail}")
     db.refresh(b)
     return {**_view(db, deal, b, trip_id), "errors": errors}
+
+
+# ------------------------------------------------------------------ этап 6б: даты вех из писем и сообщений
+
+def _mail_trips(db: Session, deal: Deal) -> list[dict]:
+    out = []
+    for b in deal.batches:
+        d = dv.data(b)
+        for t in d["trips"]:
+            out.append({"key": f"{b.id}:{t['id']}", "label": f"{b.name}, {t['name']}" if len(deal.batches) > 1 else t["name"],
+                        "idents": dm.idents(t["trip"], dv.machines(db, deal, b, t["id"])),
+                        "milestones": {m["key"]: {"fact": m["fact"], "forecast": m["forecast"]} for m in dv.milestones(db, deal, b, t["id"])}})
+    return out
+
+
+def _mail_entry(db: Session, deal: Deal, entry_id: str, user: CurrentUser) -> FeedEntry:
+    from ..services import deal_feed as feed
+    e = db.get(FeedEntry, entry_id)
+    if e is None or e.deal_id != deal.id or e.deleted_at is not None or not (e.kind == "mail_in" or dm.pasted(e)) \
+            or feed.entry_section(e) not in feed.visible_sections(user):
+        raise HTTPException(404, "Сообщение не найдено")
+    return e
+
+
+def _mail_view(db: Session, deal: Deal, rows: list[FeedEntry]) -> list[dict]:
+    st = dm.states(deal)
+    ids = {i for e in rows for i in (e.attachment_ids or [])}
+    atts = {a.id: a for a in db.query(Attachment).filter(Attachment.id.in_(ids)).all()} if ids else {}
+    return [{"id": e.id, "at": e.at.isoformat(), "label": dm.source_label(e), "subject": "" if dm.pasted(e) else e.subject, "body": e.body,
+             "state": (st.get(e.id) or {}).get("st", ""),
+             "files": [{"id": a.id, "name": a.file_name, "url": f"/api/files/{a.storage_path}"} for a in (atts.get(i) for i in e.attachment_ids or []) if a]}
+            for e in rows]
+
+
+def _mail_list(db: Session, deal: Deal, user: CurrentUser) -> dict:
+    items = _mail_view(db, deal, dm.entries(db, deal, user))
+    return {"items": items, "open": sum(1 for x in items if not x["state"]),
+            "trips": [{"key": t["key"], "label": t["label"]} for t in _mail_trips(db, deal)]}
+
+
+def _mail_state(deal: Deal, entry_id: str, st: str, user: CurrentUser) -> None:
+    for i, b in enumerate(deal.batches):
+        d = dv.data(b)
+        mail = dict(d.get("mail") or {})
+        had = mail.pop(entry_id, None)
+        if st and i == 0:
+            mail[entry_id] = {"st": st, "at": datetime.now(timezone.utc).isoformat(), "by": user.id}
+        if had or (st and i == 0):
+            d["mail"] = mail
+            _save(b, d)
+
+
+@router.get("/mail")
+def list_mail(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    return _mail_list(db, get_deal_or_404(db, deal_id, user), user)
+
+
+@router.get("/mail/{entry_id}")
+def one_mail(deal_id: str, entry_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    deal = get_deal_or_404(db, deal_id, user)
+    return _mail_view(db, deal, [_mail_entry(db, deal, entry_id, user)])[0]
+
+
+@router.post("/mail", status_code=201)
+async def paste_message(deal_id: str, source: str = Form("wechat"), sender: str = Form("", max_length=200), on: Optional[date] = Form(None),
+                        text: str = Form("", max_length=20000), files: list[UploadFile] = File([]), db: Session = Depends(get_db),
+                        user: CurrentUser = Depends(get_current_user)):
+    """Сообщение WeChat или запись разговора — в ленту сделки (раздел «Логистика»): текст и (или) снимки."""
+    from .deal_feed import _store as store_feed
+    deal = _write(db, deal_id, user)
+    if not deal.batches:
+        raise HTTPException(409, "Рейсов пока нет")
+    if source not in dm.SOURCES:
+        raise HTTPException(422, "Неизвестный источник")
+    if on and on > msk_today():
+        raise HTTPException(422, "Дата сообщения не может быть в будущем")
+    if len(files) > 5:
+        raise HTTPException(422, "Не больше 5 снимков за раз")
+    shots = []
+    for f in files:
+        name = f.filename or "снимок.png"
+        if not name.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+            raise HTTPException(422, "Снимок переписки — PNG, JPG или WEBP")
+        raw = await f.read()
+        if raw:
+            shots.append((name, raw))
+    if not text.strip() and not shots:
+        raise HTTPException(422, "Вставьте текст сообщения или снимок")
+    atts = [store_feed(db, deal, user, n, raw, "снимок переписки") for n, raw in shots]
+    at = datetime.now(timezone.utc) if not on or on == msk_today() else datetime(on.year, on.month, on.day, 9, tzinfo=timezone.utc)
+    e = FeedEntry(deal_id=deal.id, kind="comment", direction="in", section="logistics", subject=dm.SOURCES[source], counterparty=sender.strip(),
+                  body=text.strip(), user_id=user.id, tags=["a_carrier"], attachment_ids=[a.id for a in atts], at=at)
+    db.add(e)
+    db.flush()
+    for a in atts:
+        a.entity_id = e.id
+    audit(db, user.id, deal.id, "deal_feed", e.id, "delivery_message", None, {"source": source, "files": len(atts)})
+    db.commit()
+    return {**_mail_list(db, deal, user), "id": e.id}
+
+
+@router.post("/mail/{entry_id}/parse")
+def parse_mail(deal_id: str, entry_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Предложения дат вех по сообщению. Ничего не сохраняет."""
+    from ..adapters.llm import LLMNotConfigured, LLMProviderError
+    from ..services import ai_gateway as gw
+    from ..services import deal_spec as ds
+    deal = get_deal_or_404(db, deal_id, user)          # без блокировки сделки: модель отвечает до минуты
+    if not _editor(user):
+        raise HTTPException(403, "Поставку ведёт логист; также КД и ЗГД")
+    e = _mail_entry(db, deal, entry_id, user)
+    trips = _mail_trips(db, deal)
+    if not trips:
+        raise HTTPException(409, "Рейсов пока нет")
+    text, shots = "\n".join(x for x in ("" if dm.pasted(e) else e.subject, dm.fresh(e.body)) if x), ""
+    tmp = tempfile.mkdtemp()
+    try:
+        if dm.pasted(e):
+            for i, aid in enumerate(e.attachment_ids or []):
+                a = db.get(Attachment, aid)
+                if a is None:
+                    continue
+                path = os.path.join(tmp, f"{i}{os.path.splitext(a.file_name)[1].lower()}")
+                adapters.storage().download(a.storage_path, path)
+                shots += "\n" + ds.read_text(db, user.id, path, dm.OCR_PROMPT)[0]
+        text = (text + shots).strip()
+        if len(text) < 5:
+            raise HTTPException(422, "Текст не прочитан — вставьте сообщение текстом")
+        base = dm.msk_date(dm._aware(e.at))
+        raw, model = dm.ask(db, user.id, text, base, trips)
+    except gw.AiBlocked as x:
+        raise HTTPException(409, str(x))
+    except LLMNotConfigured as x:
+        raise HTTPException(409, f"ИИ не подключён: {x}")
+    except LLMProviderError as x:
+        raise HTTPException(502, f"Модель не ответила: {str(x)[:300]}")
+    except ValueError as x:
+        raise HTTPException(422, str(x))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    items, dropped = dm.build(raw, text, base, trips)
+    audit(db, user.id, deal.id, "deal_feed", e.id, "delivery_mail_ai", None, {"model": model, "found": len(items), "dropped": dropped})
+    db.commit()
+    return {"items": items, "dropped": dropped, "recognized": shots.strip(), "model": model}
+
+
+class MailMs(BaseModel):
+    trip: str
+    key: str
+    kind: str = Field(pattern="^(fact|forecast)$")
+    on: date
+    quote: str = Field("", max_length=300)
+
+
+class MailApplyIn(BaseModel):
+    items: list[MailMs] = Field(min_length=1, max_length=40)
+
+
+@router.post("/mail/{entry_id}/apply")
+def apply_mail(deal_id: str, entry_id: str, body: MailApplyIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """Применить выбранные даты: прогнозы и факты вех — теми же проверками, что при ручном вводе. Источник — сообщение и цитата."""
+    deal = _write(db, deal_id, user)
+    e = _mail_entry(db, deal, entry_id, user)
+    label = dm.source_label(e)
+    known = {t["key"] for t in _mail_trips(db, deal)}
+    if any(x.trip not in known for x in body.items):
+        raise HTTPException(422, "Выберите рейс для каждой отмеченной даты")
+    if any(x.key not in dm.KEYS for x in body.items):
+        raise HTTPException(422, "Неизвестная веха")
+    if len({(x.trip, x.key, x.kind) for x in body.items}) != len(body.items):
+        raise HTTPException(422, "Одна и та же веха отмечена дважды — оставьте одну дату")
+    errors: list[str] = []
+    done = 0
+    for x in sorted(body.items, key=lambda x: (dm.KEYS.index(x.key), x.kind)):
+        bid, tid = x.trip.split(":", 1)
+        fact = x.kind == "fact"
+        ms = MilestoneIn(fact=x.on if fact else None, set_fact=fact, forecast=None if fact else x.on, set_forecast=not fact, source=e.id,
+                         note=label + (f": «{x.quote.strip()}»" if x.quote.strip() else ""))
+        try:
+            set_milestone(deal_id, bid, tid, x.key, ms, db, user)
+            done += 1
+        except HTTPException as err:
+            db.rollback()
+            errors.append(f"{dv.MS[x.key]['title']}: {err.detail}")
+    deal = _write(db, deal_id, user)
+    if not errors:
+        _mail_state(deal, entry_id, "done", user)
+        db.commit()
+    return {"trips": _views(db, deal), "mail": _mail_list(db, deal, user), "applied": done, "errors": errors}
+
+
+class MailStateIn(BaseModel):
+    skip: bool = True
+
+
+@router.post("/mail/{entry_id}/state")
+def mail_state(deal_id: str, entry_id: str, body: MailStateIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """«Не относится» / «Вернуть»."""
+    deal = _write(db, deal_id, user)
+    e = _mail_entry(db, deal, entry_id, user)
+    _mail_state(deal, e.id, "skip" if body.skip else "", user)
+    audit(db, user.id, deal.id, "deal_feed", e.id, "delivery_mail_skip" if body.skip else "delivery_mail_return")
+    db.commit()
+    return _mail_list(db, deal, user)

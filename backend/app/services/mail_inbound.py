@@ -9,7 +9,7 @@
   thread — та же цепочка Outlook (conversationId), уже привязанная к сделке;
   number — один номер сделки D-ГГГГ-NNNN в теме.
 Привязанное письмо — в ленту сделки (раздел по исходящему письму или по ящику: supply@ — «Расчёт и утверждение», запросы
-перевозчикам — «Логистика»), вложения — через антивирус в папку 06_mail сделки (одинаковые файлы не дублируются),
+перевозчикам и письма тех, кому писали запрос на перевозку, — «Логистика»), вложения — через антивирус в папку 06_mail сделки (одинаковые файлы не дублируются),
 уведомление — тому, кто отправлял письмо из CRM, иначе менеджеру сделки. Ничего не утверждается автоматически.
 Не привязано — в CRM только метаданные и предпросмотр (90 дней), письмо остаётся в Outlook; разбор — этап 3.
 В журналы приложения текст писем и вложения не попадают.
@@ -305,6 +305,16 @@ def _attachments(db: Session, mb, g, gid: str, deal) -> tuple[list[str], list[st
     return list(dict.fromkeys(ids)), blocked
 
 
+def _is_carrier(db: Session, deal, addr: str) -> bool:
+    """Отправителю писали запрос на перевозку: по этой сделке (в том числе вручную) или из CRM по любой."""
+    from ..models import MailMessage
+    asked = {str(x).strip().lower() for r in ((deal.logistics_info or {}).get("requests") or []) for x in (r.get("sent_to") or [])}
+    if addr in asked:
+        return True
+    rows = db.scalars(select(MailMessage.to_addrs).where(MailMessage.direction == "out", MailMessage.ref.like("logistics:%"))).all()
+    return any(addr == str(x).strip().lower() for r in rows for x in (r or []))
+
+
 def ingest(db: Session, mb, g, gid: str) -> bool:
     """Одно письмо «Входящих». True — новое (записано), False — уже было или своё."""
     from ..models import FeedEntry, MailMessage
@@ -330,12 +340,15 @@ def ingest(db: Session, mb, g, gid: str) -> bool:
         return True
     section = (parent.section if parent is not None and parent.section else "") or mb.section
     ref = parent.ref if parent is not None else ""
+    carrier = not ref and _is_carrier(db, deal, frm)
+    if carrier:
+        section = "logistics"      # раздел ящика («Расчёт») логисту закрыт, а письмо перевозчика — ему (D-351)
     att_ids, blocked = _attachments(db, mb, g, gid, deal) if m.get("hasAttachments") else ([], [])
     body = ((m.get("body") or {}).get("content") or m.get("bodyPreview") or "").replace("\r", "")
     body = re.sub(r"\n{3,}", "\n\n", body).strip()[:20000]
     if blocked:
         body += "\n\nВложения не сохранены: " + "; ".join(blocked)
-    tags = ["a_factory"] if ref.split(":", 1)[0] in ("questionnaire", "tech_params") else []
+    tags = ["a_factory"] if ref.split(":", 1)[0] in ("questionnaire", "tech_params") else ["a_carrier"] if carrier else []
     e = FeedEntry(deal_id=deal.id, kind="mail_in", direction="in", section=section, counterparty=(f"{frm_name} <{frm}>" if frm_name else frm)[:255],
                   subject=row.subject, body=body, attachment_ids=att_ids, external_id=imid[:255], at=at, tags=tags)
     db.add(e)
@@ -348,7 +361,7 @@ def ingest(db: Session, mb, g, gid: str) -> bool:
     row.deal_id, row.rule, row.status, row.section, row.ref = deal.id, rule, "linked", section, ref
     row.feed_entry_id, row.attachments, row.blocked = e.id, len(att_ids), blocked
     who = (parent.actor_id if parent is not None and parent.actor_id else None) or deal.manager_id
-    what = "ответ завода — проверьте" if tags else "письмо"
+    what = "ответ завода — проверьте" if "a_factory" in tags else "письмо"
     if who:
         notify(db, deal, who, "mail_in", None, f"{deal.number}: {what} от {frm_name or frm} — «{row.subject[:120]}»", f"/deals/{deal.id}")
     audit(db, None, deal.id, "mail", row.id, "mail_in_linked", after={"mailbox": mb.address, "rule": rule, "attachments": len(att_ids),

@@ -209,7 +209,7 @@ def milestones(db: Session, deal: Deal, b: Batch, tid: str) -> list[dict]:
         out.append({"key": m["key"], "title": m["title"], "who": m["who"], "plan": plan.get(m["key"]), "forecast": fc, "fact": fact,
                     "late": not fact and (fc or plan.get(m["key"])) is not None and (fc or plan[m["key"]]) < _today(),
                     "shift_days": (fc - plan[m["key"]]).days if fc and plan.get(m["key"]) else None,
-                    "stage_id": s.id if s else None, "linked": bool(m["stage"]), "note": own.get("note", ""),
+                    "stage_id": s.id if s else None, "linked": bool(m["stage"]), "note": own.get("note", ""), "source": own.get("source", ""),
                     "stage_fact": s.actual_on if s else None,
                     "need": m["need"] if m["docs"] and need else ("" if m["docs"] else m["need"]), "files": fl})
     return out
