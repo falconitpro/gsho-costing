@@ -22,7 +22,7 @@ function Menu({ label, on, children, right }: { label: string; on?: boolean; chi
   return <div className="ops-menu" ref={box}><button className={`ops-drop${on ? " on" : ""}`} aria-expanded={open} onClick={() => setOpen(!open)}>{label} ▾</button>{open && <div className={`ops-pop${right ? " right" : ""}`}>{children(() => setOpen(false))}</div>}</div>;
 }
 
-export default function OpsFilters({ sp, go, today, period, accounts, catalog, party, actions }: { sp: URLSearchParams; go: Go; today: string; period: Period; accounts: Acc[]; catalog: Category[]; party: string; actions: ReactNode }) {
+export default function OpsFilters({ sp, go, today, period, accounts, catalog, party, actions, turnover }: { sp: URLSearchParams; go: Go; today: string; period: Period; accounts: Acc[]; catalog: Category[]; party: string; actions: ReactNode; turnover?: boolean }) {
   const g = (k: string) => sp.get(k) || "";
   const [more, setMore] = useState(false);
   const inUrl = g("find");
@@ -37,13 +37,14 @@ export default function OpsFilters({ sp, go, today, period, accounts, catalog, p
     return () => clearTimeout(h);
   }, [find]);
   const accs = g("account").split(",").filter(Boolean);
-  const extra = ["article", "cpt", "withc", "smin", "smax", "tx_status", "origin", "unallocated", "withdrawn"].filter((k) => g(k));
+  const extra = ["article", "cpt", "withc", "doc", "smin", "smax", "tx_status", "origin", "unallocated", "withdrawn"].filter((k) => g(k));
   const chips: [string, string][] = [];
   const chip = (k: string, t: string) => { if (g(k)) chips.push([k, t]); };
   chip("cpk", `Контрагент: ${party || "выбран"}`);
   chip("article", `Статья: ${g("article").split(",").map((c) => catalog.find((x) => x.code === c)?.title || c).join(", ")}`);
   chip("cpt", CP[g("cpt")]);
   chip("withc", g("withc") === "no" ? "Без договора" : "С договором");
+  chip("doc", `Договор: ${g("docn") || "выбран"}`);
   chip("smin", `От ${g("smin")}`);
   chip("smax", `До ${g("smax")}`);
   chip("tx_status", ST[g("tx_status")]);
@@ -65,7 +66,7 @@ export default function OpsFilters({ sp, go, today, period, accounts, catalog, p
         {period.kind === "range" ? <div className="ops-range"><input type="date" aria-label="С даты" value={period.from} max={period.to || undefined} onChange={(e) => go({ per: "range", since: e.target.value })} /><span>–</span>
           <input type="date" aria-label="По дату" value={period.to} min={period.from || undefined} onChange={(e) => go({ per: "range", till: e.target.value })} /></div>
           : period.kind !== "all" && <div className="ops-step"><button aria-label="Предыдущий период" onClick={() => step(-1)}>‹</button><b>{periodText(period)}</b><button aria-label="Следующий период" disabled={period.to >= today} onClick={() => step(1)}>›</button></div>}
-        <div className="ops-acts"><Views sp={sp} go={go} />{actions}</div>
+        <div className="ops-acts">{!turnover && <Views sp={sp} go={go} />}{actions}</div>
       </div>
       <div className="ops-line">
         <div className="seg" role="group" aria-label="Направление">{[["", "Все"], ["in", "Приход"], ["out", "Расход"]].map(([k, t]) => <button key={k} className={g("flow") === k ? "on" : ""} aria-pressed={g("flow") === k} onClick={() => go({ flow: k })}>{t}</button>)}</div>
@@ -75,7 +76,7 @@ export default function OpsFilters({ sp, go, today, period, accounts, catalog, p
           {accounts.length === 0 && <div className="muted">Счетов нет</div>}
           {accs.length > 0 && <button className="ops-link" onClick={() => go({ account: null })}>Все счета</button>}</>}</Menu>
         {ccys.length > 1 && <select className="ops-sel" aria-label="Валюта" value={g("ccy")} onChange={(e) => go({ ccy: e.target.value })}><option value="">Все валюты</option>{ccys.map((c) => <option key={c}>{c}</option>)}</select>}
-        <input className="ops-find" type="search" placeholder="Контрагент, ИНН, назначение или сумма" aria-label="Поиск по операциям" value={find} onChange={(e) => setFind(e.target.value)} />
+        <input className="ops-find" type="search" placeholder={turnover ? "Назначение, номер или сумма" : "Контрагент, ИНН, назначение или сумма"} aria-label="Поиск по операциям" value={find} onChange={(e) => setFind(e.target.value)} />
         <button className={`ops-drop${extra.length ? " on" : ""}`} aria-expanded={more} onClick={() => setMore(!more)}>Ещё фильтры{extra.length ? `: ${extra.length}` : ""}</button>
       </div>
       {more && <div className="ops-extra">
@@ -83,10 +84,10 @@ export default function OpsFilters({ sp, go, today, period, accounts, catalog, p
         <label>Тип контрагента<select value={g("cpt")} onChange={(e) => go({ cpt: e.target.value })}><option value="">Любой</option>{Object.entries(CP).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
         <label>Договор<select value={g("withc")} onChange={(e) => go({ withc: e.target.value })}><option value="">Не важно</option><option value="yes">Привязан</option><option value="no">Не привязан</option></select></label>
         <Num label="Сумма от" value={g("smin")} set={(v) => go({ smin: v })} /><Num label="Сумма до" value={g("smax")} set={(v) => go({ smax: v })} />
-        <label>Состояние<select value={g("tx_status")} onChange={(e) => go({ tx_status: e.target.value })}><option value="">Любое</option>{Object.entries(ST).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
+        {!turnover && <><label>Состояние<select value={g("tx_status")} onChange={(e) => go({ tx_status: e.target.value })}><option value="">Любое</option>{Object.entries(ST).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
         <label>Источник<select value={g("origin")} onChange={(e) => go({ origin: e.target.value })}><option value="">Любой</option>{Object.entries(OR).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
         <label className="ops-chk"><input type="checkbox" checked={g("unallocated") === "1"} onChange={(e) => go({ unallocated: e.target.checked ? "1" : null })} /> Не разнесены</label>
-        <label className="ops-chk"><input type="checkbox" checked={g("withdrawn") === "1"} onChange={(e) => go({ withdrawn: e.target.checked ? "1" : null })} /> Показать отозванные</label>
+        <label className="ops-chk"><input type="checkbox" checked={g("withdrawn") === "1"} onChange={(e) => go({ withdrawn: e.target.checked ? "1" : null })} /> Показать отозванные</label></>}
       </div>}
       {FILTER_KEYS.some((k) => g(k)) && <div className="ops-chips">{chips.map(([k, t]) => <button key={k} className="ops-chip" aria-label={`Убрать фильтр: ${t}`} onClick={() => go({ [k]: null })}>{t} ×</button>)}
         <button className="ops-link" onClick={() => go(Object.fromEntries(FILTER_KEYS.map((k) => [k, null])))}>Сбросить фильтры</button></div>}

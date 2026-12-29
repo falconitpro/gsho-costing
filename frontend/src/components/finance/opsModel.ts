@@ -8,10 +8,10 @@ export type Summary = { count: number; not_counted: number; currency: string; to
   series: { step: "day" | "week" | "month"; currency: string; points: { from: string; to: string; in: string; out: string }[] };
   categories: Group[]; counterparties: Group[]; counterparties_total: number; accounts: Group[]; catalog: Category[] };
 export type Op = { id: string; on: string; account_id: string | null; account_title: string; direction: "in" | "out"; amount: string; currency: string; party: string; cp_key: string; purpose: string;
-  counterparty_inn: string; counterparty: { kind: string; url: string; name: string } | null; category: { code: string; title: string; how: "manual" | "rule" | "auto" }; internal: boolean; can_remember: boolean;
+  party_inn: string; counterparty: { kind: string; url: string; name: string } | null; category: { code: string; title: string; how: "manual" | "rule" | "auto" }; internal: boolean; can_remember: boolean;
   status: "draft" | "needs_reconciliation" | "posted" | "reversed"; origin_type: string; withdrawn: boolean; unallocated: string; allocated: string; external_ref: string;
   contract: { id: string; number: string; cp_number: string; unconfirmed: boolean; url: string } | null };
-export type OpList = { total: number; items: Op[]; days: Record<string, Money[]>; can_edit: boolean; can_categorize: boolean };
+export type OpList = { total: number; items: Op[]; days: Record<string, Money[]>; can_edit: boolean; can_categorize: boolean; can_turnover: boolean };
 export type View = { id: string; title: string; query: string };
 export type Go = (p: Record<string, string | null>) => void;
 
@@ -48,7 +48,7 @@ export const periodText = (p: Period) => p.kind === "all" ? "всё время" 
 
 /** Адресная строка → параметры сервера. */
 const PAIRS: [string, string][] = [["account", "account_id"], ["flow", "direction"], ["ccy", "currency"], ["find", "search"], ["article", "category"], ["cpk", "cp_key"], ["cpt", "cp_kind"],
-  ["withc", "contract"], ["smin", "amount_min"], ["smax", "amount_max"], ["tx_status", "status"], ["origin", "origin"]];
+  ["withc", "contract"], ["doc", "contract_id"], ["smin", "amount_min"], ["smax", "amount_max"], ["tx_status", "status"], ["origin", "origin"]];
 export const FILTER_KEYS = [...PAIRS.map(([k]) => k), "unallocated", "withdrawn", "own"];
 export const VIEW_KEYS = [...FILTER_KEYS, "per", "since", "till", "by"];
 export function toQuery(sp: URLSearchParams, p: Period): URLSearchParams {

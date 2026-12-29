@@ -25,7 +25,7 @@ export function CounterpartiesBlock({ me }: { me: Me }) {
           <button key={k} onClick={() => pick(k)} style={{ border: 0, background: "transparent", cursor: "pointer", padding: "6px 14px", fontSize: 14, fontFamily: "inherit",
             fontWeight: kind === k ? 700 : 500, color: kind === k ? "var(--ink)" : "var(--muted)", borderBottom: kind === k ? "3px solid var(--accent)" : "3px solid transparent", marginBottom: -1 }}>{t}</button>))}
       </div>
-      {kind === "clients" ? <ClientsPage me={me} embedded /> : kind === "suppliers" ? <FactoriesPage me={me} embedded /> : <OtherCounterparties />}
+      {kind === "clients" ? <ClientsPage me={me} embedded /> : kind === "suppliers" ? <FactoriesPage me={me} embedded /> : <OtherCounterparties me={me} />}
     </>
   );
 }

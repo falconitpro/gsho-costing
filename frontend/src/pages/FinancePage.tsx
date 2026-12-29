@@ -3,6 +3,7 @@ import NewCounterparty, { CpBadge, type CpMatch } from "../components/finance/St
 import StatementContract, { type RowContract } from "../components/finance/StatementContract";
 import StatementUpload from "../components/finance/StatementUpload";
 import Operations from "../components/finance/Operations";
+import Turnover from "../components/finance/Turnover";
 import BankSync from "../components/finance/BankSync";
 import { askConfirm } from "../components/Dialogs";
 import { MeContext } from "../App";
@@ -27,7 +28,7 @@ import FinancePlanFact from "../components/FinancePlanFact";
 // «Обзор», «Платёжный календарь», «Ликвидность и валюта» (счета и остатки), «Операции» (банковские операции, выписки, разнесение), «Экономика сделок», «Обеспечение и неустойки», «Сверка и уточнения».
 // Остальные вкладки появятся по мере реализации — пустые вкладки-заглушки не показываем.
 
-type Meta = { can_edit: boolean; entities: { id: string; code: string; name: string; currency: string }[]; currencies: string[]; today: string; statuses: Record<string, string> };
+type Meta = { can_edit: boolean; can_manage: boolean; entities: { id: string; code: string; name: string; currency: string }[]; currencies: string[]; today: string; statuses: Record<string, string> };
 type Ref = { id: string; number: string; url: string } | null;
 type Obligation = {
   id: string; direction: "in" | "out"; nature: string; title: string;
@@ -52,8 +53,9 @@ type Tx = { id: string; account_id: string | null; account_title: string; direct
 type List<T> = { total: number; items: T[]; totals?: Record<string, Record<string, string>>; can_edit?: boolean };
 
 /** D-226: иконки входов «Финансов» в новом виде (двухцветный набор). */
-const FIN_ICONS: Record<string, IcoName> = { operations: "money", calendar: "clock", debt: "summary", liquidity: "finance", intragroup: "clients", economy: "summary", exposure: "doc", reconciliation: "approve" };
-const TABS = [["overview", "Обзор"], ["operations", "Операции"], ["calendar", "Платёжный календарь"], ["debt", "Дебиторка и кредиторка"], ["liquidity", "Ликвидность и валюта"], ["intragroup", "Внутригрупповые расчёты"], ["economy", "Экономика сделок"], ["exposure", "Обеспечение и неустойки"], ["reconciliation", "Сверка и уточнения"]] as const;
+const FIN_ICONS: Record<string, IcoName> = { operations: "money", turnover: "clients", calendar: "clock", debt: "summary", liquidity: "finance", intragroup: "clients", economy: "summary", exposure: "doc", reconciliation: "approve" };
+const TABS = [["overview", "Обзор"], ["operations", "Операции"], ["turnover", "Обороты"], ["calendar", "Платёжный календарь"], ["debt", "Дебиторка и кредиторка"], ["liquidity", "Ликвидность и валюта"], ["intragroup", "Внутригрупповые расчёты"], ["economy", "Экономика сделок"], ["exposure", "Обеспечение и неустойки"], ["reconciliation", "Сверка и уточнения"]] as const;
+const OWN = ["operations", "turnover"];   // у этих вкладок свои фильтры в адресе — при переходе не переносятся
 type Tab = (typeof TABS)[number][0];
 const STATUS_BADGE: Record<string, string> = { paid: "ok", partially_paid: "info", overdue: "bad", due_soon: "warn", forecast_overdue: "bad", due_today: "warn", no_date: "", planned: "", superseded: "", excluded: "" };
 const TX_STATUS: Record<Tx["status"], [string, string]> = { draft: ["черновик", ""], needs_reconciliation: ["требует сверки", "warn"], posted: ["проведена", "ok"], reversed: ["сторнирована", "bad"] };
@@ -84,11 +86,11 @@ function Kpi({ label, children, bad }: { label: string; children: ReactNode; bad
 export default function FinancePage({ me }: { me: Me }) {
   const [sp, setSp] = useSearchParams();
   const economy = can(me, "finance_analytics") && can(me, "cost");   // экономика — только с правом на себестоимость (04, FIN-SEC-005)
-  const tabs = TABS.filter(([k]) => k !== "economy" || economy);
+  const [meta, setMeta] = useState<Meta | null>(null);
+  const tabs = TABS.filter(([k]) => k === "economy" ? economy : k === "turnover" ? meta?.can_manage : true);   // D-348: обороты — ФД и ЗГД, решает сервер
   // D-347: операции — отдельная страница; прежние ссылки «Ликвидность» на операцию, выписку и отбор операций ведут на неё
   const old = sp.get("tab") === "liquidity" && (["tx", "import", "unallocated", "tx_status", "origin", "withdrawn"].some((k) => sp.get(k)) || sp.get("view") === "tx");
   const tab = (old ? "operations" : tabs.some(([k]) => k === sp.get("tab")) ? sp.get("tab") : "overview") as Tab;
-  const [meta, setMeta] = useState<Meta | null>(null);
   const [err, setErr] = useState("");
   const [stamp, setStamp] = useState(0);   // «Обновить» и обновление зависимых блоков после действий
   const allowed = can(me, "finance_section");
@@ -109,10 +111,11 @@ export default function FinancePage({ me }: { me: Me }) {
         <div className="push"><button className="btn secondary" onClick={() => setStamp((x) => x + 1)}>Обновить</button></div>
       </div>
       {err && <div className="alert error">{err}</div>}
-      <div className="tabs">{tabs.map(([k, t]) => <button key={k} className={tab === k ? "active" : ""} onClick={() => (tab === "operations" || k === "operations" ? setSp(new URLSearchParams({ tab: k })) : go({ tab: k }))}>{t}</button>)}</div>
+      <div className="tabs">{tabs.map(([k, t]) => <button key={k} className={tab === k ? "active" : ""} onClick={() => (OWN.includes(tab) || OWN.includes(k) ? setSp(new URLSearchParams({ tab: k })) : go({ tab: k }))}>{t}</button>)}</div>
       {!meta && !err && <Loading text="Загружаю…" />}
       {meta && tab === "overview" && <Overview stamp={stamp} go={go} tabs={tabs.map(([k, t]) => [k, t])} />}
       {meta && tab === "operations" && <OperationsTab meta={meta} sp={sp} go={go} stamp={stamp} onChanged={() => setStamp((x) => x + 1)} />}
+      {meta && tab === "turnover" && <TurnoverTab meta={meta} sp={sp} go={go} stamp={stamp} onChanged={() => setStamp((x) => x + 1)} />}
       {meta && tab === "debt" && <FinanceDebt sp={sp} go={go} stamp={stamp} />}
       {meta && tab === "calendar" && <Calendar meta={meta} sp={sp} go={go} stamp={stamp} onChanged={() => setStamp((x) => x + 1)} />}
       {meta && tab === "liquidity" && <Liquidity meta={meta} sp={sp} go={go} stamp={stamp} onChanged={() => setStamp((x) => x + 1)} />}
@@ -135,7 +138,7 @@ type OverviewData = { as_of: string; horizon_days: number; available: { currency
   data_quality: { unknown_balance: boolean; conflicts: boolean; unallocated: boolean } };
 
 // что внутри подраздела — видно на обзоре сразу (новый вид)
-const FIN_HINTS: Record<string, string> = { operations: "банковские операции с фильтрами, итогами и графиками, загрузка выписок",
+const FIN_HINTS: Record<string, string> = { operations: "банковские операции с фильтрами, итогами и графиками, загрузка выписок", turnover: "приход и расход по каждому контрагенту: даты, операции, статьи, договоры",
   calendar: "все обязательства по датам, план и факт, статусы оплаты", debt: "дебиторская и кредиторская задолженность по контрагентам и срокам",
   liquidity: "счета, остатки, прогноз денег по валютам, конвертации", intragroup: "расчёты между компаниями группы", economy: "себестоимость и маржа по сделкам",
   exposure: "обеспечение, гарантии, неустойки по договорам", reconciliation: "сверка с источниками, уточнения и конфликты" };
@@ -622,6 +625,13 @@ function OperationsTab({ meta, sp, go, stamp, onChanged }: { meta: Meta; sp: URL
     renderImport={(id) => id ? <ImportForm key={id} accounts={accounts} importId={id} onDone={onChanged} />
       : <StatementUpload accounts={accounts} onDone={onChanged} openForm={(p) => <ImportForm accounts={accounts} {...p} />} />}
     renderForm={(done) => <TxForm accounts={accounts} onDone={done} />} />;
+}
+
+function TurnoverTab({ meta, sp, go, stamp, onChanged }: { meta: Meta; sp: URLSearchParams; go: (p: Record<string, string | null>) => void; stamp: number; onChanged: () => void }) {
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  useEffect(() => { api.get<List<Account>>("/api/finance/accounts").then((r) => setAccounts(r.items)).catch(() => setAccounts([])); }, [stamp]);
+  return <Turnover today={meta.today} accounts={accounts} canEdit={meta.can_edit} sp={sp} go={go} stamp={stamp} onChanged={onChanged}
+    renderCard={(id) => <TxCard key={id} id={id} canEdit={meta.can_edit} stamp={stamp} onChanged={onChanged} />} />;
 }
 
 function TxForm({ accounts, onDone }: { accounts: Account[]; onDone: (id: string) => void }) {

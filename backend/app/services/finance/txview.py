@@ -46,7 +46,8 @@ class Filters:
                  include_withdrawn: bool = False, origin: Optional[str] = Query(None, pattern="^(manual|legacy|reversal)$"),
                  category: Optional[str] = None, cp_kind: Optional[str] = Query(None, pattern="^(client|factory|other|own|person|none)$"),
                  cp_key: Optional[str] = None, contract: Optional[str] = Query(None, pattern="^(yes|no)$"),
-                 amount_min: Optional[str] = None, amount_max: Optional[str] = None, internal: str = Query("show", pattern="^(show|hide|auto|only)$")):
+                 amount_min: Optional[str] = None, amount_max: Optional[str] = None, internal: str = Query("show", pattern="^(show|hide|auto|only)$"),
+                 contract_id: Optional[str] = None):
         self.accounts = {x for x in (account_id or "").split(",") if x}
         self.status, self.direction, self.currency = status, direction, currency.upper() if currency else None
         self.unallocated, self.date_from, self.date_to, self.search = unallocated, date_from, date_to, (search or "").strip().lower()
@@ -54,13 +55,15 @@ class Filters:
         self.categories = {x for x in (category or "").split(",") if x}
         self.cp_kind, self.cp_key, self.contract, self.internal = cp_kind, cp_key, contract, internal
         self.amount_min, self.amount_max = _amount(amount_min), _amount(amount_max)
+        self.cp_keys = {x for x in (cp_key or "").split("|") if x}   # несколько контрагентов — через «|»: в ключах этого знака не бывает
+        self.contract_id = contract_id or None
 
     def as_dict(self) -> dict:
         d = {"account_id": ",".join(sorted(self.accounts)), "category": ",".join(sorted(self.categories)), "status": self.status, "direction": self.direction,
              "currency": self.currency, "unallocated": self.unallocated, "date_from": self.date_from and self.date_from.isoformat(),
              "date_to": self.date_to and self.date_to.isoformat(), "search": self.search, "include_withdrawn": self.include_withdrawn, "origin": self.origin,
              "cp_kind": self.cp_kind, "cp_key": self.cp_key, "contract": self.contract, "amount_min": self.amount_min and str(self.amount_min),
-             "amount_max": self.amount_max and str(self.amount_max), "internal": self.internal}
+             "amount_max": self.amount_max and str(self.amount_max), "internal": self.internal, "contract_id": self.contract_id}
         return {k: v for k, v in d.items() if v not in (None, "", False)}
 
 
@@ -88,6 +91,8 @@ def load(db: Session, vis, f: Filters) -> tuple[list[Row], list[Row], dict]:
         stmt = stmt.where(FinanceTransaction.origin_type == f.origin)
     if f.contract:
         stmt = stmt.where(FinanceTransaction.contract_id.is_not(None) if f.contract == "yes" else FinanceTransaction.contract_id.is_(None))
+    if f.contract_id:
+        stmt = stmt.where(FinanceTransaction.contract_id == f.contract_id)
     if f.amount_min is not None:
         stmt = stmt.where(FinanceTransaction.amount >= f.amount_min)
     if f.amount_max is not None:
@@ -119,22 +124,27 @@ def load(db: Session, vis, f: Filters) -> tuple[list[Row], list[Row], dict]:
         r.counted = t.status == "posted" and t.origin_type != "reversal" and not t.reversed_by_id and t.withdrawn_at is None
         if f.unallocated and (r.leg or t.amount - r.used <= 0):
             continue
-        if f.cp_key and r.key != f.cp_key or f.categories and r.code not in f.categories:
+        if f.cp_keys and r.key not in f.cp_keys or f.categories and r.code not in f.categories:
             continue
-        if f.cp_kind and _kind(r) != f.cp_kind:
+        if f.cp_kind and kind_of(r) != f.cp_kind:
             continue
         if f.search and not _found(f.search, r):
             continue
         # auto: выбрали статью или контрагента сами — внутренние не прячем: иначе выбор «Депозиты» показал бы пустой список
-        if r.internal and (f.internal == "hide" or f.internal == "auto" and not f.categories and not f.cp_key):
+        if r.internal and (f.internal == "hide" or f.internal == "auto" and not f.categories and not f.cp_keys):
             hidden.append(r)
         elif f.internal != "only" or r.internal:
             shown.append(r)
     return shown, hidden, rs.catalog
 
 
-def _kind(r: Row) -> str:
+def kind_of(r: Row) -> str:
     return (r.match or {}).get("kind") or ("own" if r.skip == "own" else "person" if r.skip == "person" else "none")
+
+
+def inn_of(key: str, tx) -> str:
+    """ИНН контрагента для показа. У {VO…} в выписке стоит ИНН банка-посредника — его контрагенту не приписываем."""
+    return "" if key.startswith("fx:") else tx.counterparty_inn or ""
 
 
 def _found(q: str, r: Row) -> bool:
@@ -153,7 +163,7 @@ def dtos(db: Session, rows: list[Row], catalog: dict) -> list[dict]:
     for r in rows:
         x = txs.tx_dto(r.tx, r.used, titles.get(r.tx.account_id or "", ""), r.leg)
         c = cs.get(r.tx.contract_id or "")
-        x.update({"counterparty": r.match, "cp_skip": r.skip, "cp_payee": r.payee, "on": r.on.isoformat(), "party": r.party, "cp_key": r.key,
+        x.update({"counterparty": r.match, "cp_skip": r.skip, "cp_payee": r.payee, "on": r.on.isoformat(), "party": r.party, "cp_key": r.key, "party_inn": inn_of(r.key, r.tx),
                   "category": {"code": r.code, "title": catalog[r.code]["title"], "how": r.how}, "internal": r.internal, "counted": r.counted,
                   "can_remember": cat.can_remember(r.tx),
                   "contract": {"id": c.id, "number": c.number, "cp_number": c.cp_number, "unconfirmed": bool(c.unconfirmed),
@@ -165,7 +175,7 @@ def dtos(db: Session, rows: list[Row], catalog: dict) -> list[dict]:
 
 
 # ---------------------------------------------------------------- итоги
-def _totals(rows: list[Row]) -> list[dict]:
+def totals_of(rows: list[Row]) -> list[dict]:
     """По валютам: приход, расход, разница; рубль первым, затем по обороту."""
     acc: dict[str, dict] = defaultdict(lambda: {"in": ZERO, "out": ZERO, "n_in": 0, "n_out": 0})
     for r in rows:
@@ -182,16 +192,16 @@ def day_totals(rows: list[Row], days: set[date]) -> dict[str, list[dict]]:
     for r in rows:
         if r.on in days:
             by[r.on].append(r)
-    return {d.isoformat(): _totals(v) for d, v in by.items()}
+    return {d.isoformat(): totals_of(v) for d, v in by.items()}
 
 
-def _groups(rows: list[Row], key, title, extra=None) -> list[dict]:
+def groups_of(rows: list[Row], key, title, extra=None) -> list[dict]:
     by: dict[str, list[Row]] = {}
     for r in rows:
         by.setdefault(key(r), []).append(r)
     out = []
     for k, v in by.items():
-        out.append({"key": k, "title": title(v[0]), "count": len(v), "totals": _totals(v), **(extra(v[0]) if extra else {})})
+        out.append({"key": k, "title": title(v[0]), "count": len(v), "totals": totals_of(v), **(extra(v[0]) if extra else {})})
     return out
 
 
@@ -228,7 +238,7 @@ def series(rows: list[Row], f: Filters, currency: str) -> dict:
 
 
 def summary(db: Session, rows: list[Row], hidden: list[Row], catalog: dict, f: Filters) -> dict:
-    totals = _totals(rows)
+    totals = totals_of(rows)
     main = f.currency or (totals[0]["currency"] if totals else "RUB")
     titles = {a.id: a.title for a in db.scalars(select(FinanceAccount)).all()}
 
@@ -237,13 +247,13 @@ def summary(db: Session, rows: list[Row], hidden: list[Row], catalog: dict, f: F
             m = next((t for t in g["totals"] if t["currency"] == main), None)
             return -(Decimal(m["in"]) + Decimal(m["out"])) if m else ZERO
         return sorted(gs, key=lambda g: (turn(g), g["title"]))
-    cp = rank(_groups(rows, lambda r: r.key, lambda r: r.party or "Не указан",
-                      lambda r: {"inn": r.tx.counterparty_inn or "", "url": (r.match or {}).get("url") or ""}))
+    cp = rank(groups_of(rows, lambda r: r.key, lambda r: r.party or "Не указан",
+                      lambda r: {"inn": inn_of(r.key, r.tx), "url": (r.match or {}).get("url") or ""}))
     return {"count": len(rows), "not_counted": sum(1 for r in rows if not r.counted), "currency": main, "totals": totals,
-            "hidden": {"count": len(hidden), "totals": _totals(hidden)}, "series": series(rows, f, main),
-            "categories": rank(_groups(rows, lambda r: r.code, lambda r: catalog[r.code]["title"])),
+            "hidden": {"count": len(hidden), "totals": totals_of(hidden)}, "series": series(rows, f, main),
+            "categories": rank(groups_of(rows, lambda r: r.code, lambda r: catalog[r.code]["title"])),
             "counterparties": cp[:MAX_GROUPS], "counterparties_total": len(cp),
-            "accounts": rank(_groups(rows, lambda r: r.tx.account_id or "", lambda r: titles.get(r.tx.account_id or "", "Счёт не указан")))}
+            "accounts": rank(groups_of(rows, lambda r: r.tx.account_id or "", lambda r: titles.get(r.tx.account_id or "", "Счёт не указан")))}
 
 
 # ---------------------------------------------------------------- выгрузка
@@ -255,7 +265,7 @@ def workbook(db: Session, user, rows: list[Row], catalog: dict, f: Filters) -> b
     b = Book()
     b.sheet("Операции", [
         ("Дата", lambda r: date.fromisoformat(r["on"]).strftime("%d.%m.%Y"), 12), ("Счёт", lambda r: r["account_title"], 26),
-        ("Контрагент", lambda r: r["party"], 40), ("ИНН", lambda r: r["counterparty_inn"], 14), ("Статья", lambda r: r["category"]["title"], 28),
+        ("Контрагент", lambda r: r["party"], 40), ("ИНН", lambda r: r["party_inn"], 14), ("Статья", lambda r: r["category"]["title"], 28),
         ("Как определена", lambda r: how[r["category"]["how"]], 22),
         ("Приход", lambda r: num(r["amount"]) if r["direction"] == "in" else "", 16), ("Расход", lambda r: num(r["amount"]) if r["direction"] == "out" else "", 16),
         ("Валюта", lambda r: r["currency"], 8), ("Назначение", lambda r: r["purpose"], 80), ("Номер документа", lambda r: r["external_ref"], 16),

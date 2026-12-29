@@ -405,3 +405,12 @@ Query: `kind=obligations|debt|liquidity|economy|reconciliation`, `format=xlsx`, 
 - нельзя подтвердить allocation на draft/needs_reconciliation;
 - нельзя скачать чужую выписку/первичку по прямому URL;
 - старые summary/export не становятся обходом новых прав.
+
+### «Обороты» (D-348)
+
+Доступ — раздел «Финансы» и роль ФД или ЗГД (`meta.can_manage`), иначе 403. Фильтры — как у `/transactions`; `cp_key` принимает несколько ключей через «|», `contract_id` — конкретный договор.
+
+- `GET /api/finance/turnover` — контрагенты: приход, расход, число операций, последняя дата;
+- `GET /api/finance/turnover/detail` — итоги выбранных, ряд по времени, месяцы, статьи, договоры, контрагенты;
+- `GET /api/finance/turnover/operations` — операции с нарастающим итогом `balance` по валюте;
+- `GET /api/finance/turnover/export` — XLSX.
