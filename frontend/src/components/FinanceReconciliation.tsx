@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { api, ApiError, fmtDate, fmtMoney } from "../api";
 import FinanceExportButton from "./FinanceExportButton";
 import { Loading } from "./States";
+import { byConfidence, decimal, previewTotals } from "../financeReview";
 
 // «Финансы → Сверка и уточнения» (docs/finance/05, раздел 13). Очереди проблем со ссылкой на место исправления
 // и «Запросить уточнение»: ответственный получает только показанный перед отправкой контекст.
@@ -36,6 +37,8 @@ export default function FinanceReconciliation({ sp, go, stamp, canEdit }: { sp: 
   const [reload, setReload] = useState(0);
   const [scope, setScope] = useState("recent");
   const [kind, setKind] = useState("");
+  const [confidence, setConfidence] = useState("");
+  const [previewLevel, setPreviewLevel] = useState("");
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<Item[]>([]);
   const [preview, setPreview] = useState(false);
@@ -46,7 +49,7 @@ export default function FinanceReconciliation({ sp, go, stamp, canEdit }: { sp: 
   const qid = sp.get("question");
   useEffect(() => {
     let alive = true;
-    setD(null); setSelected([]); setPreview(false); setPage(0); setKind("");
+    setD(null); setSelected([]); setPreview(false); setPage(0); setKind(""); setConfidence("");
     api.get<Data>(`/api/finance/reconciliation${queue ? `?queue=${queue}` : ""}`).then((x) => { if (alive) { setD(x); setErr(""); } }).catch((e) => { if (alive) setErr(errText(e)); });
     return () => { alive = false; };
   }, [queue, stamp, reload]);
@@ -55,20 +58,28 @@ export default function FinanceReconciliation({ sp, go, stamp, canEdit }: { sp: 
   const key = (i: Item) => `${i.queue}:${i.object.type}:${i.object.id}`;
   const cutoff = new Date(Date.parse(d.as_of) - 29 * 86400000).toISOString().slice(0, 10);
   const bank = queue === "unallocated";
-  const filtered = d.items.filter(i => !bank || ((!kind || kind === i.work) &&
+  const scoped = d.items.filter(i => !bank || ((!kind || kind === i.work) &&
     (scope === "all" || (scope === "recent") === ((i.on || "") >= cutoff))));
+  const filtered = byConfidence(scoped, bank ? confidence : "");
+  const reviewed = byConfidence(selected, previewLevel);
+  const summary = preview ? previewTotals(reviewed) : null;
+  const totalRow = (r: NonNullable<typeof summary>["articles"][number]) => (
+    <tr key={r.key}><th scope="row">{r.title} · {r.currency}</th><td className="num">{r.count}</td>
+      <td className="num">{r.incoming ? fmtMoney(decimal(r.incoming)) : "—"}</td>
+      <td className="num">{r.outgoing ? fmtMoney(decimal(r.outgoing)) : "—"}</td></tr>
+  );
   const visible = filtered.slice(page * 100, page * 100 + 100);
   const reliable = visible.filter(i => i.proposal?.confidence === "high");
   const reset = () => { setPage(0); setSelected([]); setPreview(false); };
   const run = async (undo: boolean) => {
-    if (busy) return;
+    if (busy || (!undo && (!preview || !summary || !reviewed.length))) return;
     setBusy(true); setMessage("");
     try {
       if (undo) {
         await api.post(`/api/finance/review/${batch}/undo`, {});
         setBatch(""); setMessage("Назначение статей отменено.");
       } else {
-        const result = await api.post<{batch: string; count: number}>("/api/finance/review/apply", selected.map(i => ({
+        const result = await api.post<{batch: string; count: number}>("/api/finance/review/apply", reviewed.map(i => ({
           id: i.object.id, code: i.proposal!.code, budget: i.proposal!.budget, amount: i.amount, currency: i.currency,
           confidence: i.proposal!.confidence, reason: i.proposal!.reason,
           direction: i.direction, on: i.on, party: i.counterparty || "", purpose: i.purpose || "",
@@ -91,25 +102,43 @@ export default function FinanceReconciliation({ sp, go, stamp, canEdit }: { sp: 
       {(message || batch) && <div className="card" role="status">{message} {batch && <button className="btn ghost" disabled={busy} onClick={() => run(true)}>Отменить последний пакет</button>}</div>}
       {bank && <div className="card">
         <div className="row">
-          <select aria-label="Период обработки" value={scope} onChange={e => { setScope(e.target.value); reset(); }}>
+          <select aria-label="Период обработки" disabled={busy || preview} value={scope} onChange={e => { setScope(e.target.value); reset(); }}>
             <option value="recent">Последние 30 дней</option><option value="history">Архив до {fmtDate(cutoff)}</option><option value="all">Вся история</option>
           </select>
-          <select aria-label="Задача бухгалтера" value={kind} onChange={e => { setKind(e.target.value); reset(); }}>
+          <select aria-label="Задача бухгалтера" disabled={busy || preview} value={kind} onChange={e => { setKind(e.target.value); setConfidence(""); reset(); }}>
             <option value="">Все операции</option><option value="suggest">Проверить подсказки</option><option value="classify">Выбрать статью</option><option value="link">Привязать к обязательству</option>
           </select>
-          {d.can_review && <><button className="btn ghost" disabled={busy || preview || !reliable.length} onClick={() => setSelected(reliable)}>Выбрать только с высокой уверенностью ({reliable.length})</button>
-            <button className="btn" disabled={busy || !selected.length} onClick={() => setPreview(true)}>Проверить пакет ({selected.length})</button>
+          {(!kind || kind === "suggest") && <select aria-label="Уверенность в очереди" disabled={busy || preview} value={confidence}
+            onChange={e => { setConfidence(e.target.value); reset(); }}>
+            <option value="">Все уровни уверенности</option>
+            {Object.entries(LEVEL).map(([k, label]) => <option key={k} value={k}>{label} · {byConfidence(scoped, k).length}</option>)}
+          </select>}
+          {d.can_review && <><button className="btn ghost" disabled={busy || preview || !reliable.length} onClick={() => setSelected(reliable)}>Выбрать с высокой уверенностью на странице ({reliable.length})</button>
+            <button className="btn" disabled={busy || preview || !selected.length} onClick={() => { setPreviewLevel(""); setPreview(true); }}>Проверить пакет ({selected.length})</button>
             <button className="btn ghost" disabled={busy} onClick={() => { setSelected([]); setPreview(false); }}>Снять выбор</button></>}
         </div>
         <p className="muted">Уверенность показывает силу признаков, а не вероятность. Средние и низкие подсказки выбирайте по одной. Для оплат клиентов, поставщиков и логистики нужна привязка. Архив не обрабатывается автоматически.</p>
         {preview && <section><h3>Проверка перед подтверждением</h3>
           <p>Изменятся только выбранные статьи. Расходы с пометкой «БДР» попадут в бюджет. Правила для других платежей не создаются.</p>
-          <p>{Object.entries(LEVEL).map(([key, label]) => label + ": " + selected.filter(i => i.proposal?.confidence === key).length).join(" · ")}</p>
+          <div className="row" role="group" aria-label="Уверенность в пакете">
+            {Object.entries({ "": "Все", ...LEVEL }).map(([level, label]) => {
+              const count = byConfidence(selected, level).length;
+              return <button key={level} className={level === previewLevel ? "btn" : "btn ghost"} aria-pressed={level === previewLevel}
+                disabled={busy || !count} onClick={() => setPreviewLevel(level)}>{label} · {count}</button>;
+            })}
+          </div>
+          <p role="status">К подтверждению: {reviewed.length} из {selected.length}. {previewLevel && "Скрытые операции не изменятся."}</p>
+          {summary ? <div className="pf-table-wrap">
+            <table aria-label="Итоги по статьям"><thead><tr><th>Статья и валюта</th><th className="num">Операций</th>
+              <th className="num">Поступления</th><th className="num">Списания</th></tr></thead>
+              <tbody>{summary.articles.map(totalRow)}</tbody><tfoot>{summary.totals.map(totalRow)}</tfoot>
+            </table>
+          </div> : <p className="alert error">Не удалось проверить суммы пакета. Обновите сверку.</p>}
           <div className="pf-table-wrap"><table><thead><tr><th>Дата</th><th>Контрагент и назначение</th><th>Сумма</th><th>Статья и причина подсказки</th></tr></thead>
-            <tbody>{selected.map(i => <tr key={key(i)}><td>{fmtDate(i.on)}</td><td>{i.counterparty}<div className="muted">{i.purpose}</div></td>
+            <tbody>{reviewed.map(i => <tr key={key(i)}><td>{fmtDate(i.on)}</td><td>{i.counterparty}<div className="muted">{i.purpose}</div></td>
               <td className="num">{i.direction === "in" ? "+" : "−"}{fmtMoney(i.amount || "0", i.currency)}</td><td>{i.proposal?.title} {i.proposal?.budget && <b>БДР</b>}
                 {i.proposal && <Explanation p={i.proposal} />}</td></tr>)}</tbody></table></div>
-          <button className="btn" disabled={busy} onClick={() => run(false)}>Подтвердить статьи ({selected.length})</button>
+          <button className="btn" disabled={busy || !summary || !reviewed.length} onClick={() => run(false)}>Подтвердить статьи ({reviewed.length})</button>
           <button className="btn ghost" disabled={busy} onClick={() => setPreview(false)}>Вернуться к выбору</button>
         </section>}
       </div>}
