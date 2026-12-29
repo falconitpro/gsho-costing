@@ -386,6 +386,9 @@ class Reports:
             out.append({"text": f"Нет подтверждённого остатка на начало или конец периода: {len(bad)} из {len(self.balances())} сч.", "url": "/finance?tab=liquidity", "action": "К счетам"})
         rows = self.own
         posted = [r for r in rows if r.counted]
+        if not posted:
+            out.append({"text": "Нет проведённых внешних операций. Проверьте полноту выписок за период.",
+                        "url": f"/finance?tab=operations&{span}&own=1", "action": "К операциям"})
         auto = sum(1 for r in posted if r.how == "auto" and r.code != "none")
         none = sum(1 for r in posted if r.code == "none")
         if auto:

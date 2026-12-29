@@ -225,6 +225,8 @@ def _frequent() -> None:
     _run("technical analysis", drain)
     from .services.counterparty_autofill import drain as registry_drain
     _run("registry autofill", registry_drain)   # D-346: реквизиты карточек по ИНН — по несколько за проход
+    from .services.finance.report_issues import run_due as issue_reports
+    _run("finance report issues", _commit_if(issue_reports))
 
 
 def run_cycle(runner: str, force: bool = False) -> str:
