@@ -3217,11 +3217,23 @@ a.so-kpi:hover { border-color: var(--nv-line-strong); }
 .sc-hint-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 
 /* D-266: автозагрузка выписок */
-.bs-card { margin-top: 12px; }
-.bs-note { font-size: 12px; }
-.bs-acts { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.bs-toggle { display: flex; gap: 4px; align-items: center; font-size: 12px; }
-.bs-ok { color: var(--ok); }
+.bs-actions { display:flex; gap:8px; flex-wrap:wrap; }
+.bs-link { display:block; font:inherit; font-size:13px; background:none; border:none; padding:3px 0; color:var(--info); cursor:pointer; }
+.bs-link:hover { text-decoration:underline; }
+.bs-panel { width:min(460px,100%); max-width:100%; height:100dvh; max-height:100dvh; margin:0 0 0 auto; padding:0 22px 22px; border:0; color:var(--ink); overflow-wrap:anywhere; overscroll-behavior:contain; }
+.bs-panel::backdrop { background:rgb(15 23 42 / 32%); }
+.bs-panel header { display:flex; align-items:center; justify-content:space-between; padding:14px 0; margin-bottom:12px; border-bottom:1px solid var(--line); }
+.bs-panel h2 { font-size:18px; margin:0; }
+.bs-panel .btn { margin:6px 6px 6px 0; }
+.bs-panel header .btn { margin:0; font-size:19px; }
+.bs-panel label { display:block; margin:18px 0 6px; font-weight:500; }
+.bs-panel select { display:block; margin-top:6px; width:100%; }
+.bs-row { width:100%; display:flex; justify-content:space-between; align-items:center; gap:12px; padding:14px 0; background:none; color:inherit; font:inherit; text-align:left; border:none; border-bottom:1px solid var(--line); cursor:pointer; }
+.bs-row:hover { background:var(--bg); }
+.bs-row span:last-child { text-align:right; font-size:13px; min-width:30%; color:var(--info); }
+.bs-account { margin:16px 0 8px; padding:14px; background:var(--bg); border-radius:8px; }
+.bs-panel small { display:block; color:var(--muted); font-size:13px; margin-top:4px; }
+.bs-row span.bs-warn { color:var(--warn); }
 .bs-warn { color: var(--warn); }
 .bs-bad { color: var(--bad); font-size: 12px; }
 

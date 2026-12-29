@@ -1,7 +1,7 @@
 /** Юридический блок → «Компании группы»: у каждого юрлица — свои реквизиты, сканы, доверенности, договоры и настройки.
  * Продавец по умолчанию для новых сделок задаёт ЗГД; продавцов клиентам может быть несколько (второе юрлицо в РФ). */
 import { useEffect, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api";
 import LegalProfileBlock from "./LegalProfileBlock";
 import PoaBlock from "./PoaBlock";
@@ -18,7 +18,7 @@ const SECS: [Sec, string][] = [["req", "Реквизиты, счета и док
 type Meta = { warehouse_kinds: Record<string, string>; currencies: string[] };
 const EMPTY = { code: "", name: "", country: "RU", currency: "RUB", warehouse: "none", sells_to_clients: false, is_active: true, notes: "" };
 
-export default function GroupCompanies({ own, reload }: { own: OwnList; reload: () => void }) {
+export default function GroupCompanies({ own, reload, canFinance }: { own: OwnList; reload: () => void; canFinance: boolean }) {
   const loc = useLocation();
   const nav = useNavigate();
   const qs = new URLSearchParams(loc.search);
@@ -51,6 +51,7 @@ export default function GroupCompanies({ own, reload }: { own: OwnList; reload: 
         {cur && <>
           <div className="gc-head">
             <h2>{cur.name}</h2>
+            {canFinance && <Link className="btn ghost" to={`/finance?tab=liquidity&bankEntity=${encodeURIComponent(cur.id)}`}>Счета и выписки</Link>}
             {cur.is_default_seller ? <span className="badge ok">продавец по умолчанию</span>
               : cur.sells_to_clients && cur.is_active && own.can_set_default && <button type="button" className="btn ghost" onClick={async () => {
                 if (!(await askConfirm(`Сделать «${cur.name}» продавцом по умолчанию для новых сделок? Уже заведённые сделки не изменятся.`))) return;

@@ -5,7 +5,7 @@ import StatementUpload from "../components/finance/StatementUpload";
 import Operations from "../components/finance/Operations";
 import Turnover from "../components/finance/Turnover";
 import Reports from "../components/finance/Reports";
-import BankSync from "../components/finance/BankSync";
+import BankSync, { useStatements } from "../components/finance/BankSync";
 import { askConfirm } from "../components/Dialogs";
 import { MeContext } from "../App";
 import type { IcoName } from "../components/Ico";
@@ -45,7 +45,7 @@ type Alloc = { id: string; transaction_id: string; obligation_id: string; amount
   obligation?: { id: string; title: string; currency: string; direction: string } };
 type ObCard = Obligation & { terms_text: string; event_source: string; pending: { amount: string; currency: string } | null; allocations: Alloc[];
   history: { at: string; action: string; before: Record<string, unknown> | null; after: Record<string, unknown> | null; comment: string }[]; readonly_note: string };
-type Account = { id: string; title: string; currency: string; status: string; legal_entity: string; bank_name: string; account_masked: string; balance: string | null;
+type Account = { id: string; title: string; currency: string; status: string; legal_entity_id: string; legal_entity: string; bank_name: string; account_masked: string; balance: string | null;
   balance_status: "unknown" | "confirmed"; last_snapshot: { as_of: string; amount: string; source: string } | null; movements_in: string | null; movements_out: string | null };
 type Tx = { id: string; account_id: string | null; account_title: string; direction: "in" | "out"; amount: string; currency: string; booked_at: string; value_date: string | null;
   counterparty_name: string; purpose: string; external_ref: string; status: "draft" | "needs_reconciliation" | "posted" | "reversed"; origin_type: string;
@@ -527,11 +527,14 @@ function Liquidity({ meta, sp, go, stamp, onChanged }: { meta: Meta; sp: URLSear
   const [err, setErr] = useState("");
   const [newAcc, setNewAcc] = useState(false);
   const [snapFor, setSnapFor] = useState("");
+  const entity = sp.get("bankEntity") || "";
+  const bank = useStatements(stamp, meta.today, entity);
   useEffect(() => { setErr(""); api.get<{ items: Account[] }>("/api/finance/accounts").then((r) => setAccounts(r.items)).catch((e) => setErr(errText(e))); }, [stamp]);
   return (
     <>
       <div className="card">
-        <div className="section-head"><h2>Счета и остатки</h2>{meta.can_edit && <button className="btn add" onClick={() => setNewAcc((x) => !x)}>Счёт</button>}</div>
+        <div className="section-head"><h2>Счета и остатки</h2><div className="bs-actions">{bank.trigger}{meta.can_edit && <button className="btn add" onClick={() => setNewAcc((x) => !x)}>Счёт</button>}</div></div>
+        {bank.message && <div role="status" className="alert info">{bank.message} <button className="btn ghost" onClick={() => bank.notify("")}>Закрыть</button></div>}
         {err && <div className="alert error">{err}</div>}
         {newAcc && <AccountForm onDone={() => { setNewAcc(false); onChanged(); }} />}
         {!accounts ? <Loading text="Загружаю…" /> : accounts.length === 0 ? <div className="muted">Финансовых счетов нет. {meta.can_edit ? "Добавьте счёт на банковском профиле компании группы." : "Их заводят ФД или ЗГД."}</div> : (
@@ -540,7 +543,7 @@ function Liquidity({ meta, sp, go, stamp, onChanged }: { meta: Meta; sp: URLSear
             <tbody>{accounts.map((a) => (
               <Fragment key={a.id}>
                 <tr>
-                  <td><b>{a.title}</b> <span className="muted">{a.currency}</span><div><Link to={`/finance?tab=operations&account=${a.id}`}>Операции</Link></div></td><td>{a.legal_entity}</td><td>{a.bank_name} <span className="muted">{a.account_masked}</span></td>
+                  <td><b>{a.title}</b> <span className="muted">{a.currency}</span><div><Link to={`/finance?tab=operations&account=${a.id}`}>Операции</Link></div></td><td>{a.legal_entity}</td><td>{a.bank_name} <span className="muted">{a.account_masked}</span>{bank.link(a.id)}</td>
                   <td className="num">{a.balance == null ? <span className="badge warn">остаток не подтверждён</span> : <b>{fmtMoney(a.balance, a.currency)}</b>}</td>
                   <td style={{ fontSize: 12 }}>{a.last_snapshot ? <>{dt(a.last_snapshot.as_of)}: {fmtMoney(a.last_snapshot.amount)}<div className="muted">движение после: +{fmtMoney(a.movements_in)} / −{fmtMoney(a.movements_out)}</div></> : "—"}</td>
                   <td>{meta.can_edit && <button className="btn ghost" style={{ padding: "2px 10px" }} onClick={() => setSnapFor(snapFor === a.id ? "" : a.id)}>Подтвердить остаток</button>}</td>
@@ -549,7 +552,9 @@ function Liquidity({ meta, sp, go, stamp, onChanged }: { meta: Meta; sp: URLSear
               </Fragment>))}</tbody>
           </table></div>)}
       </div>
-      <BankSync onImport={(id) => go({ tab: "operations", import: id, tx: null })} />
+      {bank.panel !== null && <BankSync bank={bank} accounts={accounts} entity={entity} onChanged={onChanged}
+        close={() => { bank.open(null); if (entity) go({ bankEntity: null }); }}
+        onImport={(id) => go({ tab: "operations", import: id, tx: null, bankEntity: null })} />}
       <Forecast sp={sp} go={go} stamp={stamp} />
       <Conversions meta={meta} accounts={accounts || []} stamp={stamp} onChanged={onChanged} />
     </>
