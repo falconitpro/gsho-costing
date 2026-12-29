@@ -132,6 +132,8 @@ def assign(db: Session, user, tx_ids: list[str], item_code: str, remember: bool)
 def auto_assign(db: Session, year: Optional[int] = None) -> int:
     """Запомненные статьи — новым операциям тех же контрагентов (фоновое задание и перед отчётом)."""
     from ...core.clock import today as msk_today
+    from .categories import can_remember
+    from .counterparties import is_fx
     y = year or msk_today().year
     rules = {r.cp_key: r.item_code for r in db.scalars(select(FinBudgetRule)).all()}
     if not rules:
@@ -139,7 +141,7 @@ def auto_assign(db: Session, year: Optional[int] = None) -> int:
     have = set(db.scalars(select(FinTxBudget.transaction_id)).all())
     n = 0
     for t in expense_txs(db, y):
-        if t.id not in have and cp_key(t) in rules:
+        if t.id not in have and cp_key(t) in rules and can_remember(t) and not is_fx(t.purpose):
             db.add(FinTxBudget(transaction_id=t.id, item_code=rules[cp_key(t)], auto=True))
             n += 1
     db.flush()

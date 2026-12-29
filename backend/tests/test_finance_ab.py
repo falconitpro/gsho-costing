@@ -78,13 +78,17 @@ def test_review_and_midnight():
         def preview():
             data = c.get("/api/finance/reconciliation?queue=unallocated", headers=H(FD)).json()
             return [dict(id=i["object"]["id"], amount=i["amount"], currency=i["currency"], direction=i["direction"],
-                         party=i["counterparty"], purpose=i["purpose"], on=i["on"], code=i["proposal"]["code"], budget=i["proposal"]["budget"])
+                         party=i["counterparty"], purpose=i["purpose"], on=i["on"], code=i["proposal"]["code"], budget=i["proposal"]["budget"],
+                         confidence=i["proposal"]["confidence"], reason=i["proposal"]["reason"])
                     for i in data["items"] if i["object"]["id"] in ids]
         proposed = preview()
         assert {r["code"] for r in proposed} == {"accountable", "loan_out"}
         def apply(rows, who=FD):
             return c.post("/api/finance/review/apply", headers=H(who), json=rows)
         assert apply(proposed, MGR).status_code == 403
+        assert all(r["reason"] and r["confidence"] == "medium" for r in proposed)
+        assert apply([{**proposed[0], "confidence": "high"}]).status_code == 409
+        assert apply([{**proposed[0], "reason": "изменено"}]).status_code == 409
         assert apply([proposed[0], {**proposed[1], "amount": "999"}]).status_code == 409
         assert len(preview()) == 2
         batch = apply(proposed).json()["batch"]

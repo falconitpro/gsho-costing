@@ -56,10 +56,15 @@ _OUT: list[tuple[str, re.Pattern]] = [
     ("supplier", _R(r"запасн\w*\s+част|запчаст|\bЗИП\b|товар|оборудован|постав[кщ]|equipment|\bgoods\b|spare\s+part")),
 ]
 _BANK_FEE = _R(r"комисс|\bком\.|\bком-я|ежемес|вознагражден|пакет\w*\s+услуг|обслуживан|гаранти|\bРКО\b|валютн\w*\s+контрол|вал\.?\s*контрол|эквайр")
+_FEE_NEGATIVE = _R(r"\bбез\s+(?:банковской\s+)?комисси|\bкомисси\w*\s+(?:не\s+взима|отсутств)|^\s*возврат\b")
+_EXPLICIT_FEE = _R(r"^(?:списание\s+|оплата\s+|удержание\s+)?(?:банковск\w+\s+комисси[яию]|комисси[яию]\s+банка|плата\s+за\s+РКО)\b")
+_FEE_START = _R(r"^(?:(?:списан\w*|оплат\w*|удержан\w*|взиман\w*)\s+)?(?:комисси[яию]\b|ком\.\s*за|ком-я\b|комиссионн\w*\s+вознагражден|"
+                r"(?:сумма\s+)?НДС\s+(?:по|с|на)\s+комисси|"
+                r"(?:ежемесячная\s+)?плата\s+за\s+(?:пакет\s+услуг|перевод|обслуживан|ведение\s+сч|валютн\w*\s+контрол|РКО|эквайр))")
 _IN: list[tuple[str, re.Pattern]] = [
-    ("loan_in", _R(r"\bзайм|кредит|\bссуд|транш")),
+    ("loan_in", _R(r"\bзайм\w*|\bза[её]м\b|\bкредит(?:а|у|ом|ы|ов|н\w*)?\b|\bссуд\w*|\bтранш\w*")),
     ("refund_in", _R(r"возврат|возмещен|ошибочно")),
-    ("clients", _R(r"оплат|аванс|предоплат|за\s+товар|по\s+договор|по\s+сч[её]т|запасн\w*\s+част|payment")),
+    ("clients", _R(r"плат[её]ж\s+по\s+(?:\w+\s+)?аккредитиву|оплат\w*|аванс\w*|предоплат\w*|за\s+товар|по\s+договор\w*|по\s+сч[её]т\w*|запасн\w*\s+част\w*|payment")),
 ]
 
 
@@ -83,41 +88,77 @@ def cp_key(tx, payee: str = "") -> str:
 
 def can_remember(tx) -> bool:
     """Через банк идут и зарплата, и комиссии, и кредит — одна статья на все его операции была бы ошибкой."""
-    return not is_bank(cps.clean_name(tx.counterparty_name)) or cps.is_fx(tx.purpose)
+    return not bank_fee(tx) and (not is_bank(cps.clean_name(tx.counterparty_name)) or cps.is_fx(tx.purpose))
 
 
-def guess(tx, match: Optional[dict], allocated_kind: str = "") -> str:
-    """Статья по содержанию операции — без назначенных человеком и без своих счетов."""
+def bank_fee(tx) -> str:
+    """Только самостоятельное списание комиссии, не зарплата «без комиссии» и не оплата посреднику."""
+    if tx.direction != "out":
+        return ""
+    p = re.sub(r"^\s*(?:\{VO\d+\}\s*)?", "", tx.purpose or "", flags=re.I)
+    if _FEE_NEGATIVE.search(p):
+        return ""
+    if _EXPLICIT_FEE.search(p):
+        return "В назначении прямо указана банковская комиссия или плата за РКО"
+    if is_bank(cps.clean_name(tx.counterparty_name)) and _FEE_START.search(p):
+        if re.match(r"(?:сумма\s+)?НДС\b", p, re.I):
+            return "Получатель — банк. Отдельно списан НДС по комиссии"
+        return "Получатель — банк. Назначение начинается с комиссии или платы за банковскую услугу"
+    return ""
+
+
+def suggest(tx, match: Optional[dict], allocated_kind: str = "") -> tuple[str, str, str]:
+    """Единое решение для операций и сверки. Уровень — сила признака, не вероятность."""
     p, name = tx.purpose or "", cps.clean_name(tx.counterparty_name)
     kind = (match or {}).get("kind")
+    unknown = (NONE, "low", "Нет однозначного признака")
     if tx.direction == "in":
         if _INTEREST.search(p):
-            return "interest_in"
+            return "interest_in", "medium", "В поступлении указаны проценты. Проверьте основание начисления"
         if allocated_kind == "client":
-            return "clients"
-        hit = next((c for c, rx in _IN if rx.search(p)), NONE)
-        return "clients" if hit == NONE and kind == "client" else hit
+            return "clients", "high", "Разнесено на обязательство клиента"
+        for code, rx in _IN:
+            hit = rx.search(p)
+            if hit:
+                return code, "medium", f"Поступление: в назначении «{hit.group()}»"
+        return ("clients", "low", "Только тип контрагента: клиент") if kind == "client" else unknown
     if allocated_kind:
-        return "supplier" if allocated_kind == "factory" else "logistics" if (match or {}).get("group") in ("carrier", "customs") else "supplier"
+        cat = "logistics" if allocated_kind != "factory" and (match or {}).get("group") in ("carrier", "customs") else "supplier"
+        return cat, "high", "Есть разнесение на обязательство поставщика"
+    if fee := bank_fee(tx):
+        return "bank", "high", fee
     if _TAXMAN.search(name):
-        return "payroll_tax" if re.search(r"страхов\w*\s+взнос|\bНДФЛ\b|травматизм", p, re.I) else "taxes"
+        if re.search(r"таможен", p, re.I) and not re.search(r"гос(?:ударственная\s+)?пошлина", p, re.I):
+            return "logistics", "medium", "Платёж в казначейство с указанием таможни"
+        if re.search(r"страхов\w*\s+взнос|\bНДФЛ\b|травматизм", p, re.I):
+            return "payroll_tax", "high", "Бюджетный получатель и НДФЛ или страховые взносы"
+        return "taxes", "medium", "Бюджетный получатель. Уточните вид платежа"
     bank = is_bank(name)
-    if cps.is_fx(p) and not (bank and re.search(r"комисс", p, re.I)):
-        return "supplier"
-    for code, rx in _OUT:
-        if code == "leasing" and bank and not re.search(r"договор\w*\s+лизинг", p, re.I):
-            continue
-        if bank and code in ("logistics", "supplier", "legal", "it", "transport", "office", "travel") and _BANK_FEE.search(p):
-            return "bank"
-        if rx.search(p):
-            return code
+    if cps.is_fx(p):
+        return "supplier", "low", "Код валютной операции VO. Проверьте конечного получателя"
+    hits = [(code, m.group() + re.match(r"\w*", p[m.end():]).group())
+            for code, rx in _OUT if (m := rx.search(p))
+            if not (code == "leasing" and bank and not re.search(r"договор\w*\s+лизинг", p, re.I))]
+    if [code for code, _ in hits] == ["insurance", "payroll"] and re.search(r"страхов\w*\s+преми", p, re.I):
+        return "insurance", "medium", "Страховая премия, а не премия сотруднику"
+    if hits:
+        code, word = hits[0]
+        if len(hits) > 1:
+            return code, "low", f"Несколько признаков: «{word}» и «{hits[1][1]}». Проверьте статью"
+        return code, "medium", f"Списание: в назначении «{word}»"
     if bank:
-        return "bank" if _BANK_FEE.search(p) else NONE
+        if _BANK_FEE.search(p) and not _FEE_NEGATIVE.search(p):
+            return "bank", "low", "Получатель — банк, возможна плата за обслуживание"
+        return unknown
     by_group = {"carrier": "logistics", "customs": "logistics", "insurance": "insurance", "lease": "rent", "telecom_it": "it", "consulting": "legal",
                 "marketing": "marketing", "travel": "travel", "office": "office", "utilities": "office", "parts_supplier": "supplier", "certification": "supplier"}
     if kind == "other" and match.get("group") in by_group:
-        return by_group[match["group"]]
-    return "supplier" if kind == "factory" else NONE
+        return by_group[match["group"]], "low", "Только группа контрагента, без совпадения по назначению"
+    return ("supplier", "low", "Только тип контрагента: завод") if kind == "factory" else unknown
+
+
+def guess(tx, match: Optional[dict], allocated_kind: str = "") -> str:
+    return suggest(tx, match, allocated_kind)[0]
 
 
 LINK_REQUIRED = {"clients", "supplier", "logistics"}
@@ -128,9 +169,9 @@ def needs_work(code: str, how: str, used: Decimal, amount: Decimal) -> bool:
     return used < amount and (used > 0 or code in LINK_REQUIRED or code == NONE or how == "auto")
 
 
-def classify(db, txs):
+def classify(db, txs, *, explain=False):
     """Одинаковые подсказки в выписке, сверке и БДДС. Правила не записываем при чтении."""
-    rs = Resolver(db)
+    rs = Resolver(db, explain=explain)
     matches = cps.resolve(db, [{"counterparty_inn": t.counterparty_inn, "counterparty_name": t.counterparty_name,
                                 "purpose": t.purpose, "direction": t.direction} for t in txs], "counterparty_name")
     return rs, {t.id: rs.of(t, w["match"], w["skip"], cp_key(t, w["payee"])) for t, w in zip(txs, matches)}
@@ -139,10 +180,12 @@ def classify(db, txs):
 class Resolver:
     """Статьи для набора операций: справочники читаются один раз."""
 
-    def __init__(self, db: Session):
+    def __init__(self, db: Session, *, explain=False):
         from ...models import FinanceAccount, LegalEntity, LegalProfile
         from .fx import leg_ids
         self.catalog = catalog(db)
+        self.explain = explain
+        self.reasons = {}
         self.manual = {r.transaction_id: r.code for r in db.scalars(select(FinanceTxCategory)).all()}
         self.budget = {r.transaction_id: (r.item_code, r.auto) for r in db.scalars(select(FinTxBudget)).all()}
         self.rules = {(r.cp_key, r.direction): r.code for r in db.scalars(select(FinanceCategoryRule)).all()}
@@ -175,14 +218,23 @@ class Resolver:
         p = tx.purpose or ""
         own = (match or {}).get("kind") == "own" or skip == "own"
         if tx.origin_type == "fx" or tx.id in self.legs or _FX.search(p) and (own or is_bank(tx.counterparty_name)) and not _BANK_FEE.search(p):
-            return "fx", "auto"
+            return self._auto(tx, "fx", "medium", "Признаки конвертации валюты")
+        if not own and (fee := bank_fee(tx)):
+            return self._auto(tx, "bank", "high", fee)
         if _DEPOSIT.search(p) and not _INTEREST.search(p):
-            return "deposit", "auto"
+            return self._auto(tx, "deposit", "medium", "В назначении размещение или возврат депозита")
         if own:
-            return self._side(tx, match), "auto"
+            side = self._side(tx, match)
+            return self._auto(tx, side, "high" if side == "own" else "medium",
+                              "Совпадает компания владельца счёта" if side == "own" else "Контрагент из группы компаний")
         if (key, tx.direction) in self.rules and can_remember(tx):
             return self.rules[(key, tx.direction)], "rule"
-        return guess(tx, match, allocated_kind), "auto"
+        return self._auto(tx, *suggest(tx, match, allocated_kind))
+
+    def _auto(self, tx, code, confidence, reason):
+        if self.explain:
+            self.reasons[tx.id] = {"confidence": confidence, "reason": reason}
+        return code, "auto"
 
 
 def not_expense(db: Session) -> set[str]:
