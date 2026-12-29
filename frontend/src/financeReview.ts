@@ -1,4 +1,5 @@
 type Row = {
+  account_id?: string | null; account_title?: string;
   proposal?: { code: string; title: string; confidence: string } | null;
   currency: string; direction?: string; amount: string | null;
 };
@@ -7,11 +8,12 @@ export function byConfidence<T extends Row>(rows: T[], level: string): T[] {
   return level ? rows.filter(r => r.proposal?.confidence === level) : rows;
 }
 
-export function previewTotals(rows: Row[]) {
+export type Grouping = "article" | "account" | "both";
+export function previewTotals(rows: Row[], grouping: Grouping = "article") {
   type Total = { key: string; title: string; currency: string; count: number; incoming: bigint; outgoing: bigint };
   const groups = new Map<string, Total>();
   const currencies = new Map<string, Total>();
-  for (const { proposal, currency, direction, amount } of rows) {
+  for (const { proposal, currency, direction, amount, account_id, account_title } of rows) {
     if (!proposal || !currency || !amount || !/^\d+(?:\.\d{1,2})?$/.test(amount) ||
         (direction !== "in" && direction !== "out")) return null;
     const [whole, fraction = ""] = amount.split(".");
@@ -23,7 +25,11 @@ export function previewTotals(rows: Row[]) {
       else entry.outgoing += cents;
       map.set(key, entry);
     }
-    add(groups, proposal.code + ":" + currency, proposal.title);
+    const account = account_title || "Счёт не указан";
+    const key = JSON.stringify([currency, grouping === "account" ? null : proposal.code,
+      grouping === "article" ? null : account_id]);
+    const title = grouping === "account" ? account : grouping === "both" ? proposal.title + " · " + account : proposal.title;
+    add(groups, key, title);
     add(currencies, currency, "Итого");
   }
   const sorted = (map: Map<string, Total>) => [...map.values()].sort((a, b) =>

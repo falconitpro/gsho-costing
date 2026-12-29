@@ -37,6 +37,20 @@ test("Итоги раздельно по статьям, валютам и на�
     [["CNY", 1, "0.00", "5.00"], ["RUB", 4, "10.01", "8.80"]]);
   assert.equal(decimal(previewTotals([payment("bank", "high", "RUB", "out", "9007199254740993.01")]).totals[0].outgoing), "9007199254740993.01");
 });
+test("Группировка по счёту и статье не меняет итоги, одинаковые названия не объединяют разные счета", () => {
+  const rows = batch.map((row, i) => ({ ...row, account_id: i === 0 ? "A" : "B", account_title: "Банк …1234" }));
+  const articles = previewTotals(rows, "article");
+  const accounts = previewTotals(rows, "account");
+  const both = previewTotals(rows, "both");
+  assert.equal(articles.articles.length, 3);
+  assert.equal(accounts.articles.length, 3);
+  assert.equal(both.articles.length, 4);
+  assert.deepEqual(articles.totals, accounts.totals);
+  assert.deepEqual(articles.totals, both.totals);
+  assert.equal(accounts.articles.find(r => r.count === 3).outgoing, 870n);
+  assert.equal(previewTotals(byConfidence(rows, "high"), "both").articles.length, 3);
+  assert.equal(previewTotals(batch, "account").articles[0].title, "Счёт не указан");
+});
 test("Некорректная строка блокирует итоги, а не превращается в ноль", () => {
   for (const amount of [null, "", "-1", "1.234", "NaN"]) assert.equal(previewTotals([{...batch[0], amount}]), null);
   assert.equal(previewTotals([{...batch[0], direction: ""}]), null);
