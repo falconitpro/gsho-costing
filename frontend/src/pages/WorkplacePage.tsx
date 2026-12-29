@@ -450,7 +450,7 @@ function ClassicWorkplace({ me, onPult }: { me: Me; onPult?: () => void }) {
   // D-296: рабочий список роли — свой раздел вместо «Сделок» (шаблон рабочего места ТЗ)
   if (hasRole("engineer")) entries.push({ key: "service", title: "Мои наряды", to: "/service?tab=orders", hint: "заказ-наряды: начать, отметить работы, закрыть с подписью клиента" });
   if (hasRole("warranty")) entries.push({ key: "fleet", title: "Парк и гарантия", to: "/fleet", hint: "машины клиентов, гарантийные дела, претензии заводу" });
-  if (hasRole("clerk")) entries.push({ key: "office", title: "Канцелярия", to: "/office?t=control", hint: "входящие и исходящие, приказы, сроки исполнения и ознакомление" });
+  if (hasRole("clerk")) entries.push({ key: "office", title: "Документооборот", to: "/office?t=control", hint: "входящие и исходящие, приказы, сроки исполнения и ознакомление" });
   if (hasRole("payroll")) entries.push({ key: "hr", title: "Персонал", to: "/hr", hint: "сотрудники, приёмы и увольнения, приказы" });
   // вход без видимых данных (блоки направления скрыты в настройках) — с пояснением, что внутри
   const HINTS: Record<string, string> = { deals: "реестр сделок и заявок на запчасти, карточки, расчёты и исполнение", tasks: "задачи и поручения по сделкам, сроки" };

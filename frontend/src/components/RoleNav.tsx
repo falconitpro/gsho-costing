@@ -21,7 +21,7 @@ const ITEMS: Item[] = [
   { key: "finance", to: "/finance", label: "Финансы" },
   { key: "plan", to: "/plan", label: "План и бюджет" },   // D-284
   { key: "legal", to: "/legal", label: "Юридический блок" },
-  { key: "office", to: "/office", label: "Канцелярия" },
+  { key: "office", to: "/office", label: "Документооборот" },
   { key: "service", to: "/service", label: "Сервис" },
   { key: "hr", to: "/hr", label: "Персонал" },
   { key: "catalog", to: "/catalog", label: "Каталог" },
@@ -66,7 +66,7 @@ export function navItems(me: Me): { items: NavItem[]; primary: Set<string> } {
     finance: perm("finance_section"),
     plan: perm("fin_plan") || (perm("finance_section") && has("accountant", "payroll")),   // D-284: финансовое планирование; D-287: бухгалтер — статьи расходов
     supply: has("cd", "fd", "gd", "admin", "logistician", "manager", "purchasing", "service_head", "warranty"),   // D-257: специалисту по гарантии — вкладка «Гарантия»
-    office: perm("office") || perm("office_hr"),
+    office: perm("office") || perm("office_hr") || perm("work_create"),
     hr: perm("hr_core") && isNewUi(),   // D-205: «Персонал» — только в новом виде
     service: perm("service_orders") && isNewUi(),   // D-192: раздел «Сервис» — только в новом виде   // D-128: исполнитель без права видит свои документы через «Что сделать»
   };

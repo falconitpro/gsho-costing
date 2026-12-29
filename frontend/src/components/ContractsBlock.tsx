@@ -5,6 +5,7 @@ import ContractRiskReview from "./ContractRiskReview";
 import { useEffect, useMemo, useState, type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 import LinkedLetters from "./LinkedLetters";
+import { LinkedWork } from "./WorkRegister";
 import { api } from "../api";
 import { ClaimCard, ClaimsTable, NewClaimDialog, type ClaimRow } from "./ClaimsBlock";
 import { askConfirm } from "./Dialogs";
@@ -323,6 +324,7 @@ function ContractCard({ id, cat, onClose, onOpen, initial = "main" }: { initial?
         {tab === "exec" && c.obligations && <ExecTab c={c} ob={c.obligations} onSaved={(x) => { setC(x); setErr([]); setInfo("Записано"); }} onErr={fail} />}
         {tab === "files" && <PackagesSection contractId={c.id} />}
         {tab === "files" && <LinkedLetters contractId={c.id} />}
+        {tab === "files" && <LinkedWork obj={"contract:"+c.id}/>}
         {tab === "files" && (
           <div className="poa-section" style={{ marginTop: 14 }}>
             <div className="poa-section-head" style={{ justifyContent: "space-between" }}>
@@ -639,4 +641,3 @@ function PackagesSection({ contractId }: { contractId: string }) {
       {hidden > 0 && <button className="btn ghost" style={{ fontSize: 12 }} onClick={() => setOld(!old)}>{old ? "скрыть старые версии" : `показать старые версии (${hidden})`}</button>}
     </div>);
 }
-

@@ -63,6 +63,9 @@ class OfficeRouteHandler(APIRoute):
 
 
 router = APIRouter(prefix="/api/office", tags=["office"], route_class=OfficeRouteHandler)
+from . import work_docs
+from ..services import work_revisions
+router.include_router(work_docs.router)
 
 
 def _files_dir(did: str) -> str:
@@ -619,6 +622,8 @@ def patch_doc(did: str, body: DocPatch, db: Session = Depends(get_db), user: Cur
                                 else "Документ на согласовании (или согласован) — чтобы изменить текст, отзовите его с согласования")
         raise HTTPException(403, "Править может делопроизводитель, ЗГД или автор черновика")
     fields = body.model_fields_set
+    if doc.doc_type_id and (doc.status != "draft" or fields - {"signer_id", "note"}):
+        raise HTTPException(409, "Изменяйте реквизиты через форму внутреннего документа в черновике")
     if doc.status == "superseded" and fields - {"note"}:
         raise HTTPException(409, "Документ заменён новой версией и не меняется — можно только примечание")
     if "signer_id" in fields:
@@ -883,7 +888,8 @@ class VersionIn(BaseModel):
 _VERSION_COPY = ("entity_id", "kind", "category", "subject", "summary", "body", "letter_type", "channel", "counterparty", "contact",
                  "address", "deal_section", "contract_id", "claim_id", "reply_to_id", "client_id", "contact_id", "ref_number", "ref_date",
                  "signer_id", "to_position", "to_name", "letter_executor_id", "urgent", "confidential", "needs_reply", "pages",
-                 "attachments_count", "pay_restricted", "executor_id", "reviewer_id")
+                 "attachments_count", "pay_restricted", "executor_id", "reviewer_id",
+                 "doc_type_id", "recipient_id", "department", "visibility", "amount", "currency", "financial_details")
 
 
 @router.post("/docs/{did}/version", status_code=201)
@@ -917,9 +923,14 @@ def new_version(did: str, body: VersionIn, db: Session = Depends(get_db), user: 
     db.add(new)
     db.flush()
     src, dst = _files_dir(doc.id), _files_dir(new.id)
+    if doc.doc_type_id:
+        from ..services.work_links import read, OfficeDocLink
+        for ref in read(db, doc):
+            db.add(OfficeDocLink(doc_id=new.id, object_type=ref.object_type, object_id=ref.object_id,
+                                 is_primary=ref.is_primary, created_by=user.id))
     files = []
     for f in doc.files or []:   # приложения переходят в новую версию; сканы и подписанные PDF остаются у своей версии
-        if f.get("kind") != "attachment":
+        if f.get("kind") != "attachment" and not (doc.doc_type_id and f.get("kind") == "original"):
             continue
         old = os.path.join(src, f"{f['id']}__{f['name']}")
         if os.path.isfile(old):
@@ -1000,6 +1011,11 @@ def sign(did: str, body: SignIn, db: Session = Depends(get_db), user: CurrentUse
         raise HTTPException(409, "Документ уже подписан")
     if doc.status == "superseded":
         raise HTTPException(409, "Документ заменён новой версией")
+    if doc.doc_type_id:
+        if doc.status == "draft":
+            work_revisions.freeze(db, doc, user, "Подписание")
+        elif doc.status in ("approval", "approved") and doc.signer_id and body.signer_id and body.signer_id != doc.signer_id:
+            raise HTTPException(409, "Для смены подписанта отзовите документ")
     if body.bypass:
         _bypass_approval(db, doc, user, body.bypass_reason)
     if not (doc.kind == "out" and doc.status == "registered"):
@@ -1043,6 +1059,9 @@ async def upload(did: str, file: UploadFile = File(...), kind: str = Form("attac
         raise HTTPException(403)
     if kind not in ("original", "scan", "attachment", "draft"):
         raise HTTPException(422, "Неизвестный вид файла")
+    if doc.doc_type_id and doc.status != "draft" and not (
+            doc.status in ("signed", "in_force") and kind in ("scan", "attachment")):
+        raise HTTPException(409, "Состав редакции зафиксирован. Для изменений отзовите документ")
     fid = uuid.uuid4().hex
     name = safe_filename(file.filename, "file").replace("/", "-")[:200] or "file"
     path = os.path.join(_files_dir(doc.id), f"{fid}__{name}")
@@ -1137,6 +1156,40 @@ def download_letter_pdf(did: str, db: Session = Depends(get_db), user: CurrentUs
         raise
     return file_response(pdf, letter_filename(doc, "pdf"), inline=False,
                          background=BackgroundTask(lambda p=work: shutil.rmtree(p, ignore_errors=True)))
+
+
+@router.get("/docs/{did}/work.pdf")
+def print_work(did: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from fastapi import Response
+    doc = _get(db,did,user)
+    if not doc.doc_type_id:
+        raise HTTPException(404, "Нет печатной формы")
+    try:
+        raw = work_revisions.pdf(db,doc,user)
+    except RuntimeError:
+        raise HTTPException(503, "Не удалось сформировать PDF")
+    return Response(raw, media_type="application/pdf", headers={"Cache-Control":"private, no-store"})
+
+
+@router.get("/docs/{did}/revisions")
+def revision_list(did: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    doc = _get(db,did,user)
+    return [dict(no=r.revision_no,at=r.created_at,by=r.created_by,reason=r.reason,
+                 **{k:r.snapshot.get(k) for k in ("subject","body","amount","currency","files","financial_details","recipient_id")})
+            for r in work_revisions.revisions(db,doc)]
+
+
+@router.get("/docs/{did}/revisions/{no}/files/{fid}")
+def revision_file(did: str, no: int, fid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    doc = _get(db,did,user)
+    f = next((f for r in work_revisions.revisions(db, doc) if r.revision_no == no
+              for f in r.snapshot["files"] if f["id"] == fid), None)
+    if not f:
+        raise HTTPException(404, "Файл редакции не найден")
+    path = os.path.join(_files_dir(did), f["id"]+"__"+f["name"])
+    if not os.path.isfile(path):
+        raise HTTPException(404, "Файл редакции отсутствует")
+    return file_response(path, f["name"])
 
 
 @router.get("/docs/{did}/files/{fid}")
@@ -1250,6 +1303,8 @@ def delete_draft(did: str, db: Session = Depends(get_db), user: CurrentUser = De
     doc = _get(db, did, user, lock=True)
     if doc.kind != "out" and not doc.prev_version_id:
         raise HTTPException(422, "Удалить можно только черновик исходящего письма или черновик новой версии документа")
+    if doc.doc_type_id and doc.revision_no:
+        raise HTTPException(409, "Нельзя удалить историю отправленных редакций")
     if doc.status != "draft" or (doc.number or "").strip():
         raise HTTPException(409, "Удалить можно только черновик без номера — зарегистрированное письмо отменяется с причиной")
     if not (svc.is_editor(user, doc) or doc.created_by == user.id):
@@ -1390,6 +1445,11 @@ def start_approval(did: str, body: StartIn, db: Session = Depends(get_db), user:
     else:
         steps, mode, name, extra = body.steps, body.mode, "Свой маршрут", []
     steps = _check_steps(db, [*steps, *extra], mode)
+    if doc.doc_type_id:
+        required = [r.id for r in svc.routes_for(db,doc) if r.required]
+        if required and body.route_id not in required:
+            raise HTTPException(422, "Выберите обязательную схему согласования")
+        work_revisions.freeze(db, doc, user, name)
     prev = doc.approval or {}
     doc.approval = {"route_id": body.route_id, "name": name, "mode": mode, "round": int(prev.get("round", 0)) + 1,
                     "started_at": datetime.now(timezone.utc).isoformat(), "started_by": user.id, "steps": svc.start_steps(steps, mode),

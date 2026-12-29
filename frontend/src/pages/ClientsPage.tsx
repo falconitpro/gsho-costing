@@ -12,6 +12,7 @@ import PartsFleet from "../components/PartsFleet";
 import ClientSites from "../components/ClientSites";
 import ClientContacts from "../components/ClientContacts";
 import ClientLetters from "../components/ClientLetters";
+import { LinkedWork } from "../components/WorkRegister";
 
 /** D-227: инициалы клиента для кружка в списке (без ОПФ и кавычек): ООО «Рудник Северный» → РС. */
 function initials(name: string): string {
@@ -279,6 +280,7 @@ export default function ClientsPage({ me, embedded = false }: { me: Me; embedded
             {<ClientSites clientId={card.id} />}
             {<ClientContacts clientId={card.id} />}
             <ClientLetters clientId={card.id} />
+            <LinkedWork obj={"client:"+card.id}/>
             <details style={{ marginTop: 10 }}>
               <summary style={{ cursor: "pointer", fontWeight: 600 }}>Парк машин клиента <span className="muted" style={{ fontWeight: 400, fontSize: 12 }}>· наработка, ТО, заявки на комплекты</span></summary>
               <div style={{ marginTop: 8 }}><PartsFleet me={me} fixedClient={card.id} /></div>

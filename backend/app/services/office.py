@@ -97,6 +97,9 @@ def allocate_number(db: Session, doc: OfficeDoc, on: Optional[date] = None) -> N
         return
     ent = db.get(LegalEntity, doc.entity_id)
     journal = journal_of(doc.kind, doc.category)
+    if doc.doc_type_id:
+        from ..models import OfficeDocType
+        journal = db.get(OfficeDocType, doc.doc_type_id).journal
     stmt = select(OfficeCounter).where(OfficeCounter.entity_id == doc.entity_id, OfficeCounter.journal == journal, OfficeCounter.year == on.year)
     if db.get_bind().dialect.name == "postgresql":
         # Даже два первых документа года должны дождаться одного и того же счётчика.
@@ -168,6 +171,25 @@ def acked_by(doc: OfficeDoc, user_id: str) -> Optional[dict]:
 
 
 def can_see(user: CurrentUser, doc: OfficeDoc) -> bool:
+    if doc.doc_type_id and doc.kind in ("memo", "internal") and not doc.pay_restricted:
+        from sqlalchemy.orm import object_session
+        db = object_session(doc)
+        if (user.id in (doc.created_by, doc.recipient_id, doc.executor_id)
+                or user.id in (doc.co_executor_ids or []) or in_route(doc, user)
+                or (doc.visibility != "members" and user.id in (doc.viewer_ids or []))
+                or (doc.status in ("signed", "in_force", "closed") and acked_by(doc, user.id))):
+            return True
+        if db and doc.signer_id:
+            signer = db.get(OfficeSigner, doc.signer_id)
+            if signer and signer.user_id == user.id:
+                return True
+        if doc.visibility == "secret" or doc.confidential:
+            return user.can("work_secret")
+        if db and user.can("work_department") and doc.department:
+            me = db.get(User, user.id)
+            if me and (me.contacts or {}).get("department") == doc.department:
+                return True
+        return user.can("work_all")
     if doc.pay_restricted and not user.can("hr_payroll"):
         from sqlalchemy.orm import object_session
         from .hr_orders_access import order_employee
@@ -270,6 +292,16 @@ def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[di
         "version": doc.version or 1, "version_mode": doc.version_mode or "", "version_reason": doc.version_reason or "",
         "prev_version_id": doc.prev_version_id, "superseded_by_id": doc.superseded_by_id,
     }
+    if doc.doc_type_id:
+        from ..models import OfficeDocType
+        t = db.get(OfficeDocType, doc.doc_type_id)
+        out.update(doc_type_id=t.id, kind_title=t.name, recipient_id=doc.recipient_id,
+                   department=doc.department, visibility=doc.visibility, created_by=doc.created_by,
+                   created_at=doc.created_at.isoformat(), stamp=doc.updated_at.isoformat(),
+                   amount=str(doc.amount) if doc.amount is not None else None, currency=doc.currency,
+                   financial_details=doc.financial_details, revision_no=doc.revision_no,
+                   default_route_id=t.default_route_id, own=user.id == doc.created_by,
+                   can_sign=bool(sg and sg.user_id == user.id))
     if full:
         deals = [db.get(Deal, d) for d in doc.deal_ids or []]
         out["deals"] = [{"id": d.id, "number": d.number} for d in deals if d is not None]
@@ -301,6 +333,18 @@ def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[di
                             "reg_date": parent.reg_date.isoformat() if parent.reg_date else None}
                            if parent and can_see(user, parent) else None)
         out["contract"], out["claim"] = links_view(db, doc)
+        if doc.doc_type_id:
+            from . import work_links
+            out["links"] = []
+            for link in work_links.read(db, doc):
+                k = link.object_type
+                option = work_links.item(db, user, k, db.get(work_links.MODELS[k], link.object_id))
+                if option:
+                    out["links"].append(option)
+                else:
+                    out["hidden_links"] = True
+            out["contract"] = out["claim"] = None
+            out["deals"] = []
         au = {u.id: u.display_name for u in db.scalars(select(User).where(User.id.in_([a["user_id"] for a in doc.acks or []]))).all()} if doc.acks else {}
         out["acks"] = sorted([{"user_id": a["user_id"], "name": au.get(a["user_id"], ""), "at": a.get("at"), "acked_at": a.get("acked_at"), "document_hash": a.get("document_hash"), "version": a.get("version")} for a in doc.acks or []],
                              key=lambda a: (a["acked_at"] is not None, a["name"]))

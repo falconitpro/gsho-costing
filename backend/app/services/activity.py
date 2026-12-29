@@ -151,7 +151,10 @@ def build_role(db: Session, user: CurrentUser, role: str, limit: int = 15, befor
         if not user.can("hr_payroll", 2):   # D-209: приказы с оплатой труда — только у кого доступ к оплате труда
             q = q.where(OfficeDoc.pay_restricted.is_(False))
         docs = db.scalars(q.order_by(OfficeDoc.updated_at.desc()).limit(limit * 4)).all()
+        from .office import can_see as visible_document
         for d in docs:
+            if d.doc_type_id and not visible_document(user, d):
+                continue
             for i, h in enumerate(d.history or []):
                 try:
                     at = datetime.fromisoformat(h["at"])

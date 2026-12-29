@@ -41,6 +41,30 @@ def init_db() -> None:
     sync_enums()
     Base.metadata.create_all(engine)
     add_missing_columns()
+    from sqlalchemy.dialects.postgresql import insert
+    from .models import OfficeDocType
+    # Те же начальные виды, что в 149_work_documents.sql; не меняем настройки пользователя.
+    types = [
+        ('work-1','СЗ','Служебная записка','Записки','memo','СЗ',1,["recipient"]),
+        ('work-2','ДЗ','Докладная записка','Записки','memo','СЗ',2,["recipient"]),
+        ('work-3','ОЗ','Объяснительная записка','Записки','memo','СЗ',3,["recipient"]),
+        ('work-4','ЗЗ','Заявка на закупку','Заявки','internal','ВН',4,[]),
+        ('work-5','ЗО','Заявка на оплату','Заявки','internal','ВН',5,["amount"]),
+        ('work-6','ЗК','Заявка на командировку','Заявки','internal','ВН',6,[]),
+        ('work-7','ЗР','Заявка на дополнительные расходы','Заявки','internal','ВН',7,["amount"]),
+        ('work-8','КУ','Согласование коммерческих условий','Коммерческие','internal','ВН',8,[]),
+        ('work-9','ТР','Техническое решение','Технические','internal','ВН',9,[]),
+        ('work-10','ЗКЛ','Заключение','Внутренние','internal','ВН',10,[]),
+        ('work-11','ПТ','Протокол','Внутренние','internal','ВН',11,[]),
+        ('work-12','АК','Акт','Внутренние','internal','ВН',12,[]),
+        ('work-13','ПЛ','Положение','Нормативные','internal','ВН',13,[]),
+        ('work-14','ИН','Инструкция','Нормативные','internal','ВН',14,[]),
+        ('work-15','ВН','Прочий внутренний документ','Внутренние','internal','ВН',15,[]),
+    ]
+    with engine.begin() as conn:
+        conn.execute(insert(OfficeDocType).on_conflict_do_nothing(), [
+            dict(id=i, code=c, name=n, group_name=g, base_kind=k, journal=j, sort_order=o, required_fields=r)
+            for i, c, n, g, k, j, o, r in types])
     from .services.change_events import ensure_audit_guard, ensure_guard, ensure_hr_events_guard, ensure_hr_ops_guard, ensure_work_order_guard
     from .services.change_events import ensure_ack_guard
     ensure_ack_guard(engine)
