@@ -280,10 +280,13 @@ def test_other_types_keep_signing_order(client):
     assert a["status"] == "approved" and not a["number"]
 
 
-def test_memo_role_step_resend_and_version(client):
+def test_memo_role_step_resend_and_version(client, monkeypatch):
+    from app.services import office as svc
     from tests.test_office_bypass import _uid
 
-    # автор — единственный ФД: шаг по его роли пропускается
+    # автор — единственный ФД (другие тесты могли завести второго): шаг по его роли пропускается
+    people = svc.step_people
+    monkeypatch.setattr(svc, "step_people", lambda db, st: [_uid(FD)] if st.get("role") == "fd" else people(db, st))
     meta = _ok(client.get("/api/office/meta", headers=H(FD)))
     entity = next(e["id"] for e in meta["entities"] if e["code"] == "ru")
     data = dict(entity_id=entity, doc_type_id="work-1", subject="От ФД", body="Текст", recipient_id=_uid(GD))
