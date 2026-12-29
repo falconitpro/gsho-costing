@@ -26,7 +26,10 @@ def test_matrix_matches_owner_table():
         got = tuple(DEFAULT_MATRIX[Role(code)].get(g, 0) for g in KI)
         assert got == levels, code
     eng = effective_perms([Role.ENGINEER])
-    assert {g for g, v in eng.items() if v} == set(KI) | {"assistant_use"}
+    # 1Б: сотрудник создаёт собственные записки без прав на журнал и чужие документы.
+    assert {g for g, v in eng.items() if v} == set(KI) | {"assistant_use", "work_create"}
+    assert eng["work_create"] == 2
+    assert not any(eng[k] for k in ("office", "work_all", "work_secret", "work_department"))
 
 
 def test_existing_roles_keep_their_old_rights():
