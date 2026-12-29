@@ -4144,3 +4144,28 @@ button.to-n.on { background: var(--info-bg); }
   .to-ops td.in::before { content: "+"; }
   .to-chart .ops-axis span:nth-child(even) { visibility: hidden; }
 }
+/* D-349: «Анализ и отчёты» */
+.rp-cols { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 12px; align-items: start; }
+.rp-main, .rp-side .card { margin: 0; padding: 14px 16px; }
+.rp-side { display: grid; gap: 12px; }
+.rp-side h2 { margin: 0 0 6px; font-size: 16px; }
+.rp-cut { margin-bottom: 12px; }
+.rp-sec + .rp-sec { margin-top: 20px; }
+.rp-sec h3 { margin: 0; font-size: 16px; }
+.rp-tbl td { padding: 6px 8px; }
+.rp-tbl tr:not(.h) td:first-child { padding-left: 20px; }
+.rp-tbl tr.h td { font-weight: 700; background: var(--bg); }
+.rp-tbl tr.net td { background: none; border-top: 2px solid var(--ink); }
+.rp-tbl .sum { font-weight: 700; }
+.rp-tbl .prev { color: var(--muted); }
+.rp-tbl td a { color: inherit; text-decoration: none; }
+.rp-tbl td a:hover, .rp-tbl td a:focus-visible { color: var(--info); text-decoration: underline; }
+.rp-item { display: flex; width: 100%; gap: 10px; justify-content: space-between; align-items: center; padding: 8px 0; border: 0; border-top: 1px solid var(--line); background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.rp-item small { display: block; font-size: 13px; color: var(--muted); }
+.rp-item i { font-style: normal; font-size: 14px; color: var(--info); text-decoration: underline; text-underline-offset: 2px; }
+.rp-warn { background: var(--warn-bg); font-size: 14px; }
+.rp-warn > div { margin-top: 6px; }
+.rp-note { font-size: 13px; color: var(--muted); margin-top: 8px; }
+.rp-fold { margin-top: 8px; }
+@media (max-width: 1100px) { .rp-cols { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) { .rp-tbl th:first-child, .rp-tbl td:first-child { position: sticky; left: 0; background: #fff; min-width: 130px; } .rp-tbl tr.h td:first-child { background: var(--bg); } .rp-tbl tr.net td:first-child { background: #fff; } }
