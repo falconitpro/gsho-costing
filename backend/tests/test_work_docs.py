@@ -35,6 +35,36 @@ def test_draft_access(client):
     assert not _ok(client.delete(edit + file, headers=H(MGR)))["files"]
 
 
+def test_disabled_type_existing_draft(client):
+    from uuid import uuid4
+
+    path = "/api/office/work/"
+    code = uuid4().hex[:12].upper()
+    spec = dict(
+        code=code, name=code, group_name="Тест", base_kind="internal", journal="ВН"
+    )
+    rows = _ok(client.put(path + "types/new", headers=H(GD), json=spec))
+    tid = next(x["id"] for x in rows if x["code"] == code)
+    d = draft(client, doc_type_id=tid)
+    _ok(
+        client.put(
+            path + "types/" + tid, headers=H(GD), json=dict(spec, is_active=False)
+        )
+    )
+    assert tid not in {x["id"] for x in _ok(client.get(path + "types", headers=H(MGR)))}
+    lookup = path + "types?draft_id=" + d["id"]
+    assert tid in {x["id"] for x in _ok(client.get(lookup, headers=H(MGR)))}
+    assert client.get(lookup, headers=H(FD)).status_code == 404
+    data = dict(
+        entity_id=d["entity_id"], doc_type_id=tid, stamp=d["stamp"], subject="Правка"
+    )
+    assert client.put(path + "draft/new", headers=H(MGR), json=data).status_code == 422
+    assert (
+        _ok(client.put(path + "draft/" + d["id"], headers=H(MGR), json=data))["subject"]
+        == "Правка"
+    )
+
+
 def test_work_links(client):
     cl = _ok(client.get("/api/refs/clients", headers=H(MGR)))[0]
     deal = _ok(

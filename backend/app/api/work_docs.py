@@ -44,13 +44,19 @@ class WorkType(BaseModel):
 
 
 @router.get("/types")
-def types(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+def types(
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+    draft_id: str = "",
+):
+    existing = editable(db, draft_id, user).doc_type_id if draft_id else None
     return [
         dict(id=t.id, **WorkType.model_validate(t, from_attributes=True).model_dump())
         for t in db.scalars(
             select(OfficeDocType).order_by(OfficeDocType.sort_order, OfficeDocType.name)
         )
         if user.can("office_signers", 2)
+        or t.id == existing
         or (t.is_active and (not t.editors_only or user.can("office", 2)))
     ]
 

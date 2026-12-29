@@ -212,7 +212,7 @@ export function WorkForm({ meta, d, onDone, cancel }: Props) {
   useUnsaved(dirty, "внутренний документ");
   useEffect(() => {
     api
-      .get<Kind[]>(path + "types")
+      .get<Kind[]>(path + "types" + (d ? "?draft_id=" + encodeURIComponent(d.id) : ""))
       .then((rows) => {
         const a = rows.filter((x) => x.id === d?.doc_type_id || (x.is_active && (!x.editors_only || meta.can_edit)));
         setList(a);
