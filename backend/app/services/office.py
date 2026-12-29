@@ -168,6 +168,25 @@ def acked_by(doc: OfficeDoc, user_id: str) -> Optional[dict]:
 
 
 def can_see(user: CurrentUser, doc: OfficeDoc) -> bool:
+    if doc.doc_type_id and doc.kind in ("memo", "internal") and not doc.pay_restricted:
+        from sqlalchemy.orm import object_session
+        db = object_session(doc)
+        if (user.id in (doc.created_by, doc.recipient_id, doc.executor_id)
+                or user.id in (doc.co_executor_ids or []) or in_route(doc, user)
+                or (doc.visibility != "members" and user.id in (doc.viewer_ids or []))
+                or (doc.status in ("signed", "in_force", "closed") and acked_by(doc, user.id))):
+            return True
+        if db and doc.signer_id:
+            signer = db.get(OfficeSigner, doc.signer_id)
+            if signer and signer.user_id == user.id:
+                return True
+        if doc.visibility == "secret" or doc.confidential:
+            return user.can("work_secret")
+        if db and user.can("work_department") and doc.department:
+            me = db.get(User, user.id)
+            if me and (me.contacts or {}).get("department") == doc.department:
+                return True
+        return user.can("work_all")
     if doc.pay_restricted and not user.can("hr_payroll"):
         from sqlalchemy.orm import object_session
         from .hr_orders_access import order_employee

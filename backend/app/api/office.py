@@ -619,6 +619,8 @@ def patch_doc(did: str, body: DocPatch, db: Session = Depends(get_db), user: Cur
                                 else "Документ на согласовании (или согласован) — чтобы изменить текст, отзовите его с согласования")
         raise HTTPException(403, "Править может делопроизводитель, ЗГД или автор черновика")
     fields = body.model_fields_set
+    if doc.doc_type_id and (doc.status != "draft" or fields - {"signer_id", "note"}):
+        raise HTTPException(409, "Изменяйте реквизиты через форму внутреннего документа в черновике")
     if doc.status == "superseded" and fields - {"note"}:
         raise HTTPException(409, "Документ заменён новой версией и не меняется — можно только примечание")
     if "signer_id" in fields:
@@ -1043,6 +1045,9 @@ async def upload(did: str, file: UploadFile = File(...), kind: str = Form("attac
         raise HTTPException(403)
     if kind not in ("original", "scan", "attachment", "draft"):
         raise HTTPException(422, "Неизвестный вид файла")
+    if doc.doc_type_id and doc.status != "draft" and not (
+            doc.status in ("signed", "in_force") and kind in ("scan", "attachment")):
+        raise HTTPException(409, "Состав редакции зафиксирован. Для изменений отзовите документ")
     fid = uuid.uuid4().hex
     name = safe_filename(file.filename, "file").replace("/", "-")[:200] or "file"
     path = os.path.join(_files_dir(doc.id), f"{fid}__{name}")
@@ -1250,6 +1255,8 @@ def delete_draft(did: str, db: Session = Depends(get_db), user: CurrentUser = De
     doc = _get(db, did, user, lock=True)
     if doc.kind != "out" and not doc.prev_version_id:
         raise HTTPException(422, "Удалить можно только черновик исходящего письма или черновик новой версии документа")
+    if doc.doc_type_id and doc.revision_no:
+        raise HTTPException(409, "Нельзя удалить историю отправленных редакций")
     if doc.status != "draft" or (doc.number or "").strip():
         raise HTTPException(409, "Удалить можно только черновик без номера — зарегистрированное письмо отменяется с причиной")
     if not (svc.is_editor(user, doc) or doc.created_by == user.id):

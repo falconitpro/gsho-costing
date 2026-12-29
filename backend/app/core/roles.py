@@ -125,6 +125,10 @@ FIELD_GROUPS: dict[str, tuple[str, set[str]]] = {
     # Канцелярия (D-128): READ — видеть журналы, EDIT — регистрировать, назначать исполнителей, подписывать от имени подписанта
     "office": ("Канцелярия: журналы писем, приказов, распоряжений и внутренних документов", set()),
     "office_hr": ("Канцелярия: приказы по личному составу", set()),
+    "work_create": ("Внутренние документы: создание", set()),
+    "work_all": ("Внутренние документы: все обычные", set()),
+    "work_secret": ("Внутренние документы: все конфиденциальные", set()),
+    "work_department": ("Внутренние документы: своё подразделение", set()),
     "office_signers": ("Канцелярия: подписанты, факсимиле, коды юр. лиц", set()),
     # D-150: приёмка поставок запчастей на склад и фото отклонений; решения по отклонениям — по-прежнему менеджеры, закупки, КД, ЗГД
     "parts_receiving": ("Склад запчастей: приёмка поставок и фото отклонений", set()),
@@ -251,6 +255,10 @@ DEFAULT_MATRIX[Role.ACCOUNTANT] = {"finance_section": READ, "execution_payments"
                                    "legal_docs": READ, "legal_profiles": READ, "assistant_use": READ}
 DEFAULT_MATRIX[Role.ACCOUNTANT].setdefault("file_download", READ)
 DEFAULT_MATRIX[Role.PAYROLL].update({"finance_section": READ, "execution_payments": EDIT})
+for _r in Role:
+    if _r != Role.OBSERVER:
+        DEFAULT_MATRIX.setdefault(_r, {})["work_create"] = EDIT
+DEFAULT_MATRIX[Role.GD].update(work_all=READ, work_secret=READ)
 FINANCE_BOOKKEEPING = (Role.FD, Role.GD, Role.ACCOUNTANT, Role.PAYROLL)   # D-263: вносят контрагентов и договоры из выписки
 
 PROTECTED = {Role.GD: {"access_admin", "security_admin"}, Role.ADMIN: {"access_admin"}}
