@@ -190,12 +190,13 @@ def test_work_revision_cycle(client):
     data.update(stamp=r["stamp"], amount="100.23", body="Вторая редакция")
     _ok(client.put(edit, json=data, headers=H(MGR)))
     _ok(client.post(url + "/approval", json=start, headers=H(MGR)))
-    a = _ok(
+    result = _ok(
         client.post(
             url + "/approval/decide", headers=H(FD), json={"decision": "approve"}
         )
     )
-    assert a["status"] == "approved"
+    assert result["status"] == "signed" and "-СЗ-" in result["number"]
+    assert result["sign_method"] == "author" and result["signer_id"] is None
     rev = _ok(client.get(url + "/revisions", headers=H(FD)))
     assert [r["amount"] for r in rev] == ["100.23", "110.50"]
     assert (
@@ -207,28 +208,6 @@ def test_work_revision_cycle(client):
         ).status_code
         == 404
     )
-    m = _ok(
-        client.post(
-            "/api/office/signers",
-            headers=H(GD),
-            json={
-                "entity_id": d["entity_id"],
-                "full_name": "Подписант проверочный",
-                "position": "Директор",
-                "basis": "Устав",
-            },
-        ),
-        201,
-    )
-    sid = next(
-        s["id"] for s in m["signers"] if s["full_name"] == "Подписант проверочный"
-    )
-    result = _ok(
-        client.post(
-            url + "/sign", headers=H(GD), json={"signer_id": sid, "method": "manual"}
-        )
-    )
-    assert result["status"] == "signed" and "-СЗ-" in result["number"]
     assert (
         client.get(url + "/work.pdf", headers=H("office@example.com")).status_code
         == 404
@@ -241,6 +220,7 @@ def test_work_revision_cycle(client):
         with pymupdf.open(stream=raw.content, filetype="pdf") as pdf:
             text = " ".join(p.get_text() for p in pdf)
             assert "Вторая редакция" in text and "Уточните сумму" in text
+            assert "Подтверждено автором" in text and "не подписан" not in text
     version = _ok(
         client.post(
             url + "/version",
@@ -253,3 +233,91 @@ def test_work_revision_cycle(client):
         version["doc_type_id"] == d["doc_type_id"] and version["recipient_id"] == target
     )
     assert version["revision_no"] == 0 and version["status"] == "draft"
+
+
+def test_memo_number_after_last_visa(client):
+    from tests.test_office_bypass import _uid
+
+    fd, gd, mgr = _uid(FD), _uid(GD), _uid(MGR)
+    d = draft(client, subject="Записка", body="Текст", recipient_id=gd)
+    url = "/api/office/docs/" + d["id"]
+    # без согласования номера нет, чужую записку отправить нельзя, самому себе — тоже
+    assert client.post(url + "/sign", json={}, headers=H(MGR)).status_code == 409
+    one = {"steps": [{"user_id": fd}]}
+    assert client.post(url + "/approval", json=one, headers=H(GD)).status_code in (403, 404)
+    own = {"steps": [{"user_id": mgr}]}
+    assert client.post(url + "/approval", json=own, headers=H(MGR)).status_code == 422
+    route = {"steps": [{"user_id": mgr}, {"user_id": fd}, {"user_id": gd}]}
+    a = _ok(client.post(url + "/approval", json=route, headers=H(MGR)))
+    assert [s["user_id"] for s in a["approval"]["steps"]] == [fd, gd]
+    assert a["approval"]["my_step"] is None and not a["number"]
+    a = _ok(client.post(url + "/approval/decide", headers=H(FD), json={"decision": "approve"}))
+    assert a["status"] == "approval" and not a["number"]
+    a = _ok(client.post(url + "/approval/decide", headers=H(GD), json={"decision": "approve"}))
+    assert a["number"] and a["reg_date"] and a["status_title"] == "согласовано, номер присвоен"
+    assert a["signer"]
+    second = client.post(url + "/approval/decide", headers=H(GD), json={"decision": "approve"})
+    assert second.status_code == 403
+    assert client.delete(url, headers=H(MGR)).status_code == 409
+
+
+def test_author_deletes_unsent_memo(client):
+    d = draft(client, subject="Лишняя")
+    url = "/api/office/docs/" + d["id"]
+    assert client.delete(url, headers=H(FD)).status_code == 404
+    _ok(client.delete(url, headers=H(MGR)))
+    assert client.get(url, headers=H(MGR)).status_code == 404
+
+
+def test_other_types_keep_signing_order(client):
+    from tests.test_office_bypass import _uid
+
+    d = draft(client, doc_type_id="work-15", subject="Заключение", body="Текст")
+    url = "/api/office/docs/" + d["id"]
+    route = {"steps": [{"user_id": _uid(FD)}]}
+    _ok(client.post(url + "/approval", json=route, headers=H(MGR)))
+    a = _ok(client.post(url + "/approval/decide", headers=H(FD), json={"decision": "approve"}))
+    assert a["status"] == "approved" and not a["number"]
+
+
+def test_memo_role_step_resend_and_version(client):
+    from tests.test_office_bypass import _uid
+
+    # автор — единственный ФД: шаг по его роли пропускается
+    meta = _ok(client.get("/api/office/meta", headers=H(FD)))
+    entity = next(e["id"] for e in meta["entities"] if e["code"] == "ru")
+    data = dict(entity_id=entity, doc_type_id="work-1", subject="От ФД", body="Текст", recipient_id=_uid(GD))
+    d = _ok(client.put("/api/office/work/draft/new", headers=H(FD), json=data))
+    url = "/api/office/docs/" + d["id"]
+    only = client.post(url + "/approval", json={"steps": [{"role": "fd"}]}, headers=H(FD))
+    assert only.status_code == 422
+    route = {"steps": [{"role": "fd"}, {"role": "gd"}]}
+    approve, reject = {"decision": "approve"}, {"decision": "reject", "comment": "Поправьте"}
+    a = _ok(client.post(url + "/approval", json=route, headers=H(FD)))
+    assert [s.get("role") for s in a["approval"]["steps"]] == ["gd"]
+    a = _ok(client.post(url + "/approval/decide", json=reject, headers=H(GD)))
+    assert a["status"] == "draft" and not a["number"]
+    assert client.delete(url, headers=H(FD)).status_code == 409   # редакция уже отправлялась
+    _ok(client.post(url + "/approval", json=route, headers=H(FD)))
+    first = _ok(client.post(url + "/approval/decide", json=approve, headers=H(GD)))
+    assert first["status"] == "signed" and "-СЗ-" in first["number"]
+    v = _ok(client.post(url + "/version", json={"mode": "replace", "reason": "Новая сумма"}, headers=H(FD)), 201)
+    vurl = "/api/office/docs/" + v["id"]
+    _ok(client.post(vurl + "/approval", json=route, headers=H(FD)))
+    second = _ok(client.post(vurl + "/approval/decide", json=approve, headers=H(GD)))
+    assert second["number"] == first["number"] + "/2" and second["status"] == "signed"
+    assert _ok(client.get(url, headers=H(FD)))["status"] == "superseded"
+
+
+def test_memo_bypass_by_gd(client):
+    from tests.test_office_bypass import _uid
+
+    d = draft(client, subject="Срочная", body="Текст", recipient_id=_uid(GD))
+    url = "/api/office/docs/" + d["id"]
+    _ok(client.post(url + "/approval", json={"steps": [{"user_id": _uid(FD)}]}, headers=H(MGR)))
+    signer = _ok(client.post("/api/office/signers", headers=H(GD), json={
+        "entity_id": d["entity_id"], "full_name": "Добров Е.", "position": "ЗГД"}), 201)
+    sid = next(s["id"] for s in signer["signers"] if s["full_name"] == "Добров Е.")
+    a = _ok(client.post(url + "/sign", headers=H(GD), json={"signer_id": sid, "method": "manual", "bypass": True}))
+    assert a["status"] == "signed" and a["sign_method"] == "manual" and a["number"]
+    assert client.get(url + "/work.pdf", headers=H(MGR)).status_code == 200
