@@ -17,8 +17,9 @@ from decimal import Decimal
 from typing import Optional
 
 from sqlalchemy import (
-    Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Numeric, String, Text, UniqueConstraint, func, text,
+    Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, LargeBinary, Numeric, String, Text, UniqueConstraint, func, text,
 )
+from sqlalchemy.dialects.postgresql import BYTEA
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..db import Base
@@ -452,6 +453,39 @@ class FinanceView(Base):
     title: Mapped[str] = mapped_column(String(80))
     query: Mapped[str] = mapped_column(String(1000))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class FinanceReportRun(Base):
+    """Список адресатов на дату выпуска зафиксирован, даже если получателей не было."""
+    __tablename__ = "finance_report_runs"
+    scheduled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+
+
+class FinanceReportIssue(Base):
+    """Личный снимок полного пакета. При запросе списка не загружаем сами файлы."""
+    __tablename__ = "finance_report_issues"
+    __table_args__ = (
+        UniqueConstraint("user_id", "period_kind", "date_from", name="uq_finance_report_issue"),
+        CheckConstraint("period_kind IN ('month','quarter') AND date_from <= date_to"),
+        CheckConstraint("status IN ('pending','failed','ready')"),
+        CheckConstraint("(status='ready' AND generated_at IS NOT NULL AND xlsx IS NOT NULL AND pdf IS NOT NULL) OR "
+                        "(status<>'ready' AND generated_at IS NULL AND xlsx IS NULL AND pdf IS NULL AND read_at IS NULL)"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    period_kind: Mapped[str] = mapped_column(String(8))
+    date_from: Mapped[date] = mapped_column(Date)
+    date_to: Mapped[date] = mapped_column(Date)
+    scheduled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    generated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(8), server_default="pending")
+    attempts: Mapped[int] = mapped_column(server_default="0")
+    last_attempt_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    error_code: Mapped[Optional[str]] = mapped_column(String(64))
+    warnings: Mapped[list[str]] = mapped_column(JSONType, server_default="[]")
+    xlsx: Mapped[Optional[bytes]] = mapped_column(BYTEA().with_variant(LargeBinary(), "sqlite"), deferred=True)
+    pdf: Mapped[Optional[bytes]] = mapped_column(BYTEA().with_variant(LargeBinary(), "sqlite"), deferred=True)
+    read_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
 
 class EntityDocument(Base):

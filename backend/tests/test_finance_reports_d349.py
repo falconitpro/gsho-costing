@@ -24,6 +24,37 @@ GD = "evgeniy@dobrov.pro"
 Q = {"date_from": "2024-01-01", "date_to": "2024-03-31"}
 
 
+def test_issue_files_are_personal(w):   # noqa: F811
+    from datetime import datetime, timezone
+    from app.models import FinanceReportIssue, User
+    from sqlalchemy import select
+    c = w["c"]
+    at = datetime(2024, 4, 1, 6, tzinfo=timezone.utc)
+    with SessionLocal() as db:
+        uid = db.scalar(select(User.id).where(User.email == FD))
+        row = FinanceReportIssue(user_id=uid, period_kind="quarter", date_from=date(2024, 1, 1),
+                                 date_to=date(2024, 3, 31), scheduled_at=at, generated_at=at,
+                                 status="ready", xlsx=b"frozen-xlsx", pdf=b"frozen-pdf")
+        db.add(row)
+        db.flush()
+        key = row.id
+        db.commit()
+        try:
+            path = f"{U}/issues/{key}/download"
+            meta = next(x for x in c.get(U + "/issues", headers=H(FD)).json() if x["id"] == key)
+            assert "xlsx" not in meta and "pdf" not in meta
+            for f in ("xlsx", "pdf"):
+                res = c.get(path, headers=H(FD), params={"format": f})
+                assert res.content == ("frozen-" + f).encode()
+                assert "no-store" in res.headers["cache-control"]
+                assert c.get(path, headers=H(GD), params={"format": f}).status_code == 404
+                assert c.get(path, headers=H(MGR), params={"format": f}).status_code == 403
+            assert c.get(path, headers=H(FD), params={"format": "csv"}).status_code == 422
+        finally:
+            db.delete(row)
+            db.commit()
+
+
 def _get(w, path="", who=FD, **p):   # noqa: F811
     r = w["c"].get(U + path, headers=H(who), params={**Q, **p})
     assert r.status_code == 200, r.text

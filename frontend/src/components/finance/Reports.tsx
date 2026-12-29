@@ -11,7 +11,7 @@ type Section = { title: string; columns: Col[]; rows: Row[]; empty: string; curr
 type Span = { from: string; to: string; title: string };
 type Flow = { in: string; out: string; net: string };
 type Head = { period: Span & { compare: string; prev: Span | null } };
-type Over = Head & { count: number; last: string | null; cash: { sections: Section[]; notes: string[] }; warnings: { text: string; url: string; action: string }[]; reports: { kind: string; title: string; hint: string }[];
+type Over = Head & { can_archive: boolean; count: number; last: string | null; cash: { sections: Section[]; notes: string[] }; warnings: { text: string; url: string; action: string }[]; reports: { kind: string; title: string; hint: string }[];
   tiles: { flows: { currency: string; now: Flow; prev: Flow | null }[]; end: { currency: string; value: string | null; unknown: number; accounts: number }[] } };
 type Report = Head & { kind: string; title: string; url: string; sections: Section[]; notes: string[] };
 const API = "/api/finance/reports";
@@ -19,6 +19,51 @@ const PER = [["month", "Месяц", "прошлый месяц"], ["quarter", "
 const TOP = 9;   // статей в блоке до свёртки остальных
 
 export default function Reports({ today, sp, go, stamp }: { today: string; sp: URLSearchParams; go: Go; stamp: number }) {
+  if (sp.get("archive") === "1") return <Archive go={go} stamp={stamp} />;
+  return <Live today={today} sp={sp} go={go} stamp={stamp} />;
+}
+
+type Issue = { id: string; title: string; kind: "month" | "quarter"; date_from: string; date_to: string;
+  generated_at: string | null; status: "pending" | "failed" | "ready"; warnings: string[] };
+
+function Archive({ go, stamp }: { go: Go; stamp: number }) {
+  const { d, err } = useData<Issue[]>(API + "/issues", stamp);
+  const [filter, setFilter] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState("");
+  const list = d?.filter((x) => !filter || filter === x.kind);
+  const download = async (id: string, format: string) => {
+    setBusy(id + format); setError("");
+    try { await api.download(API + "/issues/" + id + "/download?format=" + format); }
+    catch (e) { setError((e as Error).message); }
+    finally { setBusy(""); }
+  };
+  return <div className="card rp-main">
+    <div className="to-head"><div><h2>Архив выпусков</h2></div>
+      <button className="btn secondary" onClick={() => go({ archive: null })}>К анализу</button></div>
+    {err ? <div className="alert error">{err}</div> : !list ? <Loading text="Загружаю выпуски…" /> : <>
+      <p>Первого числа с 09:00 МСК за прошлый месяц. В январе, апреле, июле и октябре также за квартал.</p>
+      <p className="muted">Файлы сохраняют данные на момент выпуска. Поздние проводки видны только в текущем расчёте. Долги показаны на дату формирования.</p>
+      <div className="seg" aria-label="Тип выпуска" role="group">{[["", "Все"], ["month", "Месяцы"], ["quarter", "Кварталы"]].map(([k, t]) =>
+        <button key={k} className={filter === k ? "on" : ""} aria-pressed={filter === k} onClick={() => setFilter(k)}>{t}</button>)}</div>
+      {error && <div className="alert error" role="alert">{error}</div>}
+      {!list.length && <div className="ops-empty muted">Выпусков пока нет. Первые периоды: декабрь и IV квартал 2026 года.</div>}
+      {list.map((x) => <div key={x.id} className="issue-row">
+        <div><b>{x.title}</b> · {ru(x.date_from)} – {ru(x.date_to)}
+          <div className="muted">{x.generated_at ? "Сформирован " + new Date(x.generated_at).toLocaleString("ru-RU", { timeZone: "Europe/Moscow", dateStyle: "short", timeStyle: "short" }) + " МСК"
+            : x.status === "failed" ? "Не удалось сформировать. CRM повторит попытку автоматически." : "Готовится"}</div>
+          {x.warnings.length > 0 && <details><summary>Нужно проверить: {x.warnings.length}</summary>
+            <ul>{x.warnings.map((w) => <li key={w}>{w}</li>)}</ul></details>}
+        </div>
+        <div className="ops-line">{x.status === "ready" && ["xlsx", "pdf"].map((f) =>
+          <button key={f} className="btn secondary" disabled={!!busy} onClick={() => download(x.id, f)}>{busy === x.id + f ? "Загрузка…" : f === "xlsx" ? "Excel" : "PDF"}</button>)}
+          <button className="ops-link" onClick={() => go({ archive: null, report: null, per: x.kind, since: x.date_from, till: null, cut: "period", cmp: null })}>Текущий расчёт</button></div>
+      </div>)}
+    </>}
+  </div>;
+}
+
+function Live({ today, sp, go, stamp }: { today: string; sp: URLSearchParams; go: Go; stamp: number }) {
   const p: Period = sp.get("per") && sp.get("per") !== "all" ? periodOf(sp, today) : span("quarter", today);
   const cmp = sp.get("cmp") || "prev", kind = sp.get("report") || "", byPeriod = sp.get("cut") === "period";
   const ready = !!p.from && !!p.to && p.from <= p.to;
@@ -92,7 +137,9 @@ function Overview({ qs, stamp, go, byPeriod, jump }: { qs: string; stamp: number
           <Notes list={d.cash.notes} />
         </div>
         <div className="rp-side">
-          <div className="card"><h2>Отчёты за период</h2>{d.reports.map((r) => <button key={r.kind} className="rp-item" onClick={() => go({ report: r.kind })}><span><b>{r.title}</b><small>{r.hint}</small></span><i>Открыть</i></button>)}</div>
+          <div className="card"><h2>Отчёты за период</h2>
+            {d.can_archive && <button className="ops-link rp-cut" onClick={() => go({ archive: "1" })}>Архив выпусков</button>}
+            {d.reports.map((r) => <button key={r.kind} className="rp-item" onClick={() => go({ report: r.kind })}><span><b>{r.title}</b><small>{r.hint}</small></span><i>Открыть</i></button>)}</div>
           {d.warnings.length > 0 && <div className="card rp-warn"><b>Перед выпуском отчёта</b>{d.warnings.map((w) => <div key={w.text}>{w.text} {w.url && <Link to={w.url}>{w.action}</Link>}</div>)}</div>}
         </div>
       </div>

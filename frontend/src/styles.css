@@ -4145,6 +4145,10 @@ button.to-n.on { background: var(--info-bg); }
   .to-chart .ops-axis span:nth-child(even) { visibility: hidden; }
 }
 /* D-349: «Анализ и отчёты» */
+.issue-row { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 12px; padding: 15px 0; margin-top: 10px; border-top: 1px solid var(--line); }
+.issue-row > div:first-child { flex: 1 1 320px; line-height: 1.65; }
+.issue-row summary { color: var(--warn); cursor: pointer; width: fit-content; }
+.issue-row ul { margin: 4px 0; padding-left: 18px; }
 .rp-cols { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 12px; align-items: start; }
 .rp-main, .rp-side .card { margin: 0; padding: 14px 16px; }
 .rp-side { display: grid; gap: 12px; }

@@ -28,6 +28,7 @@ EVENT_TITLES = {"assignment": "Поручение", "deputy": "Замещени�
                 "markup_policy": "Наценки", "user_change": "Карточка сотрудника", "task_new": "Задача", "work_task_assigned": "Задача", "work_task_watch": "Наблюдатель задачи", "work_task_due": "Срок задачи", "work_task_done": "Задача выполнена", "task_reminder": "Напоминание о сроке", "task_overdue": "Просрочена задача", "factory_decision": "Поставщик", "user_change_decision": "Карточка сотрудника", "visa_required": "Нужна виза", "calc_ready": "Расчёт готов", "won": "Выиграна", "execution": "Исполнение", "draft_stale": "Черновик без движения", "draft_archive_warn": "Черновик уйдёт в архив", "draft_auto_archived": "Черновик в архиве", "deal_archived": "Архив", "deal_deleted": "Удаление", "task": "Задача", "task_new": "Задача", "task_overdue": "Просрочка", "legal_doc": "Документы", "acceptance": "Приёмка",
                 "rework": "Доработка", "approval": "Утверждение", "parts_sla": "Запчасти", "to_reminder": "ТО машины",
                 "backup": "Резервные копии", "security": "Безопасность",
+                "finance_report_ready": "Финансовые отчёты",
                 "access_review": "Пересмотр прав", "security_alert": "Предупреждение безопасности",
                 "support_ticket_created": "Поддержка", "support_ticket_assigned": "Поддержка", "support_message_reporter": "Поддержка",
                 "support_message_specialist": "Поддержка", "support_waiting_reporter": "Поддержка", "support_resolved": "Поддержка",
