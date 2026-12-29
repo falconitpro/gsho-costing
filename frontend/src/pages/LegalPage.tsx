@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api";
-import type { Me } from "../types";
+import { can as hasPermission, type Me } from "../types";
 import GroupCompanies, { type OwnList } from "../components/GroupCompanies";
 import LegalTemplates from "../components/LegalTemplates";
 import LegalRules from "../components/LegalRules";
@@ -75,7 +75,7 @@ export default function LegalPage({ me }: { me: Me }) {
       {tab === "templates" && <LegalTemplates />}
       {tab === "rules" && <LegalRules />}
       {tab === "competitors" && <LegalCompetitors />}
-      {tab === "group" && (own ? <GroupCompanies own={own} reload={loadOwn} /> : <div className="muted">Загрузка…</div>)}
+      {tab === "group" && (own ? <GroupCompanies own={own} reload={loadOwn} canFinance={hasPermission(me, "finance_section")} /> : <div className="muted">Загрузка…</div>)}
       {tab === "counterparties" && (
         <>
           <h2 style={{ margin: "4px 0 8px" }}>Контрагенты</h2>
@@ -84,5 +84,3 @@ export default function LegalPage({ me }: { me: Me }) {
     </>
   );
 }
-
-
