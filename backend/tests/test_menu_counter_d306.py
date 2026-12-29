@@ -81,8 +81,9 @@ def test_menu_counter_mine_only():
         assert sorted(t["kind"] for t in late) == ["delegated", "own", "to_me", "watch"]
 
         # свежая без срока перестаёт быть «на сегодня», когда ей назначают срок в будущем
+        # 30 дней, а не 10: перед каникулами близкий срок переносится назад — 30 декабря он вернулся бы на сегодня
         fresh = next(t for t in items.values() if t["due_on"] is None and t["id"] != stale["id"] and t["kind"] == "own")
-        r = c.patch(f"/api/work-tasks/{fresh['id']}", headers=H(MGR), json={"due_on": (today + timedelta(days=10)).isoformat()})
+        r = c.patch(f"/api/work-tasks/{fresh['id']}", headers=H(MGR), json={"due_on": (today + timedelta(days=30)).isoformat()})
         assert r.status_code == 200, r.text
         after = c.get("/api/work-tasks/count", headers=H(MGR)).json()
         assert after["today"] == now["today"] - 1 and after["open"] == now["open"]
