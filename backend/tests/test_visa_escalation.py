@@ -36,7 +36,7 @@ def test_fd_silence_escalates_to_gd(client):
     did = _to_fd_visa(client)
     with SessionLocal() as db:
         assert escalate_fd(db, date.today()) == 0                      # срок не вышел
-        assert escalate_fd(db, date.today() + timedelta(days=10)) >= 1
+        assert escalate_fd(db, date.today() + timedelta(days=30)) >= 1    # с запасом на новогодние каникулы: срок — в рабочих днях
         d = db.get(Deal, did)
         assert d.status.value == "gd_visa"
         open_ = {(t.role, t.block) for t in db.query(Task).filter(Task.deal_id == did, Task.done_at.is_(None))}
