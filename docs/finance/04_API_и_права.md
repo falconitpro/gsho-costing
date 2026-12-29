@@ -414,3 +414,13 @@ Query: `kind=obligations|debt|liquidity|economy|reconciliation`, `format=xlsx`, 
 - `GET /api/finance/turnover/detail` — итоги выбранных, ряд по времени, месяцы, статьи, договоры, контрагенты;
 - `GET /api/finance/turnover/operations` — операции с нарастающим итогом `balance` по валюте;
 - `GET /api/finance/turnover/export` — XLSX.
+
+### «Анализ и отчёты» (D-349)
+
+Доступ — как у «Оборотов»: ФД и ЗГД (и действующие заместители), остальным `403`. «Доходы и расходы» и «План и факт» требуют права `fin_plan`.
+
+- `GET /api/finance/reports?date_from&date_to&compare=prev|year|none&table=quarters|period` — итоги периода, движение денег по статьям, список отчётов, замечания перед выпуском.
+- `GET /api/finance/reports/view/{kind}` — отчёт: `cash`, `pnl`, `plan`, `debt`, `turnover`, `accounts`, `group`.
+- `GET /api/finance/reports/export?format=xlsx|pdf&kinds=` — все отчёты или перечисленные через запятую; пишется в журнал выгрузок.
+
+Период — не больше пяти лет. Остаток без подтверждённого входящего — `null`, а не ноль. Долги отдаются на сегодня.

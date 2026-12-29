@@ -15,28 +15,28 @@ export type OpList = { total: number; items: Op[]; days: Record<string, Money[]>
 export type View = { id: string; title: string; query: string };
 export type Go = (p: Record<string, string | null>) => void;
 
-export type Period = { kind: "month" | "quarter" | "year" | "all" | "range"; from: string; to: string };
+export type Period = { kind: "month" | "quarter" | "half" | "year" | "all" | "range"; from: string; to: string };
 const iso = (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10);
 const MONTHS = ["январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"];
 export const MONTHS_SHORT = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
 
-/** Месяц, квартал или год, в который попадает дата. */
-export function span(kind: "month" | "quarter" | "year", at: string): Period {
+/** Месяц, квартал, полугодие или год, в который попадает дата. */
+export function span(kind: "month" | "quarter" | "half" | "year", at: string): Period {
   const y = Number(at.slice(0, 4)), m = Number(at.slice(5, 7)) - 1;
   if (kind === "year") return { kind, from: iso(y, 0, 1), to: iso(y, 11, 31) };
-  const a = kind === "month" ? m : m - (m % 3), n = kind === "month" ? 1 : 3;
+  const n = kind === "month" ? 1 : kind === "half" ? 6 : 3, a = m - (m % n);
   return { kind, from: iso(y, a, 1), to: iso(y, a + n, 0) };
 }
 export function shift(p: Period, step: number): Period {
   if (p.kind === "all" || p.kind === "range") return p;
   const y = Number(p.from.slice(0, 4)), m = Number(p.from.slice(5, 7)) - 1;
-  return span(p.kind, iso(y, m + step * (p.kind === "year" ? 12 : p.kind === "quarter" ? 3 : 1), 1));
+  return span(p.kind, iso(y, m + step * (p.kind === "year" ? 12 : p.kind === "half" ? 6 : p.kind === "quarter" ? 3 : 1), 1));
 }
 export function periodOf(sp: URLSearchParams, today: string): Period {
   const k = sp.get("per");
   if (k === "all") return { kind: "all", from: "", to: "" };
   if (k === "range") return { kind: "range", from: sp.get("since") || "", to: sp.get("till") || "" };
-  if (k === "month" || k === "quarter" || k === "year") return span(k, sp.get("since") || today);
+  if (k === "month" || k === "quarter" || k === "half" || k === "year") return span(k, sp.get("since") || today);
   // ссылка «неразнесённые», «на сверке» — без периода: показать всё, иначе старые записи не видны
   if (["unallocated", "tx_status", "origin", "withdrawn", "cpk"].some((x) => sp.get(x))) return { kind: "all", from: "", to: "" };
   return span("year", today);
@@ -44,7 +44,7 @@ export function periodOf(sp: URLSearchParams, today: string): Period {
 export const ru = (d: string) => d.split("-").reverse().join(".");
 export const periodText = (p: Period) => p.kind === "all" ? "всё время" : p.kind === "year" ? `${p.from.slice(0, 4)} год`
   : p.kind === "quarter" ? `${Math.floor((Number(p.from.slice(5, 7)) - 1) / 3) + 1} квартал ${p.from.slice(0, 4)}`
-    : p.kind === "month" ? `${MONTHS[Number(p.from.slice(5, 7)) - 1]} ${p.from.slice(0, 4)}` : `${p.from ? ru(p.from) : "…"} – ${p.to ? ru(p.to) : "…"}`;
+    : p.kind === "half" ? `${p.from.slice(5, 7) === "01" ? 1 : 2} полугодие ${p.from.slice(0, 4)}` : p.kind === "month" ? `${MONTHS[Number(p.from.slice(5, 7)) - 1]} ${p.from.slice(0, 4)}` : `${p.from ? ru(p.from) : "…"} – ${p.to ? ru(p.to) : "…"}`;
 
 /** Адресная строка → параметры сервера. */
 const PAIRS: [string, string][] = [["account", "account_id"], ["flow", "direction"], ["ccy", "currency"], ["find", "search"], ["article", "category"], ["cpk", "cp_key"], ["cpt", "cp_kind"],

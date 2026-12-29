@@ -33,7 +33,7 @@ log = logging.getLogger("gsho.security")
 
 # Выгрузки данных (списки, отчёты, справочники, комплекты) — в отличие от выдачи одного сохранённого файла
 EXPORT_ROUTES = {
-    "/api/finance/export", "/api/finance/transactions/export", "/api/finance/turnover/export", "/api/admin/hs/export", "/api/parts/stock/balances/xlsx", "/api/parts/po/{pid}/xlsx",
+    "/api/finance/export", "/api/finance/transactions/export", "/api/finance/turnover/export", "/api/finance/reports/export", "/api/admin/hs/export", "/api/parts/stock/balances/xlsx", "/api/parts/po/{pid}/xlsx",
     "/api/parts/rfq/{rfq_id}/xlsx", "/api/parts/claims/{cid}/xlsx", "/api/legal/packages/{pid}/zip",
     "/api/deals/{deal_id}/positions/{pos_id}/zip/for-hours.xlsx", "/api/deals/{deal_id}/positions/{pos_id}/zip",
 }

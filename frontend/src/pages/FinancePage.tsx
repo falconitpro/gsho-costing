@@ -4,6 +4,7 @@ import StatementContract, { type RowContract } from "../components/finance/State
 import StatementUpload from "../components/finance/StatementUpload";
 import Operations from "../components/finance/Operations";
 import Turnover from "../components/finance/Turnover";
+import Reports from "../components/finance/Reports";
 import BankSync from "../components/finance/BankSync";
 import { askConfirm } from "../components/Dialogs";
 import { MeContext } from "../App";
@@ -53,9 +54,9 @@ type Tx = { id: string; account_id: string | null; account_title: string; direct
 type List<T> = { total: number; items: T[]; totals?: Record<string, Record<string, string>>; can_edit?: boolean };
 
 /** D-226: иконки входов «Финансов» в новом виде (двухцветный набор). */
-const FIN_ICONS: Record<string, IcoName> = { operations: "money", turnover: "clients", calendar: "clock", debt: "summary", liquidity: "finance", intragroup: "clients", economy: "summary", exposure: "doc", reconciliation: "approve" };
-const TABS = [["overview", "Обзор"], ["operations", "Операции"], ["turnover", "Обороты"], ["calendar", "Платёжный календарь"], ["debt", "Дебиторка и кредиторка"], ["liquidity", "Ликвидность и валюта"], ["intragroup", "Внутригрупповые расчёты"], ["economy", "Экономика сделок"], ["exposure", "Обеспечение и неустойки"], ["reconciliation", "Сверка и уточнения"]] as const;
-const OWN = ["operations", "turnover"];   // у этих вкладок свои фильтры в адресе — при переходе не переносятся
+const FIN_ICONS: Record<string, IcoName> = { operations: "money", turnover: "clients", reports: "summary", calendar: "clock", debt: "summary", liquidity: "finance", intragroup: "clients", economy: "summary", exposure: "doc", reconciliation: "approve" };
+const TABS = [["overview", "Обзор"], ["operations", "Операции"], ["turnover", "Обороты"], ["reports", "Анализ и отчёты"], ["calendar", "Платёжный календарь"], ["debt", "Дебиторка и кредиторка"], ["liquidity", "Ликвидность и валюта"], ["intragroup", "Внутригрупповые расчёты"], ["economy", "Экономика сделок"], ["exposure", "Обеспечение и неустойки"], ["reconciliation", "Сверка и уточнения"]] as const;
+const OWN = ["operations", "turnover", "reports"];   // у этих вкладок свои фильтры в адресе — при переходе не переносятся
 type Tab = (typeof TABS)[number][0];
 const STATUS_BADGE: Record<string, string> = { paid: "ok", partially_paid: "info", overdue: "bad", due_soon: "warn", forecast_overdue: "bad", due_today: "warn", no_date: "", planned: "", superseded: "", excluded: "" };
 const TX_STATUS: Record<Tx["status"], [string, string]> = { draft: ["черновик", ""], needs_reconciliation: ["требует сверки", "warn"], posted: ["проведена", "ok"], reversed: ["сторнирована", "bad"] };
@@ -87,7 +88,7 @@ export default function FinancePage({ me }: { me: Me }) {
   const [sp, setSp] = useSearchParams();
   const economy = can(me, "finance_analytics") && can(me, "cost");   // экономика — только с правом на себестоимость (04, FIN-SEC-005)
   const [meta, setMeta] = useState<Meta | null>(null);
-  const tabs = TABS.filter(([k]) => k === "economy" ? economy : k === "turnover" ? meta?.can_manage : true);   // D-348: обороты — ФД и ЗГД, решает сервер
+  const tabs = TABS.filter(([k]) => k === "economy" ? economy : k === "turnover" || k === "reports" ? meta?.can_manage : true);   // D-348, D-349: обороты и отчёты — ФД и ЗГД, решает сервер
   // D-347: операции — отдельная страница; прежние ссылки «Ликвидность» на операцию, выписку и отбор операций ведут на неё
   const old = sp.get("tab") === "liquidity" && (["tx", "import", "unallocated", "tx_status", "origin", "withdrawn"].some((k) => sp.get(k)) || sp.get("view") === "tx");
   const tab = (old ? "operations" : tabs.some(([k]) => k === sp.get("tab")) ? sp.get("tab") : "overview") as Tab;
@@ -116,6 +117,7 @@ export default function FinancePage({ me }: { me: Me }) {
       {meta && tab === "overview" && <Overview stamp={stamp} go={go} tabs={tabs.map(([k, t]) => [k, t])} />}
       {meta && tab === "operations" && <OperationsTab meta={meta} sp={sp} go={go} stamp={stamp} onChanged={() => setStamp((x) => x + 1)} />}
       {meta && tab === "turnover" && <TurnoverTab meta={meta} sp={sp} go={go} stamp={stamp} onChanged={() => setStamp((x) => x + 1)} />}
+      {meta && tab === "reports" && <Reports today={meta.today} sp={sp} go={go} stamp={stamp} />}
       {meta && tab === "debt" && <FinanceDebt sp={sp} go={go} stamp={stamp} />}
       {meta && tab === "calendar" && <Calendar meta={meta} sp={sp} go={go} stamp={stamp} onChanged={() => setStamp((x) => x + 1)} />}
       {meta && tab === "liquidity" && <Liquidity meta={meta} sp={sp} go={go} stamp={stamp} onChanged={() => setStamp((x) => x + 1)} />}
@@ -138,7 +140,7 @@ type OverviewData = { as_of: string; horizon_days: number; available: { currency
   data_quality: { unknown_balance: boolean; conflicts: boolean; unallocated: boolean } };
 
 // что внутри подраздела — видно на обзоре сразу (новый вид)
-const FIN_HINTS: Record<string, string> = { operations: "банковские операции с фильтрами, итогами и графиками, загрузка выписок", turnover: "приход и расход по каждому контрагенту: даты, операции, статьи, договоры",
+const FIN_HINTS: Record<string, string> = { operations: "банковские операции с фильтрами, итогами и графиками, загрузка выписок", turnover: "приход и расход по каждому контрагенту: даты, операции, статьи, договоры", reports: "итоги периода, движение денег по статьям и отчёты в Excel и PDF",
   calendar: "все обязательства по датам, план и факт, статусы оплаты", debt: "дебиторская и кредиторская задолженность по контрагентам и срокам",
   liquidity: "счета, остатки, прогноз денег по валютам, конвертации", intragroup: "расчёты между компаниями группы", economy: "себестоимость и маржа по сделкам",
   exposure: "обеспечение, гарантии, неустойки по договорам", reconciliation: "сверка с источниками, уточнения и конфликты" };
