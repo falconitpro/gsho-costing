@@ -64,6 +64,7 @@ class OfficeRouteHandler(APIRoute):
 
 router = APIRouter(prefix="/api/office", tags=["office"], route_class=OfficeRouteHandler)
 from . import work_docs
+from ..services import work_revisions
 router.include_router(work_docs.router)
 
 
@@ -1010,6 +1011,11 @@ def sign(did: str, body: SignIn, db: Session = Depends(get_db), user: CurrentUse
         raise HTTPException(409, "Документ уже подписан")
     if doc.status == "superseded":
         raise HTTPException(409, "Документ заменён новой версией")
+    if doc.doc_type_id:
+        if doc.status == "draft":
+            work_revisions.freeze(db, doc, user, "Подписание")
+        elif doc.status in ("approval", "approved") and doc.signer_id and body.signer_id and body.signer_id != doc.signer_id:
+            raise HTTPException(409, "Для смены подписанта отзовите документ")
     if body.bypass:
         _bypass_approval(db, doc, user, body.bypass_reason)
     if not (doc.kind == "out" and doc.status == "registered"):
@@ -1150,6 +1156,40 @@ def download_letter_pdf(did: str, db: Session = Depends(get_db), user: CurrentUs
         raise
     return file_response(pdf, letter_filename(doc, "pdf"), inline=False,
                          background=BackgroundTask(lambda p=work: shutil.rmtree(p, ignore_errors=True)))
+
+
+@router.get("/docs/{did}/work.pdf")
+def print_work(did: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from fastapi import Response
+    doc = _get(db,did,user)
+    if not doc.doc_type_id:
+        raise HTTPException(404, "Нет печатной формы")
+    try:
+        raw = work_revisions.pdf(db,doc,user)
+    except RuntimeError:
+        raise HTTPException(503, "Не удалось сформировать PDF")
+    return Response(raw, media_type="application/pdf", headers={"Cache-Control":"private, no-store"})
+
+
+@router.get("/docs/{did}/revisions")
+def revision_list(did: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    doc = _get(db,did,user)
+    return [dict(no=r.revision_no,at=r.created_at,by=r.created_by,reason=r.reason,
+                 **{k:r.snapshot.get(k) for k in ("subject","body","amount","currency","files","financial_details","recipient_id")})
+            for r in work_revisions.revisions(db,doc)]
+
+
+@router.get("/docs/{did}/revisions/{no}/files/{fid}")
+def revision_file(did: str, no: int, fid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    doc = _get(db,did,user)
+    f = next((f for r in work_revisions.revisions(db, doc) if r.revision_no == no
+              for f in r.snapshot["files"] if f["id"] == fid), None)
+    if not f:
+        raise HTTPException(404, "Файл редакции не найден")
+    path = os.path.join(_files_dir(did), f["id"]+"__"+f["name"])
+    if not os.path.isfile(path):
+        raise HTTPException(404, "Файл редакции отсутствует")
+    return file_response(path, f["name"])
 
 
 @router.get("/docs/{did}/files/{fid}")
@@ -1405,6 +1445,11 @@ def start_approval(did: str, body: StartIn, db: Session = Depends(get_db), user:
     else:
         steps, mode, name, extra = body.steps, body.mode, "Свой маршрут", []
     steps = _check_steps(db, [*steps, *extra], mode)
+    if doc.doc_type_id:
+        required = [r.id for r in svc.routes_for(db,doc) if r.required]
+        if required and body.route_id not in required:
+            raise HTTPException(422, "Выберите обязательную схему согласования")
+        work_revisions.freeze(db, doc, user, name)
     prev = doc.approval or {}
     doc.approval = {"route_id": body.route_id, "name": name, "mode": mode, "round": int(prev.get("round", 0)) + 1,
                     "started_at": datetime.now(timezone.utc).isoformat(), "started_by": user.id, "steps": svc.start_steps(steps, mode),

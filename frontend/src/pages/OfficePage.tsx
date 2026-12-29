@@ -91,6 +91,7 @@ const CREATE_LABEL: Record<string, string> = {
 };
 const FILE_KIND: Record<string, string> = { original: "оригинал", scan: "скан", attachment: "приложение", draft: "проект" };
 const OPEN_IN = ["registered", "review", "assigned", "in_work"];
+const historyNames:Record<string,string>={created:"Создан",edited:"Изменён",revision:"Редакция",links_changed:"Связи изменены",access_changed:"Доступ изменён",file_added:"Добавлен файл",file_removed:"Исключён файл",approval_started:"На согласовании",approval_approved:"Согласовано",approval_rejected:"На доработке",approval_recalled:"Отозван",signed:"Подписан",approved:"Согласование завершено",registered:"Зарегистрирован"};
 const routesFor = (meta: Meta, d: Doc) => meta.routes.filter((r) => r.is_active && (!r.kinds.length || r.kinds.includes(d.kind))
   && (!r.categories.length || r.categories.includes(d.category)) && (!r.entity_id || r.entity_id === d.entity_id));
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e || "Ошибка запроса"));
@@ -158,7 +159,7 @@ export default function OfficePage({ me }: { me: Me }) {
       {tab==="internal"? <>
         {creating==="work" && <WorkForm meta={meta} cancel={()=>{setCreating(null);openDoc("");}} onDone={d=>{setCreating(null);openDoc(d.id);load();}}/>}
         {docId&&<DocCard key={docId} id={docId} meta={meta} me={me} onClose={()=>openDoc("")} onChanged={load} onOpen={openDoc}/>}
-        {!creating&&!docId&&<WorkRegister key={sp.get("obj")||""} meta={meta} obj={sp.get("obj")||""} refresh={refresh} open={id=>openDoc(id)} create={()=>{setCreating("work");openDoc("");}}/>}
+        <div hidden={!!creating||!!docId}><WorkRegister key={sp.get("obj")||""} meta={meta} obj={sp.get("obj")||""} refresh={refresh} open={id=>openDoc(id)} create={()=>{setCreating("work");openDoc("");}}/></div>
       </> : tab === "guide" ? <OfficeGuide /> : tab === "control" && journal ? <>{docId && <DocCard key={docId} id={docId} meta={meta} me={me} onClose={() => openDoc("")} onChanged={load} onOpen={openDoc} />}<Control onOpen={(id) => openDoc(id)} /></> : tab === "signers" && meta.can_signers ? <><WorkTypes meta={meta}/><Signers meta={meta} onChange={setMeta} /><Routes meta={meta} onChange={setMeta} /></> : (
         <>
           <div className="office-bar">
@@ -493,7 +494,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
     if (method === "facsimile") return signFacsimile(extra);
     run(() => api.post<Doc>(`/api/office/docs/${d.id}/sign`, { signer_id: effectiveSigner, method: "manual", ...extra }));
   };
-  const canDelete = (isOut || !!d.prev_version_id) && d.status === "draft" && !d.number && (ed || d.can_edit);
+  const canDelete = (isOut || !!d.prev_version_id) && !d.revision_no && d.status === "draft" && !d.number && (ed || d.can_edit);
   const deleteDraft = async () => {
     if (!(await askConfirm(`Удалить черновик «${d.subject}»? Восстановить его будет нельзя.`, { title: "Удаление черновика", ok: "Удалить" }))) return;
     setBusy(true); setErr("");
@@ -519,7 +520,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
   return (
     <div className="card office-card" ref={cardRef}>
       <div className="row">
-        <h2>{d.number || "Черновик"}{d.number && d.reg_date ? ` от ${fmtDate(d.reg_date)}` : ""} · {d.kind_title}{d.kind === "order" && d.category ? ` ${meta.order_categories[d.category]}` : ""}</h2>
+        <h2>{d.number || (d.doc_type_id && d.status !== "draft" ? "Проект" : "Черновик")}{d.number && d.reg_date ? ` от ${fmtDate(d.reg_date)}` : ""} · {d.kind_title}{d.kind === "order" && d.category ? ` ${meta.order_categories[d.category]}` : ""}</h2>
         <span className={"badge" + (d.overdue ? " bad" : "")}>{d.status_title}</span>
         {d.urgent && <span className="badge bad">срочно</span>}{d.confidential && <span className="badge">конфиденциально</span>}
         <a href="#" className="push" onClick={(e) => { e.preventDefault(); onClose(); }}>Закрыть</a>
@@ -537,14 +538,14 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
       <div className="office-grid">
         <div><span className="muted">Юр. лицо</span> {d.entity_prefix} · {d.entity}</div>
         {d.pay_restricted && <div><span className="badge warn">оплата труда</span> <span className="muted">видят только ЗГД, ФД и бухгалтер по зарплате; работник — свой приказ при ознакомлении</span></div>}
-        {(ed || d.can_edit) && !["signed", "sent", "in_force", "closed", "cancelled"].includes(d.status) ? (
+        {d.doc_type_id ? null : (ed || d.can_edit) && !["signed", "sent", "in_force", "closed", "cancelled"].includes(d.status) ? (
           <PeoplePick label="Кто ещё видит" people={meta.users} value={d.viewer_ids || []}
             onChange={(v) => run(() => api.patch<Doc>(`/api/office/docs/${d.id}`, { viewer_ids: v }))} />
         ) : (d.viewer_ids || []).length > 0 && <div><span className="muted">Кто ещё видит</span> {(d.viewer_ids || []).map((i) => meta.users.find((u) => u.id === i)?.name || i).join(", ")}</div>}
         {(d.planned_acks || []).length > 0 && !["signed", "in_force", "closed"].includes(d.status) && <div><span className="muted">Ознакомить после подписания</span> {(d.planned_acks || []).map((i) => meta.users.find((u) => u.id === i)?.name || i).join(", ")}</div>}
         {d.reg_date && <div><span className="muted">Дата регистрации</span> {fmtDate(d.reg_date)}</div>}
         <div className="span2"><span className="muted">Тема</span> <b>{d.subject}</b></div>
-        {d.counterparty && <div><span className="muted">{isIn ? "Отправитель" : "Адресат"}</span> {d.counterparty}{d.contact ? ` · ${d.contact}` : ""}</div>}
+        {d.counterparty && <div><span className="muted">{d.doc_type_id?"Контрагент":isIn ? "Отправитель" : "Адресат"}</span> {d.counterparty}{d.contact ? ` · ${d.contact}` : ""}</div>}
         {(isIn || isOut) && <ClientLink d={d} ed={(ed || d.can_edit) && d.status !== "cancelled"}
           onSave={(client_id) => run(() => api.patch<Doc>(`/api/office/docs/${d.id}`, { client_id }))} />}
         {d.address && <div><span className="muted">Адрес</span> {d.address}</div>}
@@ -629,7 +630,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
       )}
       {!myRes && (d.is_reviewer || (meta.can_signers && isIn && OPEN_IN.includes(d.status))) ? <ResolutionForm d={d} meta={meta} onDone={upd} onErr={setErr} /> : null}
       {d.approval && !myAppr && <ApprovalView d={d} onDone={upd} onErr={setErr} />}
-      {!isIn && d.status === "draft" && (ed || d.can_edit) && <ApprovalStart d={d} meta={meta} onDone={upd} onErr={setErr} />}
+      {!isIn && !editing && d.status === "draft" && (ed || d.can_edit) && <ApprovalStart d={d} meta={meta} onDone={upd} onErr={setErr} />}
       <div className="office-acts">
         {ed && isIn && ["registered", "assigned"].includes(d.status) && (
           <span className="row">
@@ -686,7 +687,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
         )}
         {!canSignRegisteredOut && isOut && d.status === "registered" && canFax && (
           <button className="btn ghost" disabled={busy} onClick={() => signFacsimile()}>Подписать факсимиле</button>)}
-        {canSignNonOut && (
+        {canSignNonOut && !editing && (
           <span className="row">
             <select value={signer} onChange={(e) => setSigner(e.target.value)}><option value="">подписант…</option>
               {signers.map((s) => <option key={s.id} value={s.id}>{s.position} {s.full_name}</option>)}</select>
@@ -694,7 +695,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
             {signers.length === 0 && <span className="muted">нет действующих подписантов у этого юр. лица — добавляет ЗГД во вкладке «Подписанты»</span>}
           </span>
         )}
-        {canBypass && (
+        {canBypass && !editing && (
           <span className="row">
             {(d.status === "draft" || !d.signer_id) && (
               <select value={signer} onChange={(e) => setSigner(e.target.value)}><option value="">подписант…</option>
@@ -736,7 +737,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
       <Comments d={d} onDone={upd} onErr={setErr} />
       {d.history && d.history.length > 0 && (
         <details><summary className="muted">История ({d.history.length})</summary>
-          {d.history.map((h, i) => <div key={i} className="muted">{new Date(h.at).toLocaleString("ru-RU")} · {h.action}{h.note ? ` · ${h.note}` : ""}</div>)}
+          {d.history.map((h, i) => <div key={i} className="muted">{new Date(h.at).toLocaleString("ru-RU")} · {meta.users.find(u=>u.id===h.by)?.name||"Система"} · {historyNames[h.action]||h.action}{h.note ? ` · ${h.note}` : ""}</div>)}
         </details>
       )}
     </div>

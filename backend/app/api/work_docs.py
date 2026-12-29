@@ -1,4 +1,5 @@
 """Внутренние документы: автор работает со своим проектом, не получая прав на журналы."""
+
 from datetime import date
 from decimal import Decimal
 from typing import Literal
@@ -11,7 +12,14 @@ from sqlalchemy.exc import IntegrityError
 
 from ..core.auth import CurrentUser, get_current_user
 from ..db import get_db
-from ..models import OfficeDoc, OfficeDocType, OfficeRoute, User, LegalEntity, OfficeSigner
+from ..models import (
+    OfficeDoc,
+    OfficeDocType,
+    OfficeRoute,
+    User,
+    LegalEntity,
+    OfficeSigner,
+)
 from ..services import office as svc
 
 router = APIRouter(prefix="/work")
@@ -25,7 +33,9 @@ class WorkType(BaseModel):
     base_kind: Literal["memo", "internal"]
     journal: str = Field(pattern=r"^[А-ЯЁA-Z0-9-]{1,16}$")
     template_body: str = ""
-    required_fields: list[Literal["recipient", "contract", "client", "amount", "file"]] = []
+    required_fields: list[
+        Literal["recipient", "contract", "client", "amount", "file"]
+    ] = []
     default_route_id: str | None = None
     default_visibility: Visibility = "members"
     is_active: bool = True
@@ -35,27 +45,56 @@ class WorkType(BaseModel):
 
 @router.get("/types")
 def types(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    return [dict(id=t.id, **WorkType.model_validate(t, from_attributes=True).model_dump())
-            for t in db.scalars(select(OfficeDocType).order_by(OfficeDocType.sort_order, OfficeDocType.name))
-            if user.can("office_signers", 2) or (t.is_active and (not t.editors_only or user.can("office", 2)))]
+    return [
+        dict(id=t.id, **WorkType.model_validate(t, from_attributes=True).model_dump())
+        for t in db.scalars(
+            select(OfficeDocType).order_by(OfficeDocType.sort_order, OfficeDocType.name)
+        )
+        if user.can("office_signers", 2)
+        or (t.is_active and (not t.editors_only or user.can("office", 2)))
+    ]
 
 
 @router.put("/types/{tid}")
-def save_type(tid: str, body: WorkType, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+def save_type(
+    tid: str,
+    body: WorkType,
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+):
     if not user.can("office_signers", 2):
         raise HTTPException(403, "Нет прав на справочник")
-    t = OfficeDocType() if tid == "new" else db.get(OfficeDocType, tid, with_for_update=True)
+    t = (
+        OfficeDocType()
+        if tid == "new"
+        else db.get(OfficeDocType, tid, with_for_update=True)
+    )
     if not t:
         raise HTTPException(404, "Вид не найден")
     if body.default_route_id:
         route = db.get(OfficeRoute, body.default_route_id)
-        if not route or not route.is_active or (route.kinds and body.base_kind not in route.kinds):
+        if (
+            not route
+            or not route.is_active
+            or (route.kinds and body.base_kind not in route.kinds)
+        ):
             raise HTTPException(422, "Выберите действующий маршрут для этого вида")
-    if not body.name.strip() or not body.group_name.strip() or body.journal in ("ВХ", "ИСХ", "РП") or body.journal.startswith("ПР-"):
+    if (
+        not body.name.strip()
+        or not body.group_name.strip()
+        or body.journal in ("ВХ", "ИСХ", "РП")
+        or body.journal.startswith("ПР-")
+    ):
         raise HTTPException(422, "Проверьте название, группу и журнал")
-    if t.id and (body.base_kind, body.journal, body.code) != (t.base_kind, t.journal, t.code) and db.scalar(
-            select(OfficeDoc.id).where(OfficeDoc.doc_type_id == tid).limit(1)):
-        raise HTTPException(409, "У используемого вида код, журнал и группа нумерации не меняются")
+    if (
+        t.id
+        and (body.base_kind, body.journal, body.code)
+        != (t.base_kind, t.journal, t.code)
+        and db.scalar(select(OfficeDoc.id).where(OfficeDoc.doc_type_id == tid).limit(1))
+    ):
+        raise HTTPException(
+            409, "У используемого вида код, журнал и группа нумерации не меняются"
+        )
     for k, v in body.model_dump().items():
         setattr(t, k, v)
     db.add(t)
@@ -81,25 +120,40 @@ class Ref(BaseModel):
 
 
 @router.get("/lookup")
-def lookup(kind: str, q: str = "", oid: str = "", client: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+def lookup(
+    kind: str,
+    q: str = "",
+    oid: str = "",
+    client: str = "",
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+):
     if oid:
         return work_links.suggest(db, user, kind, oid)
     model = work_links.MODELS.get(kind)
     if not model:
         raise HTTPException(422, "Неизвестный объект")
-    fields = {"contract": ["number","cp_name","title","cp_number"], "claim":["number","demand"],
-              "deal":["number","site"], "client":["name","inn"]}.get(kind, ["name"])
-    stmt = select(model).where(or_(*(getattr(model, f).ilike("%"+q.strip()+"%") for f in fields))).order_by(model.created_at.desc())
-    if client and kind=="deal":
-        stmt = stmt.where(model.client_id==client)
-    if client and kind=="contract":
-        stmt = stmt.where(model.cp_kind=="client", model.cp_id==client)
+    fields = {
+        "contract": ["number", "cp_name", "title", "cp_number"],
+        "claim": ["number", "demand"],
+        "deal": ["number", "site"],
+        "client": ["name", "inn"],
+    }.get(kind, ["name"])
+    stmt = (
+        select(model)
+        .where(or_(*(getattr(model, f).ilike("%" + q.strip() + "%") for f in fields)))
+        .order_by(model.created_at.desc())
+    )
+    if client and kind == "deal":
+        stmt = stmt.where(model.client_id == client)
+    if client and kind == "contract":
+        stmt = stmt.where(model.cp_kind == "client", model.cp_id == client)
     rows = []
     for obj in db.scalars(stmt.execution_options(yield_per=100)):
         row = work_links.item(db, user, kind, obj)
         if row:
             rows.append(row)
-        if len(rows)>=30:
+        if len(rows) >= 30:
             break
     return rows
 
@@ -134,21 +188,34 @@ def editable(db, did, user):
 
 
 @router.put("/draft/{did}")
-def save_draft(did: str, body: Draft, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+def save_draft(
+    did: str,
+    body: Draft,
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+):
     fresh = did == "new"
     if fresh and not user.can("work_create", 2):
         raise HTTPException(403, "Нет права создания")
-    doc = OfficeDoc(created_by=user.id, status="draft") if fresh else editable(db, did, user)
+    doc = (
+        OfficeDoc(created_by=user.id, status="draft")
+        if fresh
+        else editable(db, did, user)
+    )
     if not fresh and body.stamp != doc.updated_at.isoformat():
         raise HTTPException(409, "Документ изменён. Откройте его заново")
     if not fresh:
         for link in work_links.read(db, doc):
             work_links.resolve(db, user, link.object_type, link.object_id)
     t = db.get(OfficeDocType, body.doc_type_id)
-    if not t or not t.is_active or (t.editors_only and not user.can("office", 2)):
+    if not t or (
+        fresh and (not t.is_active or (t.editors_only and not user.can("office", 2)))
+    ):
         raise HTTPException(422, "Вид недоступен")
     if not fresh and (doc.doc_type_id != t.id or doc.entity_id != body.entity_id):
-        raise HTTPException(409, "Нельзя изменить организацию или вид сохранённого проекта")
+        raise HTTPException(
+            409, "Нельзя изменить организацию или вид сохранённого проекта"
+        )
     entity = db.get(LegalEntity, body.entity_id)
     if not entity or not entity.is_active:
         raise HTTPException(422, "Выберите организацию")
@@ -156,21 +223,61 @@ def save_draft(did: str, body: Draft, db: Session = Depends(get_db), user: Curre
         signer = db.get(OfficeSigner, body.signer_id)
         if not signer or not signer.is_active or signer.entity_id != entity.id:
             raise HTTPException(422, "Проверьте подписанта")
-    viewers = [] if body.visibility == "members" else list(dict.fromkeys(body.viewer_ids))
+    viewers = (
+        [] if body.visibility == "members" else list(dict.fromkeys(body.viewer_ids))
+    )
     ids = set(viewers + ([body.recipient_id] if body.recipient_id else []))
-    if ids and set(db.scalars(select(User.id).where(User.id.in_(ids), User.is_active.is_(True)))) != ids:
+    if (
+        ids
+        and set(
+            db.scalars(
+                select(User.id).where(User.id.in_(ids), User.is_active.is_(True))
+            )
+        )
+        != ids
+    ):
         raise HTTPException(422, "Проверьте адресата и участников")
     if fresh:
-        doc.department = str((db.get(User, user.id).contacts or {}).get("department") or "")[:255]
+        doc.department = str(
+            (db.get(User, user.id).contacts or {}).get("department") or ""
+        )[:255]
         doc.kind = t.base_kind
-        doc.category = {"work-11": "protocol", "work-12": "act", "work-13": "regulation", "work-14": "instruction"}.get(t.id, "")
+        doc.category = {
+            "work-11": "protocol",
+            "work-12": "act",
+            "work-13": "regulation",
+            "work-14": "instruction",
+        }.get(t.id, "")
         db.add(doc)
-    if not fresh and (doc.visibility != body.visibility or doc.viewer_ids != viewers or doc.recipient_id != body.recipient_id):
-        svc.hist(doc, user.id, "access_changed", body.visibility + ": " + ", ".join([body.recipient_id or "", *viewers]))
-    for key in ("entity_id", "doc_type_id", "recipient_id", "signer_id", "body", "urgent", "visibility", "amount", "currency"):
+    if not fresh and (
+        doc.visibility != body.visibility
+        or doc.viewer_ids != viewers
+        or doc.recipient_id != body.recipient_id
+    ):
+        svc.hist(
+            doc,
+            user.id,
+            "access_changed",
+            body.visibility + ": " + ", ".join([body.recipient_id or "", *viewers]),
+        )
+    for key in (
+        "entity_id",
+        "doc_type_id",
+        "recipient_id",
+        "signer_id",
+        "body",
+        "urgent",
+        "visibility",
+        "amount",
+        "currency",
+    ):
         setattr(doc, key, getattr(body, key))
     doc.subject = body.subject.strip()
     doc.viewer_ids, doc.confidential = viewers, body.visibility == "secret"
+    if body.financial_details.vat is not None and (
+        body.amount is None or body.financial_details.vat > body.amount
+    ):
+        raise HTTPException(422, "НДС не может превышать сумму документа")
     doc.financial_details = body.financial_details.model_dump(mode="json")
     svc.hist(doc, user.id, "created" if fresh else "edited", t.name)
     db.flush()
@@ -180,7 +287,12 @@ def save_draft(did: str, body: Draft, db: Session = Depends(get_db), user: Curre
 
 
 @router.delete("/draft/{did}/files/{fid}")
-def exclude(did: str, fid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+def exclude(
+    did: str,
+    fid: str,
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+):
     doc = editable(db, did, user)
     item = next((f for f in doc.files if f["id"] == fid), None)
     if not item:
@@ -192,65 +304,135 @@ def exclude(did: str, fid: str, db: Session = Depends(get_db), user: CurrentUser
 
 
 @router.get("/register")
-def register(q: str="", view: str="", obj: str="", author: str="", recipient: str="", approver: str="",
-             entity: str="", kind: str="", status: str="", department: str="", urgent: bool=False,
-             start: date|None=None, end: date|None=None, offset: int=0, compact: bool=False,
-             db: Session=Depends(get_db), user: CurrentUser=Depends(get_current_user)):
+def register(
+    q: str = "",
+    view: str = "",
+    obj: str = "",
+    author: str = "",
+    recipient: str = "",
+    approver: str = "",
+    entity: str = "",
+    kind: str = "",
+    status: str = "",
+    department: str = "",
+    urgent: bool = False,
+    start: date | None = None,
+    end: date | None = None,
+    offset: int = 0,
+    compact: bool = False,
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+):
     from ..models import OfficeDocLink
     from sqlalchemy import cast, Date, String
-    stmt = select(OfficeDoc).where(OfficeDoc.kind.in_(("memo","internal")))
+
+    stmt = select(OfficeDoc).where(OfficeDoc.kind.in_(("memo", "internal")))
     if obj:
         k, _, oid = obj.partition(":")
-        work_links.resolve(db,user,k,oid)
-        linked = select(OfficeDocLink.doc_id).where(OfficeDocLink.object_type==k, OfficeDocLink.object_id==oid)
-        legacy = {"contract": OfficeDoc.contract_id==oid, "client":OfficeDoc.client_id==oid,
-                  "claim":OfficeDoc.claim_id==oid, "deal":cast(OfficeDoc.deal_ids,String).contains('"'+oid+'"')}
-        stmt = stmt.where(or_(OfficeDoc.id.in_(linked),legacy.get(k,False)))
+        work_links.resolve(db, user, k, oid)
+        linked = select(OfficeDocLink.doc_id).where(
+            OfficeDocLink.object_type == k, OfficeDocLink.object_id == oid
+        )
+        legacy = {
+            "contract": OfficeDoc.contract_id == oid,
+            "client": OfficeDoc.client_id == oid,
+            "claim": OfficeDoc.claim_id == oid,
+            "deal": cast(OfficeDoc.deal_ids, String).contains('"' + oid + '"'),
+        }
+        stmt = stmt.where(or_(OfficeDoc.id.in_(linked), legacy.get(k, False)))
     if q.strip():
-        part = "%"+q.strip()+"%"
-        stmt = stmt.where(or_(*(f.ilike(part) for f in (OfficeDoc.number,OfficeDoc.id,OfficeDoc.subject,
-                    OfficeDoc.counterparty,OfficeDoc.body,OfficeDoc.summary,cast(OfficeDoc.files,String)))))
-    if view in ("mine","draft","returned"):
+        part = "%" + q.strip() + "%"
+        stmt = stmt.where(
+            or_(
+                *(
+                    f.ilike(part)
+                    for f in (
+                        OfficeDoc.number,
+                        OfficeDoc.id,
+                        OfficeDoc.subject,
+                        OfficeDoc.counterparty,
+                        OfficeDoc.body,
+                        OfficeDoc.summary,
+                        cast(OfficeDoc.files, String),
+                    )
+                )
+            )
+        )
+    if view in ("mine", "draft", "returned"):
         author = user.id
-    if view in ("draft","returned"):
-        status="draft"
-    if view=="approve":
-        status="approval"
-    for col, value in ((OfficeDoc.created_by,author),(OfficeDoc.recipient_id,recipient),(OfficeDoc.entity_id,entity),
-                       (OfficeDoc.doc_type_id,kind),(OfficeDoc.status,status)):
+    if view in ("draft", "returned"):
+        status = "draft"
+    if view == "approve":
+        status = "approval"
+    for col, value in (
+        (OfficeDoc.created_by, author),
+        (OfficeDoc.recipient_id, recipient),
+        (OfficeDoc.entity_id, entity),
+        (OfficeDoc.doc_type_id, kind),
+        (OfficeDoc.status, status),
+    ):
         if value:
-            stmt=stmt.where(col==value)
+            stmt = stmt.where(col == value)
     if department:
-        stmt=stmt.where(OfficeDoc.department.ilike("%"+department+"%"))
+        stmt = stmt.where(OfficeDoc.department.ilike("%" + department + "%"))
     if urgent:
-        stmt=stmt.where(OfficeDoc.urgent.is_(True))
+        stmt = stmt.where(OfficeDoc.urgent.is_(True))
     if start:
-        stmt=stmt.where(cast(OfficeDoc.created_at, Date)>=start)
+        stmt = stmt.where(cast(OfficeDoc.created_at, Date) >= start)
     if end:
-        stmt=stmt.where(cast(OfficeDoc.created_at, Date)<=end)
-    items=[]
-    size=5 if compact else 40
-    for doc in db.scalars(stmt.order_by(OfficeDoc.created_at.desc(),OfficeDoc.id).execution_options(yield_per=100)):
-        if not svc.can_see(user,doc):
+        stmt = stmt.where(cast(OfficeDoc.created_at, Date) <= end)
+    items = []
+    size = 5 if compact else 40
+    for doc in db.scalars(
+        stmt.order_by(OfficeDoc.created_at.desc(), OfficeDoc.id).execution_options(
+            yield_per=100
+        )
+    ):
+        if not svc.can_see(user, doc):
             continue
-        steps=(doc.approval or {}).get("steps",[])
-        returned=doc.status=="draft" and any(x.get("status")=="rejected" for x in steps)
-        if approver and not any(approver in (x.get("user_id"),x.get("by")) for x in steps):
+        steps = (doc.approval or {}).get("steps", [])
+        returned = doc.status == "draft" and any(
+            x.get("status") == "rejected" for x in steps
+        )
+        if approver and not any(
+            approver in (x.get("user_id"), x.get("by")) for x in steps
+        ):
             continue
-        if view=="returned" and not returned:
+        if view == "returned" and not returned:
             continue
-        if view=="approve" and not svc.is_approver(db,doc,user):
+        if view == "approve" and not svc.is_approver(db, doc, user):
             continue
-        if view=="control" and not (doc.created_by==user.id and doc.status in ("approval","approved","in_work")):
+        if view == "control" and not (
+            doc.created_by == user.id
+            and doc.status in ("approval", "approved", "in_work")
+        ):
             continue
-        if offset>0:
-            offset-=1
+        if offset > 0:
+            offset -= 1
             continue
-        owner=db.get(User,doc.created_by) if doc.created_by else None
-        title=db.get(OfficeDocType,doc.doc_type_id).name if doc.doc_type_id else svc.KINDS[doc.kind]
-        items.append(dict(id=doc.id,kind_title=title,author=owner.display_name if owner else "",subject=doc.subject,
-                          number=doc.number or "Проект № "+doc.id[:8],created_at=doc.created_at,urgent=doc.urgent,
-                          counterparty=doc.counterparty,status_title="На доработке" if returned else svc.STATUSES.get(doc.status,doc.status)))
-        if len(items)>size:
+        owner = db.get(User, doc.created_by) if doc.created_by else None
+        title = (
+            db.get(OfficeDocType, doc.doc_type_id).name
+            if doc.doc_type_id
+            else svc.KINDS[doc.kind]
+        )
+        items.append(
+            dict(
+                id=doc.id,
+                kind_title=title,
+                author=owner.display_name if owner else "",
+                subject=doc.subject,
+                number=doc.number or "Проект № " + doc.id[:8],
+                created_at=doc.created_at,
+                urgent=doc.urgent,
+                counterparty=doc.counterparty,
+                status_title="На доработке"
+                if returned
+                else svc.STATUSES.get(doc.status, doc.status),
+            )
+        )
+        if len(items) > size:
             break
-    return dict(items=items[:size],more=len(items)>size,create=user.can("work_create",2))
+    return dict(
+        items=items[:size], more=len(items) > size, create=user.can("work_create", 2)
+    )
