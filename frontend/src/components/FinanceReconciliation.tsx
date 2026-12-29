@@ -8,9 +8,15 @@ import { Loading } from "./States";
 // и «Запросить уточнение»: ответственный получает только показанный перед отправкой контекст.
 
 type Obj = { type: string; id: string; url: string; title: string };
+type Proposal = { code: string; title: string; budget: boolean; confidence: "high" | "medium" | "low"; reason: string };
+const LEVEL = { high: "Высокая", medium: "Средняя", low: "Низкая" };
+function Explanation({ p }: { p: Proposal }) {
+  return <div><span className={"badge " + ({ high: "ok", medium: "info", low: "warn" })[p.confidence]}>
+    {LEVEL[p.confidence]} уверенность</span> {p.reason}</div>;
+}
 type Item = { queue: string; severity: "high" | "medium" | "info"; object: Obj; deal: { id: string; number: string; url: string } | null; problem: string;
   amount: string | null; currency: string; on: string | null; counterparty: string; responsible: string; action: { title: string; url: string };
-  direction?: string; work?: string; purpose?: string; proposal?: {code: string; title: string; budget: boolean} | null;
+  direction?: string; work?: string; purpose?: string; proposal?: Proposal | null;
   open_questions: number; can_ask: boolean };
 type Data = { as_of: string; can_review: boolean; queues: { code: string; title: string; count: number }[]; items: Item[]; total: number; severity_titles: Record<string, string> };
 type Q = { id: string; question: string; context: { title: string; fields: Record<string, string> }; status: string; status_title: string; answer: string; answered_at: string | null;
@@ -52,6 +58,7 @@ export default function FinanceReconciliation({ sp, go, stamp, canEdit }: { sp: 
   const filtered = d.items.filter(i => !bank || ((!kind || kind === i.work) &&
     (scope === "all" || (scope === "recent") === ((i.on || "") >= cutoff))));
   const visible = filtered.slice(page * 100, page * 100 + 100);
+  const reliable = visible.filter(i => i.proposal?.confidence === "high");
   const reset = () => { setPage(0); setSelected([]); setPreview(false); };
   const run = async (undo: boolean) => {
     if (busy) return;
@@ -63,6 +70,7 @@ export default function FinanceReconciliation({ sp, go, stamp, canEdit }: { sp: 
       } else {
         const result = await api.post<{batch: string; count: number}>("/api/finance/review/apply", selected.map(i => ({
           id: i.object.id, code: i.proposal!.code, budget: i.proposal!.budget, amount: i.amount, currency: i.currency,
+          confidence: i.proposal!.confidence, reason: i.proposal!.reason,
           direction: i.direction, on: i.on, party: i.counterparty || "", purpose: i.purpose || "",
         })));
         setBatch(result.batch); setMessage(`Подтверждено статей: ${result.count}. Банковские суммы не изменены.`);
@@ -89,16 +97,18 @@ export default function FinanceReconciliation({ sp, go, stamp, canEdit }: { sp: 
           <select aria-label="Задача бухгалтера" value={kind} onChange={e => { setKind(e.target.value); reset(); }}>
             <option value="">Все операции</option><option value="suggest">Проверить подсказки</option><option value="classify">Выбрать статью</option><option value="link">Привязать к обязательству</option>
           </select>
-          {d.can_review && <><button className="btn ghost" disabled={busy || preview} onClick={() => setSelected(visible.filter(i => i.proposal))}>Выбрать подсказки страницы</button>
+          {d.can_review && <><button className="btn ghost" disabled={busy || preview || !reliable.length} onClick={() => setSelected(reliable)}>Выбрать только с высокой уверенностью ({reliable.length})</button>
             <button className="btn" disabled={busy || !selected.length} onClick={() => setPreview(true)}>Проверить пакет ({selected.length})</button>
             <button className="btn ghost" disabled={busy} onClick={() => { setSelected([]); setPreview(false); }}>Снять выбор</button></>}
         </div>
-        <p className="muted">Статья объясняет назначение. Оплаты клиентов, поставщиков и логистики после классификации требуют привязки. Архив не обрабатывается автоматически.</p>
+        <p className="muted">Уверенность показывает силу признаков, а не вероятность. Средние и низкие подсказки выбирайте по одной. Для оплат клиентов, поставщиков и логистики нужна привязка. Архив не обрабатывается автоматически.</p>
         {preview && <section><h3>Проверка перед подтверждением</h3>
           <p>Изменятся только выбранные статьи. Расходы с пометкой «БДР» попадут в бюджет. Правила для других платежей не создаются.</p>
-          <table><thead><tr><th>Дата</th><th>Контрагент и назначение</th><th>Сумма</th><th>Статья</th></tr></thead>
+          <p>{Object.entries(LEVEL).map(([key, label]) => label + ": " + selected.filter(i => i.proposal?.confidence === key).length).join(" · ")}</p>
+          <div className="pf-table-wrap"><table><thead><tr><th>Дата</th><th>Контрагент и назначение</th><th>Сумма</th><th>Статья и причина подсказки</th></tr></thead>
             <tbody>{selected.map(i => <tr key={key(i)}><td>{fmtDate(i.on)}</td><td>{i.counterparty}<div className="muted">{i.purpose}</div></td>
-              <td className="num">{i.direction === "in" ? "+" : "−"}{fmtMoney(i.amount || "0", i.currency)}</td><td>{i.proposal?.title} {i.proposal?.budget && <b>БДР</b>}</td></tr>)}</tbody></table>
+              <td className="num">{i.direction === "in" ? "+" : "−"}{fmtMoney(i.amount || "0", i.currency)}</td><td>{i.proposal?.title} {i.proposal?.budget && <b>БДР</b>}
+                {i.proposal && <Explanation p={i.proposal} />}</td></tr>)}</tbody></table></div>
           <button className="btn" disabled={busy} onClick={() => run(false)}>Подтвердить статьи ({selected.length})</button>
           <button className="btn ghost" disabled={busy} onClick={() => setPreview(false)}>Вернуться к выбору</button>
         </section>}
@@ -119,7 +129,7 @@ export default function FinanceReconciliation({ sp, go, stamp, canEdit }: { sp: 
                     onChange={e => setSelected(e.target.checked ? [...selected, i] : selected.filter(x => x !== i))} />}
                     <span className={`badge ${SEV[i.severity]}`}>{d.severity_titles[i.severity]}</span></td>
                   <td><Link to={i.object.url}>{i.object.title}</Link><div className="muted" style={{ fontSize: 11 }}>{i.counterparty}{i.deal ? <> · <Link to={i.deal.url}>{i.deal.number}</Link></> : null}</div></td>
-                  <td style={{ fontSize: 13 }}>{i.problem}{i.open_questions > 0 && <div><span className="badge info">открытых уточнений: {i.open_questions}</span></div>}</td>
+                  <td style={{ fontSize: 13 }}>{i.problem}{bank && i.proposal && <Explanation p={i.proposal} />}{i.open_questions > 0 && <div><span className="badge info">открытых уточнений: {i.open_questions}</span></div>}</td>
                   <td className="num">{i.amount ? fmtMoney(i.amount, i.currency) : "—"}</td><td>{fmtDate(i.on)}</td><td>{i.responsible || <span className="muted">—</span>}</td>
                   <td style={{ whiteSpace: "nowrap" }}>{i.object.type === "question"
                     ? <button className="btn ghost" onClick={() => go({ question: i.object.id })}>{i.action.title}</button>

@@ -89,7 +89,7 @@ def build(db: Session, user, vis, today: Optional[date] = None, queue: Optional[
 
     posted_refs = {(t.account_id, t.external_ref, t.direction, t.amount) for t in txs if t.status == "posted" and t.external_ref}
     from .categories import classify, needs_work, LINK_REQUIRED
-    rs, codes = classify(db, txs)
+    rs, codes = classify(db, txs, explain=True)
     bank = defaultdict(lambda: {"in": ZERO, "out": ZERO})
     from .planfact import tx_date
     for t in txs:
@@ -104,7 +104,7 @@ def build(db: Session, user, vis, today: Optional[date] = None, queue: Optional[
             part = used[t.id] > 0
             proposal = None
             if not part and how == "auto" and code != "none" and not rs.catalog[code].get("archived"):
-                proposal = {"code": code, "title": rs.catalog[code]["title"], "budget": rs.catalog[code]["budget"]}
+                proposal = {"code": code, "title": rs.catalog[code]["title"], "budget": rs.catalog[code]["budget"], **rs.reasons[t.id]}
             link = part or code in LINK_REQUIRED and how != "auto"
             items.append({"queue": "unallocated", "severity": "medium", "object": _tx_ref(t), "deal": deal_ref(tx_deal(t)),
                           "problem": (("частично разнесена: " if part else "") + f"остаток {ru(left, t.currency)} не привязан к обязательству") if link else

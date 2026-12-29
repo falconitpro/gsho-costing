@@ -44,13 +44,14 @@ def apply(db, user, rows):
     txs = locked(db, user, ids)
     if versions(db, ids):
         conflict()
-    rs, codes = categories.classify(db, txs)
+    rs, codes = categories.classify(db, txs, explain=True)
     grouped = defaultdict(list)
     for t, row in zip(txs, sorted(rows, key=lambda r: r.id)):
         if (t.id in rs.legs or codes[t.id] != (row.code, "auto") or row.code == "none"
                 or (s(t.amount), t.currency, t.direction, tx_date(t).isoformat(), t.counterparty_name or "", t.purpose or "")
                 != (row.amount, row.currency, row.direction, row.on, row.party, row.purpose)
-                or rs.catalog[row.code]["budget"] != row.budget):
+                or rs.catalog[row.code]["budget"] != row.budget
+                or rs.reasons.get(t.id) != {"confidence": row.confidence, "reason": row.reason}):
             conflict()
         grouped[row.code].append(t)
     for code, group in grouped.items():
