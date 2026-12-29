@@ -129,10 +129,11 @@ def amount_words_zh(v: float, currency: str) -> str:
 
 def machine_name_zh(db: Session, pos) -> str:
     """Китайское наименование техники позиции — пара к русскому наименованию (pos.machine_type):
-    классификатор техники (MachineType.name_zh) по виду модели или по наименованию → каталог модели (names.zh)."""
+    тип позиции из каталога (D-352) → для прежних позиций вид модели или наименование → каталог модели (names.zh)."""
     from ..models import EquipmentModel, MachineType
     m = db.get(EquipmentModel, pos.equipment_model_id) if getattr(pos, "equipment_model_id", None) else None
-    t = db.get(MachineType, m.machine_type_id) if m is not None and m.machine_type_id else None
+    tid = getattr(pos, "machine_type_id", None) or (m.machine_type_id if m is not None else None)
+    t = db.get(MachineType, tid) if tid else None
     if t is None or not t.name_zh:
         name = (getattr(pos, "machine_type", "") or "").strip()
         if name:

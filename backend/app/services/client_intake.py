@@ -416,12 +416,14 @@ def spot(db: Session, items: list[dict]) -> None:
     """Разбор без модели: клиент назвал модель из каталога — подставляем её; два разных названия в строке — не выбираем."""
     names = {m.model.strip(): m.machine_type for m in db.scalars(select(EquipmentModel).where(EquipmentModel.status == "approved")).all()
              if len(m.model.strip()) >= 4 and re.search(r"\d", m.model)}
+    from .machine_binding import by_name
     for it in items:
         text = f"{it.get('client_text') or ''} {it.get('quote') or ''}".lower()
         hit = {n for n in names if re.search(r"(?<![\w-])" + re.escape(n.lower()) + r"(?![\w-])", text)}
         if len(hit) == 1 and not it.get("model"):
             it["model"] = next(iter(hit))
-            it["machine_type"] = it.get("machine_type") or names[it["model"]]
+            known = by_name(db, names[it["model"]])      # D-352: тип модели — только если он в каталоге
+            it["machine_type"] = it.get("machine_type") or (known.name if known else "")
 
 
 # ------------------------------------------------------------------ экран проверки: только исключения

@@ -252,7 +252,7 @@ def start_parallel(db: Session, deal: Deal, req: ClientRequest, user_id: Optiona
 
 # ------------------------------------------------------------------ сводка «кто что ждёт»
 
-TASK_TAB = (("legal_remark", "documents"), ("legal", "documents"), ("deviation", "offers"), ("questionnaire", "offers"), ("client_request", "request"),
+TASK_TAB = (("legal_remark", "documents"), ("legal", "documents"), ("deviation", "offers"), ("questionnaire", "offers"), ("client_request", "request"), ("machine_type", "positions"),
             ("parallel:logistics", "logistics"), ("parallel:service", "service"), ("logistics", "logistics"), ("service", "service"), ("kp", "pricing"))
 
 

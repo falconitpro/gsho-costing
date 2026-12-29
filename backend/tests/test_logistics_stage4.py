@@ -13,7 +13,7 @@ def _deal(client, zip_=False, price=1000000):
     mk = lambda model, mt, p: _ok(client.post(f"/api/deals/{did}/positions", headers=H(MGR), json={
         "factory_id": factories[0]["id"], "model": model, "machine_type": mt, "qty": 2, "unit_price": p, "currency": "CNY"}), 201)
     m = mk("LG-4", "ПДМ", price)
-    z = mk("LG-4-ZIP", "Комплект ЗИП", 50000) if zip_ else None
+    z = mk("LG-4-ZIP", "ПДМ", 50000) if zip_ else None
     _ok(client.post(f"/api/deals/{did}/send-to-calc", headers=H(MGR)))
     return did, m, z
 

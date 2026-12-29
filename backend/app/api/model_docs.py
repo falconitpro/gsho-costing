@@ -134,7 +134,7 @@ def position_model(db: Session, pos: Position, create: bool = False, user_id: Op
     if m is None and create:
         if not (pos.model or "").strip() or not norm_name(pos.machine_type):
             raise HTTPException(422, "Укажите наименование и модель машины в позиции")
-        m = EquipmentModel(factory_id=pos.factory_id, machine_type=pos.machine_type or "", model=pos.model.strip(), trademark=pos.trademark or "",
+        m = EquipmentModel(factory_id=pos.factory_id, machine_type=pos.machine_type or "", machine_type_id=pos.machine_type_id, model=pos.model.strip(), trademark=pos.trademark or "",
                            status="pending", proposed_by=user_id)
         db.add(m)
         db.flush()

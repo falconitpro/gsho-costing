@@ -53,7 +53,7 @@ def test_purchase_package_flow():
         c.post(f"/api/deals/{d['id']}/positions", headers=H(MGR), json={"factory_id": f2["id"], "model": "ZL50", "machine_type": "погрузчик", "qty": 1, "unit_price": 100000, "currency": "USD"})
         base = f"/api/deals/{d['id']}/legal"
         with SessionLocal() as db:   # китайское наименование техники — из классификатора
-            mt = db.scalars(select(MachineType).where(MachineType.name == "самосвал")).first() or MachineType(name="самосвал")
+            mt = db.scalars(select(MachineType).where(MachineType.name == "Самосвал")).first() or MachineType(name="Самосвал")
             mt.name_zh = "矿用自卸车"
             db.add(mt)
             db.commit()

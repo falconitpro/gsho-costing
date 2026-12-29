@@ -33,6 +33,7 @@ def main() -> None:
     with SessionLocal() as db:
         environment.check(db, s)
     from . import jobs
+    from .services import machine_binding  # noqa: F401  D-352: тип позиции держит каталог и в фоновых заданиях
     signal.signal(signal.SIGTERM, _on_signal)
     signal.signal(signal.SIGINT, _on_signal)
     log.info("worker started")

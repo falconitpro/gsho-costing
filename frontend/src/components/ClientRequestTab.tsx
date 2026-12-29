@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useState } from "react";
+import NewMachineType from "./NewMachineType";
 import { api, fmtDate } from "../api";
 import type { Deal } from "../types";
 import { askPrompt } from "./Dialogs";
@@ -42,6 +43,7 @@ export default function ClientRequestTab({ deal, reload }: { deal: Deal; reload:
   const [asked, ask] = useState(false);
   const [qs, setQs] = useState<Questions | null>(null);
   const [sug, setSug] = useState<{ id: string; rows: Model[] } | null>(null);
+  const [newType, setNewType] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const base = `/api/deals/${deal.id}/client-requests`;
@@ -241,7 +243,9 @@ export default function ClientRequestTab({ deal, reload }: { deal: Deal; reload:
                     {it.source?.quote && !it.source.quote.includes(it.client_text) ? <div className="creqQuote">«{it.source.quote}»</div> : null}
                     <div className="creqQuote">{it.source?.manual ? "введено вручную" : where(it.source)}</div></td>
                   <td>{draft ? <select value={it.machine_type} onChange={(e) => patch(it, { machine_type: e.target.value })} aria-label="Вид техники">
-                    <option value="">— выберите —</option>{data.machine_types.map((t) => <option key={t} value={t}>{t}</option>)}</select> : it.machine_type || "—"}</td>
+                    <option value="">— выберите —</option>{it.machine_type && !data.machine_types.includes(it.machine_type) && <option value={it.machine_type}>{it.machine_type} (нет в каталоге)</option>}
+                    {data.machine_types.map((t) => <option key={t} value={t}>{t}</option>)}</select> : it.machine_type || "—"}
+                    {draft && !it.position_id && <button type="button" className="creqLink" onClick={() => setNewType(newType === it.id ? "" : it.id)}>Предложить новый тип</button>}</td>
                   <td>{draft ? <select value={it.profile} onChange={(e) => patch(it, { profile: e.target.value })} aria-label="Исполнение">
                     <option value="">— выберите —</option>{Object.entries(data.profiles).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select> : data.profiles[it.profile] || "—"}</td>
                   <td>{draft ? <input key={it.proposed_model} defaultValue={it.proposed_model} placeholder="не названа" onBlur={(e) => e.target.value !== it.proposed_model && patch(it, { proposed_model: e.target.value })} aria-label="Модель" /> : it.proposed_model || "—"}
@@ -257,6 +261,8 @@ export default function ClientRequestTab({ deal, reload }: { deal: Deal; reload:
                     {draft && <button type="button" className="creqLink" onClick={() => patch(it, { removed: !it.removed })}>{it.removed ? "Вернуть" : "Исключить"}</button>}
                   </td>
                 </tr>
+                {newType === it.id && <tr><td colSpan={8}><NewMachineType dealId={deal.id} itemId={it.id} name={it.client_text.slice(0, 80)} onDone={() => { setNewType(""); load(); }}
+                  onPick={(n) => { setNewType(""); patch(it, { machine_type: n }); }} onCancel={() => setNewType("")} /></td></tr>}
                 {sug?.id === it.id && (
                   <tr className="creqReqs"><td colSpan={8}>
                     {sug.rows.length ? <>

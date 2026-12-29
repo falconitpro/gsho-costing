@@ -3499,7 +3499,7 @@ a.wt-row-main { text-decoration: none; }
 .mc-table th:nth-child(4) { width: 80px; } .mc-table th:nth-child(5) { width: 190px; }
 .mc-table td { overflow-wrap: anywhere; }
 .mc-table td.mc-code { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); }
-.mc .link-btn { background: none; border: 0; border-bottom: 1px dashed var(--muted); padding: 0; color: inherit; cursor: pointer; text-align: left; font: inherit; }
+.link-btn { width: fit-content; background: none; border: 0; border-bottom: 1px dashed var(--muted); padding: 0; color: inherit; cursor: pointer; text-align: left; font: inherit; }
 .mc .link-btn.empty { color: var(--muted); }
 .mc-move { width: 100%; }
 .model-prices { overflow-x: auto; }
@@ -4180,3 +4180,10 @@ button.to-n.on { background: var(--info-bg); }
 .dlv-sug { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
 .dlv-sug .dlv-chk { flex: 1 1 200px; margin-top: 0; }
 .dlv-sug > input, .dlv-sug > select, .dlv-drawer textarea { font: inherit; font-size: 13px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; }
+/* D-352: заявки на тип машины */
+.mt-new textarea, .mt-req textarea { width: 100%; }
+.mt-new .row, .mt-req .row { gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+.mt-req { padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.mt-req:first-of-type { border-top: 0; }
+.mt-replace { display: inline-flex; gap: 8px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.mt-replace select { max-width: 320px; }

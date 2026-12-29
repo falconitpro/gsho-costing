@@ -278,6 +278,28 @@ class MachineType(TimestampMixin, Base):
     proposed_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
 
 
+class MachineTypeRequest(TimestampMixin, Base):
+    """D-352: заявка ЗГД — новый тип машины (new) или смена типа позиции после начала техпроработки (change)."""
+    __tablename__ = "machine_type_requests"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    kind: Mapped[str] = mapped_column(String(8), default="new", server_default="new")
+    status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending", index=True)   # pending | returned | approved | replaced | rejected
+    deal_id: Mapped[Optional[str]] = mapped_column(ForeignKey("deals.id", ondelete="CASCADE"), index=True)
+    position_id: Mapped[Optional[str]] = mapped_column(ForeignKey("positions.id", ondelete="SET NULL"))
+    type_id: Mapped[Optional[str]] = mapped_column(ForeignKey("machine_types.id", ondelete="SET NULL"))   # предложенный или новый для позиции
+    from_type: Mapped[str] = mapped_column(String(255), default="", server_default="")
+    name: Mapped[str] = mapped_column(String(255))
+    section_id: Mapped[Optional[str]] = mapped_column(ForeignKey("machine_sections.id"))
+    purpose: Mapped[str] = mapped_column(Text, default="", server_default="")
+    justification: Mapped[str] = mapped_column(Text, default="", server_default="")
+    attachment_id: Mapped[Optional[str]] = mapped_column(ForeignKey("attachments.id", ondelete="SET NULL"))
+    comment: Mapped[str] = mapped_column(Text, default="", server_default="")      # решение ЗГД
+    result: Mapped[str] = mapped_column(String(255), default="", server_default="")
+    requested_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    decided_by: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
 class EquipmentModel(TimestampMixin, Base):
     """Каталог оборудования: производитель → тип машины → модель → исполнение. Единый источник для логиста, сервиса и КП."""
     __tablename__ = "equipment_models"
@@ -586,7 +608,11 @@ class Position(TimestampMixin, Base):
     deal_id: Mapped[str] = mapped_column(ForeignKey("deals.id"), index=True)
     factory_id: Mapped[Optional[str]] = mapped_column(ForeignKey("factories.id"))   # пусто — завод ещё не выбран (до ответа завода, D-069)
     equipment_model_id: Mapped[Optional[str]] = mapped_column(ForeignKey("equipment_models.id"))
+    # D-352: тип определяется только каталогом: machine_type_id — источник, machine_type — его название (держит services/machine_binding)
+    machine_type_id: Mapped[Optional[str]] = mapped_column(ForeignKey("machine_types.id"), index=True)
     machine_type: Mapped[str] = mapped_column(String(255), default="")
+    client_type_text: Mapped[str] = mapped_column(Text, default="", server_default="")   # как машина названа у клиента, без изменений
+    type_from_catalog: Mapped[bool] = mapped_column(Boolean, default=True, server_default="false")   # false — позиция до D-352
     trademark: Mapped[str] = mapped_column(String(128), default="")            # торговая марка оборудования (по заводу)
     model: Mapped[str] = mapped_column(String(255))
     qty: Mapped[int] = mapped_column(Integer, default=1)                       # 13.4

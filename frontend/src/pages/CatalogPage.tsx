@@ -1,3 +1,4 @@
+import MachineTypeRequests from "../components/MachineTypeRequests";
 import MachineArt, { machineKind } from "../components/MachineArt";
 import TemplateEditor from "../components/TemplateEditor";
 import { useEffect, useState } from "react";
@@ -59,7 +60,7 @@ export default function CatalogPage({ me, embedded, openModelId }: { me: Me; emb
         <button className={tab === "tree" ? "active" : ""} onClick={() => setTab("tree")}>{"Модели и исполнения"}</button>
         <button className={tab === "classifier" ? "active" : ""} onClick={() => setTab("classifier")}>Классификатор</button>
         {contributor && <button className={tab === "add" ? "active" : ""} onClick={() => setTab("add")}>+ Добавить оборудование</button>}
-        {editor && <button className={tab === "pending" ? "active" : ""} onClick={() => setTab("pending")}>На подтверждение ({pending.length + types.filter((t) => t.status === "pending").length})</button>}
+        {contributor && <button className={tab === "pending" ? "active" : ""} onClick={() => setTab("pending")}>{editor ? `На подтверждение (${pending.length + types.filter((t) => t.status === "pending").length})` : "Заявки на типы"}</button>}
         {can(me, "glossary") && <button className={tab === "glossary" ? "active" : ""} onClick={() => setTab("glossary")}>Глоссарий RU ↔ CN</button>}
         <button className={tab === "templates" ? "active" : ""} onClick={() => setTab("templates")}>Шаблоны технических характеристик</button>
         {editor && <button className={tab === "archive" ? "active" : ""} onClick={() => setTab("archive")}>Архив</button>}
@@ -126,10 +127,10 @@ export default function CatalogPage({ me, embedded, openModelId }: { me: Me; emb
             {archive.executions.length === 0 && <tr><td className="muted">нет</td></tr>}</tbody></table>
         </div>
       )}
-      {tab === "classifier" && <MachineClassifier editor={editor} onChanged={() => api.get<typeof types>("/api/refs/machine-types").then(setTypes)} />}
+      {tab === "classifier" && <MachineClassifier editor={editor} gd={me.roles.some((r) => r.code === "gd")} onChanged={() => api.get<typeof types>("/api/refs/machine-types").then(setTypes)} />}
       {tab === "add" && <CatalogAdd editor={editor} onAdded={(m) => { setMsg(m); loadTree(); if (editor) api.get<typeof pending>("/api/catalog/pending").then(setPending); }} />}
-      {tab === "pending" && <PendingTypes types={types} reload={() => api.get<typeof types>("/api/refs/machine-types").then(setTypes)} />}
-      {tab === "pending" && (
+      {tab === "pending" && <MachineTypeRequests onChanged={() => api.get<typeof types>("/api/refs/machine-types").then(setTypes)} />}
+      {tab === "pending" && editor && (
         <div className="card">
           <table><thead><tr><th>Исполнение</th><th>Модель</th><th>Из сделки</th><th>Предложено</th><th /></tr></thead>
             <tbody>{pending.map((p) => <tr key={p.id}><td>{p.name}</td><td>{p.model}</td><td>{p.source_deal_id ? <a href={`/deals/${p.source_deal_id}`}>открыть</a> : "—"}</td><td>{fmtDate(p.created_at)}</td>
@@ -189,35 +190,6 @@ function CompareTable({ ids, onClose }: { ids: string[]; onClose: () => void }) 
     </div>
   );
 }
-
-/** Новые типы техники на утверждение (D-071): утвердить (можно исправить название) или отклонить с переводом позиций на другой тип. */
-function PendingTypes({ types, reload }: { types: { id: string; name: string; status: string }[]; reload: () => void }) {
-  const pend = types.filter((t) => t.status === "pending");
-  const [names, setNames] = useState<Record<string, string>>({});
-  const [repl, setRepl] = useState<Record<string, string>>({});
-  const [msg, setMsg] = useState("");
-  if (!pend.length) return null;
-  const run = (p: Promise<unknown>, ok: string) => p.then(() => { setMsg(ok); reload(); }).catch((e) => setMsg((e as Error).message));
-  return (
-    <div className="card" style={{ marginBottom: 12 }}>
-      <h3 style={{ marginTop: 0 }}>Новые типы техники</h3>
-      <p className="muted" style={{ marginTop: 0 }}>Предложены менеджерами при вводе заявки. Пока тип не утверждён и у него нет своего шаблона, позиции заполняются по типовому шаблону.</p>
-      {msg && <div className="alert ok">{msg}</div>}
-      <table><thead><tr><th>Тип (можно исправить)</th><th>Если отклонить — перевести позиции на</th><th /></tr></thead>
-        <tbody>{pend.map((t) => (
-          <tr key={t.id}>
-            <td><input value={names[t.id] ?? t.name} style={{ width: "100%" }} onChange={(e) => setNames({ ...names, [t.id]: e.target.value })} /></td>
-            <td><select value={repl[t.id] || ""} onChange={(e) => setRepl({ ...repl, [t.id]: e.target.value })}>
-              <option value="">— не переводить (если позиций нет) —</option>
-              {types.filter((x) => x.status !== "pending").map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></td>
-            <td className="row" style={{ gap: 6 }}>
-              <button className="btn" onClick={() => run(api.post(`/api/refs/machine-types/${t.id}/approve`, { name: names[t.id] ?? t.name }), `Тип «${names[t.id] ?? t.name}» утверждён`)}>Утвердить</button>
-              <button className="btn ghost" onClick={() => run(api.post(`/api/refs/machine-types/${t.id}/reject`, { replace_with: repl[t.id] || null }), `Тип «${t.name}» отклонён`)}>Отклонить</button>
-            </td>
-          </tr>))}</tbody></table>
-    </div>);
-}
-
 
 type EqModel = { id: string; image_url?: string; model: string; trademark?: string; brand_name: string; status: string; machine_type: string; factory: string;
   executions: { id: string; name: string; brand_name: string; status: string; params: number; images: number }[] };

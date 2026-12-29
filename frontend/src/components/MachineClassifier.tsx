@@ -7,9 +7,9 @@ type Section = { id: string; code: string; name: string; name_zh: string; sort: 
 type T = MType & { name_zh: string; no: number | null; ref_images: { file: string; title: string }[] };
 
 /** D-313: классификатор техники — разделы и виды. Только эти виды выбираются при вводе заявок, модели заводов — внутри вида.
- *  КД / ЗГД добавляют разделы и виды, правят китайское название, переносят вид в другой раздел, привязывают
+ *  КД / ЗГД ведут разделы, новые виды утверждает только ЗГД (D-352), правят китайское название, переносят вид в другой раздел, привязывают
  *  прежние виды без раздела. Менеджер предлагает новый вид в разделе — он уходит на утверждение (вкладка «На подтверждение»). */
-export default function MachineClassifier({ editor, onChanged }: { editor: boolean; onChanged?: () => void }) {
+export default function MachineClassifier({ editor, gd, onChanged }: { editor: boolean; gd: boolean; onChanged?: () => void }) {
   const [secs, setSecs] = useState<Section[]>([]);
   const [types, setTypes] = useState<T[]>([]);
   const [q, setQ] = useState("");
@@ -35,8 +35,8 @@ export default function MachineClassifier({ editor, onChanged }: { editor: boole
   };
   const moveTo = (t: T, section_id: string) => section_id && run(api.patch(`/api/refs/machine-types/${t.id}`, { section_id }), `«${t.name}» — в разделе`);
   const addType = () => newType && run(api.post("/api/refs/machine-types", newType).then((t) => { setNewType(null); return t; }),
-    editor ? `Вид «${newType.name.trim()}» добавлен` : `Вид «${newType.name.trim()}» отправлен на утверждение КД / ЗГД`);
-  const secSelect = (t: T) => editor && (
+    gd ? `Вид «${newType.name.trim()}» добавлен` : `Вид «${newType.name.trim()}» отправлен на утверждение ЗГД`);
+  const secSelect = (t: T) => editor && (gd || t.section_id) && (
     <select className="mc-move" value="" aria-label="Перенести в раздел" onChange={(e) => moveTo(t, e.target.value)}>
       <option value="">{t.section_id ? "перенести…" : "в раздел…"}</option>
       {secs.filter((s) => s.id !== t.section_id).map((s) => <option key={s.id} value={s.id}>{s.code} · {s.name}</option>)}
@@ -53,7 +53,7 @@ export default function MachineClassifier({ editor, onChanged }: { editor: boole
     <div className="mc">
       <div className="card">
         <p className="muted mc-lead">Разделы и виды техники. При вводе заявки выбирается только вид из этого списка, модели заводов заводятся внутри вида.
-          {editor ? " Новый вид или раздел можно добавить здесь." : " Нужного вида нет — предложите его в разделе, его утвердят КД или ЗГД."}</p>
+          {gd ? " Новый вид или раздел можно добавить здесь." : " Нужного вида нет — предложите его в разделе, утвердит ЗГД."}</p>
         <div className="row mc-tools">
           <input placeholder="поиск: код, название RU / CN" value={q} onChange={(e) => setQ(e.target.value)} />
           <span className="muted">{secs.length} разделов · {types.filter((t) => t.section_id).length} видов</span>
@@ -68,7 +68,7 @@ export default function MachineClassifier({ editor, onChanged }: { editor: boole
             <div className="row mc-sec-h">
               <h3><span className="badge">{s.code}</span> {s.name}{s.name_zh && <span className="muted"> · {s.name_zh}</span>}</h3>
               {editor && <button type="button" className="btn ghost" onClick={() => renameSec(s)}>переименовать</button>}
-              <button type="button" className="btn ghost" onClick={() => setNewType({ section_id: s.id, name: "", name_zh: "" })}>{editor ? "+ вид" : "+ предложить вид"}</button>
+              <button type="button" className="btn ghost" onClick={() => setNewType({ section_id: s.id, name: "", name_zh: "" })}>{gd ? "+ вид" : "+ предложить вид"}</button>
             </div>
             {newType?.section_id === s.id && (
               <div className="row mc-add">
@@ -96,7 +96,7 @@ export default function MachineClassifier({ editor, onChanged }: { editor: boole
       {legacy.length > 0 && (
         <div className="card mc-sec">
           <h3>Прежние виды без раздела</h3>
-          <p className="muted mc-lead">Заведены до классификатора. Остаются у моделей и сделок, но в новых заявках не предлагаются. {editor ? "Если вид нужен — отнесите его к разделу." : ""}</p>
+          <p className="muted mc-lead">Заведены до классификатора. Остаются у моделей и сделок, но в новых заявках не предлагаются. {gd ? "Если вид нужен — отнесите его к разделу." : ""}</p>
           <table className="mc-table"><thead><tr><th>Код</th><th>Наименование</th><th>CN</th><th /><th /></tr></thead>
             <tbody>{legacy.map(row)}</tbody></table>
         </div>)}

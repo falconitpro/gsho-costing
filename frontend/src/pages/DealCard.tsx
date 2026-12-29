@@ -1,3 +1,5 @@
+import ChangeMachineType from "../components/ChangeMachineType";
+import MachineTypeRequests from "../components/MachineTypeRequests";
 import { confirmLeave } from "../unsaved";
 import { useEffect, useMemo, useRef, useState } from "react";
 import KpDeadline from "../components/KpDeadline";
@@ -104,6 +106,7 @@ export default function DealCard({ me: meIn }: { me: Me }) {
   // D-071: из формы новой сделки — сразу заявка по выбранному типу техники
   const startPos = (() => { const q = new URLSearchParams(window.location.search); return q.get("newpos") === "1" ? { type: q.get("type") || "", qty: q.get("qty") || "1", aitz: q.get("aitz") === "1" } : null; })();
   const [posForm, setPosForm] = useState<"new" | Position | null>(startPos ? "new" : null);
+  const [typePos, setTypePos] = useState<Position | null>(null);
   // несколько позиций: наименование в перечне открывает таблицу технических характеристик этой позиции ниже
   const [activePos, setActivePos] = useState<string>("");
   const openPos = (id: string) => { setActivePos(id); setTimeout(() => document.getElementById("pos-" + id)?.scrollIntoView({ behavior: "smooth", block: "start" }), 50); };
@@ -161,6 +164,7 @@ export default function DealCard({ me: meIn }: { me: Me }) {
   const isOwner = has("gd") || (has("manager", "cd") && managesDeal(me, deal));
   const directorInput = !deal.archived_at && has("cd", "gd") && ["draft", "rework", "logistics_calc", "service_calc", "calc_ready"].includes(deal.status);
   const editable = directorInput || (!deal.archived_at && isOwner && ["draft", "rework", "approved", "kp_sent"].includes(deal.status));
+  const canType = !deal.archived_at && (isOwner || has("cd", "gd"));   // D-352
   const canTech = (isOwner || has("cd")) && can(me, "tech_params", 2) && !POST_WIN.includes(deal.status);
 
   async function preview() {
@@ -433,7 +437,9 @@ export default function DealCard({ me: meIn }: { me: Me }) {
               <tbody>{(deal.positions || []).map((p) => {
                 const pr = (p.price_reference || {}) as { last_price?: number; deviation_pct?: number; comment?: string };
                 const dt = p.delivery_term || {};
-                return (<tr key={p.id} style={multi && shownPos?.id === p.id ? { background: "var(--accent-soft)" } : undefined}><td>{p.factory_id ? factories[p.factory_id] || p.factory_id.slice(0, 8) : <span className="muted">не выбран</span>}</td><td>{machineKind(p.machine_type) ? <span className="pos-type"><MachineArt type={p.machine_type} width={48} />{p.machine_type}</span> : p.machine_type}</td><td>{multi ? <a href={"#pos-" + p.id} title="открыть технические характеристики позиции" onClick={(e) => { e.preventDefault(); openPos(p.id); }}
+                return (<tr key={p.id} style={multi && shownPos?.id === p.id ? { background: "var(--accent-soft)" } : undefined}><td>{p.factory_id ? factories[p.factory_id] || p.factory_id.slice(0, 8) : <span className="muted">не выбран</span>}</td><td>{machineKind(p.machine_type) ? <span className="pos-type"><MachineArt type={p.machine_type} width={48} />{p.machine_type}</span> : p.machine_type}
+                    {p.type_block && <div className="badge warn">{p.type_block.replace(/^тип «.*» /, "")}</div>}
+                    {canType && <div><button type="button" className="link-btn" onClick={() => setTypePos(p)}>{p.machine_type ? "сменить тип" : "выбрать тип"}</button></div>}</td><td>{multi ? <a href={"#pos-" + p.id} title="открыть технические характеристики позиции" onClick={(e) => { e.preventDefault(); openPos(p.id); }}
                     style={{ fontWeight: shownPos?.id === p.id ? 700 : 400 }}><b>{designation(p) || "модель — из ответа завода"}</b></a> : designation(p) ? <b>{designation(p)}</b> : <span className="muted">из ответа завода</span>}{p.execution_id && <span className="badge" title="из каталога"> каталог</span>}</td><td className="num">{p.qty}</td>
                   <td className="num">{p.unit_price ? fmtRub(p.unit_price) : <span className="muted">—</span>}</td><td>{p.currency}</td><td className="num">{fmtRub(p.options_price)}</td><td>{p.basis}</td><td>{posTerm(p)}</td>
                   <td className="muted">{TERM_UNITS[dt.unit || "calendar_days"]} {DELIVERY_START[dt.start_event || "client_contract"]} (+10 %, до недели)</td>
@@ -444,6 +450,8 @@ export default function DealCard({ me: meIn }: { me: Me }) {
               })}</tbody>
             </table>
           </div>
+          <MachineTypeRequests dealId={deal.id} stamp={deal} onChanged={load} />
+          {typePos && <ChangeMachineType key={typePos.id} dealId={deal.id} position={typePos} onDone={() => { setTypePos(null); load(); }} onCancel={() => setTypePos(null)} />}
           {editable && posForm && (
             <PositionForm dealId={deal.id} position={posForm === "new" ? undefined : posForm} initial={posForm === "new" && startPos ? startPos : undefined}
               onDone={() => { setPosForm(null); if (startPos) window.history.replaceState(null, "", window.location.pathname); load(); }} onCancel={() => setPosForm(null)} />

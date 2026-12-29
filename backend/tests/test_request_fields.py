@@ -21,7 +21,7 @@ def test_position_from_client_requirements_only(client):
     url = f"/api/deals/{did}/positions"
     r = client.post(url, headers=H(MGR), json={"qty": 2})
     assert r.status_code == 422 and "Тип техники" in r.json()["detail"]["missing"]
-    pos = _ok(client.post(url, headers=H(MGR), json={"machine_type": "Самосвал шахтный", "qty": 2,
+    pos = _ok(client.post(url, headers=H(MGR), json={"machine_type": "Шахтный самосвал", "qty": 2,
               "form_rows": [{"code": "1.8", "value": "", "requirement": "не менее 50 т", "comment": ""}]}), 201)
     assert pos["factory_id"] is None and pos["model"] == "" and pos["unit_price"] == 0 and not pos["production_term"]
     # перед расчётом — завод, модель, цена (по умолчанию)

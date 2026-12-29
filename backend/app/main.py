@@ -111,6 +111,9 @@ for r in (technical.router, technical.sites, technical.control, work_tasks.route
 from .api import factory_forms
 app.include_router(factory_forms.router)
 
+from .api import machine_type_requests  # noqa: E402  D-352: тип машины только из каталога
+app.include_router(machine_type_requests.router)
+
 from .api import deal_participants  # noqa: E402  D-342: участники сделки
 app.include_router(deal_participants.router)
 

@@ -200,11 +200,8 @@ def sync_model_from_position(db: Session, model: EquipmentModel, pos: Position, 
     before = {"machine_type": model.machine_type, "trademark": model.trademark}
     changed = {}
     if pos.machine_type and (auto or not model.machine_type) and pos.machine_type != model.machine_type:
-        mt = db.scalar(select(MachineType).where(MachineType.name == pos.machine_type))
-        if mt is None:
-            mt = MachineType(name=pos.machine_type, status="pending", proposed_by=user_id)
-            db.add(mt)
-            db.flush()
+        from .machine_binding import ensure_type
+        mt = db.get(MachineType, pos.machine_type_id) if pos.machine_type_id else ensure_type(db, pos.machine_type, user_id)
         model.machine_type, model.machine_type_id = pos.machine_type, mt.id
         changed["machine_type"] = pos.machine_type
     if pos.trademark and (auto or not model.trademark) and pos.trademark != model.trademark:
@@ -224,11 +221,8 @@ def propose(db: Session, deal: Deal, position_ids: list[str], names: dict[str, s
             continue
         model = find_model(db, p.factory_id, p.model, p.machine_type)
         if model is None:
-            mt = db.scalar(select(MachineType).where(MachineType.name == p.machine_type)) if p.machine_type else None
-            if mt is None and p.machine_type:
-                mt = MachineType(name=p.machine_type, status="pending", proposed_by=user_id)
-                db.add(mt)
-                db.flush()
+            from .machine_binding import ensure_type
+            mt = db.get(MachineType, p.machine_type_id) if p.machine_type_id else ensure_type(db, p.machine_type, user_id)
             model = EquipmentModel(factory_id=p.factory_id, machine_type=p.machine_type or "", machine_type_id=mt.id if mt else None, model=p.model,
                                    trademark=p.trademark or "", tech_params=p.tech_params or {}, logistics_params=p.logistics_params or {},
                                    status="pending", proposed_by=user_id)
@@ -382,11 +376,9 @@ def add_equipment(db: Session, data: dict, user, editor: bool) -> tuple[Equipmen
             db.add(factory)
             db.flush()
     mt_name = (data.get("machine_type") or "").strip()
-    mt = db.scalar(select(MachineType).where(MachineType.name == mt_name)) if mt_name else None
-    if mt is None and mt_name:
-        mt = MachineType(name=mt_name, status=status, proposed_by=user.id)
-        db.add(mt)
-        db.flush()
+    from .machine_binding import ensure_type
+    mt = ensure_type(db, mt_name, user.id)      # D-352: нового типа нет в каталоге — на утверждение ЗГД
+    mt_name = mt.name if mt else ""
     model = find_model(db, factory.id, model_name, mt_name) if mt_name else db.scalar(
         select(EquipmentModel).where(EquipmentModel.factory_id == factory.id, EquipmentModel.model == model_name, EquipmentModel.machine_type == ""))
     if model is None:

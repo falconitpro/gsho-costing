@@ -16,6 +16,8 @@ from sqlalchemy.engine import make_url  # noqa: E402
 
 from tests.test_api_flow import client, _ok, H, MGR, CD  # noqa: F401,E402
 
+GD = "evgeniy@dobrov.pro"
+
 ROOT = Path(__file__).resolve().parents[1]
 SQL = ROOT / "migrations" / "097_machine_catalog.sql"
 SQL98 = ROOT / "migrations" / "098_machine_codes_in_section.sql"
@@ -56,17 +58,23 @@ def test_add_section_and_types(client):
     sec = _ok(client.post("/api/refs/machine-sections", headers=H(CD), json={"code": code.lower(), "name": " Буровая  техника " + code}), 201)
     assert sec["code"] == code and sec["name"] == "Буровая техника " + code
     assert client.post("/api/refs/machine-sections", headers=H(CD), json={"code": code, "name": "другое"}).status_code == 409
-    # КД заводит вид в разделе: номер по порядку в разделе, код раздела
-    t = _ok(client.post("/api/refs/machine-types", headers=H(CD), json={"name": "Буровая каретка " + code, "name_zh": "掘进钻车", "section_id": sec["id"]}), 201)
+    # ЗГД заводит вид в разделе (D-352): номер по порядку в разделе, код раздела
+    t = _ok(client.post("/api/refs/machine-types", headers=H(GD), json={"name": "Буровая каретка " + code, "name_zh": "掘进钻车", "section_id": sec["id"]}), 201)
     assert t["name_zh"] == "掘进钻车" and t["status"] == "approved" and t["section_code"] == code and t["no"] == 1 and t["code"] == f"{code}-01"
     # менеджер предлагает вид — на утверждение, но уже в разделе
     m = _ok(client.post("/api/refs/machine-types", headers=H(MGR), json={"name": "Анкероустановщик " + code, "section_id": sec["id"]}), 201)
-    assert m["status"] == "pending" and m["section_id"] == sec["id"] and m["code"] == f"{code}-02"
+    assert m["status"] == "pending" and m["section_id"] == sec["id"] and m["code"] == ""      # код — при утверждении
+    _ok(client.post(f"/api/refs/machine-types/{m['id']}/approve", headers=H(GD), json={"name": m["name"]}))
     # прежний вид без раздела привязывается к разделу; правят только КД / ЗГД
-    old = _ok(client.post("/api/refs/machine-types", headers=H(CD), json={"name": "Прежний тип " + code}), 201)
-    assert old["section_id"] is None and old["code"] == ""
+    from app.db import SessionLocal
+    from app.models import MachineType
+    with SessionLocal() as db:
+        row = MachineType(name="Прежний тип " + code)
+        db.add(row); db.commit()
+        old = {"id": row.id}
     assert client.patch(f"/api/refs/machine-types/{old['id']}", headers=H(MGR), json={"section_id": sec["id"]}).status_code == 403
-    moved = _ok(client.patch(f"/api/refs/machine-types/{old['id']}", headers=H(CD), json={"section_id": sec["id"], "name_zh": "旧类型"}))
+    assert client.patch(f"/api/refs/machine-types/{old['id']}", headers=H(CD), json={"section_id": sec["id"]}).status_code == 403
+    moved = _ok(client.patch(f"/api/refs/machine-types/{old['id']}", headers=H(GD), json={"section_id": sec["id"], "name_zh": "旧类型"}))
     assert moved["section_code"] == code and moved["code"] == f"{code}-03" and moved["name_zh"] == "旧类型"
     # перенос в другой раздел: вид последний в новом разделе, в прежнем номера без пропусков
     lhd = next(s for s in _ok(client.get("/api/refs/machine-sections", headers=H(CD))) if s["code"] == "ПДМ")

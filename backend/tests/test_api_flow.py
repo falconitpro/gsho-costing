@@ -623,7 +623,7 @@ def test_tech_params_offers_images_local_options(client, tmp_path):
     assert ref_g["factory_prices"] and ref_g["client_prices"] is not None
     # объединение дублей исполнений: ссылки позиции переходят, дубль в архив
     rows_now = _ok(client.get(f"/api/deals/{did}/positions/{pid}/tech-params", headers=H(MGR)))["rows"]
-    rows_now[0]["value_ru"] = "6"                                                          # другой набор параметров → новое исполнение
+    next(r for r in rows_now if r["code"] not in ("1.1", "1.2", "1.3") and r["value_ru"])["value_ru"] = "6"                                                          # другой набор параметров → новое исполнение
     _ok(client.put(f"/api/deals/{did}/positions/{pid}/tech-params", headers=H(MGR), json=rows_now))
     prop2 = _ok(client.post(f"/api/deals/{did}/catalog/propose", headers=H(MGR), json={"position_ids": [pid], "names": {pid: "ZL50 дубль"}}))
     dupe = prop2["created"][0]["id"]
@@ -770,7 +770,7 @@ def test_catalog_add_clients_by_inn_factories_settings(client, tmp_path, monkeyp
     tp = _ok(client.get(f"/api/deals/{deal['id']}/positions/{imp['position']['id']}/tech-params", headers=H(MGR)))
     assert all(r["section"] and r["section"][0].isdigit() for r in tp["rows"])
     assert {r["req_status"] for r in tp["rows"]} <= {"match", "mismatch", "unknown", "none"} and "mismatched" in tp
-    # --- тип машины, изменённый в таблице, — в позицию (перечень позиций у всех ролей); страна — только названием
+    # --- D-352: тип в таблице не меняет тип позиции — он только из каталога; страна — только названием
     pid = imp["position"]["id"]
     rows = tp["rows"]
     for r in rows:
@@ -779,10 +779,11 @@ def test_catalog_add_clients_by_inn_factories_settings(client, tmp_path, monkeyp
         if r["code"] == "1.3":
             r["value_ru"] = "China, Shandong province, Jinan"
     sv = _ok(client.put(f"/api/deals/{deal['id']}/positions/{pid}/tech-params", headers=H(MGR), json=rows))
-    assert sv["position"]["machine_type"] == "Погрузчик шахтный"
+    kind = imp["position"]["machine_type"]
+    assert kind and sv["position"]["machine_type"] == kind
     assert next(r for r in sv["rows"] if r["code"] == "1.3")["value_ru"] == "Китай"
     got = _ok(client.get(f"/api/deals/{deal['id']}", headers=H(CD)))
-    assert got["positions"][0]["machine_type"] == "Погрузчик шахтный"
+    assert got["positions"][0]["machine_type"] == kind
     _ok(client.patch(f"/api/deals/{deal['id']}/positions/{pid}", headers=H(MGR), json={"machine_type": "ПДМ"}))
     tp2 = _ok(client.get(f"/api/deals/{deal['id']}/positions/{pid}/tech-params", headers=H(MGR)))
     assert next(r for r in tp2["rows"] if r["code"] == "1.1")["value_ru"] == "ПДМ"     # и обратно: карточка позиции → таблица
@@ -794,18 +795,15 @@ def test_catalog_add_clients_by_inn_factories_settings(client, tmp_path, monkeyp
     assert (r15["value_ru"], r15["customer_requirement_ru"], r15["comment_ru"]) == ("8 300", "не более 8 500", "по чертежу")
     assert r15["req_status"] == "match"
     # --- логист видит тот же тип машины, что в таблице (поле 1.1 с меткой L — в данных логиста)
-    rows3 = _ok(client.get(f"/api/deals/{deal['id']}/positions/{pid}/tech-params", headers=H(MGR)))["rows"]
-    for r in rows3:
-        if r["code"] == "1.1":
-            r["value_ru"] = "Самосвал шахтный"
-    _ok(client.put(f"/api/deals/{deal['id']}/positions/{pid}/tech-params", headers=H(MGR), json=rows3))
+    # D-352: тип меняется выбором из каталога и сразу виден во всех копиях
+    _ok(client.patch(f"/api/deals/{deal['id']}/positions/{pid}", headers=H(MGR), json={"machine_type": "Шахтный самосвал"}))
     pl = next(p_ for p_ in _ok(client.get(f"/api/deals/{deal['id']}", headers=H(MGR)))["positions"] if p_["id"] == pid)
-    assert pl["machine_type"] == "Самосвал шахтный"
+    assert pl["machine_type"] == "Шахтный самосвал"
     if "1.1" in (pl.get("logistics_params") or {}):
-        assert pl["logistics_params"]["1.1"]["value"] == "Самосвал шахтный"
+        assert pl["logistics_params"]["1.1"]["value"] == "Шахтный самосвал"
     snap = ((pl.get("tech_params") or {}).get("_rfq") or {}).get("fields") or {}
     if "1.1" in snap:
-        assert snap["1.1"]["value"] == "Самосвал шахтный"
+        assert snap["1.1"]["value"] == "Шахтный самосвал"
     # --- настройки: КД меняет внешнюю комиссию, комиссию КД — только ЗГД; экспертные точки — в едином виде
     _ok(client.put("/api/admin/settings/external_commission_pct", headers=H(CD), json={"value": 2.5, "comment": "тест"}))
     assert client.put("/api/admin/settings/cd_commission_pct", headers=H(CD), json={"value": 1.0}).status_code == 403
