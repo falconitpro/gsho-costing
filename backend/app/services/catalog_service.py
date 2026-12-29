@@ -364,6 +364,9 @@ def add_equipment(db: Session, data: dict, user, editor: bool) -> tuple[Equipmen
     model_name = (data.get("model") or "").strip()
     if not model_name:
         raise ValueError("Укажите модель")
+    from .machine_binding import archived
+    if archived(db, data.get("machine_type")):
+        raise ValueError(f"Тип «{data['machine_type'].strip()}» в архиве. Выберите действующий тип каталога")
     factory = db.get(Factory, data["factory_id"]) if data.get("factory_id") else None
     if factory is None:
         fname = (data.get("factory_name") or "").strip()

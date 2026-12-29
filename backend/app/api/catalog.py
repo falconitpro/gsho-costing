@@ -196,12 +196,16 @@ def model_patch(model_id: str, body: ModelPatch, db: Session = Depends(get_db), 
             raise HTTPException(422, "Укажите наименование модели")
     if "machine_type_id" in data:
         mt = db.get(MachineType, data["machine_type_id"])
+        if mt and mt.status == "archived" and mt.id != m.machine_type_id:
+            raise HTTPException(422, f"Тип «{mt.name}» в архиве. Выберите действующий тип каталога")
         if mt:
             data["machine_type"] = mt.name
     elif "machine_type" in data and data["machine_type"].strip():
         name = data["machine_type"].strip()
         from ..services.machine_binding import ensure_type
         mt = ensure_type(db, name, user.id)      # D-352: новый тип — на утверждение ЗГД
+        if mt.status == "archived" and mt.id != m.machine_type_id and mt.name != m.machine_type:
+            raise HTTPException(422, f"Тип «{mt.name}» в архиве. Выберите действующий тип каталога")
         data["machine_type"], data["machine_type_id"] = mt.name, mt.id
     if "model" in data or "machine_type" in data:   # D-269: одна машина = завод + наименование + модель
         from ..services.catalog_service import norm_name
@@ -569,7 +573,7 @@ class MachineSectionPatch(BaseModel):
 
 @router.get("/refs/machine-sections")
 def machine_sections(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    counts = dict(db.execute(select(MachineType.section_id, func.count()).where(MachineType.section_id.is_not(None)).group_by(MachineType.section_id)).all())
+    counts = dict(db.execute(select(MachineType.section_id, func.count()).where(MachineType.section_id.is_not(None), MachineType.status != "archived").group_by(MachineType.section_id)).all())
     return [{**serialize(s), "types": counts.get(s.id, 0)} for s in db.scalars(select(MachineSection).order_by(MachineSection.sort, MachineSection.name)).all()]
 
 
@@ -612,6 +616,43 @@ def patch_machine_section(section_id: str, body: MachineSectionPatch, db: Sessio
     audit(db, user.id, None, "machine_section", sec.id, "update", before=before, after=serialize(sec))
     db.commit()
     return serialize(sec)
+
+
+@router.delete("/refs/machine-sections/{section_id}", status_code=204)
+def delete_machine_section(section_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(gd_only)):
+    """D-353: удалить пустой раздел (без видов, в том числе архивных, и без заявок)."""
+    from ..models import MachineTypeRequest
+    sec = db.get(MachineSection, section_id)
+    if sec is None:
+        raise HTTPException(404)
+    if db.scalar(select(MachineType.id).where(MachineType.section_id == sec.id).limit(1)):
+        raise HTTPException(409, "В разделе есть виды, в том числе в архиве. Сначала перенесите их")
+    if db.scalar(select(MachineTypeRequest.id).where(MachineTypeRequest.section_id == sec.id).limit(1)):
+        raise HTTPException(409, "По разделу есть заявки на типы: он остаётся для истории")
+    audit(db, user.id, None, "machine_section", sec.id, "delete", before=serialize(sec))
+    db.delete(sec)
+    db.commit()
+
+
+@router.post("/refs/machine-types/{type_id}/archive")
+def archive_machine_type(type_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(gd_only)):
+    """D-353: убрать тип из выбора, не меняя сделок."""
+    return _archive(db, type_id, user, True)
+
+
+@router.post("/refs/machine-types/{type_id}/restore")
+def restore_machine_type(type_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(gd_only)):
+    return _archive(db, type_id, user, False)
+
+
+def _archive(db: Session, type_id: str, user: CurrentUser, on: bool) -> dict:
+    from ..services import machine_binding as mb
+    t = db.get(MachineType, type_id, with_for_update=True)
+    if t is None:
+        raise HTTPException(404)
+    (mb.archive if on else mb.restore)(db, t, user)
+    db.commit()
+    return _type_out(t, _sections(db))
 
 
 def _type_request(db: Session, t: MachineType, user: CurrentUser):

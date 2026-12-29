@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import { askPrompt } from "./Dialogs";
+import { askConfirm, askPrompt } from "./Dialogs";
 import type { MType } from "./MachineTypeSelect";
 
 type Section = { id: string; code: string; name: string; name_zh: string; sort: number; types: number };
@@ -24,7 +24,8 @@ export default function MachineClassifier({ editor, gd, onChanged }: { editor: b
   const run = (p: Promise<unknown>, ok: string) => p.then(() => { setMsg({ ok: true, text: ok }); load(); onChanged?.(); }).catch((e) => setMsg({ ok: false, text: (e as Error).message }));
   const ql = q.trim().toLowerCase();
   const hit = (t: T) => !ql || [t.code, t.name, t.name_zh].join(" ").toLowerCase().includes(ql);
-  const legacy = types.filter((t) => !t.section_id && hit(t));
+  const legacy = types.filter((t) => !t.section_id && t.status !== "archived" && hit(t));
+  const archived = types.filter((t) => t.status === "archived" && hit(t));
   const editText = async (t: T, field: "name_zh", title: string) => {
     const v = await askPrompt(`${title} — «${t.name}»:`, t[field] || "");
     if (v !== null) run(api.patch(`/api/refs/machine-types/${t.id}`, { [field]: v }), "Сохранено");
@@ -41,13 +42,17 @@ export default function MachineClassifier({ editor, gd, onChanged }: { editor: b
       <option value="">{t.section_id ? "перенести…" : "в раздел…"}</option>
       {secs.filter((s) => s.id !== t.section_id).map((s) => <option key={s.id} value={s.id}>{s.code} · {s.name}</option>)}
     </select>);
+  const toArchive = async (t: T) => {
+    if (await askConfirm(`Убрать «${t.name}» в архив? Тип не будет предлагаться в новых заявках. Сделки и модели с ним не изменятся.`)) run(api.post(`/api/refs/machine-types/${t.id}/archive`, {}), `«${t.name}» — в архиве`);
+  };
   const row = (t: T) => (
     <tr key={t.id}>
       <td className="mc-code">{t.code || "—"}</td>
       <td>{t.name}{t.status === "pending" && <span className="badge warn">на утверждении</span>}</td>
       <td>{editor ? <button type="button" className={"link-btn" + (t.name_zh ? "" : " empty")} onClick={() => editText(t, "name_zh", "Китайское название")}>{t.name_zh || "добавить"}</button> : t.name_zh}</td>
       <td className="muted">{t.ref_images?.length ? `${t.ref_images.length} изобр.` : ""}</td>
-      <td>{secSelect(t)}</td>
+      <td><div className="mc-act">{secSelect(t)}{gd && t.status === "approved" && <button type="button" className="link-btn" onClick={() => toArchive(t)}>в архив</button>}
+        {gd && t.status === "archived" && <button type="button" className="link-btn" onClick={() => run(api.post(`/api/refs/machine-types/${t.id}/restore`, {}), `«${t.name}» — снова в каталоге`)}>вернуть</button>}</div></td>
     </tr>);
   return (
     <div className="mc">
@@ -56,18 +61,19 @@ export default function MachineClassifier({ editor, gd, onChanged }: { editor: b
           {gd ? " Новый вид или раздел можно добавить здесь." : " Нужного вида нет — предложите его в разделе, утвердит ЗГД."}</p>
         <div className="row mc-tools">
           <input placeholder="поиск: код, название RU / CN" value={q} onChange={(e) => setQ(e.target.value)} />
-          <span className="muted">{secs.length} разделов · {types.filter((t) => t.section_id).length} видов</span>
+          <span className="muted">{secs.length} разделов · {types.filter((t) => t.section_id && t.status !== "archived").length} видов</span>
         </div>
         {msg && <div className={"alert " + (msg.ok ? "ok" : "error")}>{msg.text}</div>}
       </div>
       {secs.map((s) => {
-        const list = types.filter((t) => t.section_id === s.id && hit(t));
+        const list = types.filter((t) => t.section_id === s.id && t.status !== "archived" && hit(t));
         if (ql && !list.length) return null;
         return (
           <div key={s.id} className="card mc-sec">
             <div className="row mc-sec-h">
               <h3><span className="badge">{s.code}</span> {s.name}{s.name_zh && <span className="muted"> · {s.name_zh}</span>}</h3>
               {editor && <button type="button" className="btn ghost" onClick={() => renameSec(s)}>переименовать</button>}
+              {gd && !types.some((t) => t.section_id === s.id) && <button type="button" className="btn ghost" onClick={async () => { if (await askConfirm(`Удалить пустой раздел «${s.name}»?`)) run(api.del(`/api/refs/machine-sections/${s.id}`), `Раздел «${s.name}» удалён`); }}>удалить</button>}
               <button type="button" className="btn ghost" onClick={() => setNewType({ section_id: s.id, name: "", name_zh: "" })}>{gd ? "+ вид" : "+ предложить вид"}</button>
             </div>
             {newType?.section_id === s.id && (
@@ -100,5 +106,12 @@ export default function MachineClassifier({ editor, gd, onChanged }: { editor: b
           <table className="mc-table"><thead><tr><th>Код</th><th>Наименование</th><th>CN</th><th /><th /></tr></thead>
             <tbody>{legacy.map(row)}</tbody></table>
         </div>)}
+      {archived.length > 0 && (
+        <details className="card mc-sec" open={!!ql}>
+          <summary>Архив: {archived.length}</summary>
+          <p className="muted mc-lead">В новых заявках не предлагаются. Прежние сделки и модели с этими типами не изменены.</p>
+          <table className="mc-table"><thead><tr><th>Код</th><th>Наименование</th><th>CN</th><th /><th /></tr></thead>
+            <tbody>{archived.map(row)}</tbody></table>
+        </details>)}
     </div>);
 }

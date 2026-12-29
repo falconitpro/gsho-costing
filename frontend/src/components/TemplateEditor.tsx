@@ -90,7 +90,7 @@ export default function TemplateEditor({ editor, types, onTypesChanged }: { edit
           <select value={typeId} onChange={(e) => pickType(e.target.value)}>
             <option value={HEADER}>Шапка заявки (для всех сделок)</option>
             <option value="">Общий (типовой) шаблон техники</option>
-            {types.map((t) => <option key={t.id} value={t.id}>{t.name}{t.status === "pending" ? " (на подтверждение)" : ""}</option>)}
+            {types.map((t) => <option key={t.id} value={t.id}>{t.name}{t.status === "pending" ? " (на подтверждение)" : t.status === "archived" ? " (в архиве)" : ""}</option>)}
           </select></label>
         {editor && <button className="btn ghost" onClick={async () => { const n = (await askPrompt("Новый тип машины:")); if (n) api.post("/api/refs/machine-types", { name: n }).then(onTypesChanged); }}>+ тип машины</button>}
         <span className="te-spacer" />
