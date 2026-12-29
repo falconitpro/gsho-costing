@@ -3496,12 +3496,21 @@ a.wt-row-main { text-decoration: none; }
 .mc-add .mc-code-in { flex: 0 0 110px; min-width: 0; }
 .mc-table { width: 100%; table-layout: fixed; }
 .mc-table th:nth-child(1) { width: 96px; } .mc-table th:nth-child(3) { width: 28%; }
-.mc-table th:nth-child(4) { width: 80px; } .mc-table th:nth-child(5) { width: 190px; }
+.mc-table th:nth-child(4) { width: 80px; } .mc-table th:nth-child(5) { width: 240px; }
 .mc-table td { overflow-wrap: anywhere; }
 .mc-table td.mc-code { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); }
 .link-btn { width: fit-content; background: none; border: 0; border-bottom: 1px dashed var(--muted); padding: 0; color: inherit; cursor: pointer; text-align: left; font: inherit; }
 .mc .link-btn.empty { color: var(--muted); }
 .mc-move { width: 100%; }
+.mc-act { display: flex; gap: 8px; align-items: center; white-space: nowrap; }
+.mc-act .mc-move { flex: 1; min-width: 0; }
+@media (max-width: 760px) {
+  .mc-table thead { display: none; }
+  .mc-table tbody tr { display: grid; grid-template-columns: 84px 1fr; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .mc-table tbody td { border: 0; padding: 3px 6px; }
+  .mc-table tbody td:nth-child(n+3) { grid-column: 2; }
+  .mc-table tbody td:empty { display: none; }
+}
 .model-prices { overflow-x: auto; }
 .model-prices fieldset { border: 0; padding: 0; min-width: 0; }
 .model-prices input[type=number] { width: 9em; max-width: 100%; }

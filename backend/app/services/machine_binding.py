@@ -36,6 +36,11 @@ def by_name(db: Session, name: Optional[str], pending: bool = False) -> Optional
     return t if t is not None and t.section_id and (t.status == "approved" or (pending and t.status == "pending")) else None
 
 
+def archived(db: Session, name: Optional[str]) -> bool:
+    n = clean(name).lower()
+    return bool(n and db.scalar(select(MachineType.id).where(func.lower(MachineType.name) == n, MachineType.status == "archived").limit(1)))
+
+
 def names(db: Session, pending: bool = False) -> list[str]:
     st = ("approved", "pending") if pending else ("approved",)
     return list(db.scalars(select(MachineType.name).where(MachineType.status.in_(st), MachineType.section_id.is_not(None)).order_by(MachineType.name)).all())
@@ -77,6 +82,9 @@ def _guard(db: Session, _ctx, _instances) -> None:
                 elif fresh and not p.client_type_text:
                     p.client_type_text = p.machine_type
             t = db.get(MachineType, p.machine_type_id) if p.machine_type_id else None
+            if fresh and t is not None and t.status == "archived":   # D-353: копия позиции не продлевает архивный тип
+                p.client_type_text = p.client_type_text or t.name
+                p.machine_type_id = t = None
             want = t.name if t is not None else ""
             moved = (p.machine_type or "") != want
             if moved:
@@ -100,7 +108,7 @@ def block(p: Position, db: Optional[Session] = None) -> str:
     t = db.get(MachineType, p.machine_type_id) if p.machine_type_id else None
     if t is None:
         return "выберите тип машины из каталога"
-    return "" if t.status == "approved" else f"тип «{t.name}» ждёт решения ЗГД"
+    return "" if t.status in ("approved", "archived") else f"тип «{t.name}» ждёт решения ЗГД"
 
 
 def require(positions: Iterable[Position]) -> None:
@@ -112,6 +120,8 @@ def require(positions: Iterable[Position]) -> None:
 def choose(db: Session, name: Optional[str], type_id: Optional[str] = None) -> MachineType:
     """Выбор человека: тип утверждён или уже предложен ЗГД; иной текст не принимается."""
     t = db.get(MachineType, type_id) if type_id else by_name(db, name, pending=True)
+    if t is not None and t.status == "archived" or t is None and archived(db, name):
+        raise HTTPException(422, f"Тип «{t.name if t else clean(name)}» в архиве. Выберите действующий тип каталога")
     if t is None or not t.section_id or t.status not in ("approved", "pending"):
         raise HTTPException(422, (f"Типа «{clean(name)}» нет в каталоге. " if clean(name) else "") + "Выберите тип машины из каталога. Если нужного типа нет, предложите новый — его утвердит ЗГД")
     return t
@@ -191,7 +201,7 @@ def similar(db: Session, name: str, limit: int = 5) -> list[dict]:
         return []
     words = {w[:5] for w in re.findall(r"[\w]+", n) if len(w) > 2}
     out = []
-    for t in db.scalars(select(MachineType).where(MachineType.section_id.is_not(None))):
+    for t in db.scalars(select(MachineType).where(MachineType.section_id.is_not(None), MachineType.status != "archived")):
         m = t.name.lower()
         tw = {w[:5] for w in re.findall(r"[\w]+", m) if len(w) > 2}
         score = max(SequenceMatcher(None, n, m).ratio(), len(words & tw) / max(len(words | tw), 1))
@@ -243,7 +253,7 @@ def _check_name(db: Session, name: str, skip: Optional[str] = None) -> str:
         raise HTTPException(422, "Название типа длиннее 255 знаков")
     t = db.scalars(select(MachineType).where(func.lower(MachineType.name) == n.lower(), MachineType.id != (skip or ""))).first()
     if t is not None:
-        raise HTTPException(409, f"Такой тип уже есть: «{t.name}»" + (" — ждёт решения ЗГД" if t.status == "pending" else "" if t.section_id else " — ЗГД может отнести его к разделу классификатора"))
+        raise HTTPException(409, f"Такой тип уже есть: «{t.name}»" + (" — ждёт решения ЗГД" if t.status == "pending" else " — в архиве, вернуть его может ЗГД" if t.status == "archived" else "" if t.section_id else " — ЗГД может отнести его к разделу классификатора"))
     return n
 
 
@@ -430,6 +440,28 @@ def resubmit(db: Session, r: MachineTypeRequest, name: str, section_id: Optional
     _ask(db, r)
 
 
+# ------------------------------------------------------------------ архив типов (D-353)
+
+def archive(db: Session, t: MachineType, user) -> None:
+    """Тип больше не предлагается. Позиции, модели и шаблоны с ним не меняются; строки непринятых запросов клиента ждут нового выбора."""
+    from .deal_service import audit
+    if t.status != "approved":
+        raise HTTPException(409, "Тип уже в архиве" if t.status == "archived" else "Тип ждёт решения ЗГД: утвердите, замените или отклоните заявку")
+    if db.scalar(select(MachineTypeRequest.id).where(MachineTypeRequest.type_id == t.id, MachineTypeRequest.status.in_(OPEN)).limit(1)):
+        raise HTTPException(409, "На этот тип есть нерассмотренная заявка. Сначала решите её")
+    t.status = "archived"
+    _items(db, t.name, "")
+    audit(db, user.id, None, "machine_type", t.id, "archive", {"status": "approved"}, {"status": "archived", "name": t.name})
+
+
+def restore(db: Session, t: MachineType, user) -> None:
+    from .deal_service import audit
+    if t.status != "archived":
+        raise HTTPException(409, "Тип не в архиве")
+    t.status = "approved"
+    audit(db, user.id, None, "machine_type", t.id, "restore", {"status": "archived"}, {"status": "approved", "name": t.name})
+
+
 # ------------------------------------------------------------------ прежние сделки: отчёт без изменений
 
 def legacy_report(db: Session) -> list[dict]:
@@ -450,6 +482,8 @@ def legacy_report(db: Session) -> list[dict]:
             issue = "тип не указан"
         elif t is None:
             issue = "нет в каталоге"
+        elif t.status == "archived":
+            issue = "тип в архиве"
         elif t.status != "approved":
             issue = "тип не утверждён"
         elif not t.section_id:
