@@ -122,7 +122,7 @@ def load(db: Session, vis, f: Filters) -> tuple[list[Row], list[Row], dict]:
         r.code, r.how = rs.of(t, w["match"], w["skip"], r.key, kinds.get(t.id, ""))
         r.internal = r.code in cat.INTERNAL
         r.counted = t.status == "posted" and t.origin_type != "reversal" and not t.reversed_by_id and t.withdrawn_at is None
-        if f.unallocated and (r.leg or t.amount - r.used <= 0):
+        if f.unallocated and (r.leg or not r.counted or not cat.needs_work(r.code, r.how, r.used, t.amount)):
             continue
         if f.cp_keys and r.key not in f.cp_keys or f.categories and r.code not in f.categories:
             continue

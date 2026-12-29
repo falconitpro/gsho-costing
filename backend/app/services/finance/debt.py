@@ -40,11 +40,13 @@ def build(db, user, vis, as_of: Optional[date] = None, direction: Optional[str] 
         r = rates[cur]
         return None if r is None else dec(amount * Decimal(r["rate"]))
 
-    dated, undated = [], []
+    dated, undated, forecasts = [], [], []
     for r in reg["items"]:
         if Decimal(r["remaining"]) <= 0:
             continue
-        if r["status"] == "no_date":
+        if not r["legal_due_on"] and r["forecast_on"]:
+            forecasts.append(r)
+        elif r["status"] == "no_date":
             undated.append(r)
         else:
             r = {**r, "bucket": bucket_of(int(r["days_overdue"] or 0))}
@@ -98,7 +100,7 @@ def build(db, user, vis, as_of: Optional[date] = None, direction: Optional[str] 
     from .sources import parts_undated
     parts = parts_undated(db, user)["items"] if direction in (None, "in") else []
     return {"as_of": as_of.isoformat(), "direction": direction, "group_by": group_by, "buckets": [{"code": c, "title": t} for c, t, _, _ in BUCKETS],
-            "totals": totals, "groups": out_groups, "undated": undated, "parts_undated": parts,
+            "totals": totals, "groups": out_groups, "undated": undated, "forecasts": forecasts, "parts_undated": parts,
             "rates": {c: r for c, r in sorted(rates.items()) if c != "RUB"}, "rates_missing": sorted(c for c, r in rates.items() if r is None),
             "notes": ["Остаток уменьшается только подтверждёнными разнесениями; временные показаны отдельно.",
                       "Просрочка и ageing — от юридического срока; ожидаемая дата просрочку не отменяет и не создаёт.",

@@ -54,7 +54,7 @@ def test_reconciliation_queues_and_question_cycle():
         counts = {q["code"]: q["count"] for q in r["queues"]}
         assert counts["unallocated"] >= 1 and counts["manual_marks"] >= 1 and counts["stale_balance"] >= 1
         un = [i for i in r["items"] if i["queue"] == "unallocated" and i["object"]["id"] == t["id"]]
-        assert len(un) == 1 and un[0]["amount"] == "77000.00" and un[0]["action"]["url"] == f"/finance?tab=liquidity&tx={t['id']}" and un[0]["can_ask"]
+        assert len(un) == 1 and un[0]["amount"] == "77000.00" and un[0]["action"]["url"] == f"/finance?tab=operations&tx={t['id']}" and un[0]["can_ask"]
         assert any(i["object"]["id"] == acct["id"] and i["severity"] == "high" for i in r["items"] if i["queue"] == "stale_balance")
         only = c.get("/api/finance/reconciliation?queue=manual_marks", headers=H(FD)).json()
         assert only["items"] and {i["queue"] for i in only["items"]} == {"manual_marks"} and only["queues"] == r["queues"]   # счётчики — по всем очередям

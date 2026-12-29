@@ -4,13 +4,13 @@
 - поступления: `in_clients` — оплаты клиентов; `in_other` — прочие поступления (не разнесённые на обязательства клиентов);
 - выплаты: `out_factory` — заводам и поставщикам оборудования; `out_deal` — логистика, таможня и прочие оплаты по сделкам
   (разнесённые на обязательства не-заводов); `out_opex` — постоянные расходы (списания со статьёй БДР вида «opex»);
-  `out_other` — прочие выплаты (налоги, проценты, прочее и списания без статьи).
+  `out_other` — прочие выплаты; налоги и неклассифицированные движения показаны отдельно.
 Конвертации, сторно и переводы между своими компаниями не учитываются. Валюта — в рубли по курсу ЦБ на дату операции
 (факт) и на сегодня (календарь).
 
 - **Факт** — проведённые банковские операции по дате операции.
 - **Календарь** — неоплаченные остатки активных обязательств (договорной срок, иначе ожидаемая дата) по месяцам;
-  просроченные — в текущем месяце. Это уже существующий платёжный календарь, не новый расчёт.
+  в текущий месяц переносится только договорная просрочка.
 - **План** — строки версии плана (`cash` × статья × месяц). Пустая ячейка — «план не задан».
 """
 from __future__ import annotations
@@ -22,17 +22,28 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ...models import FinPlanLine, FinTxBudget
+from ...models import FinPlanLine
 from . import plan as fp
 from .money import ZERO, dec, s
 
 ITEMS = {"in_clients": "Оплаты клиентов", "in_other": "Прочие поступления", "out_factory": "Заводам и поставщикам оборудования",
          "out_deal": "Логистика, таможня и прочее по сделкам", "out_opex": "Постоянные расходы", "out_tax": "Налоги в бюджет (ЕНП, в т.ч. НДС)",
-         "out_other": "Проценты, прочее и без статьи"}
+         "out_other": "Проценты и прочие выплаты"}
 TREASURY_INNS = {"7727406020"}   # Казначейство России (ФНС России) — единый налоговый платёж
 VAT_RU_PCT = Decimal("22")        # решение владельца 05.12: НДС 22 % — у Берг-Хаус (РФ); у компаний других юрисдикций — свои правила, в прогноз не входят
-INS = ("in_clients", "in_other")
-OUTS = ("out_factory", "out_deal", "out_opex", "out_tax", "out_other")
+UNKNOWN = {"in_unknown": "Не классифицировано · приход", "out_unknown": "Не классифицировано · расход"}
+INS = ("in_clients", "in_other", "in_unknown")
+OUTS = ("out_factory", "out_deal", "out_opex", "out_tax", "out_other", "out_unknown")
+
+
+def _parts(rub, original, shares):
+    """Округляем накопительный итог, чтобы при полной оплате не возникала копейка остатка."""
+    total = prev = ZERO
+    for share in shares:
+        total += share
+        current = min(rub, dec(rub * total / original))
+        yield current - prev
+        prev = current
 
 
 def _fact(db: Session, year: int) -> tuple[dict, int]:
@@ -43,12 +54,17 @@ def _fact(db: Session, year: int) -> tuple[dict, int]:
     no_rate = 0
     own = _own_inns(db)
     kinds = {i.code: i.kind for i in db.scalars(select(FinBudgetItem)).all()}
-    budget = {b.transaction_id: b.item_code for b in db.scalars(select(FinTxBudget)).all()}
     allocs = defaultdict(list)
     for al, ob in db.execute(select(FinanceAllocation, FinanceObligation).join(FinanceObligation, FinanceObligation.id == FinanceAllocation.obligation_id)
-                             .where(FinanceAllocation.status.in_(("provisional", "confirmed")))).all():
+                             .where(FinanceAllocation.status == "confirmed")).all():
         allocs[al.transaction_id].append((al, ob))
-    for t in db.scalars(select(FinanceTransaction).where(FinanceTransaction.status == "posted")).all():
+    from .categories import classify, INTERNAL
+    txs = [t for t in db.scalars(select(FinanceTransaction).where(FinanceTransaction.status == "posted")).all() if tx_date(t).year == year]
+    rs, codes = classify(db, txs)
+    for t in txs:
+        code, how = codes[t.id]
+        if t.id in rs.legs or code in (*INTERNAL, "group"):
+            continue
         if t.withdrawn_at is not None or t.reversed_by_id or t.origin_type in ("fx", "reversal") or (t.counterparty_inn or "").strip() in own:
             continue
         on = tx_date(t)
@@ -59,27 +75,38 @@ def _fact(db: Session, year: int) -> tuple[dict, int]:
             no_rate += 1
             continue
         m = on.month - 1
-        if t.direction == "in":
-            fact["in_clients" if any(ob.direction == "in" and ob.counterparty_kind == "client" for _, ob in allocs.get(t.id, [])) else "in_other"][m] += amt
-            continue
-        al = allocs.get(t.id, [])
-        if (t.counterparty_inn or "").strip() in TREASURY_INNS or (budget.get(t.id) in ("taxes", "payroll_tax")):
-            fact["out_tax"][m] += amt
-        elif al:
-            fact["out_factory" if any(ob.counterparty_kind == "factory" for _, ob in al) else "out_deal"][m] += amt
-        elif budget.get(t.id) and kinds.get(budget[t.id]) == "opex":
-            fact["out_opex"][m] += amt
-        else:
-            fact["out_other"][m] += amt
+        # Делим сумму операции, а не всю её стоимость по первой найденной привязке.
+        left = amt
+        rows = sorted(allocs[t.id], key=lambda pair: pair[0].id)
+        for (_, ob), part in zip(rows, _parts(amt, t.amount, (al.amount_tx for al, _ in rows))):
+            key = ("in_clients" if ob.counterparty_kind == "client" else "in_other") if t.direction == "in" else (
+                "out_factory" if ob.counterparty_kind == "factory" else "out_deal")
+            fact[key][m] += part
+            left -= part
+        key = t.direction + "_unknown"
+        if t.direction == "out" and (t.counterparty_inn or "").strip() in TREASURY_INNS:
+            key = "out_tax"
+        elif not allocs[t.id] and how != "auto" and code != "none":
+            if t.direction == "in":
+                key = "in_clients" if code == "clients" else "in_other"
+            elif code in ("taxes", "payroll_tax"):
+                key = "out_tax"
+            elif kinds.get(code) == "opex":
+                key = "out_opex"
+            else:
+                key = {"supplier": "out_factory", "logistics": "out_deal"}.get(code, "out_other")
+        fact[key][m] += left
     return fact, no_rate
 
 
 def _calendar(db: Session, year: int, today: date) -> dict:
     """Неоплаченные остатки активных обязательств по месяцам срока; просроченные — в текущем месяце."""
-    from ...models import FinanceAllocation, FinanceObligation
+    from ...models import FinanceAllocation, FinanceObligation, FinanceTransaction
     from .obligations import effective_on
     paid = defaultdict(lambda: ZERO)
-    for al in db.scalars(select(FinanceAllocation).where(FinanceAllocation.status.in_(("provisional", "confirmed")))).all():
+    for al in db.scalars(select(FinanceAllocation).join(FinanceTransaction, FinanceTransaction.id == FinanceAllocation.transaction_id)
+                         .where(FinanceAllocation.status.in_(("provisional", "confirmed")), FinanceTransaction.status == "posted",
+                                FinanceTransaction.withdrawn_at.is_(None), FinanceTransaction.reversed_by_id.is_(None))).all():
         paid[al.obligation_id] += dec(al.amount_obligation) or ZERO
     cal = defaultdict(lambda: [ZERO] * 12)
     for o in db.scalars(select(FinanceObligation).where(FinanceObligation.is_active.is_(True), FinanceObligation.superseded_by_id.is_(None))).all():
@@ -90,6 +117,8 @@ def _calendar(db: Session, year: int, today: date) -> dict:
         if on is None:
             continue
         if on < today:
+            if not o.legal_due_on:
+                continue
             on = today
         if on.year != year:
             continue
@@ -115,7 +144,7 @@ def report(db: Session, user, year: int, today: date) -> dict:
     cal = _calendar(db, year, today) if year >= today.year else defaultdict(lambda: [ZERO] * 12)
     vat = vat_forecast(db, user, year, today) if year >= today.year else {"months": [ZERO] * 12, "rows": [], "parts_service": ZERO, "next12": []}
     cal["out_tax"] = [cal["out_tax"][i] + vat["months"][i] for i in range(12)]
-    cur_m = today.month if today.year == year else (12 if today.year > year else 0)
+    cur_m = today.month if today.year == year else (13 if today.year > year else 0)
     rows = []
 
     def row(key, title, kind, p, f, c, level=1):
@@ -134,10 +163,10 @@ def report(db: Session, user, year: int, today: date) -> dict:
         return out
     row("in", "Поступления", "in", ptotal(INS), total(INS, fact), total(INS, cal), 0)
     for k in INS:
-        row(k, ITEMS[k], "in", plan[k], fact[k], cal[k])
+        row(k, (ITEMS | UNKNOWN)[k], "in", plan[k], fact[k], cal[k])
     row("out", "Выплаты", "out", ptotal(OUTS), total(OUTS, fact), total(OUTS, cal), 0)
     for k in OUTS:
-        row(k, ITEMS[k], "out", plan[k], fact[k], cal[k])
+        row(k, (ITEMS | UNKNOWN)[k], "out", plan[k], fact[k], cal[k])
     pin, pout = ptotal(INS), ptotal(OUTS)
     fin, fout = total(INS, fact), total(OUTS, fact)
     cin, cout = total(INS, cal), total(OUTS, cal)
@@ -151,7 +180,8 @@ def report(db: Session, user, year: int, today: date) -> dict:
 
 METHOD = ("Факт — проведённые банковские операции по дате, в рублях по курсу ЦБ на дату; конвертации, сторно и переводы своим компаниям исключены. "
           "Календарь — неоплаченные остатки обязательств из платёжного календаря по месяцу срока (просроченные — в текущем месяце), по курсу ЦБ на сегодня. "
-          "Постоянные расходы — списания со статьёй БДР; списания без статьи — в «прочее».")
+          "Истёкшие прогнозы без договорного срока исключены. Неопределённые суммы выделены отдельно. "
+          "Если платёж не привязан к обязательству, календарь может включать его повторно.")
 
 
 

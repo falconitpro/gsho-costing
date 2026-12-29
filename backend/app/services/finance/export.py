@@ -123,6 +123,8 @@ def build(db, user, vis, kind: str, params: dict) -> tuple[bytes, str, int, Opti
         rows = [{**r, "group": g["title"], "bucket_title": next(x["title"] for x in res["buckets"] if x["code"] == r["bucket"])} for g in res["groups"] for r in g["rows"]]
         cols = [("Группа", lambda r: r["group"], 30), *_ob_cols()[:1], ("Ageing", lambda r: r["bucket_title"], 14), *_ob_cols()[2:]]
         b.sheet("Задолженность", cols, rows)
+        if res["forecasts"]:
+            b.sheet("Прогнозы вне долга", _ob_cols(), res["forecasts"])
         b.sheet("Итоги по валютам", [("Направление", lambda r: r["dir"], 14), ("Валюта", lambda r: r["cur"], 8), ("Сумма", lambda r: num(r["amount"]), 16),
                                      ("Оплачено", lambda r: num(r["confirmed"]), 16), ("Временно", lambda r: num(r["provisional"]), 16), ("Остаток", lambda r: num(r["remaining"]), 16),
                                      *[(x["title"], (lambda code: (lambda r: num(r[code])))(x["code"]), 14) for x in res["buckets"]]],

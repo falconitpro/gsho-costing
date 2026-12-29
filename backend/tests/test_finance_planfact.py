@@ -86,7 +86,7 @@ def test_planfact_matches_items_and_keeps_currencies_apart():
                 if p["state"] == "future":
                     assert row["fact"] is None and row["deviation"] is None     # факта ещё нет — не ноль
                     continue
-                assert D(row["deviation"]) == D(row["fact"]) + D(row["fact_provisional"]) - D(row["plan"])
+                assert D(row["deviation"]) == D(row["fact"]) - D(row["plan"])
                 if row["plan_count"]:
                     it = c.get(f"/api/finance/planfact/items?period={p['key']}&currency={s['currency']}&direction={s['direction']}&kind=plan&{A}", headers=H(FD)).json()
                     assert {i["currency"] for i in it["items"]} == {s["currency"]}
@@ -98,7 +98,7 @@ def test_planfact_matches_items_and_keeps_currencies_apart():
                     assert sum(D(i["amount"]) for i in it["items"] if i["provisional"]) == D(row["fact_provisional"])
             # сравнение: текущий отрезок = факт текущего месяца по дату расчёта
             cr = next(x for x in s["rows"] if x["period"] == cur)
-            assert D(s["compare"]["current"]) == D(cr["fact"]) + D(cr["fact_provisional"])
+            assert D(s["compare"]["current"]) == D(cr["fact"])
             assert D(s["compare"]["delta"]) == D(s["compare"]["current"]) - D(s["compare"]["previous"])
             if D(s["compare"]["previous"]) == 0:
                 assert s["compare"]["delta_pct"] is None

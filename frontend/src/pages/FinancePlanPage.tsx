@@ -529,7 +529,7 @@ function CashView({ year, stamp }: { year: number; stamp: number }) {
     <div className="card fp-card">
       <p className="muted fp-def">{d.method}</p>
       {d.no_rate > 0 && <div className="alert warn">Операций без курса ЦБ: {d.no_rate} — в итоги не вошли.</div>}
-      <p className="muted fp-note">В каждой ячейке: прошедшие месяцы — факт по банку; текущий и будущие — по платёжному календарю. Ниже серым — план.</p>
+      <p className="muted fp-note">В каждой ячейке: прошедшие месяцы — факт по банку; текущий — отдельно факт и остаток календаря; будущие — по календарю. Ниже серым — план.</p>
       <div className="fp-wrap"><table className="tbl fp-tbl fp-pnl">
         <thead><tr><th>Статья, млн ₽</th>{d.months.map((m, i) => <th key={m} className={i + 1 === cm ? "fp-cur" : ""}>{m}</th>)}<th>Факт с начала года</th><th>План года</th></tr></thead>
         <tbody>{d.rows.map((r) => (
@@ -540,8 +540,8 @@ function CashView({ year, stamp }: { year: number; stamp: number }) {
               const c = i + 1 >= cm ? r.calendar[i] : null;
               const curFact = i + 1 === cm ? r.fact[i] : null;
               return <td key={m} className={`fp-cell ${i + 1 === cm ? "fp-cur" : ""}`}>
-                {f != null ? <b>{mln(f)}</b> : c != null ? <b className="fp-cal">{mln(c)}</b> : <span className="muted">—</span>}
-                {curFact != null && Number(curFact) !== 0 && <small>факт {mln(curFact)}</small>}
+                {curFact != null ? <b>факт {mln(curFact)}</b> : f != null ? <b>{mln(f)}</b> : c != null ? <b className="fp-cal">{mln(c)}</b> : <span className="muted">—</span>}
+                {curFact != null && <small>осталось по графику {c == null ? "—" : mln(c)}</small>}
                 <small className="muted">{r.plan[i] != null ? `план ${mln(r.plan[i])}` : ""}</small></td>;
             })}
             <td className="fp-cell"><b>{mln(r.ytd_fact)}</b></td><td className="fp-cell">{mln(r.year_plan)}</td>
