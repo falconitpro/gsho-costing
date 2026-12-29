@@ -33,6 +33,12 @@ def test_work_links(client):
     assert data["links"][1]["id"] == cl["id"]
     d = draft(client, links=data["links"]*2)
     assert len(d["links"])==2 and d["client_id"]==cl["id"] and d["deal_ids"]==[deal["id"]]
+    for ref in data["links"]:
+        params = {"obj":ref["kind"]+":"+ref["id"]}
+        rows = _ok(client.get("/api/office/work/register",params=params,headers=H(MGR)))
+        assert d["id"] in [r["id"] for r in rows["items"]]
+        other = _ok(client.get("/api/office/work/register",params=params,headers=H(FD)))
+        assert d["id"] not in [r["id"] for r in other["items"]]
     c = _ok(client.post("/api/legal/contracts", headers=H(GD), json={
         "kind":"logistics", "own_entity_id":d["entity_id"], "cp_name":"Тестовый перевозчик",
         "subject":"Доставка", "amount":1000,"currency":"rub"}),201)

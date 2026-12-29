@@ -189,3 +189,68 @@ def exclude(did: str, fid: str, db: Session = Depends(get_db), user: CurrentUser
     svc.hist(doc, user.id, "file_removed", item["name"])
     db.commit()  # физическая копия остаётся у предыдущих редакций
     return svc.serialize(db, doc, user, full=True)
+
+
+@router.get("/register")
+def register(q: str="", view: str="", obj: str="", author: str="", recipient: str="", approver: str="",
+             entity: str="", kind: str="", status: str="", department: str="", urgent: bool=False,
+             start: date|None=None, end: date|None=None, offset: int=0, compact: bool=False,
+             db: Session=Depends(get_db), user: CurrentUser=Depends(get_current_user)):
+    from ..models import OfficeDocLink
+    from sqlalchemy import cast, Date, String
+    stmt = select(OfficeDoc).where(OfficeDoc.kind.in_(("memo","internal")))
+    if obj:
+        k, _, oid = obj.partition(":")
+        work_links.resolve(db,user,k,oid)
+        linked = select(OfficeDocLink.doc_id).where(OfficeDocLink.object_type==k, OfficeDocLink.object_id==oid)
+        legacy = {"contract": OfficeDoc.contract_id==oid, "client":OfficeDoc.client_id==oid,
+                  "claim":OfficeDoc.claim_id==oid, "deal":cast(OfficeDoc.deal_ids,String).contains('"'+oid+'"')}
+        stmt = stmt.where(or_(OfficeDoc.id.in_(linked),legacy.get(k,False)))
+    if q.strip():
+        part = "%"+q.strip()+"%"
+        stmt = stmt.where(or_(*(f.ilike(part) for f in (OfficeDoc.number,OfficeDoc.id,OfficeDoc.subject,
+                    OfficeDoc.counterparty,OfficeDoc.body,OfficeDoc.summary,cast(OfficeDoc.files,String)))))
+    if view in ("mine","draft","returned"):
+        author = user.id
+    if view in ("draft","returned"):
+        status="draft"
+    if view=="approve":
+        status="approval"
+    for col, value in ((OfficeDoc.created_by,author),(OfficeDoc.recipient_id,recipient),(OfficeDoc.entity_id,entity),
+                       (OfficeDoc.doc_type_id,kind),(OfficeDoc.status,status)):
+        if value:
+            stmt=stmt.where(col==value)
+    if department:
+        stmt=stmt.where(OfficeDoc.department.ilike("%"+department+"%"))
+    if urgent:
+        stmt=stmt.where(OfficeDoc.urgent.is_(True))
+    if start:
+        stmt=stmt.where(cast(OfficeDoc.created_at, Date)>=start)
+    if end:
+        stmt=stmt.where(cast(OfficeDoc.created_at, Date)<=end)
+    items=[]
+    size=5 if compact else 40
+    for doc in db.scalars(stmt.order_by(OfficeDoc.created_at.desc(),OfficeDoc.id).execution_options(yield_per=100)):
+        if not svc.can_see(user,doc):
+            continue
+        steps=(doc.approval or {}).get("steps",[])
+        returned=doc.status=="draft" and any(x.get("status")=="rejected" for x in steps)
+        if approver and not any(approver in (x.get("user_id"),x.get("by")) for x in steps):
+            continue
+        if view=="returned" and not returned:
+            continue
+        if view=="approve" and not svc.is_approver(db,doc,user):
+            continue
+        if view=="control" and not (doc.created_by==user.id and doc.status in ("approval","approved","in_work")):
+            continue
+        if offset>0:
+            offset-=1
+            continue
+        owner=db.get(User,doc.created_by) if doc.created_by else None
+        title=db.get(OfficeDocType,doc.doc_type_id).name if doc.doc_type_id else svc.KINDS[doc.kind]
+        items.append(dict(id=doc.id,kind_title=title,author=owner.display_name if owner else "",subject=doc.subject,
+                          number=doc.number or "Проект № "+doc.id[:8],created_at=doc.created_at,urgent=doc.urgent,
+                          counterparty=doc.counterparty,status_title="На доработке" if returned else svc.STATUSES.get(doc.status,doc.status)))
+        if len(items)>size:
+            break
+    return dict(items=items[:size],more=len(items)>size,create=user.can("work_create",2))

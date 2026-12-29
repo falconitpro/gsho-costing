@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode, useRef } from "react";
 import LinkedLetters from "./LinkedLetters";
+import { LinkedWork } from "./WorkRegister";
 import { api } from "../api";
 import { ErrorState, Loading } from "./States";
 import MobileFilters from "./MobileFilters";
@@ -202,6 +203,7 @@ export function ClaimCard({ id, onClose }: { id: string; onClose: () => void }) 
           {["draft", "signing", "signed", "received"].includes(c.status) && c.can_work && <button className="btn ghost" onClick={() => step("status", { status: "cancelled" })}>Отменить</button>}
         </div>
         <LinkedLetters claimId={c.id} />
+        <LinkedWork obj={"claim:"+c.id}/>
         <a className="muted" href={`/legal?tab=contracts&open=${c.contract_id}`}>договор {c.contract_number} →</a>
       </div>
     </Modal>);

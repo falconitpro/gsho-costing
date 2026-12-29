@@ -1,3 +1,4 @@
+import { WorkRegister } from "../components/WorkRegister";
 import { WorkForm, WorkInfo, WorkTypes, type Work } from "../components/WorkForm";
 import PeoplePick from "../components/PeoplePick";
 import { useEffect, useRef, useState } from "react";
@@ -97,17 +98,20 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 
 export default function OfficePage({ me }: { me: Me }) {
   const [sp, setSp] = useSearchParams();
-  const tab = sp.get("t") || "in";
+  const tab = sp.get("t") || ((me.perms?.office || me.perms?.office_hr) ? "in" : "internal");
+  const [refresh,reload]=useState(0);
   const docId = sp.get("doc") || "";
   const setTab = (v: string) => {
     const n = new URLSearchParams(sp);
     n.set("t", v);
+    n.delete("from");n.delete("obj");setCreating(null);
     n.delete("doc");
     setSp(n);
   };
   const openDoc = (v: string, nextTab?: string) => {
     const n = new URLSearchParams(sp);
     if (nextTab) n.set("t", nextTab);
+    n.delete("from");
     if (v) n.set("doc", v); else n.delete("doc");
     setSp(n);
   };
@@ -118,11 +122,12 @@ export default function OfficePage({ me }: { me: Me }) {
   const [onlyOpen, setOnlyOpen] = useState(false);
   const [exFrom, setExFrom] = useState(() => `${new Date().getFullYear()}-01-01`);
   const [exTo, setExTo] = useState("");
-  const [creating, setCreating] = useState<string | null>(null);
+  const [creating, setCreating] = useState<string | null>(sp.get("from") && tab==="internal" ? "work" : null);
   const [err, setErr] = useState("");
   const journal = (me.perms?.office ?? 0) >= 1 || (me.perms?.office_hr ?? 0) >= 1;
   const cur = TABS.find((t) => t.key === tab) || TABS[0];
   const load = () => {
+    if(tab==="internal"){reload(x=>x+1);return;}
     const p = new URLSearchParams();
     if (!journal) p.set("mine", "true"); else if (tab !== "signers") p.set("kind", cur.kinds);
     if (q.trim()) p.set("q", q.trim());
@@ -137,8 +142,8 @@ export default function OfficePage({ me }: { me: Me }) {
   const exportUrl = `/api/office/export?${new URLSearchParams({ kind: cur.kinds, ...(exFrom ? { date_from: exFrom } : {}), ...(exTo ? { date_to: exTo } : {}), ...(q.trim() ? { q: q.trim() } : {}), ...(onlyOpen ? { status: "registered,review,assigned,in_work,draft,approval,approved" } : {}) })}`;
   return (
     <div>
-      <Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "Канцелярия" }]} />
-      <div className="page-head"><h1>Канцелярия</h1>
+      <Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "Документооборот" }]} />
+      <div className="page-head"><h1>Документооборот</h1>
         {journal && <span className="muted">входящих в работе: <b>{counts.in_open}</b> · просрочено: <b className={counts.overdue ? "txt-bad" : ""}>{counts.overdue}</b></span>}
       </div>
       {err && <div className="alert error" role="alert">{err}</div>}
@@ -150,7 +155,11 @@ export default function OfficePage({ me }: { me: Me }) {
           {meta.can_signers && <button className={tab === "signers" ? "active" : ""} onClick={async () => { if (!(await confirmLeave())) return; setTab("signers"); setCreating(null); }}>Подписанты и схемы согласования</button>}
         </div>
       ) : <div className="tabs"><button onClick={()=>setTab("in")}>Мои поручения</button><button onClick={()=>setTab("internal")}>Внутренние документы</button><button onClick={()=>setTab("guide")}>Как работать</button></div>}
-      {tab === "guide" ? <OfficeGuide /> : tab === "control" && journal ? <>{docId && <DocCard key={docId} id={docId} meta={meta} me={me} onClose={() => openDoc("")} onChanged={load} onOpen={openDoc} />}<Control onOpen={(id) => openDoc(id)} /></> : tab === "signers" && meta.can_signers ? <><WorkTypes meta={meta}/><Signers meta={meta} onChange={setMeta} /><Routes meta={meta} onChange={setMeta} /></> : (
+      {tab==="internal"? <>
+        {creating==="work" && <WorkForm meta={meta} cancel={()=>{setCreating(null);openDoc("");}} onDone={d=>{setCreating(null);openDoc(d.id);load();}}/>}
+        {docId&&<DocCard key={docId} id={docId} meta={meta} me={me} onClose={()=>openDoc("")} onChanged={load} onOpen={openDoc}/>}
+        {!creating&&!docId&&<WorkRegister key={sp.get("obj")||""} meta={meta} obj={sp.get("obj")||""} refresh={refresh} open={id=>openDoc(id)} create={()=>{setCreating("work");openDoc("");}}/>}
+      </> : tab === "guide" ? <OfficeGuide /> : tab === "control" && journal ? <>{docId && <DocCard key={docId} id={docId} meta={meta} me={me} onClose={() => openDoc("")} onChanged={load} onOpen={openDoc} />}<Control onOpen={(id) => openDoc(id)} /></> : tab === "signers" && meta.can_signers ? <><WorkTypes meta={meta}/><Signers meta={meta} onChange={setMeta} /><Routes meta={meta} onChange={setMeta} /></> : (
         <>
           <div className="office-bar">
             <input placeholder="№, тема, контрагент" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && load()} />
@@ -161,8 +170,8 @@ export default function OfficePage({ me }: { me: Me }) {
                 <button className="btn ghost" onClick={() => api.download(exportUrl, `office-${cur.key}.xlsx`).catch((e) => setErr(errMsg(e)))}>В Excel</button>
               </span>}
             </MobileFilters>
-            {tab==="internal" && (me.perms?.work_create??0)>=2 && !creating && <button className="btn" onClick={()=>{setCreating("work");openDoc("");}}>Создать документ</button>}
-            {tab!=="internal" && journal && (meta.can_edit || meta.can_hr) && !creating && (
+
+            {journal && (meta.can_edit || meta.can_hr) && !creating && (
               <span className="push row">
                 {cur.key === "out" && <button className="btn ghost" onClick={() => api.download("/api/office/letterhead.docx", "blank.docx").catch((e) => setErr(errMsg(e)))}>Бланк письма (.docx)</button>}
                 {cur.key === "out" && meta.can_signers && <a className="btn ghost" href="/settings?s=letterhead">Настроить бланк</a>}
@@ -171,7 +180,7 @@ export default function OfficePage({ me }: { me: Me }) {
               </span>
             )}
           </div>
-          {creating==="work" ? <WorkForm meta={meta} cancel={()=>setCreating(null)} onDone={d=>{setCreating(null);openDoc(d.id);load();}}/> : creating && <NewDoc meta={meta} kind={creating} onCancel={() => setCreating(null)} onDone={(d) => { setCreating(null); openDoc(d.id); load(); }} />}
+          {creating && <NewDoc meta={meta} kind={creating} onCancel={() => setCreating(null)} onDone={(d) => { setCreating(null); openDoc(d.id); load(); }} />}
           {docId && <DocCard key={docId} id={docId} meta={meta} me={me} onClose={() => openDoc("")} onChanged={load} onOpen={openDoc} />}
           <div className="office-journal-wrap"><table className="office-table office-journal">
             <thead><tr><th>№</th><th>Дата</th><th>Вид</th><th>Тема</th><th>Контрагент</th><th>Исполнитель / подписант</th><th>Срок</th><th>Статус</th></tr></thead>
