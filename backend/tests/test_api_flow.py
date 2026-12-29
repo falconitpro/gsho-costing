@@ -623,7 +623,7 @@ def test_tech_params_offers_images_local_options(client, tmp_path):
     assert ref_g["factory_prices"] and ref_g["client_prices"] is not None
     # объединение дублей исполнений: ссылки позиции переходят, дубль в архив
     rows_now = _ok(client.get(f"/api/deals/{did}/positions/{pid}/tech-params", headers=H(MGR)))["rows"]
-    next(r for r in rows_now if r["code"] != "1.1" and r["value_ru"])["value_ru"] = "6"                                                          # другой набор параметров → новое исполнение
+    next(r for r in rows_now if r["code"] not in ("1.1", "1.2", "1.3") and r["value_ru"])["value_ru"] = "6"                                                          # другой набор параметров → новое исполнение
     _ok(client.put(f"/api/deals/{did}/positions/{pid}/tech-params", headers=H(MGR), json=rows_now))
     prop2 = _ok(client.post(f"/api/deals/{did}/catalog/propose", headers=H(MGR), json={"position_ids": [pid], "names": {pid: "ZL50 дубль"}}))
     dupe = prop2["created"][0]["id"]
@@ -820,7 +820,7 @@ def test_catalog_add_clients_by_inn_factories_settings(client, tmp_path, monkeyp
     assert len(_ok(client.put(f"/api/deals/{deal['id']}/positions/{pid}/tech-params", headers=H(CD), json=rows4[1:]))["rows"]) == len(rows4) - 1
     # --- карточка машины в каталоге: характеристики для всех; цены и аналитическая справка — КД и ЗГД
     tree_ = _ok(client.get("/api/catalog/tree", headers=H(MGR)))
-    mid = next(m_["id"] for f_ in tree_ for t_ in f_["types"] for m_ in t_["models"] if m_["executions"])
+    mid = tree_[0]["types"][0]["models"][0]["id"]
     cm = _ok(client.get(f"/api/catalog/models/{mid}/card", headers=H(MGR)))
     assert cm["executions"] and not cm["with_prices"] and "factory_prices" not in cm
     cc = _ok(client.get(f"/api/catalog/models/{mid}/card", headers=H(CD)))
