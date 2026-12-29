@@ -77,7 +77,10 @@ def test_review_and_midnight():
         assert c.post(url, headers=H(FD, "end-" + key), json={**body, "boundary": "end"}).json()["account"]["balance"] == "100.00"
         def preview():
             data = c.get("/api/finance/reconciliation?queue=unallocated", headers=H(FD)).json()
-            return [dict(id=i["object"]["id"], amount=i["amount"], currency=i["currency"], direction=i["direction"],
+            for i in data["items"]:
+                if i["object"]["id"] in ids:
+                    assert i["account_id"] == aid and "…" in i["account_title"]
+            return [dict(id=i["object"]["id"], account_id=i["account_id"], amount=i["amount"], currency=i["currency"], direction=i["direction"],
                          party=i["counterparty"], purpose=i["purpose"], on=i["on"], code=i["proposal"]["code"], budget=i["proposal"]["budget"],
                          confidence=i["proposal"]["confidence"], reason=i["proposal"]["reason"])
                     for i in data["items"] if i["object"]["id"] in ids]
@@ -86,6 +89,7 @@ def test_review_and_midnight():
         def apply(rows, who=FD):
             return c.post("/api/finance/review/apply", headers=H(who), json=rows)
         assert apply(proposed, MGR).status_code == 403
+        assert apply([{**proposed[0], "account_id": None}]).status_code == 409
         assert all(r["reason"] and r["confidence"] == "medium" for r in proposed)
         assert apply([{**proposed[0], "confidence": "high"}]).status_code == 409
         assert apply([{**proposed[0], "reason": "изменено"}]).status_code == 409

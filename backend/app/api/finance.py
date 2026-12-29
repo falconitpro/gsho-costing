@@ -803,6 +803,7 @@ def transactions_export(f: txview.Filters = Depends(), db: Session = Depends(get
 
 
 class ReviewRow(BaseModel):
+    account_id: Optional[str] = Field(...)
     confidence: str
     reason: str
     id: str

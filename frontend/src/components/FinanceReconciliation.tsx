@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { api, ApiError, fmtDate, fmtMoney } from "../api";
 import FinanceExportButton from "./FinanceExportButton";
 import { Loading } from "./States";
-import { byConfidence, decimal, previewTotals } from "../financeReview";
+import { byConfidence, decimal, previewTotals, type Grouping } from "../financeReview";
 
 // «Финансы → Сверка и уточнения» (docs/finance/05, раздел 13). Очереди проблем со ссылкой на место исправления
 // и «Запросить уточнение»: ответственный получает только показанный перед отправкой контекст.
@@ -11,6 +11,7 @@ import { byConfidence, decimal, previewTotals } from "../financeReview";
 type Obj = { type: string; id: string; url: string; title: string };
 type Proposal = { code: string; title: string; budget: boolean; confidence: "high" | "medium" | "low"; reason: string };
 const LEVEL = { high: "Высокая", medium: "Средняя", low: "Низкая" };
+const GROUP = { article: "По статьям", account: "По счетам", both: "Статья и счёт" };
 function Explanation({ p }: { p: Proposal }) {
   return <div><span className={"badge " + ({ high: "ok", medium: "info", low: "warn" })[p.confidence]}>
     {LEVEL[p.confidence]} уверенность</span> {p.reason}</div>;
@@ -18,6 +19,7 @@ function Explanation({ p }: { p: Proposal }) {
 type Item = { queue: string; severity: "high" | "medium" | "info"; object: Obj; deal: { id: string; number: string; url: string } | null; problem: string;
   amount: string | null; currency: string; on: string | null; counterparty: string; responsible: string; action: { title: string; url: string };
   direction?: string; work?: string; purpose?: string; proposal?: Proposal | null;
+  account_id?: string | null; account_title?: string;
   open_questions: number; can_ask: boolean };
 type Data = { as_of: string; can_review: boolean; queues: { code: string; title: string; count: number }[]; items: Item[]; total: number; severity_titles: Record<string, string> };
 type Q = { id: string; question: string; context: { title: string; fields: Record<string, string> }; status: string; status_title: string; answer: string; answered_at: string | null;
@@ -39,6 +41,7 @@ export default function FinanceReconciliation({ sp, go, stamp, canEdit }: { sp: 
   const [kind, setKind] = useState("");
   const [confidence, setConfidence] = useState("");
   const [previewLevel, setPreviewLevel] = useState("");
+  const [grouping, setGrouping] = useState<Grouping>("both");
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<Item[]>([]);
   const [preview, setPreview] = useState(false);
@@ -62,7 +65,7 @@ export default function FinanceReconciliation({ sp, go, stamp, canEdit }: { sp: 
     (scope === "all" || (scope === "recent") === ((i.on || "") >= cutoff))));
   const filtered = byConfidence(scoped, bank ? confidence : "");
   const reviewed = byConfidence(selected, previewLevel);
-  const summary = preview ? previewTotals(reviewed) : null;
+  const summary = preview ? previewTotals(reviewed, grouping) : null;
   const totalRow = (r: NonNullable<typeof summary>["articles"][number]) => (
     <tr key={r.key}><th scope="row">{r.title} · {r.currency}</th><td className="num">{r.count}</td>
       <td className="num">{r.incoming ? fmtMoney(decimal(r.incoming)) : "—"}</td>
@@ -82,6 +85,7 @@ export default function FinanceReconciliation({ sp, go, stamp, canEdit }: { sp: 
         const result = await api.post<{batch: string; count: number}>("/api/finance/review/apply", reviewed.map(i => ({
           id: i.object.id, code: i.proposal!.code, budget: i.proposal!.budget, amount: i.amount, currency: i.currency,
           confidence: i.proposal!.confidence, reason: i.proposal!.reason,
+          account_id: i.account_id ?? null,
           direction: i.direction, on: i.on, party: i.counterparty || "", purpose: i.purpose || "",
         })));
         setBatch(result.batch); setMessage(`Подтверждено статей: ${result.count}. Банковские суммы не изменены.`);
@@ -128,14 +132,20 @@ export default function FinanceReconciliation({ sp, go, stamp, canEdit }: { sp: 
             })}
           </div>
           <p role="status">К подтверждению: {reviewed.length} из {selected.length}. {previewLevel && "Скрытые операции не изменятся."}</p>
+          <div className="row" role="group" aria-label="Группировка итогов">
+            <b>Итоги</b>
+            {(Object.keys(GROUP) as Grouping[]).map(mode => <button key={mode} type="button"
+              className={grouping === mode ? "btn" : "btn ghost"} aria-pressed={grouping === mode}
+              onClick={() => setGrouping(mode)}>{GROUP[mode]}</button>)}
+          </div>
           {summary ? <div className="pf-table-wrap">
-            <table aria-label="Итоги по статьям"><thead><tr><th>Статья и валюта</th><th className="num">Операций</th>
+            <table aria-label={"Итоги: " + GROUP[grouping]}><thead><tr><th>{grouping === "article" ? "Статья" : grouping === "account" ? "Счёт" : "Статья и счёт"} · валюта</th><th className="num">Операций</th>
               <th className="num">Поступления</th><th className="num">Списания</th></tr></thead>
               <tbody>{summary.articles.map(totalRow)}</tbody><tfoot>{summary.totals.map(totalRow)}</tfoot>
             </table>
           </div> : <p className="alert error">Не удалось проверить суммы пакета. Обновите сверку.</p>}
           <div className="pf-table-wrap"><table><thead><tr><th>Дата</th><th>Контрагент и назначение</th><th>Сумма</th><th>Статья и причина подсказки</th></tr></thead>
-            <tbody>{reviewed.map(i => <tr key={key(i)}><td>{fmtDate(i.on)}</td><td>{i.counterparty}<div className="muted">{i.purpose}</div></td>
+            <tbody>{reviewed.map(i => <tr key={key(i)}><td>{fmtDate(i.on)}<div className="muted">{i.account_title || "Счёт не указан"}</div></td><td>{i.counterparty}<div className="muted">{i.purpose}</div></td>
               <td className="num">{i.direction === "in" ? "+" : "−"}{fmtMoney(i.amount || "0", i.currency)}</td><td>{i.proposal?.title} {i.proposal?.budget && <b>БДР</b>}
                 {i.proposal && <Explanation p={i.proposal} />}</td></tr>)}</tbody></table></div>
           <button className="btn" disabled={busy || !summary || !reviewed.length} onClick={() => run(false)}>Подтвердить статьи ({reviewed.length})</button>

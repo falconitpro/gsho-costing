@@ -23,7 +23,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ...core.roles import READ
-from ...models import Deal, FinanceAccount, FinanceAllocation, FinanceObligation, FinanceQuestion, FinanceRecognitionEvent, FinanceTransaction
+from ...models import BankProfile, Deal, FinanceAccount, FinanceAllocation, FinanceObligation, FinanceQuestion, FinanceRecognitionEvent, FinanceTransaction
 from . import accounts as acc
 from .money import ZERO, ru, s
 from .transactions import allocated
@@ -90,6 +90,15 @@ def build(db: Session, user, vis, today: Optional[date] = None, queue: Optional[
     posted_refs = {(t.account_id, t.external_ref, t.direction, t.amount) for t in txs if t.status == "posted" and t.external_ref}
     from .categories import classify, needs_work, LINK_REQUIRED
     rs, codes = classify(db, txs, explain=True)
+    account_ids = {t.account_id for t in txs if t.account_id} if want("unallocated") else set()
+    account_titles = {}
+    if account_ids:
+        for aid, title, bank_name, number in db.execute(
+            select(FinanceAccount.id, FinanceAccount.title, BankProfile.bank_name, BankProfile.account)
+            .outerjoin(BankProfile, BankProfile.id == FinanceAccount.bank_profile_id)
+            .where(FinanceAccount.id.in_(account_ids))
+        ):
+            account_titles[aid] = f"{title or bank_name or 'Счёт'} {acc.mask(number)}"
     bank = defaultdict(lambda: {"in": ZERO, "out": ZERO})
     from .planfact import tx_date
     for t in txs:
@@ -111,6 +120,7 @@ def build(db: Session, user, vis, today: Optional[date] = None, queue: Optional[
                                      ("Предложение: " + proposal["title"] if proposal else "Не определена статья движения денег"),
                           "proposal": proposal, "work": "link" if link else "suggest" if proposal else "classify",
                           "direction": t.direction, "purpose": t.purpose or "",
+                          "account_id": t.account_id, "account_title": account_titles.get(t.account_id, "Счёт не указан"),
                           "amount": s(left), "currency": t.currency, "on": tx_date(t).isoformat(), "counterparty": t.counterparty_name,
                           "action": {"title": "Разнести" if link else "Статья", "url": f"/finance?tab=operations&tx={t.id}"}})
         if t.status == "needs_reconciliation":
