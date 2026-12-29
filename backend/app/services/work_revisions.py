@@ -1,11 +1,20 @@
 """Фиксация целой редакции под блокировкой документа. Печать не меняет статус."""
 
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from sqlalchemy import select
 from ..models import OfficeDocType, OfficeDocRevision, User, LegalEntity, OfficeSigner
 from . import office, work_links
+
+
+def msk_time(value):
+    if not value:
+        return "время не указано"
+    at = datetime.fromisoformat(value).astimezone(ZoneInfo("Europe/Moscow"))
+    return at.strftime("%d.%m.%Y %H:%M МСК")
 
 
 def validate(db, doc):
@@ -163,7 +172,7 @@ def pdf(db, doc, user):
                             [
                                 person,
                                 office.STEP_STATUS.get(step["status"], step["status"]),
-                                step.get("at"),
+                                msk_time(step["at"]) if step.get("at") else "",
                                 step.get("comment"),
                             ],
                         )
@@ -174,7 +183,17 @@ def pdf(db, doc, user):
         out.add_paragraph(
             clean("Подписано ЗГД без согласования. " + a["bypassed"].get("reason", ""))
         )
-    if doc.signed_on:
+    if doc.sign_method == office.AUTHOR_SIGN:
+        confirmed = a.get("author_confirmed") or {}
+        out.add_paragraph(
+            clean(
+                "Подтверждено автором при отправке: "
+                + name(confirmed.get("by"))
+                + " · "
+                + msk_time(confirmed.get("at"))
+            )
+        )
+    elif doc.signed_on:
         out.add_paragraph(
             clean(
                 f"Подписано: {db.get(OfficeSigner, doc.signer_id).full_name}, {doc.signed_on:%d.%m.%Y}"

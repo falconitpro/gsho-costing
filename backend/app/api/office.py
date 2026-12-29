@@ -1011,6 +1011,8 @@ def sign(did: str, body: SignIn, db: Session = Depends(get_db), user: CurrentUse
         raise HTTPException(409, "Документ уже подписан")
     if doc.status == "superseded":
         raise HTTPException(409, "Документ заменён новой версией")
+    if svc.is_memo(doc) and doc.status == "draft" and not body.bypass:
+        raise HTTPException(409, "Записка получает номер после последней визы — отправьте её на согласование")
     if doc.doc_type_id:
         if doc.status == "draft":
             work_revisions.freeze(db, doc, user, "Подписание")
@@ -1298,11 +1300,11 @@ def delete_facsimile(sid: str, db: Session = Depends(get_db), user: CurrentUser 
 
 @router.delete("/docs/{did}")
 def delete_draft(did: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    """Удаление черновика исходящего письма: без номера, не на согласовании; удаляет автор, делопроизводитель или ЗГД.
+    """Удаление черновика исходящего письма или записки: без номера, не на согласовании; удаляет автор, делопроизводитель или ЗГД.
     Отметка остаётся в истории входящего, на которое готовился ответ."""
     doc = _get(db, did, user, lock=True)
-    if doc.kind != "out" and not doc.prev_version_id:
-        raise HTTPException(422, "Удалить можно только черновик исходящего письма или черновик новой версии документа")
+    if doc.kind != "out" and not doc.prev_version_id and not svc.is_memo(doc):
+        raise HTTPException(422, "Удалить можно только черновик исходящего письма, служебной записки или новой версии документа")
     if doc.doc_type_id and doc.revision_no:
         raise HTTPException(409, "Нельзя удалить историю отправленных редакций")
     if doc.status != "draft" or (doc.number or "").strip():
@@ -1420,6 +1422,8 @@ def edit_route(rid: str, body: RouteIn, db: Session = Depends(get_db), user: Cur
 def _notify_step(db: Session, doc: OfficeDoc, st: dict) -> None:
     deal_id = (doc.deal_ids or [None])[0]
     for uid in svc.step_people(db, st):
+        if svc.is_memo(doc) and uid == doc.created_by:
+            continue
         notify(db, db.get(Deal, deal_id) if deal_id else None, uid, "office_approval", None,
                f"Канцелярия: на согласование — {svc.KINDS[doc.kind].lower()} «{doc.subject}»")
 
@@ -1445,6 +1449,17 @@ def start_approval(did: str, body: StartIn, db: Session = Depends(get_db), user:
     else:
         steps, mode, name, extra = body.steps, body.mode, "Свой маршрут", []
     steps = _check_steps(db, [*steps, *extra], mode)
+    memo = svc.is_memo(doc)
+    if memo:   # D-354: отправка = подтверждение автора; подписант записке не нужен
+        if user.id != doc.created_by:
+            raise HTTPException(403, "Записку подтверждает и отправляет её автор")
+        total = len(steps)
+        steps = svc.without_author(db, steps, user.id)
+        if not steps:
+            raise HTTPException(422, "Добавьте согласующего, кроме автора записки")
+        doc.signer_id = None
+        note = f"пропущено шагов автора: {total - len(steps)}" if total != len(steps) else ""
+        svc.hist(doc, user.id, "author_confirmed", note)
     if doc.doc_type_id:
         required = [r.id for r in svc.routes_for(db,doc) if r.required]
         if required and body.route_id not in required:
@@ -1454,12 +1469,24 @@ def start_approval(did: str, body: StartIn, db: Session = Depends(get_db), user:
     doc.approval = {"route_id": body.route_id, "name": name, "mode": mode, "round": int(prev.get("round", 0)) + 1,
                     "started_at": datetime.now(timezone.utc).isoformat(), "started_by": user.id, "steps": svc.start_steps(steps, mode),
                     "rounds": [*(prev.get("rounds") or []), *([{k: prev[k] for k in ("name", "round", "steps") if k in prev}] if prev.get("steps") else [])]}
+    if memo:
+        doc.approval = {**doc.approval, "author_confirmed": {"by": user.id, "at": doc.approval["started_at"]}}
     doc.status = "approval"
     svc.hist(doc, user.id, "approval_started", f"{name}: {len(steps)} шаг(ов), {'по очереди' if mode == 'seq' else 'одновременно'}{'; ' + body.note if body.note else ''}")
     for st in svc.active_steps(doc):
         _notify_step(db, doc, st)
     db.commit()
     return svc.serialize(db, doc, user, full=True)
+
+
+def _register_memo(db: Session, doc: OfficeDoc, user: CurrentUser) -> None:
+    """D-354: последняя виза получена — записка регистрируется сама, подпись — подтверждение автора при отправке."""
+    on = msk_today()
+    svc.allocate_number(db, doc, on)
+    doc.signed_on, doc.sign_method, doc.status = on, svc.AUTHOR_SIGN, "signed"
+    svc.hist(doc, None, "registered", doc.number)
+    _apply_version(db, doc, user, on)
+    _assign_planned_acks(db, doc, user.id)
 
 
 @router.post("/docs/{did}/approval/decide")
@@ -1492,8 +1519,12 @@ def decide(did: str, body: DecideIn, db: Session = Depends(get_db), user: Curren
         svc.hist(doc, user.id, "approval_approved", body.comment.strip())
         if svc.advance(doc):
             doc.status = "approved"
-            svc.hist(doc, None, "approved", "все согласовали — можно подписывать")
-            if author and author != user.id:
+            auto = svc.is_memo(doc) and bool(doc.approval.get("author_confirmed"))
+            svc.hist(doc, None, "approved", "" if auto else "все согласовали — можно подписывать")
+            if auto:
+                _register_memo(db, doc, user)
+                notify(db, deal, doc.created_by, "office_approval_result", None, f"Канцелярия: «{doc.subject}» согласована, номер {doc.number}")
+            elif author and author != user.id:
                 notify(db, deal, author, "office_approval_result", None, f"Канцелярия: «{doc.subject}» согласован — можно подписывать")
         else:
             for nxt in svc.active_steps(doc):

@@ -225,6 +225,8 @@ def save_draft(
     entity = db.get(LegalEntity, body.entity_id)
     if not entity or not entity.is_active:
         raise HTTPException(422, "Выберите организацию")
+    if t.base_kind == "memo":
+        body.signer_id = None   # D-354: записку подтверждает автор
     if body.signer_id:
         signer = db.get(OfficeSigner, body.signer_id)
         if not signer or not signer.is_active or signer.entity_id != entity.id:
@@ -434,7 +436,7 @@ def register(
                 counterparty=doc.counterparty,
                 status_title="На доработке"
                 if returned
-                else svc.STATUSES.get(doc.status, doc.status),
+                else svc.status_title(doc),
             )
         )
         if len(items) > size:

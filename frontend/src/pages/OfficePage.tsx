@@ -91,7 +91,7 @@ const CREATE_LABEL: Record<string, string> = {
 };
 const FILE_KIND: Record<string, string> = { original: "оригинал", scan: "скан", attachment: "приложение", draft: "проект" };
 const OPEN_IN = ["registered", "review", "assigned", "in_work"];
-const historyNames:Record<string,string>={created:"Создан",edited:"Изменён",revision:"Редакция",links_changed:"Связи изменены",access_changed:"Доступ изменён",file_added:"Добавлен файл",file_removed:"Исключён файл",approval_started:"На согласовании",approval_approved:"Согласовано",approval_rejected:"На доработке",approval_recalled:"Отозван",signed:"Подписан",approved:"Согласование завершено",registered:"Зарегистрирован"};
+const historyNames:Record<string,string>={created:"Создан",edited:"Изменён",revision:"Редакция",links_changed:"Связи изменены",access_changed:"Доступ изменён",file_added:"Добавлен файл",file_removed:"Исключён файл",approval_started:"На согласовании",approval_approved:"Согласовано",approval_rejected:"На доработке",approval_recalled:"Отозван",author_confirmed:"Подтверждено автором",signed:"Подписан",approved:"Согласование завершено",registered:"Зарегистрирован"};
 const routesFor = (meta: Meta, d: Doc) => meta.routes.filter((r) => r.is_active && (!r.kinds.length || r.kinds.includes(d.kind))
   && (!r.categories.length || r.categories.includes(d.category)) && (!r.entity_id || r.entity_id === d.entity_id));
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e || "Ошибка запроса"));
@@ -448,7 +448,9 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
   const isIn = d.kind === "in";
   const isOut = d.kind === "out";
   const needRoute = !isIn && routesFor(meta, d).some((r) => r.required);
-  const canSignNonOut = !isIn && !isOut && (d.status === "approved" || (d.status === "draft" && !needRoute)) && (ed || (d.doc_type_id ? d.can_sign : d.can_edit));
+  // D-354: записка получает номер сама после последней визы — без подписанта
+  const isMemo = d.kind === "memo" && !!d.doc_type_id;
+  const canSignNonOut = !isIn && !isOut && (d.status === "approved" || (d.status === "draft" && !needRoute && !isMemo)) && (ed || (d.doc_type_id ? d.can_sign : d.can_edit));
   const canRegisterOut = isOut && (d.status === "approved" || (d.status === "draft" && !needRoute)) && ed;
   const canSignRegisteredOut = isOut && d.status === "registered" && (ed || d.can_edit);
   const canEditOut = isOut && d.status === "draft" && (ed || d.can_edit);
@@ -485,7 +487,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
   };
   // D-340: ЗГД подписывает без согласования — шаги без ответа закрываются отметкой «не потребовалось», причина необязательна
   const canBypass = !!meta.can_bypass && !isIn && !(d.kind === "order" && d.category === "hr")
-    && (d.status === "approval" || (d.status === "draft" && needRoute));
+    && (d.status === "approval" || (d.status === "draft" && (needRoute || isMemo)));
   const bypassSign = async (method: "manual" | "facsimile") => {
     const waiting = (d.approval?.steps || []).filter((s) => s.status === "pending" || s.status === "waiting").map((s) => s.title || s.who).filter(Boolean);
     const reason = await askPrompt(`${waiting.length ? `Не согласовали: ${waiting.join(", ")}. ` : "Согласование не проводилось. "}Их решение больше не потребуется, согласующие получат уведомление. Причина (можно пусто)`);
@@ -494,9 +496,9 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
     if (method === "facsimile") return signFacsimile(extra);
     run(() => api.post<Doc>(`/api/office/docs/${d.id}/sign`, { signer_id: effectiveSigner, method: "manual", ...extra }));
   };
-  const canDelete = (isOut || !!d.prev_version_id) && !d.revision_no && d.status === "draft" && !d.number && (ed || d.can_edit);
+  const canDelete = (isOut || isMemo || !!d.prev_version_id) && !d.revision_no && d.status === "draft" && !d.number && (ed || d.can_edit);
   const deleteDraft = async () => {
-    if (!(await askConfirm(`Удалить черновик «${d.subject}»? Восстановить его будет нельзя.`, { title: "Удаление черновика", ok: "Удалить" }))) return;
+    if (!(await askConfirm(`Удалить черновик «${d.subject || "без темы"}»? Восстановить его будет нельзя.`, { title: "Удаление черновика", ok: "Удалить" }))) return;
     setBusy(true); setErr("");
     try { await api.del(`/api/office/docs/${d.id}`); onChanged(); onClose(); }
     catch (e) { setErr(errMsg(e)); setBusy(false); }
@@ -559,10 +561,10 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
         {d.executor && <div><span className="muted">Исполнитель</span> {d.executor}{d.co_executor_ids.length ? ` + соисп. ${d.co_executor_ids.map((x) => meta.users.find((u) => u.id === x)?.name || "").join(", ")}` : ""}</div>}
         {d.signer && (
           <div>
-            <span className="muted">{d.signer_planned || !d.signed_on ? "Подписант" : "Подписал"}</span>{" "}
+            <span className="muted">{d.sign_method === "author" ? "Подтвердил автор" : d.signer_planned || !d.signed_on ? "Подписант" : "Подписал"}</span>{" "}
             {d.signer}
-            {d.signed_on ? ` · ${fmtDate(d.signed_on)}` : ""}
-            {d.signed_on && d.sign_method ? ` · ${meta.sign_methods[d.sign_method] || d.sign_method}` : ""}
+            {d.signed_on && d.sign_method !== "author" ? ` · ${fmtDate(d.signed_on)}` : ""}
+            {d.signed_on && d.sign_method && d.sign_method !== "author" ? ` · ${meta.sign_methods[d.sign_method] || d.sign_method}` : ""}
             {d.signer_id && d.signer_valid === false && !["signed", "sent", "in_force", "closed", "cancelled"].includes(d.status) && (
               <> <span className="badge warn">полномочия не действуют на сегодня</span></>
             )}
@@ -630,7 +632,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
       )}
       {!myRes && (d.is_reviewer || (meta.can_signers && isIn && OPEN_IN.includes(d.status))) ? <ResolutionForm d={d} meta={meta} onDone={upd} onErr={setErr} /> : null}
       {d.approval && !myAppr && <ApprovalView d={d} onDone={upd} onErr={setErr} />}
-      {!isIn && !editing && d.status === "draft" && (ed || d.can_edit) && <ApprovalStart d={d} meta={meta} onDone={upd} onErr={setErr} />}
+      {!isIn && !editing && d.status === "draft" && (ed || d.can_edit) && (!isMemo || d.own) && <ApprovalStart d={d} meta={meta} onDone={upd} onErr={setErr} />}
       <div className="office-acts">
         {ed && isIn && ["registered", "assigned"].includes(d.status) && (
           <span className="row">
@@ -706,7 +708,7 @@ function DocCard({ id, meta, me, onClose, onChanged, onOpen }: { id: string; met
             {canFax && <button className="btn ghost" disabled={busy} onClick={() => bypassSign("facsimile")}>Факсимиле без согласования</button>}
           </span>
         )}
-        {!isIn && d.status === "draft" && needRoute && <span className="muted">для этого документа согласование обязательно — зарегистрировать и подписать можно после него</span>}
+        {!isIn && d.status === "draft" && needRoute && !isMemo && <span className="muted">для этого документа согласование обязательно — зарегистрировать и подписать можно после него</span>}
         {isOut && d.status === "signed" && (ed || d.can_edit) && (
           <span className="row">
             <select value={sendCh} onChange={(e) => setSendCh(e.target.value)}><option value="">способ отправки…</option>{Object.entries(meta.channels).filter(([k]) => k !== "phone").map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
@@ -1110,6 +1112,7 @@ function StepsEditor({ meta, steps, onChange }: { meta: Meta; steps: Step[]; onC
 /** Отправить черновик на согласование: типовая схема (можно дополнить) или свой маршрут. */
 function ApprovalStart({ d, meta, onDone, onErr }: { d: Doc; meta: Meta; onDone: (d: Doc) => void; onErr: (m: string) => void }) {
   const routes = routesFor(meta, d);
+  const isMemo = d.kind === "memo" && !!d.doc_type_id;
   const [open, setOpen] = useState(false);
   const [rid, setRid] = useState(routes.find((r) => r.required)?.id || routes.find(r=>r.id===d.default_route_id)?.id || routes[0]?.id || "");
   const [mode, setMode] = useState("seq");
@@ -1128,9 +1131,10 @@ function ApprovalStart({ d, meta, onDone, onErr }: { d: Doc; meta: Meta; onDone:
         {rid && <div className="muted">{routes.find((r) => r.id === rid)?.steps.map((s, i) => `${i + 1}. ${s.user_id ? meta.users.find((u) => u.id === s.user_id)?.name : meta.roles[s.role || ""]}${s.title ? ` (${s.title})` : ""}`).join("; ")}</div>}
       </div>
       <div className="muted">{rid ? "Добавить согласующих к схеме:" : "Согласующие:"}</div>
-      <StepsEditor meta={meta} steps={steps} onChange={setSteps} />
+      <StepsEditor meta={isMemo ? { ...meta, users: meta.users.filter((u) => u.id !== d.created_by) } : meta} steps={steps} onChange={setSteps} />
       <div className="row">
-        <button className="btn" disabled={busy || !ok} onClick={() => {
+        <button className="btn" disabled={busy || !ok} onClick={async () => {
+          if (isMemo && !(await askConfirm("Вы подтверждаете содержание записки. После последней визы номер присвоится автоматически.", { title: "Отправка записки", ok: "Подтвердить и отправить" }))) return;
           setBusy(true);
           api.post<Doc>(`/api/office/docs/${d.id}/approval`, { route_id: rid || null, mode, steps })
             .then(onDone).catch((e) => onErr(errMsg(e))).finally(() => setBusy(false));

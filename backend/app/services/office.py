@@ -37,6 +37,7 @@ STATUSES = {"draft": "черновик", "review": "на рассмотрени�
             "signed": "подписано", "sent": "отправлено", "in_force": "действует", "closed": "закрыто", "cancelled": "отменено",
             "superseded": "заменено"}
 SIGN_METHODS = {"manual": "собственноручно", "facsimile": "факсимиле", "eds": "электронная подпись"}
+AUTHOR_SIGN = "author"   # D-354: записку подтверждает автор при отправке; в справочнике подписантов этого способа нет
 RESOLUTION_KINDS = {"execute": "к исполнению", "info": "к сведению", "file": "в дело"}
 # Сроки ответа по умолчанию (решение владельца 21.11.2026), рабочие дни по производственному календарю РФ
 DUE_DAYS = {"request": 2, "claim": 5, "complaint": 5}
@@ -213,6 +214,17 @@ def can_see(user: CurrentUser, doc: OfficeDoc) -> bool:
     return user.id in (doc.executor_id, doc.created_by, doc.reviewer_id) or user.id in (doc.co_executor_ids or []) or in_route(doc, user)
 
 
+def is_memo(doc: OfficeDoc) -> bool:
+    """D-354: записка из «Внутренних документов» — номер после последней визы. Прежние записки идут старым порядком."""
+    return doc.kind == "memo" and bool(doc.doc_type_id)
+
+
+def status_title(doc: OfficeDoc) -> str:
+    if doc.status == "signed" and doc.sign_method == AUTHOR_SIGN:
+        return "согласовано, номер присвоен"
+    return STATUSES.get(doc.status, doc.status)
+
+
 def signer_ok(s: OfficeSigner, on: date) -> bool:
     return s.is_active and (s.valid_from is None or s.valid_from <= on) and (s.valid_to is None or s.valid_to >= on)
 
@@ -260,7 +272,7 @@ def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[di
     out = {
         "id": doc.id, "entity_id": doc.entity_id, "entity": ent.name if ent else "", "entity_prefix": prefix_of(ent) if ent else "",
         "kind": doc.kind, "kind_title": KINDS.get(doc.kind, doc.kind), "category": doc.category, "number": doc.number,
-        "reg_date": doc.reg_date.isoformat() if doc.reg_date else None, "status": doc.status, "status_title": STATUSES.get(doc.status, doc.status),
+        "reg_date": doc.reg_date.isoformat() if doc.reg_date else None, "status": doc.status, "status_title": status_title(doc),
         "subject": doc.subject, "summary": doc.summary, "letter_type": doc.letter_type, "channel": doc.channel,
         "counterparty": doc.counterparty, "contact": doc.contact, "sender_number": doc.sender_number,
         "sender_date": doc.sender_date.isoformat() if doc.sender_date else None, "due_on": doc.due_on.isoformat() if doc.due_on else None,
@@ -302,6 +314,9 @@ def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[di
                    financial_details=doc.financial_details, revision_no=doc.revision_no,
                    default_route_id=t.default_route_id, own=user.id == doc.created_by,
                    can_sign=bool(sg and sg.user_id == user.id))
+    if doc.sign_method == AUTHOR_SIGN:
+        author = users.get(doc.created_by or "") or (db.get(User, doc.created_by) if doc.created_by else None)
+        out["signer"] = author.display_name if author else ""
     if full:
         deals = [db.get(Deal, d) for d in doc.deal_ids or []]
         out["deals"] = [{"id": d.id, "number": d.number} for d in deals if d is not None]
@@ -399,6 +414,8 @@ def is_approver(db: Session, doc: OfficeDoc, user: CurrentUser) -> Optional[dict
     """Шаг, который этот сотрудник может согласовать сейчас (сам или по роли; ЗГД — за отсутствующего по замещению — нет, только своё)."""
     if doc.status != "approval":
         return None
+    if is_memo(doc) and (doc.approval or {}).get("author_confirmed") and user.id == doc.created_by:
+        return None   # D-354: автор не визирует свою записку
     for st in active_steps(doc):
         role = st.get("role")
         if st.get("user_id") == user.id or (role and any(r.value == role for r in user.roles)):
@@ -431,6 +448,20 @@ def advance(doc: OfficeDoc) -> bool:
     a["steps"] = steps
     doc.approval = a
     return False
+
+
+def without_author(db: Session, steps: list[dict], author_id: str) -> list[dict]:
+    """D-354: шаги, которые мог бы согласовать только сам автор записки, пропускаются."""
+    out = []
+    for st in steps:
+        if st.get("user_id") == author_id:
+            continue
+        if st.get("role"):
+            people = step_people(db, st)
+            if people == [author_id]:
+                continue
+        out.append(st)
+    return out
 
 
 def step_people(db: Session, st: dict) -> list[str]:

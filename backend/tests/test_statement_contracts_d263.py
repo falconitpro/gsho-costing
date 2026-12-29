@@ -78,7 +78,7 @@ def _file(docs: list[str]) -> bytes:
 
 def test_statement_contract_flow():
     seed()
-    run = uuid.uuid4().hex[:6]
+    run = uuid.uuid4().hex[:5] + "7"   # номер договора без единой цифры не распознаётся
     inn_a, inn_b, inn_c = _inn10(), _inn10(), _inn10()
     with TestClient(app) as c:
         aid = _account(c, run, OUR)

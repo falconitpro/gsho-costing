@@ -323,6 +323,7 @@ export function WorkForm({ meta, d, onDone, cancel }: Props) {
             {users}
           </select>
         </label>
+        {current?.base_kind !== "memo" && (
         <label>
           Подписант
           <select name="signer" key={entity} defaultValue={d?.signer_id || ""}>
@@ -336,6 +337,7 @@ export function WorkForm({ meta, d, onDone, cancel }: Props) {
               ))}
           </select>
         </label>
+        )}
         <label className="span2">
           Тема
           <input name="subject" maxLength={512} defaultValue={d?.subject} />
