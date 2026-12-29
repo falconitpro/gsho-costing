@@ -31,6 +31,7 @@ type Approval = { name: string; mode: string; round: number; my_step: string | n
   bypassed?: { by: string; at: string; reason: string; skipped: number } | null };
 type Resolution = { id: string; at: string; kind: string; kind_title: string; text: string; author: string; executor: string; co_names: string[]; due_on: string | null };
 export type Doc = Work & {
+  links?: import("../components/WorkLinks").RefItem[]; hidden_links?: boolean;
   id: string; entity_id: string; entity: string; entity_prefix: string; kind: string; kind_title: string; category: string; number: string; reg_date: string | null;
   status: string; status_title: string; subject: string; summary: string; letter_type: string; channel: string; counterparty: string; contact: string;
   sender_number: string; sender_date: string | null; ref_number?: string; ref_date?: string | null;

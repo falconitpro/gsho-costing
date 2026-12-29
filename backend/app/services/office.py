@@ -333,6 +333,18 @@ def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[di
                             "reg_date": parent.reg_date.isoformat() if parent.reg_date else None}
                            if parent and can_see(user, parent) else None)
         out["contract"], out["claim"] = links_view(db, doc)
+        if doc.doc_type_id:
+            from . import work_links
+            out["links"] = []
+            for link in work_links.read(db, doc):
+                k = link.object_type
+                option = work_links.item(db, user, k, db.get(work_links.MODELS[k], link.object_id))
+                if option:
+                    out["links"].append(option)
+                else:
+                    out["hidden_links"] = True
+            out["contract"] = out["claim"] = None
+            out["deals"] = []
         au = {u.id: u.display_name for u in db.scalars(select(User).where(User.id.in_([a["user_id"] for a in doc.acks or []]))).all()} if doc.acks else {}
         out["acks"] = sorted([{"user_id": a["user_id"], "name": au.get(a["user_id"], ""), "at": a.get("at"), "acked_at": a.get("acked_at"), "document_hash": a.get("document_hash"), "version": a.get("version")} for a in doc.acks or []],
                              key=lambda a: (a["acked_at"] is not None, a["name"]))

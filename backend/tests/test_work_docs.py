@@ -23,3 +23,19 @@ def test_draft_access(client):
     file = "/files/" + doc["files"][0]["id"]
     assert client.get(url+file, headers=H(FD)).status_code == 404
     assert not _ok(client.delete(edit+file, headers=H(MGR)))["files"]
+
+
+def test_work_links(client):
+    cl = _ok(client.get("/api/refs/clients", headers=H(MGR)))[0]
+    deal = _ok(client.post("/api/deals", headers=H(MGR), json={"client_id":cl["id"], "site":"Север"}),201)
+    base = "/api/office/work/lookup"
+    data = _ok(client.get(base, params={"kind":"deal","oid":deal["id"]}, headers=H(MGR)))
+    assert data["links"][1]["id"] == cl["id"]
+    d = draft(client, links=data["links"]*2)
+    assert len(d["links"])==2 and d["client_id"]==cl["id"] and d["deal_ids"]==[deal["id"]]
+    c = _ok(client.post("/api/legal/contracts", headers=H(GD), json={
+        "kind":"logistics", "own_entity_id":d["entity_id"], "cp_name":"Тестовый перевозчик",
+        "subject":"Доставка", "amount":1000,"currency":"rub"}),201)
+    result = _ok(client.get(base, params={"kind":"contract","oid":c["id"]}, headers=H(GD)))
+    assert result["links"][0]["entity"]==d["entity_id"]
+    assert client.get(base, params={"kind":"contract","oid":c["id"]}, headers=H(MGR)).status_code==404

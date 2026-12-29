@@ -4,7 +4,8 @@ from decimal import Decimal
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, ConfigDict
-from sqlalchemy import select
+from sqlalchemy import select, or_
+from ..services import work_links
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
@@ -74,6 +75,35 @@ class Finance(BaseModel):
     deal: str = ""
 
 
+class Ref(BaseModel):
+    kind: Literal["client", "factory", "contract", "claim", "deal"]
+    id: str
+
+
+@router.get("/lookup")
+def lookup(kind: str, q: str = "", oid: str = "", client: str = "", db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    if oid:
+        return work_links.suggest(db, user, kind, oid)
+    model = work_links.MODELS.get(kind)
+    if not model:
+        raise HTTPException(422, "Неизвестный объект")
+    fields = {"contract": ["number","cp_name","title","cp_number"], "claim":["number","demand"],
+              "deal":["number","site"], "client":["name","inn"]}.get(kind, ["name"])
+    stmt = select(model).where(or_(*(getattr(model, f).ilike("%"+q.strip()+"%") for f in fields))).order_by(model.created_at.desc())
+    if client and kind=="deal":
+        stmt = stmt.where(model.client_id==client)
+    if client and kind=="contract":
+        stmt = stmt.where(model.cp_kind=="client", model.cp_id==client)
+    rows = []
+    for obj in db.scalars(stmt.execution_options(yield_per=100)):
+        row = work_links.item(db, user, kind, obj)
+        if row:
+            rows.append(row)
+        if len(rows)>=30:
+            break
+    return rows
+
+
 class Draft(BaseModel):
     model_config = ConfigDict(extra="forbid")
     doc_type_id: str
@@ -89,6 +119,7 @@ class Draft(BaseModel):
     currency: str = Field("RUB", pattern="^[A-Z]{3}$")
     financial_details: Finance = Finance()
     stamp: str = ""
+    links: list[Ref] = Field(default_factory=list, max_length=100)
 
 
 def editable(db, did, user):
@@ -110,6 +141,9 @@ def save_draft(did: str, body: Draft, db: Session = Depends(get_db), user: Curre
     doc = OfficeDoc(created_by=user.id, status="draft") if fresh else editable(db, did, user)
     if not fresh and body.stamp != doc.updated_at.isoformat():
         raise HTTPException(409, "Документ изменён. Откройте его заново")
+    if not fresh:
+        for link in work_links.read(db, doc):
+            work_links.resolve(db, user, link.object_type, link.object_id)
     t = db.get(OfficeDocType, body.doc_type_id)
     if not t or not t.is_active or (t.editors_only and not user.can("office", 2)):
         raise HTTPException(422, "Вид недоступен")
@@ -140,6 +174,7 @@ def save_draft(did: str, body: Draft, db: Session = Depends(get_db), user: Curre
     doc.financial_details = body.financial_details.model_dump(mode="json")
     svc.hist(doc, user.id, "created" if fresh else "edited", t.name)
     db.flush()
+    work_links.replace(db, doc, body.links, user)
     db.commit()
     return svc.serialize(db, doc, user, full=True)
 

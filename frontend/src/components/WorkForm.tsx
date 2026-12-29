@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { useUnsaved } from "../unsaved";
+import { LinkEditor, LinkText, type RefItem } from "./WorkLinks";
 import type { Doc, Meta } from "../pages/OfficePage";
 
 type Kind = { id:string; code:string; name:string; journal:string; group_name:string; base_kind:string; template_body:string; required_fields:string[]; default_route_id:string|null; default_visibility:string; is_active:boolean; editors_only:boolean; sort_order:number };
@@ -39,6 +40,7 @@ export function WorkForm({meta,d,onDone,cancel}:Props) {
   const [busy,wait]=useState(false);
   const [dirty,mark]=useState(false);
   const [files,choose]=useState<File[]>([]);
+  const [links,setLinks]=useState<RefItem[]>(d?.links||[]);
   const [main,pick]=useState<File>();
   const [entity,org]=useState(d?.entity_id||meta.entities.find(x=>x.code==="ru")?.id||meta.entities[0]?.id||"");
   const [type,kind]=useState(d?.doc_type_id||"");
@@ -59,6 +61,7 @@ export function WorkForm({meta,d,onDone,cancel}:Props) {
     try {
       saved=await api.put<Doc>(path+"draft/"+(d?.id||"new"),{
         stamp:d?.stamp||"",entity_id:entity,doc_type_id:type,body,visibility,subject:data.get("subject"),
+        links:links.map(({kind,id})=>({kind,id})),
         recipient_id:data.get("recipient")||null,signer_id:data.get("signer")||null,viewer_ids:data.getAll("viewers"),
         urgent:data.has("urgent"),amount:data.get("amount")||null,currency:data.get("currency"),
         financial_details:{vat:data.get("vat")||null,article:data.get("article"),planned:data.get("planned")||null,reason:data.get("reason"),deal:data.get("deal")||""}
@@ -79,6 +82,7 @@ export function WorkForm({meta,d,onDone,cancel}:Props) {
       <label>Кому<select name="recipient" defaultValue={d?.recipient_id||""}><option value="">Выберите адресата</option>{users}</select></label>
       <label>Подписант<select name="signer" key={entity} defaultValue={d?.signer_id||""}><option value="">Выбрать позднее</option>{meta.signers.filter(x=>x.entity_id===entity&&x.valid_today).map(x=><option key={x.id} value={x.id}>{x.full_name}</option>)}</select></label>
       <label className="span2">Тема<input name="subject" maxLength={512} defaultValue={d?.subject}/></label>
+      <div className="span2"><LinkEditor locked={!!d} links={links} org={org} change={xs=>{setLinks(xs);mark(true);}} source={d?"":new URLSearchParams(location.search).get("from")||""}/></div>
       <label className="span2">Содержание<textarea rows={6} value={body} onChange={e=>write(e.target.value)}/></label>
       <label>Видимость<select value={visibility} onChange={e=>mode(e.target.value)}>{modes}</select></label>
       {visibility!=="members"&&<label>Дополнительно видят<select name="viewers" multiple defaultValue={d?.viewer_ids}>{users}</select></label>}
@@ -93,6 +97,7 @@ export function WorkForm({meta,d,onDone,cancel}:Props) {
       <label>Статья расходов<input name="article" defaultValue={f?.article}/></label>
       <label>Плановая дата<input name="planned" type="date" defaultValue={f?.planned||""}/></label>
       <label>Обоснование<input name="reason" defaultValue={f?.reason}/></label>
+      <label>За счёт сделки<select name="deal" defaultValue={f?.deal||""}><option value="">Не указано</option>{links.filter(x=>x.kind==="deal").map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select></label>
     </div></details>
     <p className="muted">Для отправки: тема, текст или основной файл{current?.required_fields.map(k=>", "+required[k].toLowerCase())}. Маршрут выбирается после сохранения.</p>
     {err&&<div role="alert" className="alert error">{err}</div>}
@@ -109,5 +114,7 @@ export function WorkInfo({d,meta}:{d:Doc;meta:Meta}){
     <div>{d.visibility==="secret"?"Конфиденциально":d.visibility==="extended"?"Расширенный доступ":"Участники документа"}{d.viewer_ids?.map(id=>" · "+name(id))}</div>
     {d.amount&&<b>{d.amount} {d.currency} {f?.vat&&" · НДС "+f.vat}</b>}
     <div>{[f?.article,f?.planned,f?.reason].filter(Boolean).join(" · ")}</div>
+    {d.links?.map(r=><div key={r.kind+r.id}><LinkText r={r}/>{r.id===f?.deal?" · за счёт сделки":""}</div>)}
+    {d.hidden_links&&<span>Часть связей недоступна, редактирование ограничено</span>}
   </div>;
 }

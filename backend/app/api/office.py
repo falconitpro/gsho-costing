@@ -922,6 +922,11 @@ def new_version(did: str, body: VersionIn, db: Session = Depends(get_db), user: 
     db.add(new)
     db.flush()
     src, dst = _files_dir(doc.id), _files_dir(new.id)
+    if doc.doc_type_id:
+        from ..services.work_links import read, OfficeDocLink
+        for ref in read(db, doc):
+            db.add(OfficeDocLink(doc_id=new.id, object_type=ref.object_type, object_id=ref.object_id,
+                                 is_primary=ref.is_primary, created_by=user.id))
     files = []
     for f in doc.files or []:   # приложения переходят в новую версию; сканы и подписанные PDF остаются у своей версии
         if f.get("kind") != "attachment" and not (doc.doc_type_id and f.get("kind") == "original"):
