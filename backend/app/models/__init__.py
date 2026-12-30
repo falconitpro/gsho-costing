@@ -56,6 +56,13 @@ class Inquiry(TimestampMixin, Base):
     documents: Mapped[list] = mapped_column(JSONType, default=list)
 
 
+class InquiryTarget(TimestampMixin, Base):
+    __tablename__ = "inquiry_targets"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    data: Mapped[dict] = mapped_column(JSONType)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+
+
 class InquirySource(TimestampMixin, Base):
     __tablename__ = "inquiry_sources"
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
