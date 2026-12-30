@@ -5,7 +5,7 @@ def draft(client, **values):
     meta = _ok(client.get("/api/office/meta", headers=H(MGR)))
     data = dict(
         entity_id=next(e["id"] for e in meta["entities"] if e["code"] == "ru"),
-        doc_type_id="work-1",
+        doc_type_id="work-2",
     )
     data.update(values)
     return _ok(client.put("/api/office/work/draft/new", headers=H(MGR), json=data))
@@ -19,7 +19,7 @@ def test_draft_access(client):
     assert client.get(url, headers=H("office@example.com")).status_code == 404
     assert _ok(client.get(url, headers=H(GD)))["amount"] == "350000.21"
     data = dict(
-        entity_id=d["entity_id"], doc_type_id="work-1", stamp=d["stamp"], subject="Тема"
+        entity_id=d["entity_id"], doc_type_id="work-2", stamp=d["stamp"], subject="Тема"
     )
     edit = "/api/office/work/draft/" + d["id"]
     assert _ok(client.put(edit, headers=H(MGR), json=data))["subject"] == "Тема"
@@ -289,7 +289,7 @@ def test_memo_role_step_resend_and_version(client, monkeypatch):
     monkeypatch.setattr(svc, "step_people", lambda db, st: [_uid(FD)] if st.get("role") == "fd" else people(db, st))
     meta = _ok(client.get("/api/office/meta", headers=H(FD)))
     entity = next(e["id"] for e in meta["entities"] if e["code"] == "ru")
-    data = dict(entity_id=entity, doc_type_id="work-1", subject="От ФД", body="Текст", recipient_id=_uid(GD))
+    data = dict(entity_id=entity, doc_type_id="work-2", subject="От ФД", body="Текст", recipient_id=_uid(GD))
     d = _ok(client.put("/api/office/work/draft/new", headers=H(FD), json=data))
     url = "/api/office/docs/" + d["id"]
     only = client.post(url + "/approval", json={"steps": [{"role": "fd"}]}, headers=H(FD))

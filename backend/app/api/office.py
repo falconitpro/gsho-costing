@@ -29,7 +29,7 @@ from ..core.roles import ROLE_TITLES, Role
 from ..core.config import get_settings
 from ..core.files import file_response
 from ..db import get_db
-from ..models import Client, ClientContact, Deal, LegalEntity, OfficeDoc, OfficeRoute, OfficeSigner, User
+from ..models import Client, ClientContact, Deal, LegalEntity, OfficeDoc, OfficeDocType, OfficeRoute, OfficeSigner, User
 from ..services import letterhead, office as svc, office_clients
 from ..services import office_facsimile as fax
 from ..services.deal_service import notify
@@ -64,7 +64,7 @@ class OfficeRouteHandler(APIRoute):
 
 router = APIRouter(prefix="/api/office", tags=["office"], route_class=OfficeRouteHandler)
 from . import work_docs
-from ..services import work_revisions
+from ..services import memo_route, work_revisions
 router.include_router(work_docs.router)
 
 
@@ -1428,6 +1428,24 @@ def _notify_step(db: Session, doc: OfficeDoc, st: dict) -> None:
                f"Канцелярия: на согласование — {svc.KINDS[doc.kind].lower()} «{doc.subject}»")
 
 
+def _required_scheme(db: Session, doc: OfficeDoc) -> Optional[OfficeRoute]:
+    """Обязательная типовая схема дополняет маршрут по виду: предпочтение вида, иначе первая."""
+    rows = [r for r in svc.routes_for(db, doc) if r.required]
+    preferred = db.get(OfficeDocType, doc.doc_type_id).default_route_id
+    return next((r for r in rows if r.id == preferred), rows[0] if rows else None)
+
+
+@router.get("/docs/{did}/approval/preview")
+def preview_approval(did: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    """D-355: кто согласует записку — до отправки, с пояснениями."""
+    doc = _get(db, did, user)
+    if not svc.is_memo(doc) or doc.created_by != user.id or doc.status != "draft":
+        raise HTTPException(409, "Маршрут показывается автору черновика записки")
+    auto = db.get(OfficeDocType, doc.doc_type_id).auto_route
+    scheme = _required_scheme(db, doc) if auto else None
+    return memo_route.preview(db, doc, scheme.steps if scheme else ())
+
+
 @router.post("/docs/{did}/approval")
 def start_approval(did: str, body: StartIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     """Отправить черновик на согласование: по типовой схеме или по своему маршруту (сотрудники и роли, по очереди или одновременно)."""
@@ -1440,7 +1458,13 @@ def start_approval(did: str, body: StartIn, db: Session = Depends(get_db), user:
         raise HTTPException(403, "Отправить на согласование может автор, делопроизводитель или ЗГД")
     if not doc.subject.strip():
         raise HTTPException(422, "Укажите тему документа")
-    if body.route_id:
+    memo = svc.is_memo(doc)
+    auto = memo and bool(db.get(OfficeDocType, doc.doc_type_id).auto_route)
+    if auto:                          # D-355: согласующих определяет вид записки, автор может только добавить своих
+        r = _required_scheme(db, doc)
+        body.route_id = r.id if r else None
+        steps, mode, name, extra = [StepIn(**x) for x in r.steps] if r else [], "seq", "По виду записки", body.steps
+    elif body.route_id:
         r = db.get(OfficeRoute, body.route_id)
         if r is None or not r.is_active or r not in svc.routes_for(db, doc):
             raise HTTPException(422, "Типовая схема не подходит этому документу")
@@ -1448,18 +1472,16 @@ def start_approval(did: str, body: StartIn, db: Session = Depends(get_db), user:
         extra = body.steps            # к типовой схеме можно добавить согласующих
     else:
         steps, mode, name, extra = body.steps, body.mode, "Свой маршрут", []
-    steps = _check_steps(db, [*steps, *extra], mode)
-    memo = svc.is_memo(doc)
+    steps = _check_steps(db, [*steps, *extra], mode) if not auto or steps or extra else []
     if memo:   # D-354: отправка = подтверждение автора; подписант записке не нужен
         if user.id != doc.created_by:
             raise HTTPException(403, "Записку подтверждает и отправляет её автор")
-        total = len(steps)
-        steps = svc.without_author(db, steps, user.id)
+        route = memo_route.build(db, doc, steps)
+        steps = route["steps"]
         if not steps:
             raise HTTPException(422, "Добавьте согласующего, кроме автора записки")
         doc.signer_id = None
-        note = f"пропущено шагов автора: {total - len(steps)}" if total != len(steps) else ""
-        svc.hist(doc, user.id, "author_confirmed", note)
+        svc.hist(doc, user.id, "author_confirmed", "; ".join(route["notes"]))
     if doc.doc_type_id:
         required = [r.id for r in svc.routes_for(db,doc) if r.required]
         if required and body.route_id not in required:
@@ -1470,6 +1492,8 @@ def start_approval(did: str, body: StartIn, db: Session = Depends(get_db), user:
                     "started_at": datetime.now(timezone.utc).isoformat(), "started_by": user.id, "steps": svc.start_steps(steps, mode),
                     "rounds": [*(prev.get("rounds") or []), *([{k: prev[k] for k in ("name", "round", "steps") if k in prev}] if prev.get("steps") else [])]}
     if memo:
+        if mode == "par" and route["gd"] and len(steps) > 1:   # ЗГД — после остальных
+            doc.approval["steps"][-1]["status"] = "waiting"
         doc.approval = {**doc.approval, "author_confirmed": {"by": user.id, "at": doc.approval["started_at"]}}
     doc.status = "approval"
     svc.hist(doc, user.id, "approval_started", f"{name}: {len(steps)} шаг(ов), {'по очереди' if mode == 'seq' else 'одновременно'}{'; ' + body.note if body.note else ''}")
@@ -1528,7 +1552,7 @@ def decide(did: str, body: DecideIn, db: Session = Depends(get_db), user: Curren
                 notify(db, deal, author, "office_approval_result", None, f"Канцелярия: «{doc.subject}» согласован — можно подписывать")
         else:
             for nxt in svc.active_steps(doc):
-                if nxt["id"] != me["id"] and a.get("mode", "seq") == "seq":
+                if next(x for x in steps if x["id"] == nxt["id"])["status"] == "waiting":   # очередь только что дошла
                     _notify_step(db, doc, nxt)
     db.commit()
     return svc.serialize(db, doc, user, full=True)

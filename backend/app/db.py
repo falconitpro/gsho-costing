@@ -65,6 +65,17 @@ def init_db() -> None:
         conn.execute(insert(OfficeDocType).on_conflict_do_nothing(), [
             dict(id=i, code=c, name=n, group_name=g, base_kind=k, journal=j, sort_order=o, required_fields=r)
             for i, c, n, g, k, j, o, r in types])
+        # D-355: то же, что в 151_memo_routes.sql; NULL — маршрут ещё не задавали
+        conn.execute(text("UPDATE office_doc_types SET auto_route = CAST(:r AS jsonb) WHERE id = 'work-1' AND auto_route IS NULL"),
+                     {"r": '{"head": true, "steps": []}'})
+        conn.execute(insert(OfficeDocType).on_conflict_do_nothing(), [
+            dict(id=i, code=c, name=n, group_name='Записки', base_kind='memo', journal='СЗ', sort_order=3, required_fields=r,
+                 auto_route={"head": True, "steps": [{"role": x} for x in roles]})
+            for i, c, n, r, roles in [
+                ('work-16','СЗ-СК','Скидка или особая цена',["recipient","client","deal_or_contract","amount"],["cd","fd"]),
+                ('work-17','СЗ-ОП','Отсрочка или изменение оплаты',["recipient","client","contract","amount","planned"],["cd","fd","lawyer"]),
+                ('work-18','СЗ-РЗ','Расход или закупка',["recipient","amount"],["fd"]),
+                ('work-19','СЗ-ОД','Отступление от договора',["recipient","contract"],["lawyer","cd"])]])
     from .services.change_events import ensure_audit_guard, ensure_guard, ensure_hr_events_guard, ensure_hr_ops_guard, ensure_work_order_guard
     from .services.change_events import ensure_ack_guard
     ensure_ack_guard(engine)

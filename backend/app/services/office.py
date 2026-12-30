@@ -312,7 +312,7 @@ def serialize(db: Session, doc: OfficeDoc, user: CurrentUser, users: Optional[di
                    created_at=doc.created_at.isoformat(), stamp=doc.updated_at.isoformat(),
                    amount=str(doc.amount) if doc.amount is not None else None, currency=doc.currency,
                    financial_details=doc.financial_details, revision_no=doc.revision_no,
-                   default_route_id=t.default_route_id, own=user.id == doc.created_by,
+                   default_route_id=t.default_route_id, auto_route=bool(doc.kind == "memo" and t.auto_route), own=user.id == doc.created_by,
                    can_sign=bool(sg and sg.user_id == user.id))
     if doc.sign_method == AUTHOR_SIGN:
         author = users.get(doc.created_by or "") or (db.get(User, doc.created_by) if doc.created_by else None)
@@ -441,7 +441,7 @@ def advance(doc: OfficeDoc) -> bool:
         a["steps"] = steps
         doc.approval = a
         return True
-    if a.get("mode", "seq") == "seq" and not any(x["status"] == "pending" for x in steps):
+    if not any(x["status"] == "pending" for x in steps):   # D-355: и при одновременном порядке ЗГД ждёт остальных
         nxt = next((x for x in steps if x["status"] == "waiting"), None)
         if nxt:
             nxt["status"] = "pending"
