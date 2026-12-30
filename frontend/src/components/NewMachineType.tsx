@@ -8,7 +8,7 @@ type Made = { id: string; name: string; status: string; type_id: string };
 /** D-352: нужного типа нет в каталоге — заявка ЗГД: раздел, название, назначение, обоснование и файл ТЗ (в сделке). */
 export default function NewMachineType({ dealId, positionId, itemId, name = "", onDone, onPick, onCancel }: { dealId?: string; positionId?: string; itemId?: string; name?: string;
   onDone: (r: Made) => void; onPick?: (name: string) => void; onCancel: () => void }) {
-  const [secs, setSecs] = useState<{ id: string; code: string; name: string }[]>([]);
+  const [secs, setSecs] = useState<{ id: string; code: string; name: string; archived?: boolean }[]>([]);
   const [f, setF] = useState({ section_id: "", name, purpose: "", justification: "" });
   const [file, setFile] = useState<File | null>(null);
   const [att, setAtt] = useState("");
@@ -16,7 +16,7 @@ export default function NewMachineType({ dealId, positionId, itemId, name = "", 
   const [asked, setAsked] = useState(false);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  useEffect(() => { api.get<typeof secs>("/api/refs/machine-sections").then(setSecs).catch(() => setSecs([])); }, []);
+  useEffect(() => { api.get<typeof secs>("/api/refs/machine-sections").then((r) => setSecs(r.filter((s) => !s.archived))).catch(() => setSecs([])); }, []);
   useEffect(() => {
     setAsked(false);
     const n = f.name.trim();

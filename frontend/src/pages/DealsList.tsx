@@ -253,14 +253,18 @@ export default function DealsList({ me }: { me: Me }) {
   };
   const [newType, setNewType] = useState(false);
   const aiMark = (k: string) => (pre.filled.includes(k) ? " office-ai-filled" : "");
+  const machine = matchType(mtypes, eq.type);   // D-355: сделка ГШО — только с типом каталога (или с типом, который ждёт решения ЗГД)
+  const [creating, setCreating] = useState(false);
   async function create() {
+    if (!machine || creating) return;
+    setCreating(true); setErr("");
     try {
-      const d = await api.post<Deal & { warning?: string }>("/api/deals", { ...form, manager_id: managerId || undefined, kp_due: form.kp_due || null, kp_due_time: form.kp_due ? form.kp_due_time : "", target_hours: form.target_hours ? Number(form.target_hours) : null });
+      const d = await api.post<Deal & { warning?: string }>("/api/deals", { ...form, machine_type_id: machine.id, manager_id: managerId || undefined, kp_due: form.kp_due || null, kp_due_time: form.kp_due ? form.kp_due_time : "", target_hours: form.target_hours ? Number(form.target_hours) : null });
       if (d.warning) void askAlert(d.warning);
       for (const x of docs) await api.upload(`/api/deals/${d.id}/documents`, x.file, { category: x.category, comment: "загружено при заведении сделки" });
       const hasSpec = docs.some((x) => x.category === "client_spec" || x.category === "tender") && pre.msg && !pre.msg.startsWith("ИИ:");   // ИИ подключён и ТЗ есть
-      nav(eq.type && newKind === "gsho" ? `/deals/${d.id}?tab=positions&newpos=1&type=${encodeURIComponent(eq.type)}&qty=${Number(eq.qty) || 1}${hasSpec ? "&aitz=1" : ""}` : `/deals/${d.id}`);
-    } catch (e) { setErr((e as Error).message); }
+      nav(`/deals/${d.id}?tab=positions&newpos=1&type=${encodeURIComponent(machine.name)}&qty=${Number(eq.qty) || 1}${hasSpec ? "&aitz=1" : ""}`);
+    } catch (e) { setErr((e as Error).message); } finally { setCreating(false); }
   }
 
   return (
@@ -353,7 +357,8 @@ export default function DealsList({ me }: { me: Me }) {
           {newType && <NewMachineType onCancel={() => setNewType(false)} onPick={(n) => { setEq({ ...eq, type: n }); setNewType(false); }}
             onDone={(r) => { setNewType(false); api.get<typeof mtypes>("/api/refs/machine-types").then((t) => { setMtypes(t); setEq((s) => ({ ...s, type: r.name })); }).catch((e) => setErr((e as Error).message)); }} />}
           {err && <div className="alert error">{err}</div>}
-          <div className="row" style={{ marginTop: 10 }}><button className="btn" onClick={create} disabled={!form.client_id}>Создать</button></div>
+          <div className="row" style={{ marginTop: 10 }}><button className="btn" onClick={create} disabled={!form.client_id || !machine || creating}>Создать</button>
+            {!machine ? <span className="muted">Выберите тип техники из каталога или предложите новый</span> : machine.status === "pending" && <span className="muted">Тип ждёт решения ЗГД: сделку можно завести, отправить на расчёт — после утверждения</span>}</div>
         </div>
       )}
       <div className="card" style={{ padding: "10px 12px" }}>

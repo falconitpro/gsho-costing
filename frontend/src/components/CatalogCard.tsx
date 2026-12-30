@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import MachineTypeSelect, { type MType } from "./MachineTypeSelect";
+import MachineTypeSelect, { matchType, type MType } from "./MachineTypeSelect";
 import { ModelPartsBlock } from "./CatalogExtra";
 import { useNavigate } from "react-router-dom";
 import { MeContext } from "../App";
@@ -83,10 +83,10 @@ export default function CatalogCard({ modelId, execId, onExec, models = [], onCh
   const [edit, setEdit] = useState<null | { model: string; machine_type: string; trademark: string; brand_name: string; comment: string }>(null);
   const [hist, setHist] = useState<Hist[] | null>(null);
   const [editing, setEditing] = useState<"" | "tech" | "more" | "photo">("");
-  const [newDeal, setNewDeal] = useState<null | { client_id: string; qty: string; site: string; kp_due: string; comment: string }>(null);
+  const [newDeal, setNewDeal] = useState<null | { client_id: string; qty: string; site: string; kp_due: string; comment: string; type?: string }>(null);
   const [clients, setClients] = useState<{ id: string; name: string; sites?: { name: string }[] }[]>([]);
   const [types, setTypes] = useState<MType[]>([]);
-  const editingModel = !!edit;
+  const editingModel = !!edit || !!newDeal;
   useEffect(() => { if (editingModel) api.get<MType[]>("/api/refs/machine-types").then(setTypes).catch(() => undefined); }, [editingModel]);
   const nav = useNavigate();
   const me = MeContext.current;
@@ -102,10 +102,11 @@ export default function CatalogCard({ modelId, execId, onExec, models = [], onCh
       setEdit(null); setMsg("Модель сохранена; изменение записано в историю"); reload(); if (tab === "history") api.get<Hist[]>(`/api/catalog/models/${modelId}/history`).then(setHist);
     } catch (e) { setMsg((e as Error).message); }
   }
+  const dealType = matchType(types, card?.machine_type || "") || matchType(types, newDeal?.type || "");   // D-355: у модели нет действующего типа — выбирают здесь
   async function createDeal() {
-    if (!newDeal || !e) return;
+    if (!newDeal || !e || !dealType) return;
     try {
-      const d = await api.post<{ id: string; number: string }>(`/api/catalog/executions/${e.id}/create-deal`, { ...newDeal, qty: Number(newDeal.qty) || 1, kp_due: newDeal.kp_due || null });
+      const d = await api.post<{ id: string; number: string }>(`/api/catalog/executions/${e.id}/create-deal`, { ...newDeal, machine_type_id: dealType.id, qty: Number(newDeal.qty) || 1, kp_due: newDeal.kp_due || null });
       nav(`/deals/${d.id}`);
     } catch (x) { setMsg((x as Error).message); }
   }
@@ -147,7 +148,9 @@ export default function CatalogCard({ modelId, execId, onExec, models = [], onCh
             <label className="row">кол-во <input type="number" min={1} value={newDeal.qty} onChange={(x) => setNewDeal({ ...newDeal, qty: x.target.value })} style={{ width: 70 }} /></label>
             <label className="row">срок КП <input type="date" value={newDeal.kp_due} onChange={(x) => setNewDeal({ ...newDeal, kp_due: x.target.value })} /></label>
             <input placeholder="комментарий" value={newDeal.comment} onChange={(x) => setNewDeal({ ...newDeal, comment: x.target.value })} style={{ width: 220 }} />
-            <button className="btn" disabled={!newDeal.client_id} onClick={createDeal}>Создать заявку</button>
+            {types.length > 0 && !matchType(types, card.machine_type || "") && <label className="f">Тип техники (у модели — не из каталога)
+              <MachineTypeSelect types={types} value={newDeal.type || ""} onChange={(n) => setNewDeal({ ...newDeal, type: n })} /></label>}
+            <button className="btn" disabled={!newDeal.client_id || !dealType} onClick={createDeal}>Создать заявку</button>
             <button className="btn ghost" onClick={() => setNewDeal(null)}>Отмена</button>
           </div>
         </div>)}

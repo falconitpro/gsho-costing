@@ -512,6 +512,7 @@ class Deal(TimestampMixin, Base):
     __tablename__ = "deals"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     number: Mapped[str] = mapped_column(String(32), unique=True)           # D-2026-0042
+    machine_type_id: Mapped[Optional[str]] = mapped_column(ForeignKey("machine_types.id", ondelete="SET NULL"), index=True)   # D-355: тип при заведении; дальше — у позиций
     client_id: Mapped[str] = mapped_column(ForeignKey("clients.id"))
     contact: Mapped[str] = mapped_column(String(255), default="")
     site: Mapped[str] = mapped_column(String(255), default="")              # объект / месторождение
