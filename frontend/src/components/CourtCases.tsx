@@ -4,6 +4,7 @@ import { api, fmtMoney } from "../api";
 import "./court.css";
 import { askAlert } from "./Dialogs";
 import { Workspace, Portfolio, sections } from "./CourtWorkspace";
+import { CourtFeed, CourtInbox } from "./CourtFeed";
 function Dossier({
   reg,
   item,
@@ -13,7 +14,8 @@ function Dossier({
   item: Data;
   refresh: () => Promise<void>;
 }) {
-  const [tab, go] = useState("Обзор"),
+  const [params] = useSearchParams();
+  const [tab, go] = useState(params.get("monitor")==="1"?"Мониторинг":"Обзор"),
     [editing, edit] = useState(false);
   const { busy, run, message } = useAction();
   const path = base + "/" + item.id,
@@ -87,6 +89,8 @@ function Dossier({
               "Инстанции",
               "Документы",
               "Сроки и заседания",
+              "Мониторинг",
+              "Судебная практика",
               ...sections,
               "ИИ-помощник",
               "История",
@@ -114,6 +118,7 @@ function Dossier({
             ))}
           </div>
           {message}
+          {["Мониторинг","Судебная практика"].includes(tab) && <CourtFeed key={tab} item={item} refresh={refresh} monitor={tab==="Мониторинг"}/>}
           {sections.includes(tab) && <Workspace key={tab} section={tab} item={item} reg={reg} refresh={refresh}
             assign={(title:string)=>{setEvent({kind:"Поручение",title,person:c.owner,basis:"Матрица доказательств"});go("Сроки и заседания")}}/>}
           {tab === "Обзор" && (
@@ -918,6 +923,7 @@ function Answer({ result }: { result: Data }) {
         <p>Содержимое ограничено или распознано со скана. Проверьте полноту.</p>
       )}
       <p>{result.answer}</p>
+      {result.acts?.map((a:Data,i:number)=><p key={a.id}>[А{i+1}] <a href={a.url} target="_blank" rel="noreferrer">{a.title}</a></p>)}
       {result.dates && <p>Даты для проверки: {result.dates}</p>}
       {result.quotes?.length ? (
         result.quotes.map((x: Data, i: number) => (
@@ -1023,7 +1029,7 @@ export default function CourtCases() {
   return (
     <section className="sd card">
       {message}
-      {reg.edit && params.get("report")==="1" ? <><Link to={home}>К реестру</Link><Portfolio reg={reg}/></> : id ? (
+      {reg.edit && params.get("inbox")==="1" ? <><Link to={home}>К реестру</Link><CourtInbox/></> : reg.edit && params.get("report")==="1" ? <><Link to={home}>К реестру</Link><Portfolio reg={reg}/></> : id ? (
         <>
           <Link to={home}>К реестру</Link>
           {id === "new" && reg.edit ? (
@@ -1038,6 +1044,7 @@ export default function CourtCases() {
         <>
           <div className="sd-bar">
             <h2>Судебные дела</h2>
+            {reg.edit && <Link className="btn ghost" to={home+"&inbox=1"}>На сверке</Link>}
             {reg.edit && <Link className="btn ghost" to={home+"&report=1"}>Аналитика и опыт</Link>}
             {reg.edit && (
               <Link

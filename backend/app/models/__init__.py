@@ -4252,6 +4252,21 @@ class CourtEntry(TimestampMixin, Base):
     original: Mapped[Optional[bytes]] = mapped_column(BYTEA().with_variant(LargeBinary(), "sqlite"), deferred=True)
 
 
+class CourtFeed(TimestampMixin, Base):
+    """Подписки, находки и подборки практики изолированы от доказательств."""
+    __tablename__ = "court_feed"
+    __table_args__ = (UniqueConstraint("case_id", "kind", "origin", name="uq_court_feed_origin"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    case_id: Mapped[str] = mapped_column(ForeignKey("court_cases.id"), index=True)
+    author: Mapped[str] = mapped_column(String(36))
+    kind: Mapped[str] = mapped_column(String(16))
+    origin: Mapped[str] = mapped_column(String(128))
+    state: Mapped[str] = mapped_column(String(32))
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    data: Mapped[dict] = mapped_column(JSONType, default=dict)
+    next_check: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class CourtRecord(TimestampMixin, Base):
     """Объекты судебного досье. Изменения записываются под блокировкой дела."""
     __tablename__ = "court_records"

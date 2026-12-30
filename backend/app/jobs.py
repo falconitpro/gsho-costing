@@ -233,6 +233,8 @@ def _frequent() -> None:
     _run("finance report issues", _commit_if(issue_reports))
     from .services.tender_inbox import tick as tender_tick
     _run("tender inbox", tender_tick)
+    from .services.court_watch import tick as court_tick
+    _run("court monitoring", court_tick)
 
 
 def run_cycle(runner: str, force: bool = False) -> str:

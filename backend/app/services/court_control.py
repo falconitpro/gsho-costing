@@ -24,7 +24,7 @@ def access(case, uid, roles):
     return ""
 
 
-def notice(db, uid, cid, message):
+def notice(db, uid, cid, message, *, monitor=False):
     # Не пересылаем материалы в каналы заместителей, почту или мессенджеры.
     db.add(
         NotificationLog(
@@ -34,7 +34,7 @@ def notice(db, uid, cid, message):
             status="sent",
             popup=True,
             text=message,
-            link=f"/legal?tab=courts&case={cid}" if cid else "/tasks",
+            link=f"/legal?tab=courts&case={cid}" + ("&monitor=1" if monitor else "") if cid else "/tasks",
         )
     )
 
