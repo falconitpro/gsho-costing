@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from ..core.auth import CurrentUser, get_current_user
+from ..core.roles import Role
 from ..db import get_db
 from ..models import (
     OfficeDoc,
@@ -26,6 +27,17 @@ router = APIRouter(prefix="/work")
 Visibility = Literal["members", "extended", "secret"]
 
 
+class AutoStep(BaseModel):
+    user_id: str | None = None
+    role: str | None = None
+    title: str = Field("", max_length=120)
+
+
+class AutoRoute(BaseModel):
+    head: bool = True
+    steps: list[AutoStep] = Field(default_factory=list, max_length=20)
+
+
 class WorkType(BaseModel):
     code: str = Field(pattern=r"^[А-ЯЁA-Z0-9-]{1,16}$")
     name: str = Field(min_length=1, max_length=160)
@@ -34,9 +46,18 @@ class WorkType(BaseModel):
     journal: str = Field(pattern=r"^[А-ЯЁA-Z0-9-]{1,16}$")
     template_body: str = ""
     required_fields: list[
-        Literal["recipient", "contract", "client", "amount", "file"]
+        Literal[
+            "recipient",
+            "contract",
+            "client",
+            "deal_or_contract",
+            "amount",
+            "planned",
+            "file",
+        ]
     ] = []
     default_route_id: str | None = None
+    auto_route: AutoRoute | None = None
     default_visibility: Visibility = "members"
     is_active: bool = True
     editors_only: bool = False
@@ -101,7 +122,23 @@ def save_type(
         raise HTTPException(
             409, "У используемого вида код, журнал и группа нумерации не меняются"
         )
-    for k, v in body.model_dump().items():
+    if body.auto_route:
+        if body.base_kind != "memo":
+            raise HTTPException(422, "Согласующие по виду задаются только запискам")
+        for step in body.auto_route.steps:
+            person = db.get(User, step.user_id) if step.user_id else None
+            if bool(step.user_id) == bool(step.role):
+                raise HTTPException(422, "В шаге укажите сотрудника или роль")
+            if step.user_id and not (person and person.is_active):
+                raise HTTPException(422, "Согласующий не найден или отключён")
+            if step.role and step.role not in {r.value for r in Role}:
+                raise HTTPException(422, "Неизвестная роль")
+        if not body.auto_route.head and not body.auto_route.steps:
+            raise HTTPException(422, "Добавьте согласующего или шаг руководителя")
+    values = body.model_dump()
+    if "auto_route" not in body.model_fields_set and body.base_kind == "memo":
+        del values["auto_route"]  # прежняя страница без этого поля маршрут не стирает
+    for k, v in values.items():
         setattr(t, k, v)
     db.add(t)
     try:

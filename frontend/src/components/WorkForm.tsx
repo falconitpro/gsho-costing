@@ -3,7 +3,8 @@ import { api } from "../api";
 import { askAlert } from "./Dialogs";
 import { useUnsaved } from "../unsaved";
 import { LinkEditor, LinkText, type RefItem } from "./WorkLinks";
-import type { Doc, Meta } from "../pages/OfficePage";
+import { StepsEditor } from "./StepsEditor";
+import type { Doc, Meta, Step } from "../pages/OfficePage";
 
 type Kind = {
   id: string;
@@ -15,6 +16,7 @@ type Kind = {
   template_body: string;
   required_fields: string[];
   default_route_id: string | null;
+  auto_route: { head: boolean; steps: Step[] } | null;
   default_visibility: string;
   is_active: boolean;
   editors_only: boolean;
@@ -34,6 +36,7 @@ export type Work = {
   created_by?: string;
   created_at?: string;
   default_route_id?: string;
+  auto_route?: boolean;
   can_sign?: boolean;
   revision_no?: number;
 };
@@ -51,6 +54,8 @@ const required: Record<string, string> = {
   file: "Приложение",
   client: "Контрагент",
   contract: "Договор",
+  deal_or_contract: "Сделка или договор",
+  planned: "Новый срок или плановая дата",
 };
 const empty: Kind = {
   id: "new",
@@ -62,6 +67,7 @@ const empty: Kind = {
   template_body: "",
   required_fields: [],
   default_route_id: null,
+  auto_route: null,
   default_visibility: "members",
   is_active: true,
   editors_only: false,
@@ -102,7 +108,7 @@ export function WorkTypes({ meta }: { meta: Meta }) {
         </label>
         <label>
           Базовый тип
-          <select value={t.base_kind} onChange={(e) => set({ ...t, base_kind: e.target.value })}>
+          <select value={t.base_kind} onChange={(e) => set({ ...t, base_kind: e.target.value, auto_route: null })}>
             <option value="memo">Записка</option>
             <option value="internal">Внутренний документ</option>
           </select>
@@ -119,7 +125,19 @@ export function WorkTypes({ meta }: { meta: Meta }) {
             {modes}
           </select>
         </label>
-        <label>
+        {t.base_kind === "memo" && (
+          <label>
+            Согласующие
+            <select
+              value={t.auto_route ? "auto" : ""}
+              onChange={(e) => set({ ...t, auto_route: e.target.value ? { head: true, steps: [] } : null })}
+            >
+              <option value="">Выбирает автор</option>
+              <option value="auto">Определяет вид записки</option>
+            </select>
+          </label>
+        )}
+        {!t.auto_route && <label>
           Маршрут
           <select
             value={t.default_route_id || ""}
@@ -134,7 +152,27 @@ export function WorkTypes({ meta }: { meta: Meta }) {
                 </option>
               ))}
           </select>
-        </label>
+        </label>}
+        {t.auto_route && (
+          <div className="span2">
+            <label className="row">
+              <input
+                type="checkbox"
+                checked={t.auto_route.head}
+                onChange={(e) => set({ ...t, auto_route: { steps: t.auto_route!.steps, head: e.target.checked } })}
+              />
+              Первым визирует руководитель автора
+            </label>
+            <StepsEditor
+              meta={meta}
+              steps={t.auto_route.steps}
+              onChange={(steps) => set({ ...t, auto_route: { head: t.auto_route!.head, steps } })}
+            />
+            <div className="muted">
+              ЗГД добавляется последним, если сумма больше порога: «Настройки» → «Ставки и нормативы».
+            </div>
+          </div>
+        )}
         <label className="span2">
           Шаблон текста
           <textarea value={t.template_body} onChange={(e) => set({ ...t, template_body: e.target.value })} />
@@ -143,7 +181,7 @@ export function WorkTypes({ meta }: { meta: Meta }) {
       <div className="row">
         Обязательно:{" "}
         {Object.entries(required).map(([key, label]) => (
-          <label key={key}>
+          <label className="row" key={key}>
             <input
               type="checkbox"
               checked={t.required_fields.includes(key)}
@@ -161,11 +199,11 @@ export function WorkTypes({ meta }: { meta: Meta }) {
         ))}
       </div>
       <div className="row">
-        <label>
+        <label className="row">
           <input type="checkbox" checked={t.is_active} onChange={(e) => set({ ...t, is_active: e.target.checked })} />
           Активен
         </label>
-        <label>
+        <label className="row">
           <input
             type="checkbox"
             checked={t.editors_only}
@@ -385,7 +423,7 @@ export function WorkForm({ meta, d, onDone, cancel }: Props) {
           <input type="file" multiple onChange={(e) => choose(Array.from(e.target.files || []))} />
         </label>
       </div>
-      <details open={!!d?.amount || current?.required_fields.includes("amount")}>
+      <details open={!!d?.amount || current?.required_fields.some((k) => k === "amount" || k === "planned")}>
         <summary>Финансовые параметры · без проведения в учёте</summary>
         <div className="grid2">
           <label>
@@ -405,7 +443,7 @@ export function WorkForm({ meta, d, onDone, cancel }: Props) {
             <input name="article" defaultValue={f?.article} />
           </label>
           <label>
-            Плановая дата
+            {current?.required_fields.includes("planned") ? required.planned : "Плановая дата"}
             <input name="planned" type="date" defaultValue={f?.planned || ""} />
           </label>
           <label>
@@ -429,7 +467,9 @@ export function WorkForm({ meta, d, onDone, cancel }: Props) {
       </details>
       <p className="muted">
         Для отправки: тема, текст или основной файл
-        {current?.required_fields.map((k) => ", " + required[k].toLowerCase())}. Маршрут выбирается после сохранения.
+        {current?.required_fields.map((k) => ", " + required[k].toLowerCase())}. {current?.auto_route
+          ? "Согласующих определит вид записки, список виден после сохранения."
+          : "Маршрут выбирается после сохранения."}
       </p>
       {err && (
         <div role="alert" className="alert error">

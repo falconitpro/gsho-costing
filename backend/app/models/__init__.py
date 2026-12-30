@@ -3269,6 +3269,7 @@ class OfficeDocType(Base):
     template_body: Mapped[str] = mapped_column(Text, default="")
     required_fields: Mapped[list] = mapped_column(JSONType, default=list)
     default_route_id: Mapped[Optional[str]] = mapped_column(ForeignKey("office_routes.id"))
+    auto_route: Mapped[Optional[dict]] = mapped_column(JSONType)   # D-356: {head, steps: [{user_id | role, title}]}; пусто — выбирает автор
     default_visibility: Mapped[str] = mapped_column(String(16), default="members")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     editors_only: Mapped[bool] = mapped_column(Boolean, default=False)
