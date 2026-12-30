@@ -5,15 +5,17 @@ import type { Me } from "../types";
 import { Crumbs } from "./Levels";
 import MachineTypeSelect, { matchType, type MType } from "./MachineTypeSelect";
 import "./tender.css";
+import {Intelligence,Research} from "./TenderIntelligence";
+import type {ComponentProps} from "react";
 
 const root = "/api/inquiries";
 const states: Record<string,string> = {new:"Новые",review:"На рассмотрении",watch:"Наблюдение",converted:"В сделках",rejected:"Не участвуем"};
 type Props = {me:Me; clients:{id:string;name:string}[]; managers:{id:string;display_name:string}[]; types:MType[]; boss:boolean};
-type Row = {id:string; revision:number; owner:string|null; title:string; number:string; buyer:string; due:string; cancelled:boolean; kind:string; state:string; ai:boolean;points:number;weight:number};
+type Row = {source:string;channel:string;id:string; revision:number; owner:string|null; title:string; number:string; buyer:string; due:string; cancelled:boolean; kind:string; state:string; ai:boolean;points:number;weight:number};
 type List = {rows:Row[]; terms:string[]; reasons:string[]; enabled:boolean; last_ok:string; report:{at?:string; errors?:string[]; running?:boolean; new:number; updated:number; duplicate:number; pending:number}};
-type Lead = Row & {
-  notice:{url:string; fields:Record<string,string>; selective:boolean; complete:boolean; total:number; published:string; manual?:string; rows:{no:string; name:string; qty:number|null; unit:string}[]};
-  analysis:{clients:string[]; matches:string[]; findings:{source:string;quote:string;note:string}[];coverage:string;factors:Record<string,number[]>};
+type Lead = Row & Omit<ComponentProps<typeof Research>["d"],"links"|"notice"> & {
+  notice:{preview?:boolean;url:string; fields:Record<string,string>; selective:boolean; complete:boolean; total:number; published:string; manual?:string; rows:{no:string; name:string; qty:number|null; unit:string}[]};
+  analysis:{traces?:{value:string;source:string;quote:string}[];clients:string[]; matches:string[]; findings:{source:string;quote:string;note:string}[];coverage:string;factors:Record<string,number[]>};
   candidates:{number:string;label:string;client:string;exact:boolean}[];
   documents:{id:string;name:string;status:string;category:string}[];
   links:{id:string;number:string;parts:boolean;items:string[]}[];
@@ -65,7 +67,7 @@ export default function TenderInbox(props:Props) {
   }
   const owner=(key:string|null)=>!key?"Не назначен":key===props.me.id?props.me.display_name:props.managers.find(x=>x.id===key)?.display_name||"Назначен";
   const filtered = (list?.rows||[]).filter(r=>(!kind||kind===r.kind)&&(!mine||(mine==="free"?!r.owner:r.owner===props.me.id))&&
-    [r.title,r.buyer,r.number].join(" ").toLowerCase().includes(query.toLowerCase()));
+    [r.title,r.buyer,r.number,r.source,r.channel].join(" ").toLowerCase().includes(query.toLowerCase()));
   function matches(r:Row,t:string){
     const active=["new","review","watch"].includes(r.state);
     return t==="open"?active:t==="urgent"?active&&urgent(r):t===r.state;
@@ -102,12 +104,13 @@ export default function TenderInbox(props:Props) {
         });}}><input type="url" className="ti-grow" required value={url} onChange={e=>setUrl(e.target.value)} placeholder="Ссылка на извещение B2B-Center"/>
         <button className="btn" disabled={busy}>{busy?"Обработка…":"Загрузить по ссылке"}</button></form>
       </div>
+      <Intelligence boss={props.boss} run={run} open={open} seq={seq} busy={busy}/>
       <div className="tabs">{Object.entries({open:"Активные",urgent:"До 3 дней",...states}).map(([k,t])=><button key={k} className={tab===k?"active":""} onClick={()=>setTab(k)}>{t} · {filtered.filter(x=>matches(x,k)).length}</button>)}</div>
       <div className="ti-line"><input className="ti-grow" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Организатор, предмет или номер"/>
         <select value={kind} onChange={e=>setKind(e.target.value)}><option value="">Все направления</option>{[...new Set(list.rows.map(r=>r.kind))].map(k=><option key={k}>{k}</option>)}</select>
         <select value={mine} onChange={e=>setMine(e.target.value)}><option value="">Все доступные</option><option value="mine">Мои</option><option value="free">Без ответственного</option></select></div>
       <div className="card ti-table"><table><thead><tr><th>Организатор</th><th>Закупка</th><th>Направление</th><th>Срок, МСК</th><th>Ответственный</th><th>Статус</th></tr></thead>
-        <tbody>{rows.map(r=><tr key={r.id} onClick={()=>open(r.id)}><td>{r.buyer}</td><td><button className="ti-link">{r.title}</button><div className="muted">№ {r.number}</div></td>
+        <tbody>{rows.map(r=><tr key={r.id} onClick={()=>open(r.id)}><td>{r.buyer}</td><td><button className="ti-link">{r.title}</button><div className="muted">{r.channel} · № {r.number}</div></td>
           <td>{r.kind} · {r.ai?"ИИ":"правила"}<div className="muted">{r.weight?r.points+" из "+r.weight:"Нет оценки"}</div></td><td className={urgent(r)||closed(r)?"ti-late":""}>{r.cancelled?"Отменена":date(r.due)}{closed(r)&&!r.cancelled&&" · истёк"}</td>
           <td>{owner(r.owner)}</td><td>{states[r.state]}</td></tr>)}</tbody></table>
         {!rows.length&&<p className="muted">Нет лидов по выбранным условиям. Загрузите извещение по ссылке или проверьте настройки сбора.</p>}</div>
@@ -128,14 +131,14 @@ function Card({d,owner,reasons,busy,run,setMsg,clients,types,managers,boss}:Prop
   const [contact,setContact]=useState("");
   const [separate,setSeparate]=useState(false);
   const [reference,setReference]=useState("");
-  const [raw,setRaw]=useState("");
+  const [raw,setRaw]=useState(d.source==="Металл-ИТ"?d.notice.rows.map(x=>[x.name,x.qty,x.unit].join("\t")).join("\n"):"");
   const used=d.links.flatMap(l=>l.items);
   const [lines,setLines]=useState(d.notice.rows.filter(x=>!used.includes(x.no)).map(x=>({...x,checked:true,machine:""})));
   const n=d.notice, path=root+"/"+d.id, active=!["converted","rejected"].includes(d.state);
   const decision=(action:string)=>run(()=>api.post(path+"/decision",{revision:d.revision,action,manager,reason:action==="reject"?reason:"",comment:action==="reject"?comment:""}));
   const chosen=lines.filter(x=>x.checked);
   return <fieldset disabled={busy} className="ti-box">
-    <div className="card"><div className="ti-line"><a href={n.url} target="_blank" rel="noreferrer">B2B-Center № {d.number}</a><b>{d.buyer}</b><span>{states[d.state]} · {owner}</span></div>
+    <div className="card"><div className="ti-line"><a href={n.url} target="_blank" rel="noreferrer">{d.source} № {d.number}</a><b>{d.buyer}</b><span>{states[d.state]} · {owner}</span></div>
       <h2>{d.title}</h2><div className="ti-line"><b className={closed(d)||urgent(d)?"ti-late":""}>{d.cancelled?"Отменена":"Подача до "+date(d.due)+" МСК"}</b><span>{d.kind}</span><span>{n.selective?"Выборочная подача разрешена":"Только целиком или нет подтверждения выборочной подачи"}</span></div>
       {d.links.map((l,i)=><p key={i}><Link to={"/deals/"+(l.parts?"parts/":"")+l.id}>{l.number}</Link> · позиции {l.items.join(", ")}</p>)}
       {active?<div className="ti-line"><button className="btn" onClick={()=>setTab("Позиции")}>Перевести в сделку</button>
@@ -148,6 +151,7 @@ function Card({d,owner,reasons,busy,run,setMsg,clients,types,managers,boss}:Prop
     <div className="tabs">{["Обзор","Позиции","Анализ ИИ","Документы","История",...(active?["Решение"]:[])].map(t=><button key={t} className={t===tab?"active":""} onClick={()=>setTab(t)}>{t}</button>)}</div>
     <div className="card ti-stack">
       {tab==="Обзор"&&<><div>Опубликовано: {date(n.published)} МСК · позиций: {n.total||"не установлено"}</div>
+        <Research d={d} boss={boss} clients={clients} run={run}/>
         {Object.entries(n.fields).map(([k,v])=><div key={k}><b>{k}: </b>{v}</div>)}
         <div>Совпадений по названию клиента: {d.analysis.clients.length}. Организатор не всегда является покупателем.</div>
         {d.analysis.findings[0]&&<div><b>ИИ: </b>{d.analysis.findings[0].note} · {d.analysis.findings[0].source}</div>}
@@ -157,6 +161,7 @@ function Card({d,owner,reasons,busy,run,setMsg,clients,types,managers,boss}:Prop
         <div>{d.analysis.coverage}. Приоритет по известным критериям: {d.points} из {d.weight}. Это не вероятность победы.</div>
         <div>{Object.entries(d.analysis.factors||{}).map(([k,v])=>k+": "+v.join("/")).join(" · ")}</div>
         <b>Совпадения с каталогом, не подтверждение соответствия</b>
+        {!!d.analysis.traces?.length&&<details><summary>Возможные модели и артикулы · {d.analysis.traces.length}</summary>{d.analysis.traces.map((x,i)=><p key={i}><b>{x.value}</b> · {x.source}: «{x.quote}»</p>)}</details>}
         {d.analysis.matches.length?d.analysis.matches.map((x,i)=><span key={i}>{x}</span>):"Точных совпадений нет"}
         {active&&<button className="btn secondary" onClick={()=>decision("analyze")}>Повторить анализ</button>}</>}
       {tab==="Документы"&&<>{d.documents.map(f=><div key={f.id}><button className="ti-link" onClick={()=>run(()=>api.download(path+"/files/"+f.id,f.name))}>{f.name}</button> · {categories[f.category]} · {f.status}</div>)}

@@ -1,4 +1,6 @@
 .ti { line-height:1.45; overflow-wrap:anywhere }
+.ti .ti-full,.ti .ti-stack>details { width:100%; box-sizing:border-box }
+.ti summary { cursor:pointer; font-weight:600; padding:5px 0 }
 .ti .ti-box { margin:0; border:0; padding:0; min-width:0 }
 .ti .ti-line { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:6px 0 }
 .ti .ti-stack { display:grid; gap:12px; justify-items:start; grid-template-columns:minmax(0,1fr) }
