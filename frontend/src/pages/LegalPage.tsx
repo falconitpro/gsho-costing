@@ -8,6 +8,7 @@ import LegalRules from "../components/LegalRules";
 import PoaBlock from "../components/PoaBlock";
 import ContractsBlock from "../components/ContractsBlock";
 import ClaimsBlock from "../components/ClaimsBlock";
+import CourtCases from "../components/CourtCases";
 import { CounterpartiesBlock } from "./CounterpartiesPage";
 import LegalCompetitors from "../components/LegalCompetitors";
 import { Crumbs, EntryGrid, useFetched, type Entry } from "../components/Levels";
@@ -15,15 +16,15 @@ import { Crumbs, EntryGrid, useFetched, type Entry } from "../components/Levels"
 // Юридический блок: договоры, претензии, контрагенты (клиенты и поставщики) с закреплёнными реквизитами БЕРГ-ХАУС
 // (компании группы с юридическими и банковскими профилями — D-067), доверенности, шаблоны и правила.
 
-type Tab = "contracts" | "claims" | "counterparties" | "competitors" | "group" | "poa" | "templates" | "rules";
-const TABS: [Tab, string, boolean][] = [["contracts", "Договоры", true], ["claims", "Претензии", true], ["counterparties", "Контрагенты", true], ["competitors", "Конкуренты", true], ["group", "Компании группы", true], ["poa", "Доверенности", true], ["templates", "Шаблоны и примеры", true], ["rules", "Правила и ИИ", true]];
+type Tab = "courts" | "contracts" | "claims" | "counterparties" | "competitors" | "group" | "poa" | "templates" | "rules";
+const TABS: [Tab, string, boolean][] = [["contracts", "Договоры", true], ["claims", "Претензии", true], ["courts", "Судебные дела", true], ["counterparties", "Контрагенты", true], ["competitors", "Конкуренты", true], ["group", "Компании группы", true], ["poa", "Доверенности", true], ["templates", "Шаблоны и примеры", true], ["rules", "Правила и ИИ", true]];
 
 export default function LegalPage({ me }: { me: Me }) {
   const full = me.roles.some((r) => ["cd", "fd", "gd", "lawyer", "admin", "manager"].includes(r.code));   // остальные сотрудники видят только договоры
   const observer = me.roles.every((r) => r.code === "observer");
   // остальные сотрудники — договоры, претензии и контрагенты; наблюдатель — только контрагенты (как раньше)
   const clerk = me.roles.some((r) => r.code === "clerk");   // офис-менеджер: реквизиты, сканы и документы компаний группы
-  const tabs = full ? TABS : TABS.filter(([k]) => k === "counterparties" || (!observer && (k === "contracts" || k === "claims")) || (clerk && k === "group"));
+  const tabs = full ? TABS : TABS.filter(([k]) => k === "courts" || k === "counterparties" || (!observer && (k === "contracts" || k === "claims")) || (clerk && k === "group"));
   const loc = useLocation();
   const nav = useNavigate();
   const raw = new URLSearchParams(loc.search).get("tab");
@@ -32,13 +33,14 @@ export default function LegalPage({ me }: { me: Me }) {
   const overview = !raw;
   const tab: Tab | "" = overview ? "" : tabs.some(([k]) => k === asked) ? asked : tabs[0][0];
   const can = (k: Tab) => tabs.some(([x]) => x === k);
-  const ov = useFetched({ contracts: can("contracts") ? "/api/legal/contracts" : null, claims: can("claims") ? "/api/legal/claims" : null, poa: can("poa") ? "/api/legal/poa?entity_id=&status=&q=" : null }, overview);
+  const ov = useFetched({ courts: "/api/legal/courts", contracts: can("contracts") ? "/api/legal/contracts" : null, claims: can("claims") ? "/api/legal/claims" : null, poa: can("poa") ? "/api/legal/poa?entity_id=&status=&q=" : null }, overview);
   const sum = (k: string) => ((ov[k] as { summary?: Record<string, number> } | undefined)?.summary) || null;
-  const HINTS: Record<Tab, string> = { contracts: "реестр договоров, согласование, подписание, обязательства и неустойки", claims: "входящие и исходящие претензии, сроки ответа",
+  const HINTS: Record<Tab, string> = { courts: "споры, материалы, заседания и контроль исполнения", contracts: "реестр договоров, согласование, подписание, обязательства и неустойки", claims: "входящие и исходящие претензии, сроки ответа",
     counterparties: "клиенты и поставщики", competitors: "компании-конкуренты: ИНН, реквизиты, участие в торгах, победы", group: "наши юрлица: реквизиты, сканы, доверенности, договоры; продавец по умолчанию", poa: "доверенности компаний группы, сроки и сканы", templates: "шаблоны договоров и примеры документов", rules: "правила проверки и настройки ИИ" };
   const entryOf = ([k, t]: [Tab, string, boolean]): Entry => {
     const c = sum("contracts"), cl = sum("claims"), p = sum("poa");
     const stats: NonNullable<Entry["stats"]> = [];
+    if (k === "courts" && ov.courts) { const data = ov.courts as {items: {stage:string}[];calendar:{late:boolean}[]}; const late=data.calendar.filter(x=>x.late).length; stats.push({value:data.items.filter(x=>x.stage!=="Архив").length,label:"в работе"},{value:late,label:"просрочено",tone:late?"bad":""}); }
     if (k === "contracts" && c) stats.push({ value: c.active ?? 0, label: "действующих" }, { value: c.overdue ?? 0, label: "с просрочкой", tone: c.overdue ? "bad" : "" }, { value: c.no_scan ?? 0, label: "без скана", tone: c.no_scan ? "warn" : "" }, { value: c.expiring ?? 0, label: "истекают", tone: c.expiring ? "warn" : "" });
     if (k === "claims" && cl) stats.push({ value: cl.open ?? 0, label: "в работе" }, { value: cl.signing ?? 0, label: "на подписи", tone: cl.signing ? "warn" : "" }, { value: cl.answer_overdue ?? 0, label: "истёк срок ответа", tone: cl.answer_overdue ? "bad" : "" });
     if (k === "poa" && p) stats.push({ value: p.active ?? 0, label: "действующих" }, { value: p.expiring ?? 0, label: "истекают", tone: p.expiring ? "warn" : "" });
@@ -71,6 +73,7 @@ export default function LegalPage({ me }: { me: Me }) {
       {overview && <EntryGrid entries={tabs.map(entryOf)} />}
       {tab === "contracts" && <ContractsBlock userId={String(me.id)} />}
       {tab === "claims" && <ClaimsBlock />}
+      {tab === "courts" && <CourtCases key={loc.search + me.id} />}
       {tab === "poa" && <PoaBlock />}
       {tab === "templates" && <LegalTemplates />}
       {tab === "rules" && <LegalRules />}

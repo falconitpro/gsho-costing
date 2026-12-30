@@ -203,6 +203,7 @@ export function ClaimCard({ id, onClose }: { id: string; onClose: () => void }) 
           {["draft", "signing", "signed", "received"].includes(c.status) && c.can_work && <button className="btn ghost" onClick={() => step("status", { status: "cancelled" })}>Отменить</button>}
         </div>
         <LinkedLetters claimId={c.id} />
+        {c.status === "court" && <a className="btn ghost" href={`/legal?tab=courts&claim=${c.id}`}>Судебные дела по претензии</a>}
         <LinkedWork obj={"claim:"+c.id}/>
         <a className="muted" href={`/legal?tab=contracts&open=${c.contract_id}`}>договор {c.contract_number} →</a>
       </div>
