@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 from ..core import clock
 from ..db import SessionLocal
 from ..models import Inquiry, InquirySource, EquipmentModel, Factory, Part, Client
-from . import ai_gateway, tender_source
+from . import ai_gateway, tender_source, tender_channels as channels
 
 SOURCE = "B2B-Center"
 log = logging.getLogger(__name__)
@@ -22,6 +22,8 @@ def norm(value):
 
 def classify(text):
     text = text.lower()
+    if re.search(r"перевозк|транспортировк|реализация б/у|продажа имущества", text):
+        return "Логистика / продажа"
     if re.search(r"программ\w* (проведения )?испытан|план закуп|разработк\w+ документац", text):
         return "Сигнал"
     if re.search(r"запасн\w* част|запчаст|^зип\b|ремкомплект", text):
@@ -35,7 +37,8 @@ def classify(text):
 
 def analyze(db, n, docs, uid):
     text = "\n".join([n["title"], *(x["name"] for x in n["rows"])])
-    keywords = [norm(x) for x in text.splitlines()]
+    evidence = "\n".join([text, *(x["text"][:10000] for x in docs)])
+    keywords = [norm(x) for x in evidence.splitlines()]
     models = []
     for model, typ, factory in db.execute(select(EquipmentModel.model, EquipmentModel.machine_type, Factory.name)
                                          .join(Factory, Factory.id == EquipmentModel.factory_id)
@@ -44,7 +47,7 @@ def analyze(db, n, docs, uid):
                                                 Factory.approval_status.is_distinct_from("rejected"))):
         if len(norm(model)) >= 4 and any(norm(model) in line for line in keywords):
             models.append(f"{typ} · {model} · {factory}")
-    codes = set(re.findall(r"[\w.-]{5,60}", text))
+    codes = set(re.findall(r"[\w.-]{3,60}", evidence))
     if codes:
         models += [f"{a} · {name}" for a, name in db.execute(select(Part.article, Part.name_ru)
                    .where(Part.status == "active", Part.article.in_(sorted(codes)[:500])).limit(20))]
@@ -76,6 +79,9 @@ def analyze(db, n, docs, uid):
             result.update(ai=True, kind=raw["kind"])
     except Exception as exc:
         log.info("tender_review: %s", type(exc).__name__)
+    if kind in ("Логистика / продажа", "Сигнал"):
+        result["kind"] = kind
+    result["traces"] = traces(n, docs)
     result["coverage"] = ("Неполный перечень позиций" if not n["complete"] else
                           "Без документации" if not docs else
                           "Часть документов не прочитана" if any(x["status"] != "Прочитан" for x in docs) else
@@ -84,7 +90,7 @@ def analyze(db, n, docs, uid):
     # Баллы показываются только относительно известного веса, отдельно от срочности.
     factors = {}
     if result["kind"] != "Проверить":
-        factors["Профиль"] = [25 if result["kind"] != "Сигнал" else 0, 25]
+        factors["Профиль"] = [0 if result["kind"] in ("Сигнал", "Логистика / продажа") else 25, 25]
     if models:
         factors["Совпадение с каталогом"] = [20, 20]
     if clients:
@@ -102,11 +108,42 @@ def event(row, user, action, **details):
                                  "uid": user.id if user else None, "action": action, **details}]
 
 
-def ingest(db, notice, user=None):
+def traces(n, docs):
+    sources = [("Извещение", n["title"]), *(("Позиция " + str(x["no"]), x["name"]) for x in n["rows"]),
+               *((d["name"], d["text"]) for d in docs)]
+    hits = {}
+    for label, value in sources:
+        for line in value.splitlines():
+            for m in re.finditer(r"(?<!\w)(?:[А-ЯA-Z]{1,8}[- ]?\d{2,6}(?:[A-ZА-Я]+)?(?:[-./]\w+)*|\d{2,}[A-ZА-Я][A-ZА-Я0-9-]{3,}|\d{2,}(?:-[A-ZА-Я0-9]+){2,})(?!\w)", line, re.I):
+                token = m[0].upper()
+                if len(token) <= 60 and not re.fullmatch(r"\d{4}-\d\d-\d\d", token):
+                    hits.setdefault(norm(token), dict(value=token, source=label,
+                                    quote=line[max(0,m.start()-65):m.end()+65]))
+                if len(hits) >= 60:
+                    return list(hits.values())
+    return list(hits.values())
+
+
+def ingest(db, notice, user=None, channel=SOURCE):
     key = notice["number"]
-    created = db.scalar(insert(Inquiry).values(source=SOURCE, external_id=key, notice=notice)
+    created = db.scalar(insert(Inquiry).values(source=channel, external_id=key, notice=notice)
                         .on_conflict_do_nothing(index_elements=["source", "external_id"]).returning(Inquiry.id))
-    row = db.scalar(select(Inquiry).where(Inquiry.source == SOURCE, Inquiry.external_id == key).with_for_update())
+    row = db.scalar(select(Inquiry).where(Inquiry.source == channel, Inquiry.external_id == key).with_for_update())
+    if not created and row.links:
+        return row, "duplicate"
+    if not created and channel == SOURCE:
+        # Первичный канал не меняется при повторном обнаружении той же карточки.
+        notice = {k: v for k, v in notice.items() if k != "channel"}
+        if row.notice.get("channel"):
+            notice["channel"] = row.notice["channel"]
+    if not created and notice.get("preview") and channel != "Металл-ИТ":
+        if row.notice.get("preview") and (row.notice["fields"] != notice["fields"] or
+                                         row.notice["title"] != notice["title"]):
+            event(row, user, "Изменилась витрина: требуется проверка срока", before=row.notice["fields"])
+            row.notice = notice
+            row.analysis = analyze(db, notice, row.documents, user.id if user else None)
+            return row, "updated"
+        return row, "duplicate"
     if not created and row.notice.get("manual"):
         original = row.notice["original"]
         if notice == original:
@@ -128,15 +165,23 @@ def ingest(db, notice, user=None):
     return row, "new" if created else "updated"
 
 
-def configure(db):
-    db.execute(insert(InquirySource).values(id=SOURCE, terms=tender_source.TERMS).on_conflict_do_nothing())
-    return db.get(InquirySource, SOURCE, with_for_update=True)
+def configure(db, name=SOURCE):
+    db.execute(insert(InquirySource).values(id=name, terms=tender_source.TERMS).on_conflict_do_nothing())
+    return db.get(InquirySource, name, with_for_update=True)
 
 
 def tick():
+    for name in [SOURCE, *channels.FEEDS]:
+        try:
+            step(name)
+        except Exception:
+            log.exception("Ошибка очереди %s", name)
+
+
+def step(name):
     """Одна операция за проход worker. Очередь сохраняется между перезапусками."""
     with SessionLocal() as db, db.begin():
-        s = db.get(InquirySource, SOURCE, with_for_update={"skip_locked": True})
+        s = db.get(InquirySource, name, with_for_update={"skip_locked": True})
         if not s:
             return
         day = clock.today()
@@ -149,17 +194,34 @@ def tick():
         try:
             if r["terms"]:
                 term = r["terms"].pop(0)
-                r["queue"].update(tender_source.discover(term))
+                if name == SOURCE:
+                    r["queue"].update(tender_source.discover(term))
+                else:
+                    r["queue"].update(channels.scan(name, s.terms))
             elif r["queue"]:
-                number = sorted(r["queue"], key=int, reverse=True)[0]
+                number = max(r["queue"], key=int if name == SOURCE else str)
                 url = r["queue"].pop(number)
                 term = number
-                notice = tender_source.read(url)
+                if name == SOURCE:
+                    notice = tender_source.read(url)
+                elif name == "Русолово":
+                    notice = tender_source.read(url["url"])
+                else:
+                    notice = {**url, "preview": True}
+                if name != SOURCE:
+                    notice["channel"] = name
                 if notice["cancelled"] or (notice["due"] and datetime.fromisoformat(notice["due"]) <= clock.now()):
                     r["closed"] += 1
+                    prior = db.scalar(select(Inquiry).where(Inquiry.source == SOURCE, Inquiry.external_id == number)
+                                      .with_for_update())
+                    if prior and not prior.links and (prior.notice["due"] != notice["due"] or
+                                                      prior.notice["cancelled"] != notice["cancelled"]):
+                        event(prior, None, "Закрытие или отмена на ЭТП", before={"due":prior.notice["due"]})
+                        prior.notice = {**prior.notice, "due":notice["due"], "cancelled":notice["cancelled"]}
+                        r["updated"] += 1
                 else:
                     with db.begin_nested():
-                        _, status = ingest(db, notice)
+                        _, status = ingest(db, notice, channel=SOURCE if name in (SOURCE, "Русолово", "Павлик") else name)
                         r[status] += 1
         except Exception as exc:
             # Одна повторная попытка при временном сбое, не повторять отказ в доступе.
@@ -174,7 +236,7 @@ def tick():
             else:
                 reason = str(exc)[:140] if isinstance(exc, ValueError) else type(exc).__name__
                 r["errors"] = [*r["errors"], f"{term}: {reason}"]
-            log.warning("B2B-Center %s: %s", term, type(exc).__name__)
+            log.warning("%s %s: %s", name, term, type(exc).__name__)
         r["running"] = bool(r["terms"] or r["queue"])
         r["at"] = clock.now().isoformat()
         if not r["running"] and not r["errors"]:
@@ -185,5 +247,5 @@ def tick():
 
 
 def start(s):
-    return {"date": str(clock.today()), "at": clock.now().isoformat(), "running": True, "terms": list(s.terms),
+    return {"date": str(clock.today()), "at": clock.now().isoformat(), "running": True, "terms": list(s.terms) if s.id == SOURCE else [s.id],
             "queue": {}, "errors": [], "new": 0, "updated": 0, "duplicate": 0, "closed": 0}
