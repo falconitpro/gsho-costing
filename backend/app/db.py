@@ -65,7 +65,7 @@ def init_db() -> None:
         conn.execute(insert(OfficeDocType).on_conflict_do_nothing(), [
             dict(id=i, code=c, name=n, group_name=g, base_kind=k, journal=j, sort_order=o, required_fields=r)
             for i, c, n, g, k, j, o, r in types])
-        # D-355: то же, что в 151_memo_routes.sql; NULL — маршрут ещё не задавали
+        # D-356: то же, что в 152_memo_routes.sql; NULL — маршрут ещё не задавали
         conn.execute(text("UPDATE office_doc_types SET auto_route = CAST(:r AS jsonb) WHERE id = 'work-1' AND auto_route IS NULL"),
                      {"r": '{"head": true, "steps": []}'})
         conn.execute(insert(OfficeDocType).on_conflict_do_nothing(), [

@@ -1437,7 +1437,7 @@ def _required_scheme(db: Session, doc: OfficeDoc) -> Optional[OfficeRoute]:
 
 @router.get("/docs/{did}/approval/preview")
 def preview_approval(did: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
-    """D-355: кто согласует записку — до отправки, с пояснениями."""
+    """D-356: кто согласует записку — до отправки, с пояснениями."""
     doc = _get(db, did, user)
     if not svc.is_memo(doc) or doc.created_by != user.id or doc.status != "draft":
         raise HTTPException(409, "Маршрут показывается автору черновика записки")
@@ -1460,7 +1460,7 @@ def start_approval(did: str, body: StartIn, db: Session = Depends(get_db), user:
         raise HTTPException(422, "Укажите тему документа")
     memo = svc.is_memo(doc)
     auto = memo and bool(db.get(OfficeDocType, doc.doc_type_id).auto_route)
-    if auto:                          # D-355: согласующих определяет вид записки, автор может только добавить своих
+    if auto:                          # D-356: согласующих определяет вид записки, автор может только добавить своих
         r = _required_scheme(db, doc)
         body.route_id = r.id if r else None
         steps, mode, name, extra = [StepIn(**x) for x in r.steps] if r else [], "seq", "По виду записки", body.steps

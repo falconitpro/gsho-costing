@@ -132,7 +132,8 @@ def measure(c: TestClient, name: str, expect: dict, text: str = "", file: str = 
     ai_gateway.llm_for = (lambda db, uid, task: Fake()) if answer is not None else off
     Fake.answer = answer or {}
     cl = c.get("/api/refs/clients", headers=H).json()[0]
-    deal = c.post("/api/deals", headers=H, json={"client_id": cl["id"], "site": "Учебный рудник"}).json()
+    mt = next(t for t in c.get("/api/refs/machine-types", headers=H).json() if t["section_id"] and t["status"] == "approved" and not t["archived"])
+    deal = c.post("/api/deals", headers=H, json={"client_id": cl["id"], "site": "Учебный рудник", "machine_type_id": mt["id"]}).json()
     base = f"/api/deals/{deal['id']}/client-requests"
     files = [("files", (os.path.basename(file), open(file, "rb").read()))] if file else None
     r = c.post(f"{base}/parse", headers=H, data={"text": text}, files=files)

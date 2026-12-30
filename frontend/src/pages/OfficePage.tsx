@@ -1103,7 +1103,7 @@ function ApprovalStart({ d, meta, onDone, onErr }: { d: Doc; meta: Meta; onDone:
   const auto = !!d.auto_route;
   const [plan, setPlan] = useState<MemoPlan | null>(null);
   const [planErr, setPlanErr] = useState("");
-  useEffect(() => {   // D-355: согласующих записки подбирает сервер по виду и сумме
+  useEffect(() => {   // D-356: согласующих записки подбирает сервер по виду и сумме
     if (!auto || !open) return;
     setPlan(null); setPlanErr("");
     api.get<MemoPlan>(`/api/office/docs/${d.id}/approval/preview`).then(setPlan).catch((e) => setPlanErr(errMsg(e)));

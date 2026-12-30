@@ -80,7 +80,7 @@ def check_true(scn: str, what: str, cond: bool, detail: str = ""):
 def new_deal(site: str, positions: list[dict]) -> tuple[str, dict, list[dict]]:
     client = api(MGR, "GET", "/api/refs/clients")[0]
     factory = api(MGR, "GET", "/api/refs/factories")[0]
-    did = api(MGR, "POST", "/api/deals", {"client_id": client["id"], "site": site})["id"]
+    did = api(MGR, "POST", "/api/deals", {"machine_type_id": next(t["id"] for t in api(MGR, "GET", "/api/refs/machine-types") if t["name"] == "ПДМ"), "client_id": client["id"], "site": site})["id"]
     pos = [api(MGR, "POST", f"/api/deals/{did}/positions", {"factory_id": factory["id"], "machine_type": "ПДМ", "currency": "CNY", **p}) for p in positions]
     return did, api(MGR, "GET", f"/api/deals/{did}")["offer"], pos
 
@@ -521,7 +521,7 @@ async def s8_execution_branches(browser):
     scn, today, run = "s8", _d.today(), _uuid.uuid4().hex[:4]
     client = api(MGR, "GET", "/api/refs/clients")[0]
     factory = api(MGR, "GET", "/api/refs/factories")[0]
-    did = api(MGR, "POST", "/api/deals", {"client_id": client["id"], "site": "E2E: ветки исполнения"})["id"]
+    did = api(MGR, "POST", "/api/deals", {"machine_type_id": next(t["id"] for t in api(MGR, "GET", "/api/refs/machine-types") if t["name"] == "ПДМ"), "client_id": client["id"], "site": "E2E: ветки исполнения"})["id"]
     pos = [api(MGR, "POST", f"/api/deals/{did}/positions", {"factory_id": factory["id"], "machine_type": "ПДМ", "currency": "CNY", "model": f"E2E-{x}{run}",
                                                              "qty": 1, "unit_price": 1000000}) for x in "AB"]
     var = api(MGR, "GET", f"/api/deals/{did}")["offer"]

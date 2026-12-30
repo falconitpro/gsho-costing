@@ -441,7 +441,7 @@ def advance(doc: OfficeDoc) -> bool:
         a["steps"] = steps
         doc.approval = a
         return True
-    if not any(x["status"] == "pending" for x in steps):   # D-355: и при одновременном порядке ЗГД ждёт остальных
+    if not any(x["status"] == "pending" for x in steps):   # D-356: и при одновременном порядке ЗГД ждёт остальных
         nxt = next((x for x in steps if x["status"] == "waiting"), None)
         if nxt:
             nxt["status"] = "pending"

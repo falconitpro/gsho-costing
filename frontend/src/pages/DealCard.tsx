@@ -449,11 +449,12 @@ export default function DealCard({ me: meIn }: { me: Me }) {
                     <button className="btn ghost" onClick={async () => { if ((await askConfirm(`Удалить позицию ${designation(p)}?`))) api.del(`/api/deals/${deal.id}/positions/${p.id}`).then(load); }}>удалить</button></td>}</tr>);
               })}</tbody>
             </table>
+            {deal.start_type && <p className="muted">Тип при заведении сделки: <b>{deal.start_type.name}</b>{deal.start_type.pending ? " — ждёт решения ЗГД" : deal.start_type.archived ? " — в архиве, выберите другой" : ""}. Он подставится в первую позицию.</p>}
           </div>
           <MachineTypeRequests dealId={deal.id} stamp={deal} onChanged={load} />
           {typePos && <ChangeMachineType key={typePos.id} dealId={deal.id} position={typePos} onDone={() => { setTypePos(null); load(); }} onCancel={() => setTypePos(null)} />}
           {editable && posForm && (
-            <PositionForm dealId={deal.id} position={posForm === "new" ? undefined : posForm} initial={posForm === "new" && startPos ? startPos : undefined}
+            <PositionForm dealId={deal.id} position={posForm === "new" ? undefined : posForm} initial={posForm !== "new" ? undefined : startPos || (deal.start_type && !deal.start_type.archived ? { type: deal.start_type.name, qty: "1" } : undefined)}
               onDone={() => { setPosForm(null); if (startPos) window.history.replaceState(null, "", window.location.pathname); load(); }} onCancel={() => setPosForm(null)} />
           )}
           {editable && (
