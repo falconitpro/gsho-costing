@@ -46,7 +46,7 @@ def _parts(rub, original, shares):
         prev = current
 
 
-def _fact(db: Session, year: int, at=None, vis=None) -> tuple[dict, int]:
+def _fact(db: Session, year: int, at=None, vis=None, diagnostics=None) -> tuple[dict, int]:
     from ...models import FinanceAllocation, FinanceObligation, FinanceTransaction, FinBudgetItem
     from .plan_pnl import _own_inns
     from .planfact import tx_date
@@ -62,6 +62,10 @@ def _fact(db: Session, year: int, at=None, vis=None) -> tuple[dict, int]:
     txs = [t for t in db.scalars(select(FinanceTransaction).where(FinanceTransaction.status == "posted"))
            if tx_date(t).year == year and (at is None or t.booked_at <= at) and (vis is None or vis.transaction(t))]
     rs, codes = classify(db, txs)
+    issues = {}
+    if diagnostics is not None and vis:
+        from .currency_audit import profiles
+        _, issues, _ = profiles(db, vis, txs)
     for t in txs:
         code, how = codes[t.id]
         if t.id in rs.legs or code in (*INTERNAL, "group"):
@@ -96,6 +100,13 @@ def _fact(db: Session, year: int, at=None, vis=None) -> tuple[dict, int]:
                 key = "out_opex"
             else:
                 key = {"supplier": "out_factory", "logistics": "out_deal"}.get(code, "out_other")
+        if diagnostics is not None:
+            if t.id in issues:
+                diagnostics["conflicts"] += 1
+            if left and key.endswith("_unknown"):
+                diagnostics["suggested" if how == "auto" and code != "none" else "unknown"] += left
+            if t.direction == "in" and left:
+                diagnostics["unallocated"] += left
         fact[key][m] += left
     return fact, no_rate
 
@@ -148,7 +159,8 @@ def report(db: Session, user, year: int, today: date) -> dict:
     from .liquidity import cutoff
     vis, at = Visibility(db, user), cutoff(today)
     missing, risk = defaultdict(int), [ZERO] * 12
-    fact, no_rate = _fact(db, year, at, vis)
+    diagnostics = dict(conflicts=0, suggested=ZERO, unknown=ZERO, unallocated=ZERO)
+    fact, no_rate = _fact(db, year, at, vis, diagnostics)
     cal = _calendar(db, year, today, at=at, vis=vis, missing=missing, risk=risk) if year >= today.year else defaultdict(lambda: [ZERO] * 12)
     vat = vat_forecast(db, user, year, today) if year >= today.year else {"months": [ZERO] * 12, "rows": [], "parts_service": ZERO, "next12": []}
     cal["out_tax"] = [cal["out_tax"][i] + vat["months"][i] for i in range(12)]
@@ -189,7 +201,8 @@ def report(db: Session, user, year: int, today: date) -> dict:
         control.append({"fact": s(actual), "calendar_net": s(calendar), "vat": s(tax), "base": s(base),
                         "risk": s(risk[i]), "cautious": s(base - risk[i]),
                         "delta": s(base - net_p[i]) if net_p[i] is not None and not (missing or no_rate) else None})
-    return {"control": control, "missing_calendar": missing, "year": year, "months": fp.MONTHS, "current_month": cur_m, "rows": rows, "items": ITEMS, "no_rate": no_rate,
+    return {"diagnostics": {k: s(v) if k != "conflicts" else v for k, v in diagnostics.items()},
+            "control": control, "missing_calendar": missing, "year": year, "months": fp.MONTHS, "current_month": cur_m, "rows": rows, "items": ITEMS, "no_rate": no_rate,
             "vat": {"months": [s(x) for x in vat["months"]], "next12": vat["next12"], "method": VAT_METHOD,
                     "rows": sorted(vat["rows"], key=lambda r: -float(r["amount"] or 0))[:20]},
             "plan_state": "approved" if v is not None and v.status == "approved" else ("draft" if v is not None else "none"), "method": METHOD}

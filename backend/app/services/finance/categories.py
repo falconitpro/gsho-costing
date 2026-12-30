@@ -100,11 +100,26 @@ def bank_fee(tx) -> str:
         return ""
     if _EXPLICIT_FEE.search(p):
         return "В назначении прямо указана банковская комиссия или плата за РКО"
-    if is_bank(cps.clean_name(tx.counterparty_name)) and _FEE_START.search(p):
+    if is_bank(cps.clean_name(tx.counterparty_name)) and (_FEE_START.search(p) or
+            re.match(r"ежемес(?:ячная|\.)\s+комиссия\s+за\s+обслуживание\s+сч[её]та\b", p, re.I)):
         if re.match(r"(?:сумма\s+)?НДС\b", p, re.I):
             return "Получатель — банк. Отдельно списан НДС по комиссии"
         return "Получатель — банк. Назначение начинается с комиссии или платы за банковскую услугу"
     return ""
+
+
+def intermediary(t):
+    """None: обычный платёж; пустая строка: посредник, но нет однозначного ИНН."""
+    from ...adapters.company_registry import inn_valid
+    if t.direction != "in" or not is_bank(t.counterparty_name or ""):
+        return None
+    if not re.search(r"\b(?:ВРА|аккредитив\w*|плат[её]ж по поручению)\b", t.purpose or "", re.I):
+        return None
+    inns = set(re.findall(r"\bИНН\s*[:№]?\s*(\d{10,12})\b", t.purpose, re.I)) - {getattr(t, "counterparty_inn", "")}
+    if len(inns) != 1:
+        return ""
+    inn = inns.pop()
+    return inn if inn_valid(inn) else ""
 
 
 def suggest(tx, match: Optional[dict], allocated_kind: str = "") -> tuple[str, str, str]:
@@ -121,6 +136,8 @@ def suggest(tx, match: Optional[dict], allocated_kind: str = "") -> tuple[str, s
             hit = rx.search(p)
             if hit:
                 return code, "medium", f"Поступление: в назначении «{hit.group()}»"
+        if intermediary(tx):
+            return "clients", "medium", "Поступление через банк: в назначении один ИНН. Сверьте с договором"
         return ("clients", "low", "Только тип контрагента: клиент") if kind == "client" else unknown
     if allocated_kind:
         cat = "logistics" if allocated_kind != "factory" and (match or {}).get("group") in ("carrier", "customs") else "supplier"

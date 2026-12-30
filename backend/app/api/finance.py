@@ -937,6 +937,32 @@ class TxContractIn(BaseModel):
     contract_id: str = Field("", max_length=36)   # пусто — отвязать
 
 
+@router.get("/settlements")
+def settlements(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..services.finance import matching
+    access.require_edit(user)
+    return matching.scan(db, access.Visibility(db, user))
+
+
+class SettlementIn(BaseModel):
+    tx: str
+    obligation: str
+    mark: Optional[str] = None
+    version: str = Field(pattern="^[0-9a-f]{64}$")
+
+
+@router.post("/settlements/confirm")
+def settle_statement(body: SettlementIn, idem: Optional[str] = Header(None, alias="Idempotency-Key"),
+                     db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    from ..services.finance import matching
+    access.require_edit(user)
+    if _key(idem) != body.version:
+        raise HTTPException(409, "Ключ не соответствует версии сверки")
+    result = matching.settle(db, access.Visibility(db, user), user, body.tx, body.obligation, body.mark, body.version)
+    _commit(db)
+    return {"allocation": result}
+
+
 @router.get("/transactions/{tid}/matches")
 def transaction_matches(tid: str, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     from ..services.finance.matching import candidates
