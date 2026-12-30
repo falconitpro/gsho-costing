@@ -118,7 +118,7 @@ export default function FinancePage({ me }: { me: Me }) {
       {meta && tab === "operations" && <OperationsTab meta={meta} sp={sp} go={go} stamp={stamp} onChanged={() => setStamp((x) => x + 1)} />}
       {meta && tab === "turnover" && <TurnoverTab meta={meta} sp={sp} go={go} stamp={stamp} onChanged={() => setStamp((x) => x + 1)} />}
       {meta && tab === "reports" && <Reports today={meta.today} sp={sp} go={go} stamp={stamp} />}
-      {meta && tab === "debt" && <FinanceDebt sp={sp} go={go} stamp={stamp} />}
+      {meta && tab === "debt" && <>{meta.can_edit && <Link to="/finance?tab=reconciliation">Сверить задолженность с выписками</Link>}<FinanceDebt sp={sp} go={go} stamp={stamp} /></>}
       {meta && tab === "calendar" && <Calendar meta={meta} sp={sp} go={go} stamp={stamp} onChanged={() => setStamp((x) => x + 1)} />}
       {meta && tab === "liquidity" && <Liquidity meta={meta} sp={sp} go={go} stamp={stamp} onChanged={() => setStamp((x) => x + 1)} />}
       {meta && tab === "economy" && <FinanceEconomy sp={sp} go={go} stamp={stamp} />}
@@ -763,8 +763,8 @@ function TxCard({ id, canEdit, stamp, onChanged }: { id: string; canEdit: boolea
 function AllocateFromTx({ tx, onDone }: { tx: Tx; onDone: () => void }) {
   const [q, setQ] = useState("");
   const [found, setFound] = useState<Obligation[] | null>(null);
-  type Match = Obligation & { match_reason: string; suggested: string };
-  const [matches, setMatches] = useState<{ items: Match[]; advance: boolean; total: number } | null>(null);
+  type Match = Obligation & { match_reason: string; suggested: string; unit: string | null; warning: string; difference: string | null; mark: string | null };
+  const [matches, setMatches] = useState<{ items: Match[]; advance: boolean; total: number; issue: string } | null>(null);
   useEffect(() => {
     let current = true;
     api.get<NonNullable<typeof matches>>(`/api/finance/transactions/${tx.id}/matches`)
@@ -807,11 +807,14 @@ function AllocateFromTx({ tx, onDone }: { tx: Tx; onDone: () => void }) {
       <b>Разнесение операции</b> <span className="muted">свободно {fmtMoney(tx.unallocated, tx.currency)}{" · сохраняется временным, подтверждение — отдельной кнопкой"}{tx.status !== "posted" && " после проведения"}</span>
       {err && <div className="alert error">{err}</div>}
       {matches && <div>
+        {matches.issue && <div className="alert warn">{matches.issue}</div>}
         {matches.advance && <p className="alert warn">В назначении указан аванс. Проверьте этап договора, остаток можно оставить без привязки.</p>}
         <b>{matches.total ? `Варианты для проверки: ${matches.items.length} из ${matches.total}` : "Надёжных совпадений нет. Выберите строку вручную."}</b>
         {matches.items.map(o => <div className="row" key={o.id}>
           <span>{o.contract?.number} · {o.title} · {fmtDate(o.legal_due_on || o.forecast_on)} · {o.match_reason}</span>
-          <button className="btn ghost" disabled={total >= free || lines.some(l => l.ob.id === o.id)} onClick={() => add(o)}>Добавить {fmtMoney(Math.min(Number(o.suggested), Math.max(0, free - total)).toFixed(2), tx.currency)}</button>
+          {o.unit && <span>ЦБ РФ: {o.unit} ₽ за 1 {o.currency} · разница {fmtMoney(o.difference, tx.currency)}</span>}
+          {o.mark || o.warning || o.currency !== tx.currency ? <Link to={"/finance?tab=reconciliation&payment=" + tx.id}>{o.warning || "Проверить в сверке"}</Link> :
+          <button className="btn ghost" disabled={total >= free || lines.some(l => l.ob.id === o.id)} onClick={() => add(o)}>Добавить {fmtMoney(Math.min(Number(o.suggested), Math.max(0, free - total)).toFixed(2), tx.currency)}</button>}
         </div>)}
       </div>}
       <div className="muted">Ручной выбор. Доступная сумма уже уменьшена на временные привязки.</div>

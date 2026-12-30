@@ -60,6 +60,9 @@ def create(db: Session, user, legal_entity_id: str, bank_profile_id: str, title:
         raise HTTPException(422, "Компания группы не найдена")
     b = _bank_of_entity(db, bank_profile_id, legal_entity_id)
     bank_ccy = (b.currency or "").upper()
+    from .currency_audit import mismatch
+    if reason := mismatch(b):
+        raise HTTPException(422, reason + ". Проверьте реквизиты до добавления счёта.")
     if currency and currency.upper() != bank_ccy:
         raise HTTPException(422, f"Валюта счёта должна совпадать с валютой банковского профиля ({bank_ccy})")
     if db.scalar(select(FinanceAccount).where(FinanceAccount.bank_profile_id == b.id, FinanceAccount.status == "active")):
