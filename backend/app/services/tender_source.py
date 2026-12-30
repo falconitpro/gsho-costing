@@ -65,7 +65,7 @@ def read_positions(doc):
         if "количество" in headers:
             def col(*labels):
                 return next((i for i, k in enumerate(headers) if k in labels), -1)
-            columns = (col("позиция", "наименование", "наименование позиции"), col("количество"),
+            columns = (col("позиция", "лоты/позиции", "наименование", "наименование позиции"), col("количество"),
                        col("единица измерения", "единицы измерения", "ед. изм.", "ед. изм"))
             continue
         cells = [clean(td) for td in tr.xpath("./td")]
@@ -92,18 +92,21 @@ def legacy(path, number):
     if not fields.get("Организатор"):
         raise ValueError("Не установлен организатор")
     def timestamp(key):
-        raw = fields.get(key, "")
+        raw = fields.get(key, "").split(" (", 1)[0]
         return datetime.strptime(raw, "%d.%m.%Y %H:%M").replace(tzinfo=MSK).isoformat() if raw else ""
     count = re.search(r"Закупочные позиции\s*[-–—]\s*(\d+)", clean(doc))
     total = int(count[1]) if count else 0
     rows = read_positions(page(path + "?action=positions")) if total else []
+    if not count and (qty := re.fullmatch(r"(\d+)\s+(шт\.?|штук[аи]?|ед\.?)", fields.get("Количество", ""), re.I)):
+        total = 1
+        rows = [{"no": "1", "name": clean(title[0])[:600], "qty": int(qty[1]), "unit": qty[2]}]
     complete = bool(rows) and len(rows) == total and len({x["no"] for x in rows}) == total
     partial = any(k.startswith("Возможность подачи предложений по части позиций") and v == "Предусмотрена"
                   for k, v in fields.items())
     return {"url": ROOT + path, "number": number, "title": clean(title[0])[:600], "buyer": fields["Организатор"][:255],
             "published": timestamp("Дата публикации"), "due": timestamp("Дата окончания подачи заявок"),
             "selective": complete and partial, "total": total, "complete": complete, "rows": rows,
-            "fields": {k: v for k, v in fields.items() if k.startswith(("Условия", "Адрес места", "Общая стоимость",
+            "fields": {k: v for k, v in fields.items() if k.startswith(("Количество", "Условия", "Адрес места", "Общая стоимость",
                        "Вид валюты", "Закупочная документация", "Подгрузка документации"))},
             "cancelled": bool(re.search("процедура отменена|закупка отменена", clean(doc), re.I))}
 

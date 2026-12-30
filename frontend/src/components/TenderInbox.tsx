@@ -12,7 +12,7 @@ type Props = {me:Me; clients:{id:string;name:string}[]; managers:{id:string;disp
 type Row = {id:string; revision:number; owner:string|null; title:string; number:string; buyer:string; due:string; cancelled:boolean; kind:string; state:string; ai:boolean;points:number;weight:number};
 type List = {rows:Row[]; terms:string[]; reasons:string[]; enabled:boolean; last_ok:string; report:{at?:string; errors?:string[]; running?:boolean; new:number; updated:number; duplicate:number; pending:number}};
 type Lead = Row & {
-  notice:{url:string; fields:Record<string,string>; selective:boolean; complete:boolean; total:number; published:string; rows:{no:string; name:string; qty:number|null; unit:string}[]};
+  notice:{url:string; fields:Record<string,string>; selective:boolean; complete:boolean; total:number; published:string; manual?:string; rows:{no:string; name:string; qty:number|null; unit:string}[]};
   analysis:{clients:string[]; matches:string[]; findings:{source:string;quote:string;note:string}[];coverage:string;factors:Record<string,number[]>};
   candidates:{number:string;label:string;client:string;exact:boolean}[];
   documents:{id:string;name:string;status:string;category:string}[];
@@ -127,6 +127,8 @@ function Card({d,owner,reasons,busy,run,setMsg,clients,types,managers,boss}:Prop
   const [site,setSite]=useState((d.notice.fields["Адрес поставки / оказания услуг"]||"").slice(0,255));
   const [contact,setContact]=useState("");
   const [separate,setSeparate]=useState(false);
+  const [reference,setReference]=useState("");
+  const [raw,setRaw]=useState("");
   const used=d.links.flatMap(l=>l.items);
   const [lines,setLines]=useState(d.notice.rows.filter(x=>!used.includes(x.no)).map(x=>({...x,checked:true,machine:""})));
   const n=d.notice, path=root+"/"+d.id, active=!["converted","rejected"].includes(d.state);
@@ -167,7 +169,21 @@ function Card({d,owner,reasons,busy,run,setMsg,clients,types,managers,boss}:Prop
         <textarea maxLength={1000} placeholder="Комментарий" value={comment} onChange={e=>setComment(e.target.value)}/>
         <button className="btn" disabled={!reason||reason==="Другое"&&!comment.trim()} onClick={()=>decision("reject")}>Подтвердить отказ</button></>}
       {tab==="Позиции"&&<>
-        {!n.complete&&<div className="alert error">Состав не подтверждён. Прочитано {n.rows.length} из {n.total||"неизвестного числа"} позиций. Обновите закупку по ссылке.</div>}
+        {!n.complete&&<div className="alert error">Состав не подтверждён. Прочитано {n.rows.length} из {n.total||"неизвестного числа"} позиций. Обновите по ссылке или сверьте вручную.</div>}
+        {n.manual&&<b>Перечень подтверждён сотрудником: {n.manual}</b>}
+        {active&&(!n.complete||n.manual)&&!d.links.length&&<details><summary>Сверить полный перечень по выгрузке</summary>
+          <p>Вставьте из Excel все строки без заголовка: наименование, количество, единица измерения. После сверки доступна подача только целиком.</p>
+          <textarea rows={6} value={raw} onChange={e=>setRaw(e.target.value)} placeholder="Три столбца, разделённые табуляцией"/>
+          <div className="ti-line"><input className="ti-grow" placeholder="Название файла и лист или пункт документа" value={reference} onChange={e=>setReference(e.target.value)}/>
+          <button className="btn secondary" disabled={!raw.trim()||reference.trim().length<3} onClick={()=>run(async()=>{
+            const rows=raw.trim().split(/\r?\n/).map((line,i)=>{
+              const fields=line.split("\t").map(s=>s.trim());
+              const qty=Number(fields[1]?.replace(",","."));
+              if(fields.length!==3||!fields[0]||!fields[2]||!Number.isFinite(qty)||qty<=0)throw new Error("Проверьте строку "+(i+1)+": нужны наименование, количество и единица");
+              return {name:fields[0],qty,unit:fields[2]};
+            });
+            await api.post(path+"/verify",{revision:d.revision,rows,reference});
+          })}>Подтверждаю полный состав</button></div></details>}
         {n.rows.filter(x=>used.includes(x.no)||!active).map(x=><div key={x.no}>{x.no}. {x.name} · {x.qty} {x.unit}</div>)}
         {active&&<>
           <div className="ti-line"><select value={mode} onChange={e=>setMode(e.target.value)}><option value="gsho">Новая сделка ГШО</option><option value="parts">Новая заявка на запчасти</option><option value="link">Связать с существующей</option></select>

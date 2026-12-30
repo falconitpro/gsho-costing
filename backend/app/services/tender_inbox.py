@@ -26,7 +26,7 @@ def classify(text):
         return "Сигнал"
     if re.search(r"запасн\w* част|запчаст|^зип\b|ремкомплект", text):
         return "ЗИП"
-    if re.search(r"^ремонт|услуг\w* по ремонт|обслуживани|аренд", text):
+    if re.search(r"\bремонт\b|услуг\w* по ремонт|обслуживани|аренд", text):
         return "Сервис"
     if re.search(r"\bпдм\b|погрузочно.доставоч|самосвал|буров|горно.шахт|подземн|анкероустанов|торкрет|paus|\blhd\b", text):
         return "ГШО"
@@ -51,6 +51,9 @@ def analyze(db, n, docs, uid):
     clients = [key for key, name in db.execute(select(Client.id, Client.name)) if norm(name) == norm(n["buyer"])]
     kind = classify(n["title"])
     facts = {"Извещение": (n["buyer"] + "\n" + n["due"] + "\n" + text)[:12000], **n["fields"]}
+    if n.get("manual"):
+        facts["Извещение"] = n["buyer"] + "\n" + n["due"] + "\n" + n["title"]
+        facts["Сверено вручную: " + n["manual"]] = text[:12000]
     for i, d in enumerate(docs):
         facts[f'{i+1}. {d["name"]}'] = d["text"][:10000]
     # Только фактическая выдержка из конкретного источника, не выдуманная ссылка.
@@ -104,6 +107,15 @@ def ingest(db, notice, user=None):
     created = db.scalar(insert(Inquiry).values(source=SOURCE, external_id=key, notice=notice)
                         .on_conflict_do_nothing(index_elements=["source", "external_id"]).returning(Inquiry.id))
     row = db.scalar(select(Inquiry).where(Inquiry.source == SOURCE, Inquiry.external_id == key).with_for_update())
+    if not created and row.notice.get("manual"):
+        original = row.notice["original"]
+        if notice == original:
+            return row, "duplicate"
+        if not row.links:
+            event(row, user, "Изменение после ручной сверки: проверьте перечень заново", before=row.notice)
+            row.notice = notice
+            row.analysis = analyze(db, notice, row.documents, user.id if user else None)
+            return row, "updated"
     if not created and (row.notice == notice or row.links):
         return row, "duplicate"
     if not created and row.notice["complete"] and not notice["complete"]:
@@ -133,6 +145,7 @@ def tick():
             if not s.enabled or clock.now().hour < 5 or r.get("date") == str(day):
                 return
             r = start(s)
+        search = bool(r["terms"])
         try:
             if r["terms"]:
                 term = r["terms"].pop(0)
@@ -149,7 +162,18 @@ def tick():
                         _, status = ingest(db, notice)
                         r[status] += 1
         except Exception as exc:
-            r["errors"] = [*r["errors"], f"{term}: {type(exc).__name__}"]
+            # Одна повторная попытка при временном сбое, не повторять отказ в доступе.
+            import httpx
+            retry = r.setdefault("retried", [])
+            if term not in retry and isinstance(exc, (httpx.TransportError, ValueError)):
+                retry.append(term)
+                if search:
+                    r["terms"].append(term)
+                else:
+                    r["queue"][number] = url
+            else:
+                reason = str(exc)[:140] if isinstance(exc, ValueError) else type(exc).__name__
+                r["errors"] = [*r["errors"], f"{term}: {reason}"]
             log.warning("B2B-Center %s: %s", term, type(exc).__name__)
         r["running"] = bool(r["terms"] or r["queue"])
         r["at"] = clock.now().isoformat()

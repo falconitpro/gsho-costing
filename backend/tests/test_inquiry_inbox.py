@@ -142,3 +142,32 @@ def test_reordered_columns():
                           "<th>Количество</th><th>Единицы измерения</th></tr>"
                           "<tr><td>1</td><td>Деталь</td><td>345</td><td>Клиент</td><td>12</td><td>шт</td></tr></table>")
     assert src.read_positions(doc) == [{"name": "Деталь", "unit": "шт", "no": "1", "qty": 12}]
+
+
+def test_extended_time_and_lot(monkeypatch):
+    from lxml import html
+    doc = html.fromstring('<div><h1>Запрос № 123456<div class="s2">Техника</div></h1><table>'
+                          '<tr><td>Организатор:</td><td>Завод</td></tr><tr><td>Количество:</td><td>1 лот</td></tr>'
+                          '<tr><td>Дата окончания подачи заявок:</td><td>11.01.2027 13:00 (было продлено на 2 нед.)</td></tr>'
+                          '</table></div>')
+    monkeypatch.setattr(src, "page", lambda path: doc)
+    result = src.legacy("/market/example/tender-123456/", "123456")
+    assert result["due"] == "2027-01-11T13:00:00+03:00"
+    assert not result["complete"] and not result["rows"]
+
+
+def test_verified_list(client, sample):
+    sample.update(complete=False, selective=False, rows=[])
+    url, row = add(client, sample)
+    body = payload(client, row)
+    assert client.post(url+"/convert", headers=H(MGR), json=body).status_code == 409
+    data = dict(revision=row["revision"], reference="Выгрузка, лист 1", rows=[dict(name="Тип 1", qty=2, unit="шт")])
+    assert client.post(url+"/verify", headers=H(MGR), json=data).status_code == 422
+    data["rows"].append(dict(name="Тип 2", qty=1, unit="шт"))
+    _ok(client.post(url+"/verify", headers=H(MGR), json=data))
+    _, updated = add(client, sample)
+    assert updated["notice"]["manual"] and not updated["notice"]["selective"]
+    assert updated["notice"]["original"]["rows"] == []
+    sample["title"] += " (изменение)"
+    _, changed = add(client, sample)
+    assert not changed["notice"]["complete"]

@@ -215,6 +215,40 @@ def decide(uid: str, body: Decision, db=Depends(get_db), user=sales):
     return {"ok": True}
 
 
+class VerifiedRow(BaseModel):
+    name: str = Field(min_length=1, max_length=512)
+    qty: float = Field(gt=0, le=100000000, allow_inf_nan=False)
+    unit: str = Field(min_length=1, max_length=16)
+
+
+class VerifiedList(BaseModel):
+    revision: int
+    rows: list[VerifiedRow] = Field(min_length=1, max_length=500)
+    reference: str = Field(min_length=3, max_length=300)
+
+
+@router.post("/{uid}/verify")
+def verify(uid: str, body: VerifiedList, db=Depends(get_db), user=sales):
+    row = load(db, uid, user, body.revision)
+    n = row.notice
+    if row.links or row.state == "rejected" or (n["complete"] and not n.get("manual")):
+        raise HTTPException(409, "Ручная сверка доступна для неполной закупки до распределения позиций")
+    if n["total"] and len(body.rows) != n["total"]:
+        raise HTTPException(422, "Число строк должно совпадать с извещением")
+    if any(not x.name.strip() or not x.unit.strip() for x in body.rows) or len(body.reference.strip()) < 3:
+        raise HTTPException(422, "Укажите источник, наименование и единицы измерения")
+    items = [{**x.model_dump(), "no": str(i)} for i, x in enumerate(body.rows, 1)]
+    # Ручной ввод не даёт права на частичную подачу.
+    row.notice = {**n, "original": n.get("original", n), "manual": body.reference.strip(), "complete": True,
+                  "total": len(items), "rows": items, "selective": False}
+    row.owner = row.owner or user.id
+    row.state = "review"
+    box.event(row, user, "Перечень сверен вручную", comment=body.reference, before={"rows": n["rows"]})
+    row.analysis = box.analyze(db, row.notice, row.documents, user.id)
+    db.commit()
+    return {"ok": True}
+
+
 class Choice(BaseModel):
     no: str
     machine: str = ""
@@ -251,6 +285,8 @@ def convert(uid: str, body: Conversion, db=Depends(get_db), user=sales):
     if selected != rows.keys() and not n["selective"]:
         raise HTTPException(422, "Выборочная подача не подтверждена")
     note = f'{row.source} № {row.external_id} · {n["title"]}\n{n["url"]}\nСрок: {n["due"]}\n'
+    if n.get("manual"):
+        note += "Перечень сверен вручную: " + n["manual"] + "\n"
     note += "\n".join(f'{x.no}. {rows[x.no]["name"]} · {x.qty:g} {rows[x.no]["unit"]}' for x in body.items)
     note += "\n" + "\n".join(f'{x["note"]} ({x["source"]}: {x["quote"]})' for x in row.analysis["findings"])
     warning = None
