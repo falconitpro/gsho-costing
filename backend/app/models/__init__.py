@@ -39,6 +39,32 @@ class TimestampMixin:
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
+class Inquiry(TimestampMixin, Base):
+    """До решения сотрудника это не сделка и не часть финансовой воронки."""
+    __tablename__ = "sales_inquiries"
+    __table_args__ = (UniqueConstraint("source", "external_id", name="uq_inquiry_origin"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    source: Mapped[str] = mapped_column(String(40))
+    external_id: Mapped[str] = mapped_column(String(128))
+    owner: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"))
+    state: Mapped[str] = mapped_column(String(20), default="new")
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    notice: Mapped[dict] = mapped_column(JSONType)
+    analysis: Mapped[dict] = mapped_column(JSONType, default=dict)
+    history: Mapped[list] = mapped_column(JSONType, default=list)
+    links: Mapped[list] = mapped_column(JSONType, default=list)
+    documents: Mapped[list] = mapped_column(JSONType, default=list)
+
+
+class InquirySource(TimestampMixin, Base):
+    __tablename__ = "inquiry_sources"
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    terms: Mapped[list] = mapped_column(JSONType)
+    report: Mapped[dict] = mapped_column(JSONType, default=dict)
+    last_ok: Mapped[Optional[date]] = mapped_column(Date)
+
+
 # ------------------------------------------------------------------ пользователи
 
 class User(TimestampMixin, Base):

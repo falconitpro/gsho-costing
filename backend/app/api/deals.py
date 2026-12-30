@@ -221,6 +221,13 @@ def _visible(user: CurrentUser, d: Deal) -> bool:
 
 @router.post("", status_code=201)
 def create_deal(body: DealCreate, db: Session = Depends(get_db), user: CurrentUser = Depends(require_roles(Role.MANAGER, Role.CD, Role.GD))):
+    deal, warning = prepare_deal(body, db, user)
+    db.commit()
+    db.refresh(deal)
+    return deal_payload(deal, user, {"warning": warning} if warning else None)
+
+
+def prepare_deal(body: DealCreate, db: Session, user: CurrentUser):
     if db.get(Client, body.client_id) is None:
         raise HTTPException(400, "Клиент не найден")
     from ..models import User
@@ -250,9 +257,7 @@ def create_deal(body: DealCreate, db: Session = Depends(get_db), user: CurrentUs
         who = sorted({(db.get(User, d.manager_id).display_name if d.manager_id and db.get(User, d.manager_id) else "—") for d in others})
         warning = f"По этому клиенту уже работает {', '.join(who)}: {', '.join(d.number for d in others[:3])}"
         db.add(FeedEntry(deal_id=deal.id, kind="system", direction="in", counterparty="", subject="Внимание: по клиенту есть открытые сделки коллег", body=warning, user_id=user.id))
-    db.commit()
-    db.refresh(deal)
-    return deal_payload(deal, user, {"warning": warning} if warning else None)
+    return deal, warning
 
 
 @router.get("/colleagues")
@@ -553,6 +558,12 @@ def update_deal(deal_id: str, body: DealUpdate, db: Session = Depends(get_db), u
 
 @router.post("/{deal_id}/positions", status_code=201)
 def add_position(deal_id: str, body: PositionIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    pos, from_catalog = prepare_position(deal_id, body, db, user)
+    db.commit()
+    return {**serialize(pos), "from_catalog": from_catalog}
+
+
+def prepare_position(deal_id: str, body: PositionIn, db: Session, user: CurrentUser):
     deal = get_deal_or_404(db, deal_id, user)
     _editable_by_manager(deal, user)
     if body.factory_id:
@@ -635,8 +646,7 @@ def add_position(deal_id: str, body: PositionIn, db: Session = Depends(get_db), 
         apply_custom_rows(db, pos, custom_rows, row_order, user.id)
     ensure_default_variant(db, deal)
     audit(db, user.id, deal.id, "position", pos.id, "create", after={**data, "from_catalog": from_catalog} if from_catalog else data)
-    db.commit()
-    return {**serialize(pos), "from_catalog": from_catalog}
+    return pos, from_catalog
 
 
 def _pterm_norm(t: dict | None) -> dict:

@@ -120,6 +120,8 @@ from .api import court_cases
 app.include_router(court_cases.router)
 from .api import court_workspace
 app.include_router(court_workspace.router)
+from .api import inquiries
+app.include_router(inquiries.router)
 
 
 @app.exception_handler(Exception)
