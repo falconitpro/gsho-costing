@@ -19,7 +19,7 @@ from ..core.auth import CurrentUser, get_current_user, require_roles
 from ..core.roles import Role, filter_payload
 from ..core.workflow import DealState, DealStatus, close as wf_close, kp_sent as wf_kp_sent, manager_check_items, manager_checks, send_to_calc
 from ..db import get_db
-from ..models import Attachment, AuditLog, Client, Deal, DealVersion, EquipmentModel, Factory, FactoryPriceHistory, FeedEntry, Position, RfqImport, Variant
+from ..models import Attachment, AuditLog, Client, Deal, DealVersion, EquipmentModel, Factory, FactoryPriceHistory, FeedEntry, MachineType, Position, RfqImport, Variant
 from ..services import settings_service
 from ..services.deal_service import apply_transition, audit, complete_tasks, ensure_folders, next_number, sla
 from ..services.rfq_import import parse_rfq, price_reference
@@ -46,6 +46,7 @@ class DealCreate(BaseModel):
     client_payment_wishes: str = ""          # задача 1: пожелания клиента по оплате (условия задаёт КД)
     has_alternatives: bool = False           # задача 5: альтернативные предложения в одном КП
     manager_id: Optional[str] = None         # КД / ЗГД: ответственный менеджер (по умолчанию — тот, кто заводит)
+    machine_type_id: Optional[str] = None    # D-355: обязателен — тип каталога или тип с заявкой у ЗГД (проверяет for_new_deal)
 
 
 class DealUpdate(BaseModel):
@@ -231,11 +232,15 @@ def create_deal(body: DealCreate, db: Session = Depends(get_db), user: CurrentUs
         if m is None or not m.is_active or not ({"manager", "cd"} & set(m.roles or [])):
             raise HTTPException(422, "Менеджер не найден")
         manager_id = m.id
+    from ..services import machine_binding as mb
+    mtype, treq = mb.for_new_deal(db, body.machine_type_id)      # D-355
     from ..services.group_seller import default_seller_id
     deal = Deal(number=next_number(db, body.requested_at.year), manager_id=manager_id, seller_entity_id=default_seller_id(db), **body.model_dump(exclude={"manager_id"}))
     db.add(deal)
     db.flush()
-    audit(db, user.id, deal.id, "deal", deal.id, "create", after=body.model_dump(mode="json"))
+    audit(db, user.id, deal.id, "deal", deal.id, "create", after={**body.model_dump(mode="json"), "machine_type": mtype.name, **({"machine_type_request_id": treq.id} if treq else {})})
+    if treq is not None:
+        mb.link_deal(db, treq, deal, user)
     # по этому клиенту уже работает коллега — предупреждение в ответе и в ленте
     others = [d for d in db.scalars(select(Deal).where(Deal.client_id == deal.client_id, Deal.id != deal.id, Deal.archived_at.is_(None), Deal.deleted_at.is_(None),
                                                        Deal.status.notin_([DealStatus.LOST, DealStatus.CANCELLED, DealStatus.CLOSED]))).all() if not user.manages(d)]
@@ -279,6 +284,10 @@ def get_deal(deal_id: str, db: Session = Depends(get_db), user: CurrentUser = De
     dd = _deal_dict(deal)
     extra: dict[str, Any] = {"checks": manager_checks(dd), "check_items": manager_check_items(dd), "now": _now_block(db, deal, user), "seller": _seller_block(db, deal, user)}
     from ..services.deal_purge import allowed
+    if deal.machine_type_id and not deal.positions:      # D-355: выбранный при заведении тип — для первой позиции
+        from ..services import machine_binding as mb
+        t = db.get(MachineType, deal.machine_type_id)
+        extra["start_type"] = {"name": t.name, "pending": t.status == "pending", "archived": mb.is_archived(db, t)}
     return {**deal_payload(deal, user, extra), "can_purge": allowed(user)}
 
 
@@ -669,7 +678,7 @@ def update_position(deal_id: str, pos_id: str, body: dict, db: Session = Depends
     before = serialize(pos)
     from ..services import machine_binding as mb
     new_type = mb.clean(body.get("machine_type"))
-    if body.get("machine_type_id") or new_type.lower() != mb.clean(pos.machine_type).lower() and "machine_type" in body:   # D-352: сменить тип можно только на тип каталога
+    if (body.get("machine_type_id") or pos.machine_type_id) != pos.machine_type_id or new_type.lower() != mb.clean(pos.machine_type).lower() and "machine_type" in body:   # D-352: сменить тип можно только на тип каталога
         mt = mb.choose(db, new_type, body.get("machine_type_id"))
         if mt.id != pos.machine_type_id:
             if pos.machine_type and mb.started(db, pos):

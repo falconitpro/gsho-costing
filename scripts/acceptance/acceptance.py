@@ -213,12 +213,16 @@ def s00(_):
         X.ids[u] = H(u).get("/api/auth/me")["id"]
 
 
+def _lhd() -> str:
+    return next(t["id"] for t in H(MGR).get("/api/refs/machine-types") if t["name"] == "ПДМ")
+
+
 def _approved_deal(currency: str, margin: float) -> str:
     """Сделка до утверждения расчёта (как в backend-тестах): позиция завода в юанях, логистика, цена по марже, условия оплаты."""
     m, lg, cd = H(MGR), H(LOG), H(CD)
     clients = m.get("/api/refs/clients")
     factories = m.get("/api/refs/factories")
-    did = m.post("/api/deals", {"client_id": clients[0]["id"], "site": f"{TAG} эталон"})["id"]
+    did = m.post("/api/deals", {"machine_type_id": _lhd(), "client_id": clients[0]["id"], "site": f"{TAG} эталон"})["id"]
     pos = m.post(f"/api/deals/{did}/positions", {"factory_id": factories[0]["id"], "model": "NG-7", "machine_type": "ПДМ", "qty": 1,
                                                  "unit_price": 1500000, "currency": "CNY"})
     var = m.get(f"/api/deals/{did}")["offer"]
@@ -254,7 +258,7 @@ def s01(_):
     H(CD).post(f"/api/deals/{did}/execution/stages/{other['id']}/refine", {"refined_on": (dt.date.today() - dt.timedelta(days=5)).isoformat(), "note": TAG})
     deal = H(GD).get(f"/api/deals/{did}")
     X.golden.update(deal_id=did, number=deal["number"], pays=[s["id"] for s in pays], pay_amounts=[s["amount"] for s in pays], late_stage=other["id"], late_stage_title=other["title"])
-    draft = H(MGR).post("/api/deals", {"client_id": H(MGR).get("/api/refs/clients")[0]["id"], "site": f"{TAG} без цены"})
+    draft = H(MGR).post("/api/deals", {"machine_type_id": _lhd(), "client_id": H(MGR).get("/api/refs/clients")[0]["id"], "site": f"{TAG} без цены"})
     X.golden["draft"] = draft["id"]
     H(GD).put("/api/management/directions", {"heads": {"sales": X.ids[CD], "finance": X.ids[FD]}, "members": {}})
     to = (dt.date.today() + dt.timedelta(days=3)).isoformat()

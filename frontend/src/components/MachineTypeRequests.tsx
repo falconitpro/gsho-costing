@@ -12,7 +12,7 @@ type Edit = { name: string; section_id: string; purpose: string; justification: 
 /** D-352: заявки на новый тип и на смену типа. В сделке — её заявки, в каталоге — все (ЗГД) или свои. Решает только ЗГД. */
 export default function MachineTypeRequests({ dealId, stamp, onChanged }: { dealId?: string; stamp?: unknown; onChanged?: () => void }) {
   const [rows, setRows] = useState<Req[] | null>(null);
-  const [secs, setSecs] = useState<{ id: string; name: string }[]>([]);
+  const [secs, setSecs] = useState<{ id: string; name: string; archived?: boolean }[]>([]);
   const [types, setTypes] = useState<MType[]>([]);
   const [old, setOld] = useState<Legacy[]>([]);
   const [edit, setEdit] = useState<Record<string, Partial<Edit>>>({});
@@ -23,7 +23,7 @@ export default function MachineTypeRequests({ dealId, stamp, onChanged }: { deal
   const any = !!rows?.length;
   useEffect(() => {
     if (!any) return;
-    api.get<typeof secs>("/api/refs/machine-sections").then(setSecs).catch(() => undefined);
+    api.get<typeof secs>("/api/refs/machine-sections").then((r) => setSecs(r.filter((s) => !s.archived))).catch(() => undefined);
     api.get<MType[]>("/api/refs/machine-types").then(setTypes).catch(() => undefined);
   }, [any]);
   if (!rows || (dealId && !any)) return null;

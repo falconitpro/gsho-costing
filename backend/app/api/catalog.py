@@ -196,15 +196,16 @@ def model_patch(model_id: str, body: ModelPatch, db: Session = Depends(get_db), 
             raise HTTPException(422, "Укажите наименование модели")
     if "machine_type_id" in data:
         mt = db.get(MachineType, data["machine_type_id"])
-        if mt and mt.status == "archived" and mt.id != m.machine_type_id:
+        from ..services.machine_binding import is_archived
+        if is_archived(db, mt) and mt.id != m.machine_type_id:
             raise HTTPException(422, f"Тип «{mt.name}» в архиве. Выберите действующий тип каталога")
         if mt:
             data["machine_type"] = mt.name
     elif "machine_type" in data and data["machine_type"].strip():
         name = data["machine_type"].strip()
-        from ..services.machine_binding import ensure_type
+        from ..services.machine_binding import ensure_type, is_archived
         mt = ensure_type(db, name, user.id)      # D-352: новый тип — на утверждение ЗГД
-        if mt.status == "archived" and mt.id != m.machine_type_id and mt.name != m.machine_type:
+        if is_archived(db, mt) and mt.id != m.machine_type_id and mt.name != m.machine_type:
             raise HTTPException(422, f"Тип «{mt.name}» в архиве. Выберите действующий тип каталога")
         data["machine_type"], data["machine_type_id"] = mt.name, mt.id
     if "model" in data or "machine_type" in data:   # D-269: одна машина = завод + наименование + модель
@@ -501,6 +502,8 @@ def _type_out(t: MachineType, sections: dict[str, MachineSection]) -> dict:
     d = serialize(t)
     sec = sections.get(t.section_id or "")
     d["section_code"], d["section_name"] = (sec.code, sec.name) if sec else ("", "")
+    from ..services.machine_binding import archive_section
+    d["archived"] = t.status == "archived" or archive_section(sec)      # D-355: и типы архивного раздела
     return d
 
 
@@ -574,7 +577,8 @@ class MachineSectionPatch(BaseModel):
 @router.get("/refs/machine-sections")
 def machine_sections(db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
     counts = dict(db.execute(select(MachineType.section_id, func.count()).where(MachineType.section_id.is_not(None), MachineType.status != "archived").group_by(MachineType.section_id)).all())
-    return [{**serialize(s), "types": counts.get(s.id, 0)} for s in db.scalars(select(MachineSection).order_by(MachineSection.sort, MachineSection.name)).all()]
+    from ..services.machine_binding import archive_section
+    return [{**serialize(s), "types": counts.get(s.id, 0), "archived": archive_section(s)} for s in db.scalars(select(MachineSection).order_by(MachineSection.sort, MachineSection.name)).all()]
 
 
 @router.post("/refs/machine-sections", status_code=201)
@@ -928,6 +932,7 @@ class DealFromCatalogIn(BaseModel):
     priority: str = "normal"
     comment: str = ""
     manager_id: Optional[str] = None          # КД / ЗГД могут назначить менеджера сделки
+    machine_type_id: Optional[str] = None     # D-355: если у модели нет действующего типа каталога
 
 
 @router.post("/catalog/executions/{exec_id}/create-deal", status_code=201)
@@ -956,7 +961,10 @@ def create_deal_from_catalog(exec_id: str, body: DealFromCatalogIn, db: Session 
             raise HTTPException(422, "Менеджер не найден")
         manager_id = m.id
     kp_due = _date.fromisoformat(body.kp_due) if body.kp_due else None
-    deal = Deal(number=next_number(db, msk_today().year), manager_id=manager_id, client_id=body.client_id, site=body.site, region=body.region,
+    from ..services import machine_binding as mb
+    own = mb.by_name(db, model.machine_type, pending=True)      # D-355: без действующего типа модели его выбирают в форме
+    mt, treq = mb.for_new_deal(db, body.machine_type_id or (own.id if own else None))
+    deal = Deal(machine_type_id=mt.id, number=next_number(db, msk_today().year), manager_id=manager_id, client_id=body.client_id, site=body.site, region=body.region,
                 contact=body.contact, kp_due=kp_due, priority=body.priority, requested_at=msk_today())
     db.add(deal)
     db.flush()
@@ -964,9 +972,9 @@ def create_deal_from_catalog(exec_id: str, body: DealFromCatalogIn, db: Session 
                                                      cs.same_type(FactoryPriceHistory.machine_type, model.machine_type))
                    .order_by(FactoryPriceHistory.on.desc())).first()
     term = (h.production_term if h and h.production_term else {}) or {}
-    from ..services.machine_binding import by_name
-    mt = by_name(db, model.machine_type)      # у модели нет типа каталога — его выбирают в позиции
-    pos = Position(deal_id=deal.id, factory_id=model.factory_id, model=model.model, machine_type=model.machine_type or "", machine_type_id=mt.id if mt else None, trademark=model.trademark or "",
+    if treq is not None:
+        mb.link_deal(db, treq, deal, user)
+    pos = Position(deal_id=deal.id, factory_id=model.factory_id, model=model.model, machine_type=mt.name, machine_type_id=mt.id, trademark=model.trademark or "",
                    qty=max(body.qty, 1), unit_price=h.unit_price if h else 0.0, currency=h.currency if h else "CNY", basis=(h.basis if h and h.basis else "FCA"),
                    production_term=({**term, "source": "catalog", "set_by": user.id, "set_at": msk_today().isoformat(), "comment": "", "fixed": False} if term else {}),
                    production_days=_production_days(term, 90) if term else 90, execution_id=ex.id,

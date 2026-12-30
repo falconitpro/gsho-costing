@@ -50,7 +50,7 @@ def make_deal() -> str:
     """Синтетическая сделка до «Утверждено»: так у ролей открываются расчёт, торги, документы."""
     client = api(MGR, "GET", "/api/refs/clients")[0]
     factory = api(MGR, "GET", "/api/refs/factories")[0]
-    did = api(MGR, "POST", "/api/deals", {"client_id": client["id"], "site": "Проверка интерфейса"})["id"]
+    did = api(MGR, "POST", "/api/deals", {"machine_type_id": next(t["id"] for t in api(MGR, "GET", "/api/refs/machine-types") if t["name"] == "ПДМ"), "client_id": client["id"], "site": "Проверка интерфейса"})["id"]
     pos = api(MGR, "POST", f"/api/deals/{did}/positions", {"factory_id": factory["id"], "model": "UI-1", "machine_type": "ПДМ", "qty": 2,
                                                           "unit_price": 1500000, "currency": "CNY"})
     var = api(MGR, "GET", f"/api/deals/{did}")["offer"]

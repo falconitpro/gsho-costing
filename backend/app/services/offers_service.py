@@ -42,7 +42,7 @@ def duplicate_deal(db: Session, deal: Deal, user_id: str, offer_id: Optional[str
     number = f"{root}-{siblings}"
     while db.scalar(select(Deal.id).where(Deal.number == number)):
         number = number.rsplit("-", 1)[0] + f"-{int(number.rsplit('-', 1)[1]) + 1}"
-    new = Deal(number=number, client_id=deal.client_id, contact=deal.contact, site=deal.site, region=deal.region, requested_at=deal.requested_at,
+    new = Deal(number=number, machine_type_id=deal.machine_type_id, client_id=deal.client_id, contact=deal.contact, site=deal.site, region=deal.region, requested_at=deal.requested_at,
                kp_due=deal.kp_due, seller_entity_id=deal.seller_entity_id, priority=deal.priority, status=DealStatus.DRAFT, manager_id=deal.manager_id, logistician_id=deal.logistician_id,
                service_head_id=deal.service_head_id, base_currency=deal.base_currency, operating_conditions=dict(deal.operating_conditions or {}),
                service_flag=deal.service_flag, target_hours=deal.target_hours, client_payment_wishes=deal.client_payment_wishes,
