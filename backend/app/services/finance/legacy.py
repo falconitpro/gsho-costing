@@ -82,8 +82,11 @@ def record(db: Session, user_id: Optional[str], *, origin_type: str, origin_id: 
     """source — явная строка источника (тип, id, ключ строки): тогда авто-разнесение идёт только на неё."""
     """Записать/обновить/снять старую отметку оплаты. Возвращает статус для ответа старого endpoint."""
     tx = claim_for(db, origin_type, origin_id)
+    if tx is not None:
+        db.refresh(tx, with_for_update=True)
     amt = dec(amount) if amount not in (None, "") else None
-    if tx is not None and (tx.status in ("posted", "reversed")):
+    if tx is not None and (tx.status in ("posted", "reversed") or
+                           (tx.withdrawn_at and (tx.withdrawn_reason or "").startswith("Заменено выпиской: "))):
         audit(db, user_id, deal_id, "finance_transaction", tx.id, "legacy_ignored",
               after={"origin": f"{origin_type}:{origin_id}", "amount": s(amt), "on": on}, comment="отметка изменена после подтверждения в «Финансах» — не применена")
         return {"status": "confirmed_in_finance", "transaction_id": tx.id,

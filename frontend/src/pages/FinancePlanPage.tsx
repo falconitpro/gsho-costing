@@ -516,6 +516,7 @@ function AssignPanel({ year, onDone }: { year: number; onDone: () => void }) {
 /** D-288: бюджет движения денег — план, факт по банку и платёжный календарь по месяцам. */
 type CashRow = { key: string; title: string; kind: string; level: number; plan: (string | null)[]; fact: (string | null)[]; calendar: (string | null)[]; year_plan: string | null; ytd_fact: string | null };
 type Cash = { year: number; months: string[]; current_month: number; rows: CashRow[]; no_rate: number; plan_state: string; method: string;
+  diagnostics?: { suggested: string; unknown: string; unallocated: string; conflicts: number };
   missing_calendar: Record<string, number>; control: { fact: string; calendar_net: string; vat: string; base: string; risk: string; cautious: string; delta: string | null }[];
   vat: { months: string[]; next12: { month: string; amount: string }[]; rows: { title: string; on: string; amount: string; url: string; note: string }[]; method: string } };
 
@@ -530,6 +531,11 @@ function CashView({ year, stamp }: { year: number; stamp: number }) {
     <div className="card fp-card">
       <p className="muted fp-def">{d.method}</p>
       {d.no_rate > 0 && <div className="alert warn">Операций без курса ЦБ: {d.no_rate} — в итоги не вошли.</div>}
+      {d.diagnostics && <details className="card"><summary>Почему факт БДДС расходится с календарём</summary>
+        <p>В неклассифицированном обороте за год: статья предложена, но не подтверждена на {fmtRub(Number(d.diagnostics.suggested), 2)}; без подсказки или с остатком на {fmtRub(Number(d.diagnostics.unknown), 2)}.</p>
+        <p>Из поступлений {fmtRub(Number(d.diagnostics.unallocated), 2)} не привязано к обязательствам. Деньги уже в факте, но долг может оставаться в календаре. Эти суммы пересекаются, их нельзя складывать.</p>
+        <p>Операций с конфликтом валюты в факте: {d.diagnostics.conflicts}. Итоги рассчитаны в валютах учёта. <Link to="/finance?tab=reconciliation">Проверить выписки</Link></p>
+      </details>}
       {Object.keys(d.missing_calendar || {}).length > 0 && <div className="alert warn">Не вошли в календарь БДДС из-за отсутствия курса: {Object.entries(d.missing_calendar).map(([k, n]) => k + ": " + n).join(", ")}. Итоги неполные.</div>}
       <details>
         <summary>Контроль чистого потока · {d.plan_state === "approved" ? "утверждённый план" : d.plan_state === "draft" ? "черновик" : "план не задан"}</summary>

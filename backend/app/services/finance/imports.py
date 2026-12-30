@@ -335,6 +335,8 @@ def preview(db: Session, user, account: FinanceAccount, file_name: str, content:
         raise HTTPException(422, "Файл пустой")
     sha = hashlib.sha256(content).hexdigest()
     our_number = _account_number(db, account) or number
+    from .currency_audit import guard
+    guard(db, account)
     kind = None if (mapping and mapping.get("columns")) else sf.detect(content, file_name)
     warnings: list[str] = []
     if kind:
@@ -360,6 +362,8 @@ def build_batch(db: Session, user, account: FinanceAccount, file_name: str, sha:
                 statuses: Optional[dict[int, tuple[str, str]]] = None) -> FinanceImportBatch:
     """Общая часть предпросмотра: строки → проверки валюты, дублей, ИНН, ссылки на договор → пакет. D-266: и для выписки из API банка.
     statuses — готовая сверка с проведёнными, если raw — часть уже сверенной выписки."""
+    from .currency_audit import guard
+    guard(db, account)
     from . import contract_refs as crf
     from . import counterparties as cps
     meta.setdefault("warnings", [])
@@ -428,6 +432,10 @@ def confirm(db: Session, user, b: FinanceImportBatch, rows: Optional[list[int]],
         raise HTTPException(409, "Ключ идемпотентности уже использован другим импортом")
     if a is None or a.status != "active":
         raise HTTPException(409, "Счёт в архиве")
+    from .currency_audit import guard
+    guard(db, a, lock=True)
+    if any(r.get("currency") and r["currency"] != a.currency for r in b.rows if r["status"] != "error"):
+        raise HTTPException(409, "Валюта счёта изменилась после просмотра. Повторите проверку.")
     chosen = set(rows) if rows is not None else None
     check = b.mapping.get("balance_check") or {}
     if use_opening:

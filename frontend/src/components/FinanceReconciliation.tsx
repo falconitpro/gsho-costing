@@ -2,6 +2,7 @@ import { Fragment, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError, fmtDate, fmtMoney } from "../api";
 import FinanceExportButton from "./FinanceExportButton";
+import FinanceSettlements from "./FinanceSettlements";
 import { Loading } from "./States";
 import { byConfidence, decimal, previewTotals, type Grouping } from "../financeReview";
 
@@ -96,6 +97,7 @@ export default function FinanceReconciliation({ sp, go, stamp, canEdit }: { sp: 
   };
   return (
     <>
+      {canEdit && <FinanceSettlements key={sp.get("payment") || ""} focus={sp.get("payment") || ""} changed={() => setReload(x => x + 1)} />}
       {qid && <QuestionCard id={qid} canEdit={canEdit} onClose={() => go({ question: null })} onChanged={() => setReload((x) => x + 1)} />}
       <div className="tabs" style={{ flexWrap: "wrap" }}>
         <button className={!queue ? "active" : ""} onClick={() => go({ queue: null })}>Все · {d.queues.reduce((a, q) => a + q.count, 0)}</button>

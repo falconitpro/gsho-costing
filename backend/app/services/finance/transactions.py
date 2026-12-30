@@ -95,6 +95,8 @@ def post(db: Session, user, tx_id: str, key: str, force: bool = False) -> Financ
         raise HTTPException(409, "Счёт в архиве")
     if a.currency != tx.currency:
         raise HTTPException(422, f"Валюта операции ({tx.currency}) не совпадает с валютой счёта ({a.currency})")
+    from .currency_audit import guard
+    guard(db, a, lock=True)
     like = dedup.similar(db, a.id, tx.external_ref, tx.direction, tx.amount, (tx.id,))
     if like is not None and not force:   # D-344: другая сумма — другая операция; та же — решает человек
         raise HTTPException(409, {"code": "possible_duplicate", "message": f"По счёту уже проведена операция от {msk_date(like.booked_at):%d.%m.%Y} с номером "
@@ -207,6 +209,8 @@ def allocate(db: Session, user, vis, tx_id: str, items: list[dict], status: str,
         raise HTTPException(409, "Операция — нога конвертации или комиссия: на обязательства не разносится")
     if status == "confirmed" and tx.status != "posted":
         raise HTTPException(409, "Подтвердить разнесение можно только для проведённой операции")
+    from .currency_audit import check_transaction
+    check_transaction(db, tx)
     ob_ids = sorted({str(i["obligation_id"]) for i in items})
     if len(ob_ids) != len(items):
         raise HTTPException(422, "Одно обязательство указано несколько раз — объедините суммы")
@@ -237,7 +241,12 @@ def allocate(db: Session, user, vis, tx_id: str, items: list[dict], status: str,
         else:
             if a_tx is None or a_ob is None or fx is None or not it.get("fx_on") or not it.get("fx_source"):
                 raise HTTPException(422, f"«{o.title}»: обязательство в {o.currency}, операция в {tx.currency} — укажите обе суммы, курс, дату и источник курса")
-            if abs(a_tx * fx - a_ob) > TOLERANCE * max(Decimal(1), fx):
+            # Обратный курс в БД имеет только 8 знаков. При сверке проверяем прямой курс, не округлённый обратный.
+            unit = it.get("_settlement_unit")
+            if unit is not None:
+                if dec(a_ob * unit) != a_tx or fx != rate(Decimal(1) / unit):
+                    raise HTTPException(409, "Сумма не соответствует курсу ЦБ")
+            elif abs(a_tx * fx - a_ob) > TOLERANCE * max(Decimal(1), fx):
                 raise HTTPException(422, f"«{o.title}»: сумма погашения не согласуется с курсом ({s(a_tx)} × {fx} ≠ {s(a_ob)})")
         if a_tx <= 0 or a_ob <= 0:
             raise HTTPException(422, "Суммы разнесения положительные")
@@ -277,6 +286,8 @@ def confirm_allocation(db: Session, user, vis, alloc_id: str) -> FinanceAllocati
     tx = _lock_tx(db, al.transaction_id)
     if tx.status != "posted":
         raise HTTPException(409, "Подтвердить разнесение можно только после проведения операции")
+    from .currency_audit import check_transaction
+    check_transaction(db, tx)
     al.status, al.confirmed_by, al.confirmed_at = "confirmed", user.id, _now()
     audit(db, user.id, None, "finance_allocation", al.id, "confirm", before={"status": "provisional"}, after={"status": "confirmed"})
     return al
