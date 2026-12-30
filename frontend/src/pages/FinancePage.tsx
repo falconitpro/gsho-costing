@@ -1,3 +1,4 @@
+import { CourtCalendar } from "../components/CourtWorkspace";
 import { Crumbs, EntryGrid, type Entry } from "../components/Levels";
 import NewCounterparty, { CpBadge, type CpMatch } from "../components/finance/StatementCounterparty";
 import StatementContract, { type RowContract } from "../components/finance/StatementContract";
@@ -119,9 +120,9 @@ export default function FinancePage({ me }: { me: Me }) {
       {meta && tab === "turnover" && <TurnoverTab meta={meta} sp={sp} go={go} stamp={stamp} onChanged={() => setStamp((x) => x + 1)} />}
       {meta && tab === "reports" && <Reports today={meta.today} sp={sp} go={go} stamp={stamp} />}
       {meta && tab === "debt" && <>{meta.can_edit && <Link to="/finance?tab=reconciliation">Сверить задолженность с выписками</Link>}<FinanceDebt sp={sp} go={go} stamp={stamp} /></>}
-      {meta && tab === "calendar" && <Calendar meta={meta} sp={sp} go={go} stamp={stamp} onChanged={() => setStamp((x) => x + 1)} />}
+      {meta && tab === "calendar" && <><CourtCalendar key={stamp}/><Calendar meta={meta} sp={sp} go={go} stamp={stamp} onChanged={() => setStamp((x) => x + 1)} /></>}
       {meta && tab === "liquidity" && <Liquidity meta={meta} sp={sp} go={go} stamp={stamp} onChanged={() => setStamp((x) => x + 1)} />}
-      {meta && tab === "economy" && <FinanceEconomy sp={sp} go={go} stamp={stamp} />}
+      {meta && tab === "economy" && <>{sp.get("deal") && <CourtCalendar key={sp.get("deal")} deal={sp.get("deal") || ""}/>}<FinanceEconomy sp={sp} go={go} stamp={stamp} /></>}
       {meta && tab === "intragroup" && <FinanceIntragroup stamp={stamp} />}
       {meta && tab === "exposure" && <FinanceExposure sp={sp} go={go} stamp={stamp} />}
       {meta && tab === "reconciliation" && <FinanceReconciliation sp={sp} go={go} stamp={stamp} canEdit={meta.can_edit} />}

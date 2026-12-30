@@ -22,6 +22,7 @@ from ..models import (
     ContractClaim,
     CourtCase,
     CourtEntry,
+    CourtRecord,
     LegalEntity,
     User,
     WorkTask,
@@ -120,6 +121,7 @@ def registry(db: DB, user: Actor):
         if not level:
             continue
         item = brief(obj, level)
+        item["linked"] = bool(obj.card["parent"])
         if level == "edit":
             ids.append(obj.id)
             item.update(
@@ -282,6 +284,11 @@ def save(body: Card, db: DB, user: Actor, cid: str = ""):
         ):
             raise HTTPException(409, "Номер уже зарегистрирован для этой компании")
     if obj:
+        if any(data[k] != obj.card[k] for k in ("entity", "currency", "contract", "opponent", "parent")) and db.scalar(
+            select(CourtRecord.id).where(CourtRecord.case_id == cid, CourtRecord.state != "Отменено",
+                CourtRecord.kind.in_(("money","award","scenario","payment","paper","writ","estate","creditor","installment")))
+        ):
+            raise HTTPException(409, "Есть документы или расчёты. Смена компании, валюты, оппонента, основного дела или договора недоступна")
         for e in entries(db, cid):
             if (
                 e.due
@@ -316,7 +323,8 @@ def detail(cid: str, db: DB, user: Actor):
     obj = get_case(db, user, cid)
     level = access(obj, user.id, user.roles)
     if level != "edit":
-        return brief(obj, level)
+        from ..services.court_economy import is_finance
+        return dict(**brief(obj, level), financial=user.has(Role.FD) and obj.card["privacy"] == "Обычный" and is_finance(db,user,obj))
     rows = []
     for e in entries(db, cid):
         if e.kind == "ИИ" and e.author != user.id:
@@ -508,6 +516,12 @@ def revise(cid: str, eid: str, body: Revision, db: DB, user: Actor):
         "basis": body.reason,
     }
     e.due = due
+    if e.info.get("record"):
+        record = db.get(CourtRecord, e.info["record"], with_for_update=True)
+        if record and record.control_id == e.id:
+            from .court_workspace import log
+            log(record, user, "Перенос контроля", body.reason, record.data)
+            record.data = {**record.data, "due": body.day.isoformat()}
     e.sent = []
     notice(db, body.person, cid, "Изменён контроль судебного события")
     db.commit()
