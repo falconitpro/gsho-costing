@@ -581,6 +581,7 @@ function ExecTab({ c, ob, onSaved, onErr }: { c: Full; ob: Obligations; onSaved:
       <div className="poa-section" style={{ marginTop: 14 }}>
         <div className="poa-section-head" style={{ justifyContent: "space-between" }}><span><b>Претензии</b> <span className="muted">— черновик исходящей создаётся сам на 5-й день просрочки контрагента</span></span>
           <span className="row" style={{ gap: 6 }}>
+            <a className="btn ghost" href={`/legal?tab=courts&contract=${c.id}`}>Судебные дела</a>
             <button className="btn ghost add" onClick={() => setNewClaim("outgoing")}>Претензия контрагенту</button>
             <button className="btn ghost add" onClick={() => setNewClaim("incoming")}>Входящая претензия</button>
           </span></div>

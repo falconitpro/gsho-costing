@@ -4195,6 +4195,29 @@ class FleetImportReceipt(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class CourtCase(TimestampMixin, Base):
+    __tablename__ = "court_cases"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    seq: Mapped[int] = mapped_column(Integer, unique=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    owner: Mapped[str] = mapped_column(String(36))
+    card: Mapped[dict] = mapped_column(JSONType)
+    history: Mapped[list] = mapped_column(JSONType, default=list)
+
+
+class CourtEntry(TimestampMixin, Base):
+    __tablename__ = "court_entries"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    case_id: Mapped[str] = mapped_column(ForeignKey("court_cases.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(24))
+    author: Mapped[str] = mapped_column(String(36))
+    info: Mapped[dict] = mapped_column(JSONType)
+    due: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), index=True)
+    closed: Mapped[bool] = mapped_column(Boolean, default=False)
+    sent: Mapped[list] = mapped_column(JSONType, default=list)
+    original: Mapped[Optional[bytes]] = mapped_column(BYTEA().with_variant(LargeBinary(), "sqlite"), deferred=True)
+
+
 class DealPurgeFile(Base):
     """Durable cleanup queue; provider and root identity are fixed at purge time."""
     __tablename__ = "deal_purge_files"

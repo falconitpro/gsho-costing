@@ -1,0 +1,109 @@
+.sd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sd h2 {
+  margin: 10px 0;
+  font-size: 21px;
+}
+.sd h2:first-child {
+  margin-right: auto;
+}
+.sd .sd-bar,
+.sd-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+.sd-tabs {
+  border-bottom: 1px solid var(--line);
+}
+.sd-tabs button {
+  border: 0;
+  border-bottom: 3px solid transparent;
+  padding: 9px 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.sd-tabs button[aria-pressed="true"] {
+  border-color: var(--accent);
+  font-weight: 600;
+  color: var(--accent);
+}
+.sd-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+.sd label {
+  display: block;
+  min-width: 0;
+  margin: 5px 0;
+}
+.sd input:not([type="checkbox"]),
+.sd select,
+.sd textarea {
+  max-width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  font: inherit;
+  color: inherit;
+  background: var(--card, white);
+  box-sizing: border-box;
+}
+.sd label input:not([type="checkbox"]),
+.sd label select,
+.sd textarea {
+  width: 100%;
+  display: block;
+  margin-top: 5px;
+}
+.sd input[type="checkbox"] {
+  width: auto;
+  margin-right: 7px;
+}
+.sd details {
+  margin: 10px 0;
+}
+.sd summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
+}
+.sd .sd-note {
+  padding: 12px;
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+  border-radius: 8px;
+}
+.sd-line {
+  border-bottom: 1px solid var(--line);
+  padding: 12px 0;
+  line-height: 1.6;
+}
+.sd p {
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+.sd-red {
+  color: var(--bad, #b62320);
+}
+.sd-scroll {
+  overflow: auto;
+}
+.sd-scroll table {
+  min-width: 730px;
+}
+.sd .sd-scroll td {
+  white-space: normal;
+  vertical-align: top;
+}
+.sd .sd-bar input[type="search"] {
+  flex: 1 1 240px;
+}
