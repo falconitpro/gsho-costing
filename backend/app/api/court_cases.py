@@ -284,6 +284,9 @@ def save(body: Card, db: DB, user: Actor, cid: str = ""):
         ):
             raise HTTPException(409, "Номер уже зарегистрирован для этой компании")
     if obj:
+        if any(data[k] != obj.card[k] for k in ("number","privacy","category","entity")) or body.stage=="Архив":
+            from ..services.court_watch import stop
+            stop(db,obj)
         if any(data[k] != obj.card[k] for k in ("entity", "currency", "contract", "opponent", "parent")) and db.scalar(
             select(CourtRecord.id).where(CourtRecord.case_id == cid, CourtRecord.state != "Отменено",
                 CourtRecord.kind.in_(("money","award","scenario","payment","paper","writ","estate","creditor","installment")))
