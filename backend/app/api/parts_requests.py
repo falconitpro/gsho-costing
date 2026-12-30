@@ -29,7 +29,7 @@ from ..core.clock import today as msk_today
 
 router = APIRouter(prefix="/api/parts/requests", tags=["parts-requests"])
 
-CHANNELS = {"email": "почта", "wecom": "WeCom", "phone": "телефон", "excel": "список Excel", "other": "другое"}
+CHANNELS = {"email": "почта", "wecom": "WeCom", "phone": "телефон", "excel": "список Excel", "other": "другое", "tender": "торговая площадка"}
 CLOSE_KINDS = {"lost": "проиграна", "cancelled": "отменена клиентом", "done": "выполнена"}
 EDIT_ROLES = (Role.MANAGER, Role.CD, Role.GD, Role.PURCHASING)
 READ_ROLES = (Role.MANAGER, Role.CD, Role.FD, Role.GD, Role.PURCHASING, Role.SERVICE_HEAD, Role.LOGISTICIAN, Role.ADMIN, Role.OBSERVER)
@@ -182,6 +182,12 @@ def _add_lines(req: PartRequest, items: list[dict]) -> None:
 
 @router.post("", status_code=201)
 def create(body: RequestIn, db: Session = Depends(get_db), user: CurrentUser = Depends(get_current_user)):
+    req = prepare_request(body, db, user)
+    db.commit()
+    return _payload(db, req, user)
+
+
+def prepare_request(body: RequestIn, db: Session, user: CurrentUser):
     if not user.has(*EDIT_ROLES):
         raise HTTPException(403, "Заявки на запчасти заводят менеджеры, закупки, КД и ЗГД")
     if db.get(Client, body.client_id) is None:
@@ -205,8 +211,7 @@ def create(body: RequestIn, db: Session = Depends(get_db), user: CurrentUser = D
     match_lines(db, req)
     _recalc(db, req)
     audit(db, user.id, None, "part_request", req.id, "create", None, {"number": req.number, "lines": len(req.lines)})
-    db.commit()
-    return _payload(db, req, user)
+    return req
 
 
 @router.get("/{rid}")

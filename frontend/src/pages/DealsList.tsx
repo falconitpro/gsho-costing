@@ -12,6 +12,7 @@ import ColleaguesDeals from "../components/ColleaguesDeals";
 import PartsCreateForm from "../components/PartsRequestCreate";
 import { askAlert, askPrompt } from "../components/Dialogs";
 import NewMachineType from "../components/NewMachineType";
+import TenderInbox from "../components/TenderInbox";
 import MachineTypeSelect, { matchType, type MType } from "../components/MachineTypeSelect";
 
 // Заявка на запчасти в списке сделок (единый раздел «Сделки»: ГШО и запчасти)
@@ -267,6 +268,7 @@ export default function DealsList({ me }: { me: Me }) {
     } catch (e) { setErr((e as Error).message); } finally { setCreating(false); }
   }
 
+  if (isManager && sp.has("inbox")) return <TenderInbox me={me} clients={clients} managers={managers} types={mtypes} boss={canAssign} />;
   return (
     <>
       <Crumbs items={[{ label: "Рабочее место", to: "/" }, { label: "Сделки" }]} />
@@ -285,6 +287,8 @@ export default function DealsList({ me }: { me: Me }) {
       </div>
       <div className="deals-layout">
       {partsReader && <nav className="deals-kinds" aria-label="Вид сделок">
+        {isManager && <button className="deals-kind" onClick={() => setSp({inbox:"tenders"})}>
+          <span className="deals-kind-title">Торговые площадки</span><span className="deals-kind-sub">Входящие запросы</span></button>}
         {([["gsho", "ГШО", "оборудование", typeCounts.gsho], ["parts", "Запасные части", "заявки клиентов", typeCounts.parts]] as const).map(([k, t, sub, n]) => (
           <button key={k} className={"deals-kind" + (f.type === k ? " active" : "")} onClick={() => { setF({ ...f, type: k, statuses: [] }); setNewKind(k); }}>
             <span className="deals-kind-title">{t}</span><span className="deals-kind-sub">{sub}</span><span className="deals-kind-count">{n}</span></button>))}

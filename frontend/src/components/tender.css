@@ -1,0 +1,19 @@
+.ti { line-height:1.45; overflow-wrap:anywhere }
+.ti .ti-box { margin:0; border:0; padding:0; min-width:0 }
+.ti .ti-line { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:6px 0 }
+.ti .ti-stack { display:grid; gap:12px; justify-items:start; grid-template-columns:minmax(0,1fr) }
+.ti .ti-stack>div,.ti textarea { width:100% }
+.ti .ti-grow { flex:1 1 240px; min-width:0 }
+.ti select,.ti input,.ti textarea { max-width:100% }
+.ti .ti-link { color:inherit; font:inherit; font-weight:600; text-align:left; background:transparent; border:0; padding:0; cursor:pointer }
+.ti .ti-link:hover { text-decoration:underline }
+.ti .ti-table { overflow:auto; padding:0 }
+.ti table { width:100%; min-width:760px }
+.ti table td { white-space:normal; max-width:420px; padding:10px }
+.ti tbody tr { cursor:pointer }
+.ti tbody tr:hover { background:var(--bg) }
+.ti .ti-late { color:var(--bad); font-weight:600 }
+.ti .ti-item { display:grid; grid-template-columns:minmax(0,1fr) 140px minmax(0,1fr); gap:12px; align-items:center; padding:10px 0; border-top:1px solid var(--line) }
+.ti .ti-item input[type=number] { width:80px }
+.ti pre { white-space:pre-wrap }
+@media(max-width:760px){.ti .ti-item { grid-template-columns:1fr }}
