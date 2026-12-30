@@ -28,7 +28,7 @@ export default function FinanceSettlements({ focus, changed }: { focus: string; 
     finally { setBusy(false); }
   }
   useEffect(() => { if (focus) void load(); }, [focus]);
-  async function confirm(r: Match) {
+  async function confirmSettlement(r: Match) {
     if (!await askConfirm([r.client, r.source.number, r.title, fmtDate(r.on), fmtMoney(r.bank_amount, r.tx_currency),
       r.unit && "ЦБ РФ: " + r.unit + " ₽ за 1 " + r.currency,
       r.mark ? "Отозвать временную отметку и заменить её выпиской?" : "Подтвердить разнесение выписки?",
@@ -71,7 +71,7 @@ export default function FinanceSettlements({ focus, changed }: { focus: string; 
           {r.unit && " · ЦБ РФ на дату оплаты: " + r.unit + " ₽ за 1 " + r.currency}{r.stated && " · в назначении: " + r.stated}
           {r.difference !== null && " · разница: " + fmtMoney(r.difference, r.tx_currency)}</div>
         {r.mark && <Link to={"/finance?tab=operations&tx=" + r.mark}>Временная отметка</Link>}
-        {r.actionable ? <button className="btn secondary" disabled={busy} onClick={() => confirm(r)}>{r.mark ? "Заменить отметку" : "Разнести платёж"}</button>
+        {r.actionable ? <button className="btn secondary" disabled={busy} onClick={() => confirmSettlement(r)}>{r.mark ? "Заменить отметку" : "Разнести платёж"}</button>
           : <div className="muted">{r.warning || "Проверьте сумму вручную"}</div>}
       </div>)}
       {rows.length > limit && <button className="btn ghost" onClick={() => setLimit(limit + 30)}>Ещё варианты</button>}
