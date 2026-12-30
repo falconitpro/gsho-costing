@@ -53,7 +53,7 @@ def file(c, p):
     ).json()["id"]
 
 
-def test_matrix_and_ai(client, monkeypatch):
+def test_matrix_and_ai(client, monkeypatch):  # noqa: F811
     c = client
     p = path(c)
     doc = file(c, p)
@@ -99,7 +99,7 @@ def test_matrix_and_ai(client, monkeypatch):
     )
 
 
-def test_paper(client):
+def test_paper(client):  # noqa: F811
     c = client
     eid = c.get(BASE).json()["entities"][0]["id"]
     p = path(c, entity=eid)
@@ -136,7 +136,7 @@ def test_paper(client):
     step(c, p, rid, 4, "office", GD, 422)
 
 
-def test_money(client):
+def test_money(client):  # noqa: F811
     c = client
     p = path(c)
     add(
@@ -211,7 +211,7 @@ def test_money(client):
     step(c, p, paid, 2, "cancel", FD, 422)
 
 
-def test_bank(client):
+def test_bank(client):  # noqa: F811
     c = client
     eid, accounts = _entity_with_accounts(c, uuid4().hex[:10])
     p = path(c, entity=eid)
@@ -241,10 +241,12 @@ def test_bank(client):
     assert c.get(p).json()["totals"][IN]["paid"] == "0.00"
 
 
-def test_distribution_and_report(client):
+def test_distribution_and_report(client):  # noqa: F811
     c = client
     p = path(c)
     parent = add(c, p, "procedure", title="Должник", state="Наблюдение")
+    add(c, p, "meeting", title="Собрание", parent=parent, day=DAY, agenda="Голосование")
+    assert c.get(p).json()["rows"][0]["current_due"] == DAY
     for queue, our in [("1", False), ("2", True), ("2", False)]:
         add(
             c,

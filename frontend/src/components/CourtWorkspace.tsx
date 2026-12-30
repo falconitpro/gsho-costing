@@ -297,6 +297,7 @@ export function Workspace({
   );
   const active = w.rows.filter((r: D) => r.state !== "Отменено");
   const group = w.rows.filter((r: D) => w.forms[r.kind].section === section);
+  const due = d.due || (draft?.kind === "meeting" && d.day);
   const kinds = Object.keys(w.forms).filter(
     (k) => w.forms[k].section === section && (w.legal || k === "payment"),
   );
@@ -374,7 +375,16 @@ export function Workspace({
     );
   }
   function begin(kind: string, row?: D) {
-    edit(row || { kind, id: crypto.randomUUID() });
+    edit(
+      row || {
+        kind,
+        id:
+          crypto.randomUUID?.() ??
+          Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+            b.toString(16).padStart(2, "0"),
+          ).join(""),
+      },
+    );
     set(row ? { ...row.data } : {});
   }
   async function update() {
@@ -600,10 +610,10 @@ export function Workspace({
             e.preventDefault();
             void run(async () => {
               if (
-                d.due &&
+                due &&
                 !(await askConfirm(
                   "Подтвердить контроль " +
-                    fmtDate(d.due) +
+                    fmtDate(due) +
                     "? Новые сроки назначаются ответственному на 17:00 МСК.",
                 ))
               )
@@ -613,7 +623,7 @@ export function Workspace({
                 id: draft.id,
                 version: draft.version || 0,
                 data: d,
-                confirmed: !!d.due,
+                confirmed: !!due,
               });
               await update();
             });

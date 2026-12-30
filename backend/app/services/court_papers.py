@@ -157,6 +157,10 @@ def handoff(db, user, obj, r):
         not issues(db, obj, r.data), "Повторно проверьте полномочия и комплектность"
     )
     snap = r.data["snapshot"]
+    require(
+        snapshot(db, obj, r.data) == snap,
+        "После согласования изменились реквизиты. Подготовьте новую редакцию",
+    )
     doc = OfficeDoc(
         entity_id=obj.card["entity"],
         kind="out",

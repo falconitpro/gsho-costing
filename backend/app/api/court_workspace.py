@@ -127,7 +127,20 @@ def serialize(db, user, obj, r, legal, finance):
         "data": d,
     }
     if legal:
-        result.update(journal=r.journal, author=r.author, control=r.control_id)
+        journal = r.journal
+        if not finance and r.kind == "payment":
+            journal = [
+                {
+                    **j,
+                    "before": {
+                        k: v for k, v in j["before"].items() if k != "transaction"
+                    }
+                    if j.get("before")
+                    else None,
+                }
+                for j in journal
+            ]
+        result.update(journal=journal, author=r.author, control=r.control_id)
     else:
         for k in ("files", "note", "against", "basis"):
             d.pop(k, None)
@@ -280,6 +293,11 @@ def save(cid: str, body: Write, db: DB, user: Actor):
             d["strength"] != "Подтверждено" or d["files"],
             "Для подтверждения приложите доказательство",
         )
+    elif kind == "meeting":
+        require(d["day"] or d["due"], "Укажите дату собрания или дату контроля")
+        if d["day"] and not d["due"]:
+            require(body.confirmed, "Подтвердите дату собрания для календаря")
+            d["due"] = d["day"]
     elif kind == "paper":
         if d["poa"]:
             require(
