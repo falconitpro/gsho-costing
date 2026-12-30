@@ -4218,6 +4218,22 @@ class CourtEntry(TimestampMixin, Base):
     original: Mapped[Optional[bytes]] = mapped_column(BYTEA().with_variant(LargeBinary(), "sqlite"), deferred=True)
 
 
+class CourtRecord(TimestampMixin, Base):
+    """Объекты судебного досье. Изменения записываются под блокировкой дела."""
+    __tablename__ = "court_records"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    case_id: Mapped[str] = mapped_column(ForeignKey("court_cases.id"), index=True)
+    author: Mapped[str] = mapped_column(String(36))
+    kind: Mapped[str] = mapped_column(String(24))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    state: Mapped[str] = mapped_column(String(32), default="Действует")
+    data: Mapped[dict] = mapped_column(JSONType)
+    journal: Mapped[list] = mapped_column(JSONType, default=list)
+    transaction_id: Mapped[Optional[str]] = mapped_column(ForeignKey("finance_transactions.id"), unique=True)
+    control_id: Mapped[Optional[str]] = mapped_column(ForeignKey("court_entries.id"))
+    office_id: Mapped[Optional[str]] = mapped_column(String(36))
+
+
 class DealPurgeFile(Base):
     """Durable cleanup queue; provider and root identity are fixed at purge time."""
     __tablename__ = "deal_purge_files"

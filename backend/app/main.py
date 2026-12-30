@@ -118,6 +118,8 @@ from .api import deal_participants  # noqa: E402  D-342: участники сд
 app.include_router(deal_participants.router)
 from .api import court_cases
 app.include_router(court_cases.router)
+from .api import court_workspace
+app.include_router(court_workspace.router)
 
 
 @app.exception_handler(Exception)

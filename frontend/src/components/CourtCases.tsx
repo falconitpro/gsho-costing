@@ -3,6 +3,7 @@ import { Link, useSearchParams, useNavigate } from "react-router-dom";
 import { api, fmtMoney } from "../api";
 import "./court.css";
 import { askAlert } from "./Dialogs";
+import { Workspace, Portfolio, sections } from "./CourtWorkspace";
 function Dossier({
   reg,
   item,
@@ -74,7 +75,8 @@ function Dossier({
         {[item.number, item.court, item.category].filter(Boolean).join(" · ")}
       </p>
       {!c ? (
-        <p>Доступен только обзор. Материалы и задачи дела закрыты.</p>
+        <><p>Материалы и задачи дела закрыты.</p>
+        {item.financial && <Workspace section="Финансы" item={item} reg={reg} refresh={refresh}/>}</>
       ) : (
         <>
           <div className="sd-tabs">
@@ -85,6 +87,7 @@ function Dossier({
               "Инстанции",
               "Документы",
               "Сроки и заседания",
+              ...sections,
               "ИИ-помощник",
               "История",
             ].map((t) => (
@@ -111,6 +114,8 @@ function Dossier({
             ))}
           </div>
           {message}
+          {sections.includes(tab) && <Workspace key={tab} section={tab} item={item} reg={reg} refresh={refresh}
+            assign={(title:string)=>{setEvent({kind:"Поручение",title,person:c.owner,basis:"Матрица доказательств"});go("Сроки и заседания")}}/>}
           {tab === "Обзор" && (
             <>
               <div className="sd-grid">
@@ -242,7 +247,7 @@ function Dossier({
             "Сроки и заседания",
           ].includes(tab) && (
             <>
-              <details key={tab} className="sd-note">
+              <details key={tab} className="sd-note" open={event.kind==="Поручение" || undefined}>
                 <summary>Добавить запись</summary>
                 <div className="sd-grid">
                   <label>
@@ -1010,7 +1015,7 @@ export default function CourtCases() {
           : active;
   const totals = new Map<string, bigint>();
   for (const r of active)
-    if (r.amount && ["Истец", "Ответчик"].includes(r.side)) {
+    if (!r.linked && r.amount && ["Истец", "Ответчик"].includes(r.side)) {
       const k = r.side + " · " + r.currency;
       const [n, f = ""] = String(r.amount).split(".");
       totals.set(k, (totals.get(k) || 0n) + BigInt(n + f.padEnd(2, "0")));
@@ -1018,7 +1023,7 @@ export default function CourtCases() {
   return (
     <section className="sd card">
       {message}
-      {id ? (
+      {reg.edit && params.get("report")==="1" ? <><Link to={home}>К реестру</Link><Portfolio reg={reg}/></> : id ? (
         <>
           <Link to={home}>К реестру</Link>
           {id === "new" && reg.edit ? (
@@ -1033,6 +1038,7 @@ export default function CourtCases() {
         <>
           <div className="sd-bar">
             <h2>Судебные дела</h2>
+            {reg.edit && <Link className="btn ghost" to={home+"&report=1"}>Аналитика и опыт</Link>}
             {reg.edit && (
               <Link
                 className="btn"

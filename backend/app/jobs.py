@@ -217,6 +217,8 @@ def _frequent() -> None:
     _run("notification digest", _commit_if(send_digests))   # D-253: утренняя сводка в 9:15 МСК
     from .services.task_reminders import run as task_reminders
     from .services.court_control import remind
+    from .services.court_reports import weekly_notice
+    _run("court weekly", _commit_if(weekly_notice))
     _run("court deadlines", _commit_if(remind))
     _run("task reminders", _commit_if(task_reminders))      # этап B: напоминания о сроках задач и поручений — каждую минуту
     from .services.wechat import run as wechat_queue
