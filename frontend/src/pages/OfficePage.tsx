@@ -1,4 +1,5 @@
 import { WorkRegister } from "../components/WorkRegister";
+import { StepsEditor } from "../components/StepsEditor";
 import { WorkForm, WorkInfo, WorkTypes, type Work } from "../components/WorkForm";
 import PeoplePick from "../components/PeoplePick";
 import { useEffect, useRef, useState } from "react";
@@ -26,7 +27,7 @@ export type Meta = {
   users: { id: string; name: string }[]; can_edit: boolean; can_hr: boolean; can_signers: boolean; can_bypass?: boolean;
   channel_detail: Record<string, string>; routes: Route[]; roles: Record<string, string>; ai: { enabled: boolean; configured: boolean };
 };
-type Step = { id?: string; user_id?: string | null; role?: string | null; title?: string; status?: string; status_title?: string; who?: string; by_name?: string; comment?: string; at?: string };
+export type Step = { id?: string; user_id?: string | null; role?: string | null; title?: string; status?: string; status_title?: string; who?: string; by_name?: string; comment?: string; at?: string };
 type Route = { id: string; name: string; kinds: string[]; categories: string[]; entity_id: string | null; mode: string; steps: Step[]; required: boolean; is_active: boolean };
 type Approval = { name: string; mode: string; round: number; my_step: string | null; steps: Step[];
   bypassed?: { by: string; at: string; reason: string; skipped: number } | null };
@@ -1088,26 +1089,7 @@ function ApprovalView({ d, onDone, onErr }: { d: Doc; onDone: (d: Doc) => void; 
   );
 }
 
-function StepsEditor({ meta, steps, onChange }: { meta: Meta; steps: Step[]; onChange: (s: Step[]) => void }) {
-  return (
-    <div className="office-steps-ed">
-      {steps.map((s, i) => (
-        <div key={i} className="row">
-          <span>{i + 1}.</span>
-          <select value={s.user_id ? `u:${s.user_id}` : s.role ? `r:${s.role}` : ""} onChange={(e) => { const v = e.target.value; const n = [...steps];
-            n[i] = { ...s, user_id: v.startsWith("u:") ? v.slice(2) : null, role: v.startsWith("r:") ? v.slice(2) : null }; onChange(n); }}>
-            <option value="">кто согласует…</option>
-            <optgroup label="Любой сотрудник с ролью">{Object.entries(meta.roles).filter(([k]) => !["admin", "observer"].includes(k)).map(([k, v]) => <option key={k} value={`r:${k}`}>{v}</option>)}</optgroup>
-            <optgroup label="Сотрудник">{meta.users.map((u) => <option key={u.id} value={`u:${u.id}`}>{u.name}</option>)}</optgroup>
-          </select>
-          <input value={s.title || ""} placeholder="что проверяет (необязательно)" onChange={(e) => { const n = [...steps]; n[i] = { ...s, title: e.target.value }; onChange(n); }} />
-          <a href="#" onClick={(e) => { e.preventDefault(); onChange(steps.filter((_, j) => j !== i)); }}>Убрать</a>
-        </div>
-      ))}
-      <a href="#" onClick={(e) => { e.preventDefault(); onChange([...steps, {}]); }}>+ согласующий</a>
-    </div>
-  );
-}
+type MemoPlan = { steps: (Step & { who: string })[]; notes: string[]; gd: boolean };
 
 /** Отправить черновик на согласование: типовая схема (можно дополнить) или свой маршрут. */
 function ApprovalStart({ d, meta, onDone, onErr }: { d: Doc; meta: Meta; onDone: (d: Doc) => void; onErr: (m: string) => void }) {
@@ -1118,25 +1100,37 @@ function ApprovalStart({ d, meta, onDone, onErr }: { d: Doc; meta: Meta; onDone:
   const [mode, setMode] = useState("seq");
   const [steps, setSteps] = useState<Step[]>([]);
   const [busy, setBusy] = useState(false);
+  const auto = !!d.auto_route;
+  const [plan, setPlan] = useState<MemoPlan | null>(null);
+  const [planErr, setPlanErr] = useState("");
+  useEffect(() => {   // D-356: согласующих записки подбирает сервер по виду и сумме
+    if (!auto || !open) return;
+    setPlan(null); setPlanErr("");
+    api.get<MemoPlan>(`/api/office/docs/${d.id}/approval/preview`).then(setPlan).catch((e) => setPlanErr(errMsg(e)));
+  }, [auto, open, d.id, d.stamp]);
   if (!open) return <div className="office-acts"><button className="btn ghost" onClick={() => setOpen(true)}>На согласование…</button>
-    {routes.length > 0 && <span className="muted">типовые схемы: {routes.map((r) => r.name + (r.required ? " (обязательна)" : "")).join(", ")}</span>}</div>;
-  const ok = (rid || steps.length > 0) && steps.every((s) => s.user_id || s.role);
+    {!auto && routes.length > 0 && <span className="muted">типовые схемы: {routes.map((r) => r.name + (r.required ? " (обязательна)" : "")).join(", ")}</span>}</div>;
+  const ok = (auto ? !!plan : rid || steps.length > 0) && steps.every((s) => s.user_id || s.role);
   return (
     <div className="office-form office-box">
       <b>Отправить на согласование</b>
-      <div className="grid2">
+      {auto ? <>
+        {planErr && <div className="alert error" role="alert">{planErr}</div>}
+        {plan && <ol className="office-steps">{plan.steps.map((s, i) => <li key={i}>{s.who}{s.title ? <span className="muted"> · {s.title}</span> : null}</li>)}</ol>}
+        {plan?.notes.map((n) => <div key={n} className="muted">{n}</div>)}
+      </> : <div className="grid2">
         <label>Схема<select value={rid} onChange={(e) => setRid(e.target.value)}>
           {routes.map((r) => <option key={r.id} value={r.id}>{r.name}{r.required ? " — обязательна" : ""}</option>)}<option value="">свой маршрут</option></select></label>
         {!rid && <label>Порядок<select value={mode} onChange={(e) => setMode(e.target.value)}><option value="seq">по очереди</option><option value="par">одновременно</option></select></label>}
         {rid && <div className="muted">{routes.find((r) => r.id === rid)?.steps.map((s, i) => `${i + 1}. ${s.user_id ? meta.users.find((u) => u.id === s.user_id)?.name : meta.roles[s.role || ""]}${s.title ? ` (${s.title})` : ""}`).join("; ")}</div>}
-      </div>
-      <div className="muted">{rid ? "Добавить согласующих к схеме:" : "Согласующие:"}</div>
+      </div>}
+      <div className="muted">{auto ? (plan?.gd ? "Добавить согласующих перед ЗГД:" : "Добавить согласующих:") : rid ? "Добавить согласующих к схеме:" : "Согласующие:"}</div>
       <StepsEditor meta={isMemo ? { ...meta, users: meta.users.filter((u) => u.id !== d.created_by) } : meta} steps={steps} onChange={setSteps} />
       <div className="row">
         <button className="btn" disabled={busy || !ok} onClick={async () => {
           if (isMemo && !(await askConfirm("Вы подтверждаете содержание записки. После последней визы номер присвоится автоматически.", { title: "Отправка записки", ok: "Подтвердить и отправить" }))) return;
           setBusy(true);
-          api.post<Doc>(`/api/office/docs/${d.id}/approval`, { route_id: rid || null, mode, steps })
+          api.post<Doc>(`/api/office/docs/${d.id}/approval`, { route_id: auto ? null : rid || null, mode, steps })
             .then(onDone).catch((e) => onErr(errMsg(e))).finally(() => setBusy(false));
         }}>Отправить</button>
         <button className="btn ghost" onClick={() => setOpen(false)}>Отмена</button>

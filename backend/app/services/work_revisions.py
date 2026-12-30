@@ -30,6 +30,8 @@ def validate(db, doc):
         ),
         "contract": (doc.contract_id, "договор"),
         "amount": (doc.amount and doc.amount > 0, "сумма"),
+        "deal_or_contract": (doc.contract_id or doc.deal_ids, "сделка или договор"),
+        "planned": ((doc.financial_details or {}).get("planned"), "новый срок или плановая дата"),
         "file": (any(f["kind"] == "attachment" for f in doc.files), "приложение"),
     }
     missing = [required[k][1] for k in t.required_fields if not required[k][0]]
